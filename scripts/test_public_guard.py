@@ -1,4 +1,5 @@
 """Real git and pinned scanner contract tests; temp repositories are removed."""
+import hashlib
 import json
 import os
 import textwrap
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name('public_guard.py').resolve()
+MANIFEST = 'ios/Vendor/AtumDesign/manifest.json'
 
 class GuardTests(unittest.TestCase):
     def setUp(self):
@@ -22,7 +24,7 @@ class GuardTests(unittest.TestCase):
         self.root = self.git('rev-parse', 'HEAD').strip()
         self.policy = self.repo / '.git/policy.json'
         policy = json.loads(SCRIPT.with_name('public-boundary.json').read_text())
-        policy.update(anchor=self.root, root=self.root, reviewed_blobs={})
+        policy.update(anchor=self.root, root=self.root, reviewed_blobs={}, reviewed_secret_blobs={})
         self.policy.write_text(json.dumps(policy), encoding='utf-8')
 
     def git(self, *args):
@@ -32,10 +34,12 @@ class GuardTests(unittest.TestCase):
         self.git('add', '-A')
         self.git('commit', '-qm', message)
 
-    def check(self, allowed):
+    def check(self, allowed, finding=None):
         result = subprocess.run(['python3', str(SCRIPT), '--base', self.root,
             '--policy', str(self.policy)], cwd=self.repo, capture_output=True, check=False)
         self.assertEqual(result.returncode == 0, allowed, result.stderr.decode() + result.stdout.decode())
+        if finding is not None:
+            self.assertIn('unreviewed secret-scan findings (values redacted): ' + finding, result.stderr.decode())
 
     def test_allowed(self):
         (self.repo/'README.md').write_text('public update\n', encoding='utf-8')
@@ -189,7 +193,6 @@ class GuardTests(unittest.TestCase):
         self.check(False)
 
     def test_denied_secret_even_with_reviewed_identifier_blob(self):
-        import hashlib
         data = ('credential = "gh'+'p_'+'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'+'"\n').encode()
         (self.repo/'README.md').write_bytes(data)
         policy=json.loads(self.policy.read_text(encoding='utf-8'))
@@ -197,6 +200,30 @@ class GuardTests(unittest.TestCase):
         self.policy.write_text(json.dumps(policy), encoding='utf-8')
         self.commit()
         self.check(False)
+
+    def add_reviewed_manifest(self):
+        digest = hashlib.sha256(b'public fixture').hexdigest()
+        manifest = json.dumps({'atum-kit-tokens.json': digest}, indent=2) + '\n'
+        policy = json.loads(self.policy.read_text(encoding='utf-8'))
+        policy['reviewed_secret_blobs'] = {MANIFEST: hashlib.sha256(manifest.encode()).hexdigest()}
+        self.policy.write_text(json.dumps(policy), encoding='utf-8')
+        self.add_file(MANIFEST, manifest)
+        return manifest
+
+    def test_allowed_reviewed_secret_blob(self):
+        self.add_reviewed_manifest()
+        self.check(True)
+
+    def test_denied_changed_reviewed_secret_blob(self):
+        manifest = self.add_reviewed_manifest()
+        self.add_file(MANIFEST, manifest.replace('\n  ', '\n    '))
+        self.check(False, MANIFEST + ':2 generic-api-key')
+
+    def test_denied_reviewed_secret_blob_at_other_path(self):
+        manifest = self.add_reviewed_manifest()
+        other = 'other-manifest.json'
+        self.add_file(other, manifest)
+        self.check(False, other + ':2 generic-api-key')
 
     def test_denied_metadata_secret(self):
         (self.repo/'README.md').write_text('update', encoding='utf-8')

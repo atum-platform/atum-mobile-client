@@ -102,5 +102,8 @@
   },
   "denied_regexes": [
     "(?:^|/)scripts/releases/(?!versioning\\.py$|commit_build\\.py$)"
-  ]
+  ],
+  "reviewed_secret_blobs": {
+    "ios/Vendor/AtumDesign/manifest.json": "9cad63984f16550400f3477ec99399f4f581b2b695f4d46f53d0216ffc275c3e"
+  }
 }
