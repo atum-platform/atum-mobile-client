@@ -81,6 +81,21 @@ struct HomeChip: View {
     }
 }
 
+/// One horizontal row of chips at every text size. It is always the same
+/// scroll view, which only scrolls once the chips outgrow the width
+/// (`.basedOnSize`), so a chip keeps its identity, and its accessibility
+/// node, as Dynamic Type changes. A `ViewThatFits` that swapped a plain row
+/// for a scroll view rebuilt every chip when the text grew past the width,
+/// and the Dynamic Type audit lost the chip it was measuring (P6 fix 2).
+struct HomeChipRow<Chips: View>: View {
+    @ViewBuilder let chips: () -> Chips
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) { chips() }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+}
+
 /// S16: All / Unread / Favourites above the roster. Availability is
 /// computed on the unfiltered roster; an unavailable filter stays drawn but
 /// disabled, so the row never jumps while unread state changes.
@@ -93,13 +108,10 @@ struct HomeFilterChips: View {
     private var words: HomeSearchWords { HomeSearchWords(design: design) }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            chips
-            ScrollView(.horizontal, showsIndicators: false) { chips }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: words.text(.filterMenu)))
-        .accessibilityIdentifier("home.filters")
+        HomeChipRow { chips }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(verbatim: words.text(.filterMenu)))
+            .accessibilityIdentifier("home.filters")
     }
 
     private var chips: some View {
@@ -110,8 +122,6 @@ struct HomeFilterChips: View {
                     .accessibilityIdentifier("home.filter.\(filter.rawValue)")
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -126,12 +136,9 @@ struct HomeSearchScopeChips: View {
     private var words: HomeSearchWords { HomeSearchWords(design: design) }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            chips
-            ScrollView(.horizontal, showsIndicators: false) { chips }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home.search.scope")
+        HomeChipRow { chips }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("home.search.scope")
     }
 
     private var chips: some View {
@@ -142,8 +149,6 @@ struct HomeSearchScopeChips: View {
                      leadingGlyph: .lock) { select(.deviceOnly) }
                 .accessibilityIdentifier("home.search.scope.device")
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

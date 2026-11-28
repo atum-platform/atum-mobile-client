@@ -317,3 +317,24 @@ Categories:
   `StoreCommerceUITests` (Store's connection glyph) and
   `TeamSpaceInviteUITests` (sheet background). `KitBoardCaptureUITests`
   (`KitBoardSettingsCaptureUITests`) is local-only in CI.
+
+## Fix round 2 (29 Nov): hosted run 46176311629
+
+Hosted run on `9f7ef84`: the r1 build fix held. Shards 1 and 2 passed;
+shards 0 and 3 had three failures. Evidence comes from the downloaded result
+bundles (`xcresulttool get test-results activities` and `export
+attachments`).
+
+| Failure | Cat. | What the evidence shows / what changed |
+|---|---|---|
+| HomeShell `testRosterAccessibilityAudit`: "Dynamic Type font sizes are partially unsupported" | b | The finding's element screenshot is the selected S16 chip "Tất cả" (`home.filter.all`). Its description: "User will not be able to change the font size of this SwiftUI.AccessibilityNode". The chip's text is already `.font(.subheadline)`, so the size scales. The row was `ViewThatFits { chips; ScrollView { chips } }`. When the audit raises the text size past the width, SwiftUI swaps branches and builds every chip again. The audit then measures a node that is gone. Timing decides whether it sees this: r1's local run of the same test on the same device model was not flagged. Fix: `HomeChipRow`, one horizontal `ScrollView` with `.scrollBounceBehavior(.basedOnSize, axes: .horizontal)`. It scrolls only once the chips outgrow the width, and each chip keeps its identity at every size. Applied to the S16 filter chips and the S2 scope chips, which shared the pattern. Nothing changes at default sizes: the chips sit leading and do not bounce. No audit exception was added. The audit's handler is unchanged. |
+| HomeShell `testHomeSearchHidesResultsOfARoomLeftWhileShown` | c | Same as r1 ("a left room's result stayed on screen"): ML3's `revalidate()` runs only on Home roster changes. P6 and this round do not touch `HomeSearchController`. |
+| HomeSearchM1Capture `testResultsPrivateScopeAndFiltersLightAndDark` | c | Same as r1: the coverage line sits below the open keyboard. This round's chip-row change affects the scope and filter chips this capture taps, not the results list or the keyboard. |
+
+### Decisions taken without the owner (fix round 2)
+
+- The chip rows were fixed in `HomeSearchResultsView.swift`, an ML3 file P6
+  had left alone. The change touches the row container only. The chips, their
+  font, colours, identifiers and actions are the same.
+- No audit exception. The flagged element is the app's own chip, not a
+  system control, so it was fixed natively.
