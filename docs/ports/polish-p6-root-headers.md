@@ -397,3 +397,33 @@ downloaded result bundles (`p6r2-hosted/ui-0`, `ui-3`), through
 - The existing narrow, logged exception was extended to the second wording
   of the same finding on the same system class. It was not widened to any
   other element or audit type.
+
+### Verification (fix round 3)
+
+- `python3 scripts/design_lint.py`: OK, exit 0. `git diff --check`: clean.
+- No Swift package changed, so there is no `swift test`.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD`: exit 0,
+  by its own exit code (`polish-p6/fix2/guard3.txt`).
+- Locked run (script `polish-p6/fix3/locked-run.sh`, under
+  `/usr/bin/lockf -k /Volumes/AtumTestFlight/.heavy-build.lock`), head
+  `bf692c4`, 29 Nov 05:37–05:44 (+07). There were 6 GB free when it was
+  queued and 12 GB once it held the lock (the script refuses below 8 GB).
+  - Debug `build-for-testing` (iPhone 16e simulator, arm64,
+    `CODE_SIGNING_ALLOWED=NO`): `** TEST BUILD SUCCEEDED **`, exit 0, with no
+    errors.
+  - The one allowed rerun, `HomeShellUITests/testRosterAccessibilityAudit`:
+    exit 65. It never reached the audit. XCTest's launch of
+    `com.atum.mobile` failed with "Application 'com.atum.mobile' does not
+    have a process ID" (`HomeShellUITests.swift:426`), and no
+    `MEASURE audit` line was printed. That is the local simulator failing to
+    launch the app, the same class of failure as r2's
+    `kAXErrorServerNotFound`. It was not retried, under the one-run rule. The
+    hosted run decides it.
+  - Logs: `polish-p6/fix3/run.txt`, `build.log`, `audit.log`,
+    `audit-053810.xcresult`.
+- UI for the hosted run: `HomeShellUITests` (the audit) and the other P6
+  classes on the same head: `HomeSearchM1CaptureUITests`,
+  `AgentDeskBellUITests`, `TeamSpaceRevampUITests`, `TeamSpaceDailyUITests`,
+  `ChatPanelUITests`, `SharedCollectionsUITests`, `AppSidePanelUITests`,
+  `StoreCommerceUITests` and `TeamSpaceInviteUITests`. The two ML3 failures
+  (category c) are expected to persist.
