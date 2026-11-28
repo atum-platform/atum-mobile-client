@@ -96,10 +96,20 @@ and Work UI lanes own adoption.
   checked 1,090 Swift literals, found zero missing keys and verified all
   68 pending-key guards. The importer, native catalog, copy pin and Xcode
   project source suites passed 25 Python tests.
-- Local verification is queued as one shared-lock run. It runs the full
-  Swift package suite, the arm64 Debug simulator build and non-UI AppTests
-  at two jobs. Build output, package checkouts and Swift scratch are under
-  `/Volumes/AtumTestFlight/w4-d9`.
+- The shared-lock run on implementation commit `dfadb28` started with
+  18.6 GB free and exited 0. All 821 Swift package tests passed. The Debug
+  build-for-testing and the non-UI AppTests passed on iPhone 18 Pro
+  simulator, including the Kit tests. AppTests ran 511 tests. `lipo -archs`
+  reported `arm64` for the app executable. All stages used two jobs, and
+  Swift scratch, Xcode DerivedData and package checkouts stayed under
+  `/Volumes/AtumTestFlight/w4-d9`. Zero UI tests ran locally.
+- `python3 scripts/design_lint.py` exited 0. The outbound guard exited 1
+  because Gitleaks 8.30.1 flagged the Kit file's public SHA-256 in
+  `ios/Vendor/AtumDesign/manifest.json` line 8 as `generic-api-key`.
+  The digest was verified directly against the vendored Kit file and the
+  approved desktop export. The trusted base guard scans full history with
+  default rules, so the finding blocks publication of this exact pin.
+  The canonical export and guard policy retain their original bytes.
 - Run the hosted `ChatKindsUITests` quote contrast case in light and dark
   and `TranscriptUITests` and `MessageMenuUITests` for bubbles and previews.
   Use `TeamSpaceRevampUITests` for flat channel rows, `HomeShellUITests` for
