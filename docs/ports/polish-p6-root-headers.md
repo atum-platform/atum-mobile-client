@@ -338,3 +338,34 @@ attachments`).
   font, colours, identifiers and actions are the same.
 - No audit exception. The flagged element is the app's own chip, not a
   system control, so it was fixed natively.
+
+### Verification (fix round 2)
+
+- `python3 scripts/design_lint.py`: OK, exit 0. `git diff --check`: clean.
+- No Swift package changed, so there is no `swift test`.
+- Locked run (script `polish-p6/fix2/locked-run.sh`, under
+  `/usr/bin/lockf -k /Volumes/AtumTestFlight/.heavy-build.lock`), head
+  `0b8cc00`, 29 Nov 02:43–03:15 (+07):
+  - Debug `build-for-testing` (iPhone 16e simulator, arm64,
+    `CODE_SIGNING_ALLOWED=NO`): `** TEST BUILD SUCCEEDED **`, exit 0. No
+    warning or error in `HomeSearchResultsView.swift`.
+  - The one allowed rerun, `HomeShellUITests/testRosterAccessibilityAudit`:
+    exit 65, but it never reached the audit. The app launched, then the
+    first query failed with "Failed to get matching snapshots: Error getting
+    main window kAXErrorServerNotFound" (line 428, the wait for
+    `home.list`). Collecting diagnostics from the simulator then timed out
+    after 600 s. This is the simulator's accessibility server on a loaded
+    Mac, not a finding: no `MEASURE audit` line was printed. It was not
+    retried, because the owner's rule allows one locked run. The hosted run
+    decides it.
+  - Logs: `polish-p6/fix2/run.txt`, `build.log`, `audit.log`,
+    `audit-025556.xcresult`.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD`: exit 0,
+  by its own exit code (`polish-p6/fix2/guard.txt`).
+- UI for the hosted run: `HomeShellUITests` (the audit, and the chips in
+  the roster walk) and `HomeSearchM1CaptureUITests` (taps both chip rows).
+  Cover the other P6 classes again in the same dispatch, as they share the
+  head: `AgentDeskBellUITests`, `TeamSpaceRevampUITests`,
+  `TeamSpaceDailyUITests`, `ChatPanelUITests`, `SharedCollectionsUITests`,
+  `AppSidePanelUITests`, `StoreCommerceUITests` and
+  `TeamSpaceInviteUITests`.
