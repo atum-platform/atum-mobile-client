@@ -29,6 +29,20 @@ class AtumUITestCase: XCTestCase {
         return app
     }
 
+    /// W4-AC3: "New assistant" is the last row of Home's Assistants (desktop
+    /// `NewAssistantButton`), not a Start chat footer button. Scrolls the
+    /// roster until it is tappable and returns it.
+    @MainActor
+    func rosterNewAssistant(_ app: XCUIApplication, timeout: TimeInterval = 15) -> XCUIElement {
+        let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
+        _ = list.waitForExistence(timeout: timeout)
+        let row = app.buttons.matching(identifier: "home.roster.newAssistant").firstMatch
+        for _ in 0..<6 where !(row.exists && row.isHittable) {
+            list.swipeUp(velocity: .slow)
+        }
+        return row
+    }
+
     /// The assistant's synthetic footer, shared by typing-only and progress
     /// presentation. It is deliberately not `row.latest` or a notice event ID.
     @MainActor

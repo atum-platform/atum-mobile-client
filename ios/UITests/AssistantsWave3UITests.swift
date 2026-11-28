@@ -20,10 +20,7 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
 
     @MainActor
     private func openNewAssistant(_ app: XCUIApplication) {
-        let create = app.buttons.matching(identifier: "home.create").firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 15))
-        create.tap()
-        let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
+        let newAssistant = rosterNewAssistant(app)
         XCTAssertTrue(newAssistant.waitForExistence(timeout: 3))
         newAssistant.tap()
         XCTAssertTrue(element(app, "home.newAssistant.name").waitForExistence(timeout: 3))

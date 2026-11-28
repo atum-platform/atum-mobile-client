@@ -451,8 +451,11 @@ struct HomeActions {
         self.founderDraft = founderDraft
     }
 
+    /// What Start chat (+) can create. New assistant is not one of them: it
+    /// is the last row of the roster's Assistants (desktop `NewAssistantButton`,
+    /// owner 2026-11-27), so it alone never puts + on Home.
     var hasCreationActions: Bool {
-        addFriend != nil || newGroup != nil || newAssistant != nil
+        addFriend != nil || newGroup != nil
     }
 }
 
@@ -479,6 +482,8 @@ struct HomeScreen: View {
     @State private var accountArt: AtumAvatarArt?
     @State private var startChatPresented = false
     @State private var founderDraftPresented = false
+    /// The roster's "New assistant" row opened the create sheet.
+    @State private var newAssistantPresented = false
     @State private var showsDelayedLoadingMark = false
     @State private var markedFirstHomeFrame = false
     @State private var scrollRequest = 0
@@ -559,6 +564,28 @@ struct HomeScreen: View {
                          },
                          close: { appCard = nil })
         }
+        .sheet(isPresented: $newAssistantPresented) {
+            if let newAssistant = actions.newAssistant {
+                NavigationStack {
+                    AssistantNewSheet(design: design, actions: newAssistant,
+                                      close: { newAssistantPresented = false }) { roomID in
+                        newAssistantPresented = false
+                        actions.openRoom(roomID)
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(role: .close) { newAssistantPresented = false }
+                                .accessibilityLabel(copy(.cancel))
+                                .accessibilityIdentifier("home.newAssistant.cancel")
+                        }
+                    }
+                }
+                .atumDesign(visual: atum)
+            } else {
+                // Creating stopped being possible while the sheet was opening.
+                Color.clear.onAppear { newAssistantPresented = false }
+            }
+        }
         .sheet(isPresented: $founderDraftPresented) {
             if let draft = actions.founderDraft {
                 FounderDraftSheet(design: design, draft: draft) {
@@ -620,6 +647,7 @@ struct HomeScreen: View {
         .onChange(of: dismissPresentationRequest) { _, _ in
             pendingDeleteRoomID = nil
             startChatPresented = false
+            newAssistantPresented = false
         }
         .confirmationDialog(pendingExit.map { exitText($0.action, delete: "src.matrix.chat-copy.copies.deleteChatTitle",
                                                         leave: "src.matrix.chat-copy.copies.leaveTitle") } ?? "",
@@ -636,7 +664,8 @@ struct HomeScreen: View {
             Text(exitText(exit.action, delete: "src.matrix.chat-copy.copies.deleteChatBody",
                           leave: "src.matrix.chat-copy.copies.leaveBody"))
         }
-        .onChange(of: pendingDeleteRoomID != nil || startChatPresented || founderDraftPresented, initial: true) { _, active in
+        .onChange(of: pendingDeleteRoomID != nil || startChatPresented || founderDraftPresented
+                      || newAssistantPresented, initial: true) { _, active in
             onPresentationChanged(active)
         }
         .onDisappear { onPresentationChanged(false) }
@@ -874,6 +903,9 @@ struct HomeScreen: View {
                     globalResults(isTop: !presentation.showsNotificationPrompt)
                     section(copy(.assistants), id: "assistants", rows: assistantRows, now: clock.date,
                             isTop: !presentation.showsNotificationPrompt && !showsGlobalResults)
+                    // Desktop `NewAssistantButton`: the Assistants' last row,
+                    // gone while searching (`!searching && !filtered`).
+                    if !isSearching { newAssistantRow }
                     // Desktop parity: the roster labels its second block
                     // "Chats" too. Without it apps and people read as more
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
@@ -896,6 +928,37 @@ struct HomeScreen: View {
                     }
                 }
             }
+        }
+    }
+
+    private var isSearching: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Desktop `snapshot.state !== 'ready'` disables the row: a loaded roster,
+    /// with rows or without any yet.
+    private var newAssistantReady: Bool {
+        presentation.state == .ready || presentation.state == .empty
+    }
+
+    /// "New assistant" as a roster row (desktop `NewAssistantButton`): a
+    /// dashed circle with a plus where a face would be, so it reads as an
+    /// action and never as an assistant, then the pinned "New assistant"
+    /// string in the muted ink. Same gate as before (`canCreateAssistant`:
+    /// signed-in Matrix readiness and the lifecycle capability, which a
+    /// cloud-only primary has too); a pending request reopens the same
+    /// setup. Like desktop, it waits while the roster is not ready.
+    @ViewBuilder private var newAssistantRow: some View {
+        if actions.newAssistant != nil {
+            Button { newAssistantPresented = true } label: {
+                HomeNewAssistantRowLabel(design: design, title: design.text(StartChatCopyKey.newAssistant.rawValue))
+            }
+            .buttonStyle(.plain)
+            .disabled(!newAssistantReady)
+            .accessibilityIdentifier("home.roster.newAssistant")
+            .listRowInsets(Self.rowInsets)
+            .listRowBackground(Color.clear)
+            .listRowSeparatorTint(atum.color(.frame, scheme: scheme))
         }
     }
 
@@ -963,9 +1026,12 @@ struct HomeScreen: View {
             .requestingHandles(row.partnerUserID.map { [$0] } ?? [], from: actions.handles)
     }
 
+    /// A roster row's insets; the "New assistant" row shares them.
+    private static let rowInsets = EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
+
     private func decoratedRow<Content: View>(_ content: Content, row: HomeRow) -> some View {
         content
-        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+        .listRowInsets(Self.rowInsets)
         .listRowBackground(Color.clear)
         .listRowSeparatorTint(atum.color(.frame, scheme: scheme))
         .tint(atum.color(.ink, scheme: scheme))
@@ -1039,6 +1105,20 @@ struct HomeScreen: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 32)
                 .padding(.top, 96)
+                // No rows yet: desktop still draws the Assistants' "New
+                // assistant" row under an empty roster, so the way to a
+                // first assistant is never only in a menu.
+                if actions.newAssistant != nil {
+                    Button { newAssistantPresented = true } label: {
+                        HomeNewAssistantRowLabel(design: design,
+                                                 title: design.text(StartChatCopyKey.newAssistant.rawValue))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!newAssistantReady)
+                    .accessibilityIdentifier("home.roster.newAssistant")
+                    .padding(.horizontal, atum.kit.space(.s4))
+                    .padding(.top, atum.kit.space(.s6))
+                }
             }
             .refreshable { await actions.refresh() }
             .accessibilityIdentifier("home.empty")
@@ -1668,8 +1748,10 @@ private struct HomeStartChatSheet: View {
             .accessibilityLabel(Text(verbatim: design.text(StartChatCopyKey.mainAgent.rawValue)))
     }
 
+    /// The footer's one action, Add friend (desktop `footerAction`). New
+    /// assistant lives in the roster's Assistants instead.
     @ViewBuilder private var creationActions: some View {
-        if actions.addFriend != nil || actions.newAssistant != nil {
+        if actions.addFriend != nil {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     creationActionViews
@@ -1686,18 +1768,6 @@ private struct HomeStartChatSheet: View {
     }
 
     @ViewBuilder private var creationActionViews: some View {
-        if let newAssistant = actions.newAssistant {
-            NavigationLink {
-                AssistantNewSheet(design: design, actions: newAssistant, close: close) { roomID in
-                    close()
-                    actions.openRoom(roomID)
-                }
-            } label: {
-                creationLabel(.newAssistant, glyph: .plus)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("home.startChat.newAssistant")
-        }
         if actions.addFriend != nil {
             NavigationLink(value: HomeStartChatRoute.addFriend(nil)) {
                 creationLabel(.addFriend, glyph: .userCircle)
@@ -2290,6 +2360,48 @@ private struct HomeDebugBadgeValue: ViewModifier {
         #else
         content
         #endif
+    }
+}
+
+/// The roster's "New assistant" row face (desktop `NewAssistantButton`): a
+/// dashed circle with a plus, the size of a row's face, and the title in the
+/// muted ink, medium weight. Dimmed when its button is disabled.
+private struct HomeNewAssistantRowLabel: View {
+    let design: LiveDesign
+    let title: String
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var side: CGFloat { dynamicTypeSize.isAccessibilitySize ? 44 : 52 }
+
+    var body: some View {
+        HStack(spacing: atum.kit.space(.s3)) {
+            Circle()
+                .strokeBorder(atum.color(.frame, scheme: scheme),
+                              style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .frame(width: side, height: side)
+                .overlay {
+                    Image(atum.symbol(.plus))
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                }
+                .accessibilityHidden(true)
+            Text(verbatim: title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .contentShape(Rectangle())
+        .opacity(isEnabled ? 1 : 0.45)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityAddTraits(.isButton)
     }
 }
 

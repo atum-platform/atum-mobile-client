@@ -38,10 +38,7 @@ final class ListingHireUITests: TranscriptUITestCase {
 
     @MainActor
     private func openNewAssistant(_ app: XCUIApplication) -> XCUIElement {
-        let create = app.buttons.matching(identifier: "home.create").firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 40))
-        create.tap()
-        let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
+        let newAssistant = rosterNewAssistant(app, timeout: 40)
         XCTAssertTrue(newAssistant.waitForExistence(timeout: 15))
         newAssistant.tap()
         let hire = app.buttons.matching(identifier: "home.newAssistant.listing.hire").firstMatch

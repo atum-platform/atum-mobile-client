@@ -228,6 +228,74 @@ final class HomeShellUITests: TranscriptUITestCase {
         }
     }
 
+    /// W4-AC3 (desktop #150): "New assistant" is the last row of the roster's
+    /// Assistants, above Chats, gone while searching, and no longer in Start
+    /// chat's footer. Captures Home and Start chat in light/dark at the
+    /// default and an accessibility text size first, then checks placement.
+    @MainActor
+    func testNewAssistantIsTheAssistantsLastRowNotAStartChatButton() {
+        var placements: [String] = []
+        for dark in [false, true] {
+            for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityL"] {
+                let tag = "\(dark ? "dark" : "light")-\(size.hasSuffix("AccessibilityL") ? "axl" : "default")"
+                let app = XCUIApplication()
+                app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+                    + ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                       "-atum.appearance", dark ? "dark" : "light",
+                       "-UIPreferredContentSizeCategoryName", size]
+                app.launch()
+                let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
+                XCTAssertTrue(list.waitForExistence(timeout: 15), "Home list did not appear")
+                keepScreenshot("w4ac3-home-\(tag)", of: app)
+                let row = rosterNewAssistant(app)
+                if row.exists { keepScreenshot("w4ac3-home-row-\(tag)", of: app) }
+                let chats = element(app, "home.section.chats")
+                if row.exists, chats.exists, row.frame.maxY > chats.frame.minY + Self.framePoints {
+                    placements.append("\(tag): row below Chats")
+                }
+                if row.exists, row.label != "New assistant" { placements.append("\(tag): label \(row.label)") }
+                if !row.exists { placements.append("\(tag): no roster row") }
+
+                let create = app.buttons.matching(identifier: "home.create").firstMatch
+                XCTAssertTrue(create.waitForExistence(timeout: 3))
+                create.tap()
+                XCTAssertTrue(element(app, "home.startChat").waitForExistence(timeout: 3))
+                keepScreenshot("w4ac3-startchat-\(tag)", of: app)
+                if app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch.exists {
+                    placements.append("\(tag): still in Start chat")
+                }
+                app.terminate()
+            }
+        }
+        XCTAssertEqual(placements, [])
+
+        // Searching hides it (desktop `!searching && !filtered`); the row opens
+        // the same create sheet, with a way to close it.
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let row = rosterNewAssistant(app)
+        XCTAssertTrue(row.exists && row.isEnabled, boundedHierarchy(app))
+        let search = app.textFields.matching(identifier: "home.search").firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        search.tap()
+        search.typeText("Lu")
+        XCTAssertTrue(waitFor(3) { !row.exists }, "New assistant still shown while searching")
+        let cancelSearch = app.buttons.matching(identifier: "home.search.cancel").firstMatch
+        if cancelSearch.exists { cancelSearch.tap() } else { app.buttons.matching(identifier: "home.search.clear").firstMatch.tap() }
+        let again = rosterNewAssistant(app)
+        XCTAssertTrue(again.waitForExistence(timeout: 3))
+        again.tap()
+        XCTAssertTrue(element(app, "home.newAssistant.name").waitForExistence(timeout: 3))
+        keepScreenshot("w4ac3-sheet-light-default", of: app)
+        let close = app.buttons.matching(identifier: "home.newAssistant.cancel").firstMatch
+        XCTAssertTrue(close.exists)
+        close.tap()
+        XCTAssertTrue(waitFor(3) { !self.element(app, "home.newAssistant.name").exists })
+    }
+
     @MainActor
     func testPlusOpensStartChatWithRealRowsAndAvailableCreationActions() {
         let app = XCUIApplication()
@@ -241,7 +309,8 @@ final class HomeShellUITests: TranscriptUITestCase {
         create.tap()
         XCTAssertTrue(app.staticTexts["Bắt đầu trò chuyện"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.addFriend").firstMatch.exists)
-        XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch.exists)
+        // W4-AC3: New assistant is the roster's Assistants row, not here.
+        XCTAssertFalse(app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch.exists)
         // HC-5: New group is the People section's last row, as on desktop.
         XCTAssertTrue(revealStartChatNewGroup(app).exists, "no inline New group row")
 
@@ -369,10 +438,7 @@ final class HomeShellUITests: TranscriptUITestCase {
             + probeArguments
         app.launch()
 
-        let create = app.buttons.matching(identifier: "home.create").firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 15))
-        create.tap()
-        let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
+        let newAssistant = rosterNewAssistant(app)
         XCTAssertTrue(newAssistant.waitForExistence(timeout: 3))
         newAssistant.tap()
 
