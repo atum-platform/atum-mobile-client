@@ -162,6 +162,42 @@ extension AttributedString {
     }
 }
 
+/// A bubble's last text block, drawn ending in the corner's room
+/// (`BubbleMeta.room`) but read as the text alone.
+///
+/// The room is real characters (that is what lets it wrap like desktop's
+/// `::after`), so without this the text element's label would be the
+/// message plus the corner's time: read twice, and no longer the message
+/// for anything that looks a message's text up by its words (polish P7 r4,
+/// hosted `Wave2MediaBotUITests`). With a room, the label is the same
+/// linked `AttributedString` without it; with none, the text keeps the
+/// system's own label, links and all. The corner itself stays hidden from
+/// accessibility (`BubbleMeta`), and the bubble's spoken label already says
+/// the time once (`ChatRowText.speech`).
+struct CornerRoomText: View {
+    let text: AttributedString
+    let room: AttributedString?
+
+    init(_ text: AttributedString, room: AttributedString?) {
+        self.text = text
+        self.room = room
+    }
+
+    /// What is drawn: the text and, at its end, the room.
+    var shown: AttributedString { text.endingIn(room) }
+
+    /// The label it overrides with, only when a room is drawn.
+    var spoken: AttributedString? { room == nil ? nil : text }
+
+    var body: some View {
+        if let spoken {
+            Text(shown).accessibilityLabel(Text(spoken))
+        } else {
+            Text(text)
+        }
+    }
+}
+
 /// Where a bubble's corner goes.
 enum BubbleCornerPlacement: Equatable {
     /// Nothing to draw: the content passes through.

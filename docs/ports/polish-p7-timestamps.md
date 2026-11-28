@@ -30,8 +30,9 @@ with `main` at `236b918` for review r2.
 - A deleted message keeps its time, mine included, because desktop draws the
   corner after `MatrixDeletedMessage`. Undecryptable placeholders show none.
 - `RowGrouping.showsEdited` (TL-5) still decides "đã sửa".
-- VoiceOver: `ChatRowText.speech` is unchanged. The corner and its room are
-  hidden from accessibility.
+- VoiceOver: `ChatRowText.speech` is unchanged. The corner is hidden from
+  accessibility, and its room is drawn but never read (`CornerRoomText`,
+  r4 below).
 
 ### Placement (`ios/App/Chat/Views/BubbleMeta.swift`), as desktop does it
 
@@ -46,6 +47,9 @@ with `main` at `236b918` for review r2.
     heading, list item or continuation (`NativeRichText.endsInText`);
   - an image caption;
   - a placeholder.
+
+  Every one of these draws through `CornerRoomText` (`BubbleMeta.swift`),
+  which labels the text with the text alone whenever a room is drawn (r4).
 
   If the last line has room, the corner stays beside the last word. If not,
   the spacer wraps and takes the corner to a line of its own. Every other line
@@ -232,3 +236,50 @@ See the session log at the end of this file.
     - At AX-L the photos scroll above the first screen; files and deleted
       messages stay visible.
   - `design_lint.py` exit 0. `public_guard.py` exit 0.
+- 2026-11-29 CI fix r4 (hosted run 46183978648 on `456356b`, shard 0):
+  `Wave2MediaBotUITests.testBotJoinPaintsProgressThenTranscriptAndFailureRetries`
+  could not find `staticTexts["Moon đã sẵn sàng trò chuyện."]`. The failure's
+  hierarchy shows the `rich-text.paragraph` StaticText labelled
+  `Moon đã sẵn sàng trò chuyện.  20:55`: the room is real characters, so the
+  text element's label was the message plus the corner. The bubble's own
+  element ignores its children (`rowSpeech`), but XCUITest, and anything else
+  that walks the tree, still sees the child text.
+
+  Options weighed:
+  - **Chosen: a label override, only when a room is drawn.** `CornerRoomText`
+    draws `text + room` and sets `.accessibilityLabel(Text(text))` from the
+    same linked `AttributedString` without the room. With no room it is a
+    plain `Text` and keeps the system's own label. The layout is the same
+    characters as before, so it cannot move.
+  - A room of width-only characters measured to the corner: still characters
+    in the label (spaces), and it trades a wrap that is exact by construction
+    for a measured guess at every text size and script. Rejected.
+  - An `AttributedString` attribute that hides a run from accessibility: there
+    is none in SwiftUI or UIKit. Rejected.
+  - Drawing the room as a separate view: that loses the line-breaking that
+    makes it work like desktop's `::after`. Rejected.
+
+  Links: in every place that has a room the bubble's element already ignores
+  its children and carries the links as its own actions
+  (`spokenMessage`'s `accessibilityActions`), so VoiceOver's link actions are
+  unchanged. The label is the linked text, so its links stay in it. A
+  caption is `accessibilityHidden` (the image carries the speech). Places
+  checked: my plain text (also when search paints it), a person's markdown
+  paragraph, heading, list item and continuation, an image caption, a
+  placeholder, the edited mark, RTL text and the sending clock (the room
+  differs, the label does not). A file card and the photo capsule have no
+  room.
+
+  UI queries: the only exact-label query on a bubble's text is this one
+  (`Wave2MediaBotUITests.swift:142`). Its sibling `:131` ("no StaticText
+  contains đã sửa") is also protected now, since an edited bubble's room
+  carried "đã sửa". Other exact `staticTexts[...]` queries are sheets,
+  banners and the composer's refusals, which have no room.
+
+  Shard 3's `AssistantsWave3UITests` failures (duplicate-name sheet, routine
+  swipe) start from `launchHome()` and touch no transcript view; nothing P7
+  changes renders there.
+
+  Test: `S6PresentationTests.testTheCornersRoomIsDrawnButNotRead` (edited
+  and sending rows: drawn with the room, read without the time or "đã sửa",
+  links kept; no room: system label).

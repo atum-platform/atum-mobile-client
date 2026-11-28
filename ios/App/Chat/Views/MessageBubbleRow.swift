@@ -261,7 +261,7 @@ struct MessageBubbleRow: View {
             let placeholder = ChatRowText.placeholder(reason, copy: theme.copy)
             let corner = cornerPlacement(endsInText: true, text: placeholder)
             withMeta(theme, placement: corner, bottomPad: 9, onOwnFill: false) {
-                Text(AttributedString(placeholder).endingIn(room(theme, corner)))
+                CornerRoomText(AttributedString(placeholder), room: room(theme, corner))
                     .font(.body.italic())
                     .foregroundStyle(theme.quiet(scheme))
                     .fixedSize(horizontal: false, vertical: true)
@@ -448,7 +448,7 @@ struct MessageBubbleRow: View {
 
     @ViewBuilder private func mediaCaption(_ theme: ChatTheme, room: AttributedString?) -> some View {
         if trailing {
-            Text(AttributedString(row.item.body).endingIn(room))
+            CornerRoomText(AttributedString(row.item.body), room: room)
                 .font(.body)
                 .foregroundStyle(theme.design.kit.color(.onBubbleOwn, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
@@ -464,11 +464,11 @@ struct MessageBubbleRow: View {
             if row.item.isOwn {
                 // B6: what I type is sent and shown as plain text.
                 if let searchHighlight {
-                    Text(searchPainted(AttributedString(row.item.body), searchHighlight, theme).endingIn(room))
+                    CornerRoomText(searchPainted(AttributedString(row.item.body), searchHighlight, theme), room: room)
                         .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(AttributedString(row.item.body).endingIn(room))
+                    CornerRoomText(AttributedString(row.item.body), room: room)
                         .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
                 }

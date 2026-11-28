@@ -96,11 +96,11 @@ struct NativeRichText: View {
     @ViewBuilder private func view(for block: MarkdownBlocks.Block, room: AttributedString?) -> some View {
         switch block.kind {
         case .paragraph:
-            Text(Self.linked(block.text).endingIn(room))
+            CornerRoomText(Self.linked(block.text), room: room)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("rich-text.paragraph")
         case let .heading(level):
-            Text(Self.linked(block.text).endingIn(room))
+            CornerRoomText(Self.linked(block.text), room: room)
                 .font(level <= 2 ? .title3.weight(.semibold) : .headline)
                 .fixedSize(horizontal: false, vertical: true)
         case let .listItem(marker):
@@ -108,12 +108,12 @@ struct NativeRichText: View {
                 Text(verbatim: marker)
                     .monospacedDigit()
                     .frame(minWidth: 14, alignment: .trailing)
-                Text(Self.linked(block.text).endingIn(room))
+                CornerRoomText(Self.linked(block.text), room: room)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, CGFloat(block.depth) * 16)
         case .continuation:
-            Text(Self.linked(block.text).endingIn(room))
+            CornerRoomText(Self.linked(block.text), room: room)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, CGFloat(block.depth) * 16 + 20)
         case .code:

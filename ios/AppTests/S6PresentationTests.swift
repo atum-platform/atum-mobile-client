@@ -84,6 +84,39 @@ final class S6PresentationTests: XCTestCase {
         XCTAssertFalse(BubbleMeta.endsRightToLeft("你好，世界"))
     }
 
+    /// Polish P7 r4 (hosted `Wave2MediaBotUITests`): the room is drawn but
+    /// never read. The text element's label is the message alone, so the
+    /// time is said once (by the bubble's label) and a message's words still
+    /// find its text; with no room the system keeps its own label.
+    @MainActor
+    func testTheCornersRoomIsDrawnButNotRead() throws {
+        let theme = ChatTheme(design: try LiveDesign())
+        let edited = ChatItem(id: "e", kind: .message, sender: "@moon:atum.test", body: "Moon đã sẵn sàng trò chuyện.",
+                              isEdited: true)
+        let mine = ChatItem(id: "s", kind: .message, sender: "@me:atum.test", isOwn: true, body: "Ok")
+        let rows = [
+            ChatRow(item: edited, grouping: RowGrouping(showsTime: true, showsEdited: true)),
+            ChatRow(item: mine, delivery: .sending, grouping: RowGrouping(position: .single)),
+        ]
+        for row in rows {
+            let room = try XCTUnwrap(BubbleMeta.room(row, theme: theme))
+            var link = AttributedString(" xem")
+            link.link = URL(string: "https://atum.test")
+            let message = AttributedString(row.item.body) + link
+            let text = CornerRoomText(message, room: room)
+            XCTAssertEqual(text.shown, message + room, "drawn with the room at its end")
+            XCTAssertTrue(String(text.shown.characters).contains(theme.time(row.item.timestamp)))
+            let spoken = try XCTUnwrap(text.spoken)
+            XCTAssertEqual(String(spoken.characters), row.item.body + " xem", "read as the message alone")
+            XCTAssertFalse(String(spoken.characters).contains(theme.time(row.item.timestamp)))
+            XCTAssertFalse(String(spoken.characters).contains(theme.copy.text(.edited)))
+            XCTAssertTrue(spoken.runs.contains { $0.link != nil }, "the label keeps the links")
+        }
+        let plain = CornerRoomText(AttributedString("Ok"), room: nil)
+        XCTAssertNil(plain.spoken, "no room: the system's own label")
+        XCTAssertEqual(plain.shown, AttributedString("Ok"))
+    }
+
     func testRecoveryKeyGroupsOnlyWhileActiveAndRedactsEveryCharacterOtherwise() {
         let key = "SYNTH ETIC RECO VERY KEY1"
         XCTAssertEqual(RecoveryKeyDisplay.value(key, sceneIsActive: true),
