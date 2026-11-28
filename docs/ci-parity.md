@@ -51,9 +51,9 @@ binaries). Unchanged approved baseline blobs are grandfathered; every new commit
 including intermediate files later deleted. Full-history/root checks remain.
 
 Pinned gitleaks scans every newly reachable commit plus commit metadata with the
-default rules and no candidate ignore/config/inline allowances. Secrets cannot be
-adjudicated. Identifier checks cover personal paths, non-role email addresses,
-tailnet/internal hosts and AWS/Supabase identifiers. Exact reviewed blob SHA256
+default rules and no candidate ignore/config/inline allowances. Identifier checks
+cover personal paths, non-role email addresses, tailnet/internal hosts and
+AWS/Supabase identifiers. Exact reviewed blob SHA256
 entries adjudicate identifiers only; the tiny list records checker/test regexes
 and any pinned workflow bytes that need review. Trusted policy bytes are likewise
 exempt from identifier review only, never from secret scanning.
@@ -149,3 +149,15 @@ its tests are updated in `scripts/public-boundary.json`. Every other identifier 
 scan and the path policy are unchanged. Local note: run the guard tests with
 `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null` when a global hooks
 path blocks commits in the tests' temporary repos.
+
+## 2026-11-29 Reviewed secret-scan findings in the design manifest
+
+The wave 4g–4j repin (`dfadb28`) vendors a manifest identical to desktop export
+`80c6be06`. Gitleaks flags its `atum-kit-tokens.json` entry as `generic-api-key`.
+Every manifest entry is a file digest, including the SHA-256 of the vendored
+`atum-kit-tokens.json`. The trusted policy's `reviewed_secret_blobs` pins the
+exact SHA-256 of `ios/Vendor/AtumDesign/manifest.json`. A finding in a different
+content file or a changed manifest requires its own review. As on desktop, the
+checker recognizes SHA-256 declaration lines in `scripts/public-boundary.json`
+so the policy can record reviewed hashes. Land the policy change before the
+content PR so CI reads the approval from the base branch.
