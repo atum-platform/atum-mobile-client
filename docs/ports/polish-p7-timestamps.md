@@ -283,3 +283,24 @@ See the session log at the end of this file.
   Test: `S6PresentationTests.testTheCornersRoomIsDrawnButNotRead` (edited
   and sending rows: drawn with the room, read without the time or "đã sửa",
   links kept; no room: system label).
+
+  Verification r4:
+  - Locked run (`locked-run.sh`; r3's script is kept as `locked-run.r3.sh`;
+    log `logs/run-r4.log`, `logs/r4/`; head `f61f23d`), lockf exit 0:
+    - `swift test` for `GroupingTests`, `BubbleGroupingTests` and
+      `ProjectionS1Tests`: 27 tests, exit 0.
+    - Debug build-for-testing exit 0.
+    - `S6PresentationTests`: 9 tests, including the new one, exit 0.
+    - The hosted failure rerun alone, exit 65, **with a different symptom**.
+      The local transcript never drew a row: the recording shows the bot
+      hero and spinner, then an empty transcript to the end. The final
+      hierarchy has a `transcript` element with no children and no
+      `message.body.*`. The room fix cannot cause that, because it only
+      changes the label of a text inside a bubble that is already drawn. So
+      this local run neither proves nor disproves the fix. It looks like the
+      scripted join's timing on the loaded local simulator (the source
+      attaches 3 s after the scripted start; the test checks at 3.5 s and
+      waits 15 s). The hosted shard is the evidence for this test.
+  - `design_lint.py` exit 0. `public_guard.py --base origin/main --head HEAD`
+    exit 0. `swiftc -parse` of the changed files exit 0. `git diff --check`
+    clean.
