@@ -629,13 +629,22 @@ class TranscriptUITestCase: AtumUITestCase {
             print("MEASURE audit.contrast ignored select-text system toolbar action \(frame)")
             return true
         }
-        if issue.auditType == .contrast, issue.compactDescription.contains("UISearchBarTextField") {
+        if issue.auditType == .contrast,
+           issue.compactDescription.contains("UISearchBarTextField")
+            || issue.detailedDescription.contains("UISearchBarTextField") {
             // The system `.searchable` field (UISearchBarTextField) in a
             // root's bar drawer, adopted by P6 for Home as Drive, Store and
             // Team Space already had it. Its placeholder and glyph colours
             // are the system's own (as in Settings or Messages) and the app
             // cannot set them through SwiftUI; the typed query is the
             // system label colour. Only this system field is excused.
+            // Xcode reports it two ways: "Contrast failed for
+            // UISearchBarTextField" (class in the compact text), or
+            // "Contrast nearly passed" with the class only in the detailed
+            // text ("…not high enough for UISearchBarTextField unless font
+            // size is larger"). P6 fix r3 measured the light placeholder at
+            // 3.19:1 (rgb 121,125,129 on 224,226,228); the ink-tinted glyph
+            // is 16.2:1.
             print("MEASURE audit.contrast ignored system search field \(label) \(frame)")
             return true
         }

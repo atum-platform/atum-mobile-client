@@ -369,3 +369,31 @@ attachments`).
   `TeamSpaceDailyUITests`, `ChatPanelUITests`, `SharedCollectionsUITests`,
   `AppSidePanelUITests`, `StoreCommerceUITests` and
   `TeamSpaceInviteUITests`.
+
+## Fix round 3 (29 Nov): hosted run 46185671976
+
+Hosted run on `ce9e479`: shards 1 and 2 passed. The r2 Dynamic Type fix
+held: the "partially unsupported" finding is gone. Evidence comes from the
+downloaded result bundles (`p6r2-hosted/ui-0`, `ui-3`), through
+`xcresulttool get test-results activities` and `export attachments`.
+
+| Failure | Cat. | What the evidence shows / what changed |
+|---|---|---|
+| HomeShell `testRosterAccessibilityAudit`: "Contrast nearly passed" | a (exception fixed) | The full issue description: "Contrast is not high enough for UISearchBarTextField unless font size is larger." The element screenshot is Home's system search field showing its prompt "Tìm kiếm", in light mode, under the large title. It is the same system field r1 excused, not a new element. r1's exception tested only `compactDescription`. Xcode reports this field two ways: "Contrast failed for UISearchBarTextField", with the class in the compact text, or "Contrast nearly passed", with the class only in `detailedDescription`. r1's local log has both lines (`polish-p6/logs/ui.log`). Only the first was matched, so the second still failed whenever the audit reached it. The exception now also reads `detailedDescription`. It is still limited to contrast findings on `UISearchBarTextField`. Measured from the element screenshot (WCAG relative luminance): the placeholder is rgb 121,125,129 on the field's fill 224,226,228, **3.19:1** before and after. The magnifier glyph already takes the app's `ink` tint, at **16.2:1**. |
+| HomeShell `testHomeSearchHidesResultsOfARoomLeftWhileShown` | c | Unchanged ML3 base-branch failure (see r1). |
+| HomeSearchM1Capture `testResultsPrivateScopeAndFiltersLightAndDark` | c | Unchanged ML3 base-branch failure (see r1). |
+
+### Decisions taken without the owner (fix round 3)
+
+- **No token change.** The text that fails is the system placeholder of the
+  `.searchable` field. SwiftUI passes the prompt as a plain string (the
+  exported `Search` / `Tìm kiếm` key), and UIKit draws it in its own
+  placeholder colour on its own fill. No Kit ink token reaches it. The only
+  app lever is a global `UISearchTextField` appearance override, which r1
+  rejected because it changes every search field in the app. The parts of the
+  field the app does style already pass: the glyph (`ink` tint, 16.2:1) and
+  the typed query (system label colour). Desktop's roster search is its own
+  web input, not this control, so there is no shared token to align.
+- The existing narrow, logged exception was extended to the second wording
+  of the same finding on the same system class. It was not widened to any
+  other element or audit type.
