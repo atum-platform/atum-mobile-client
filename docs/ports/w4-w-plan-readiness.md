@@ -62,6 +62,29 @@ The engineering handoff uses the existing sheet and copy, including the
 Mac handoff instruction for `.needsRenew`. Layout and copy updates belong
 to the UI lane.
 
+## Integration with the Work picker
+
+The merge from phone main `2077449` keeps the picker's `makeWorkSelection`
+factory and registration for retirement on scope changes. The Connect
+sheet keeps the readiness branch's scoped `AccountPlanPoll` for independent
+readiness and registry reads. Main's registry-only poll had no W4-Y changes.
+The picker still receives the registry from a confirmed landing when it
+is available. Work model reads and saves use the assistant's selection
+and eligibility contracts.
+
+All four Work operations share the existing device-services transport.
+The response helper exposes the HTTP status for readiness classification
+with bearer rotation disabled. The body wrapper preserves typed device
+service errors and treats non-JSON 5xx responses as outages. The Work
+picker's dispatch gate reaches authorization, the initial request, and the
+401 replay and failure observer.
+
+The merge verification covers the Connections and Work picker Swift
+package suites, the arm64 Debug simulator build, and
+`AccountConnectionsStateTests`. Hosted UI verification covers the
+`AccountConnectionsUITests`, `AccountConnectionsPickerUITests`, and
+`PhoneModelPickerWorkUITests` flows.
+
 ## Local verification
 
 Platform main `13f46194` handles `account_connections_read` and
