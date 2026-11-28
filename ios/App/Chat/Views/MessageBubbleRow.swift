@@ -3,7 +3,7 @@ import AtumNativeAPI
 import SwiftUI
 
 /// A bubble row (B16, B17, B19): my messages on the right in the Kit's
-/// `bubble-own` (ink in light, a lifted grey in dark) with `on-bubble-own`
+/// `bubble-own` (the theme's ink) with `on-bubble-own`
 /// text, people's on the left on `surface` with `shadow-1`, with
 /// first/middle/last corner shapes inside a sender run. A bubble hugs its
 /// content and grows with longer text up to the widest bubble (the row less a
@@ -163,7 +163,7 @@ struct MessageBubbleRow: View {
         case .message:
             VStack(alignment: .leading, spacing: 6) {
                 if row.showsQuote {
-                    QuoteView(row: row, roomTitle: roomTitle)
+                    QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: false)
                 }
                 let fold = foldState()
                 messageText(theme)
@@ -249,7 +249,7 @@ struct MessageBubbleRow: View {
                 let fold = foldState()
                 BubbleStack(tightens: true) {
                     VStack(alignment: .leading, spacing: 6) {
-                        QuoteView(row: row, roomTitle: roomTitle)
+                        QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: trailing)
                         messageText(theme)
                             .messageFold(fold.folded, lineHeight: foldLineHeight)
                             .spokenMessage(speech, links: links, actions: actions)

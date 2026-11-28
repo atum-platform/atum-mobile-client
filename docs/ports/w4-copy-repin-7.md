@@ -1,16 +1,53 @@
-# Waves 4g and 4h copy repin
+# Waves 4g through 4j and own-bubble token repin
 
-The iPhone pins atum-desktop `ec9e90041e4f5dbacfe4be72d00bd330ab508bbf`
-(PR #135 head), manifest `e9136dc388da23f8c88fddfff22d9b63db60abd53023182d8ee6e450bc874c39`.
-The previous pin was `a13e7275f88d12b9011b646303a05437a582d739`,
-manifest `2f1c4ea3c95f4b9612817198956306851e2951b123d3873cc851b8d59fa64dc1`.
-The importer read the committed export from the local desktop Git repository
-while its checkout stayed on `main`. It updated the lock, catalog, copy
-contract, copy inventory, and manifest. The phone copy map is byte-identical.
-After desktop PR #135 merges, the coordinator will update the revision in the
-lock and pin test to the merge commit after confirming the manifest matches.
+The iPhone pins atum-desktop main `80c6be063967bb4f622620bfa464605f14684dc9`,
+manifest SHA-256 `9cad63984f16550400f3477ec99399f4f581b2b695f4d46f53d0216ffc275c3e`.
+The previous branch pin was `ec9e90041e4f5dbacfe4be72d00bd330ab508bbf`
+(desktop PR #135 head), manifest `e9136dc388da23f8c88fddfff22d9b63db60abd53023182d8ee6e450bc874c39`.
+That earlier pin added waves 4g and 4h on top of client main's design pin
+`a13e7275f88d12b9011b646303a05437a582d739` (wave 4f).
+
+The existing `scripts/import-design-exports` imported the committed desktop
+export and updated the lock and six vendored files. The manifest covers 44
+resources. The phone copy map is byte-identical to the previous pin.
 
 ## Catalog and consumers
+
+From the previous branch pin, the catalog and contract each grew from 4,187
+to 4,225 entries, with 38 additions and zero removals. Wave 4i adds 37 keys
+for room upgrades, notification modes, threads, roster filtering, the agent
+panel, composer skills, paid hire and first-run Connections. Wave 4j adds
+`src.matrix.mobile-copy.mobileScreensCopy.connections.needsRenew` (English
+“Connect again”). The inventory adds the room-upgrade and first-run
+Connections source rows and records the `matrixShell` scope. The glyph count
+goes from 245 to 246 with `Funnel` → `line.3.horizontal.decrease`. The UI lanes
+own adoption of the new keys and glyph.
+
+The one catalog refresh changes the English zero-count branch of
+`assistantCardCopies.routineCount` to “None yet”. Its argument contract and
+other locale values are unchanged. The phone's existing exact-branch
+reader and compatibility fallback agree on that wording. The copy tests
+exercise both paths.
+
+The phone still reads `assistantCardCopies.petChoose`, `purposeLabel` and
+`setupRow`. Desktop retired them from its source and retained their
+last-exported entries byte for byte. A future phone card cleanup can
+remove those readers before a later desktop export drops the entries.
+
+## Own bubbles
+
+Three existing dark Kit roles changed: `bubble-own` is `#ecedf0`,
+`bubble-own-hover` is `#d6d8dd` and `on-bubble-own` is `#17181c`.
+The light values remain `#1b1d22`, `#2c2f36` and `#ffffff`, respectively.
+The phone resolves the bubble fill and text from `AtumKit.vendored()`. Message text,
+captions, quote ink, search highlights and menu previews already follow
+the Kit bubble pair in both appearances. Quote ink now checks whether its
+container is an own bubble so own messages in flat Team Space channels
+use the channel's quiet ink. On iPhone, own text is plain, file cards
+have their own surface and time and delivery stay below the bubble.
+`AtumKitTests` checks the fill and text role pairing in both appearances.
+
+## Earlier change from wave 4f through waves 4g and 4h
 
 The catalog and copy contract each grew from 4,138 to 4,187 entries,
 with 52 additions, three removals, and zero refreshes. All 4,135 retained
@@ -52,26 +89,21 @@ removals alongside the earlier retired keys.
 both gate keys and three Google write keys in all five locales. The gate
 and Work UI lanes own adoption.
 
-## Pending copy
-
-The scanner checked 1,089 Swift copy literals and found zero missing keys.
-All 68 existing exceptions remain pending and have guarded readers.
-
 ## Verification
 
-- The importer and importer `--verify` exited 0. All 44 resource hashes
-  matched the expected manifest. The catalog and contract matched the
-  committed desktop export byte for byte. All 36 card keys matched the
-  English fallback in Japanese, Simplified Chinese, and Traditional Chinese.
-- The copy pin and Xcode project source tests passed 13 tests. The importer
-  and native catalog tests passed 12 tests.
-- Swift tests and the Debug simulator build ran under the shared heavy-build
-  lock, with Swift scratch and Xcode derived data under
-  `/Volumes/AtumTestFlight/dd-w4-d7` and Xcode package checkouts under
-  `/Volumes/AtumTestFlight/spm`.
-- `swift test --filter AtumCopyTests` exited 0 with 15 tests passed, including
-  the new five-locale case.
-- Debug `build-for-testing` for `AtumMobile` exited 0. `lipo -archs`
-  confirmed an arm64 iPhone 18 Pro simulator app executable. Zero UI tests ran.
-- The pre-push check is `python3 scripts/public_guard.py --base origin/main --head HEAD`
-  on the committed repin.
+- The existing importer and its offline `--verify` passed. All vendored files
+  match the committed desktop export byte for byte. The copy scanner
+  checked 1,090 Swift literals, found zero missing keys and verified all
+  68 pending-key guards. The importer, native catalog, copy pin and Xcode
+  project source suites passed 25 Python tests.
+- Local verification is queued as one shared-lock run. It runs the full
+  Swift package suite, the arm64 Debug simulator build and non-UI AppTests
+  at two jobs. Build output, package checkouts and Swift scratch are under
+  `/Volumes/AtumTestFlight/w4-d9`.
+- Run the hosted `ChatKindsUITests` quote contrast case in light and dark
+  and `TranscriptUITests` and `MessageMenuUITests` for bubbles and previews.
+  Use `TeamSpaceRevampUITests` for flat channel rows, `HomeShellUITests` for
+  the personal roster, `ChatInfoUITests` and `AssistantsWave3UITests` for
+  the assistant card and routines, and `AccountConnectionsUITests` and
+  `AccountConnectionsPickerUITests` for Connections. The roster-filter UI
+  has its own lane.

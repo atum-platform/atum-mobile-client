@@ -158,9 +158,9 @@ class CopyKeysInPinTests(unittest.TestCase):
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()
-        self.assertEqual(pin["revision"], "ec9e90041e4f5dbacfe4be72d00bd330ab508bbf")
-        self.assertEqual(pin["manifestSha256"], "e9136dc388da23f8c88fddfff22d9b63db60abd53023182d8ee6e450bc874c39")
-        self.assertEqual(len(strings), 4187)
+        self.assertEqual(pin["revision"], "80c6be063967bb4f622620bfa464605f14684dc9")
+        self.assertEqual(pin["manifestSha256"], "9cad63984f16550400f3477ec99399f4f581b2b695f4d46f53d0216ffc275c3e")
+        self.assertEqual(len(strings), 4225)
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
         literals = list(key_literals())

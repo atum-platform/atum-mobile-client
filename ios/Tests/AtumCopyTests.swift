@@ -50,6 +50,14 @@ final class AtumCopyTests: XCTestCase {
         }
     }
 
+    func testEmptyRoutineCountUsesRefreshedDesktopCopy() throws {
+        let copy = try AtumCopy()
+        let key = "src.matrix.assistant-card.copy.assistantCardCopies.routineCount"
+        XCTAssertEqual(try copy.text(key, locale: "en", arguments: [.number(0)]), "None yet")
+        XCTAssertEqual(try copy.text(key, locale: "en", arguments: [.number(1)]), "1 routine")
+        XCTAssertEqual(try copy.text(key, locale: "vi", arguments: [.number(0)]), "Chưa có")
+    }
+
     func testTeamSpaceInviteCountsUsePinnedPluralRoots() throws {
         let copy = try AtumCopy()
         let cases = [
