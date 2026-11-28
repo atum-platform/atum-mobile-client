@@ -603,8 +603,12 @@ struct HomeScreen: View {
         // became available) replaces it, and the old one stops every query.
         .onChange(of: actions.searchKey, initial: true) { _, _ in
             search?.close()
-            search = HomeSearchController(sources: actions.searchSources())
+            search = HomeSearchController(sources: actions.searchSources(),
+                                          companyEligibility: actions.globalSearch?.eligibility)
             search?.setForeground(scenePhase == .active)
+        }
+        .onChange(of: actions.globalSearch?.eligibility) { _, eligibility in
+            search?.updateCompanyEligibility(eligibility)
         }
         // A join, leave or local delete: drop hits whose room went away now,
         // and ask the open query again for rooms that arrived.

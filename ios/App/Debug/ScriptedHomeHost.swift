@@ -617,7 +617,7 @@ struct ScriptedHomeHost: View {
 
     private var scriptedGlobalSearch: HomeGlobalSearchActions {
         HomeGlobalSearchActions(
-            channels: Self.scriptedSearchChannels,
+            channels: Self.scriptedSearchChannels.filter { !scriptedLeftRooms.contains($0.roomID) },
             companyIDs: ["11111111-1111-4111-8111-111111111111"],
             // Every scripted result's room is joined, unencrypted and listed.
             eligibility: CompanySearchEligibility(bindings: [
@@ -629,16 +629,22 @@ struct ScriptedHomeHost: View {
             ]),
             search: { term, tab in
                 UITestProbe.append("companySearch \(tab.rawValue) \(term)", to: "home-actions.txt")
-                // `-AtumScriptedLeaveAfterSearch <roomID>`: that room is left
-                // two seconds after the answer lands, with the answer on screen.
+                // The test signals the leave once it can see the message.
                 let arguments = ProcessInfo.processInfo.arguments
-                if let index = arguments.firstIndex(of: "-AtumScriptedLeaveAfterSearch"),
-                   arguments.indices.contains(index + 1) {
+                if tab == .messages,
+                   let index = arguments.firstIndex(of: "-AtumScriptedLeaveAfterSearch"),
+                   arguments.indices.contains(index + 1),
+                   let signal = UITestProbe.folder?.appendingPathComponent("leave-search-room") {
                     let room = arguments[index + 1]
                     Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(2))
-                        scriptedLeftRooms.insert(room)
-                        UITestProbe.append("left \(room)", to: "home-actions.txt")
+                        let deadline = ContinuousClock.now + .seconds(60)
+                        while ContinuousClock.now < deadline, !FileManager.default.fileExists(atPath: signal.path) {
+                            try? await Task.sleep(for: .milliseconds(100))
+                            guard !Task.isCancelled else { return }
+                        }
+                        if FileManager.default.fileExists(atPath: signal.path), scriptedLeftRooms.insert(room).inserted {
+                            UITestProbe.append("left \(room)", to: "home-actions.txt")
+                        }
                     }
                 }
                 let needle = HomeGlobalSearchPolicy.normalize(term)

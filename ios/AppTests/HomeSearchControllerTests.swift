@@ -140,6 +140,36 @@ final class HomeSearchControllerTests: XCTestCase {
         XCTAssertEqual(asked, 1)
     }
 
+    func testCompanyEligibilityChangeDropsSettledMessagesAndFilesWithoutSearchingAgain() async {
+        let kept = company("!finance", "$kept", 5)
+        let left = company("!other", "$left", 4)
+        var asked = [CompanySearchTab]()
+        var sources = HomeSearchSources()
+        sources.companyRooms = { 2 }
+        sources.company = { _, tab in
+            asked.append(tab)
+            return [kept, left]
+        }
+        let controller = HomeSearchController(
+            sources: sources,
+            companyEligibility: CompanySearchEligibility(bindings: ["studio": [
+                "!finance": "finance", "!other": "finance",
+            ]]),
+            debounce: .zero)
+        controller.text.wrappedValue = "invoice"
+        await settle(controller) { controller.shown.coverage != nil }
+        XCTAssertEqual(controller.shown.messages.map(\.roomID), ["!finance", "!other"])
+        XCTAssertEqual(controller.shown.files, [kept, left])
+
+        controller.updateCompanyEligibility(CompanySearchEligibility(bindings: ["studio": ["!finance": "finance"]]))
+
+        XCTAssertEqual(controller.shown.messages.map(\.roomID), ["!finance"])
+        XCTAssertEqual(controller.shown.files, [kept])
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(controller.query, "invoice")
+        XCTAssertEqual(controller.shown.coverage, .plain(searched: 2, privateSkipped: 0, partial: false))
+    }
+
     /// Sender names come from the member cache after the page lands.
     func testSenderNamesFillInAfterThePageLands() async {
         var sources = HomeSearchSources()

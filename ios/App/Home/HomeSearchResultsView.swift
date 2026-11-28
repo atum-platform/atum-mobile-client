@@ -60,10 +60,10 @@ struct HomeChip: View {
                 }
                 Text(verbatim: title)
                     .font(.subheadline)
-                    .lineLimit(1)
             }
             .foregroundStyle(selected ? atum.color(.onInk, scheme: scheme) : atum.color(.ink, scheme: scheme))
             .padding(.horizontal, atum.kit.space(.s3))
+            .padding(.vertical, atum.kit.space(.s1))
             .frame(minHeight: atum.kit.controlHeight(.md))
             .background {
                 if selected {
@@ -93,25 +93,17 @@ struct HomeFilterChips: View {
     private var words: HomeSearchWords { HomeSearchWords(design: design) }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            chips
-            ScrollView(.horizontal, showsIndicators: false) { chips }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: words.text(.filterMenu)))
-        .accessibilityIdentifier("home.filters")
-    }
-
-    private var chips: some View {
-        HStack(spacing: atum.kit.space(.s2)) {
+        // The same controls wrap onto another line when their labels grow.
+        ChipFlow(spacing: atum.kit.space(.s2), trailing: false) {
             ForEach(ChatRoomListFilter.allCases, id: \.self) { filter in
                 HomeChip(design: design, title: words.filter(filter), selected: filter == selection,
                          enabled: available.contains(filter)) { select(filter) }
                     .accessibilityIdentifier("home.filter.\(filter.rawValue)")
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: words.text(.filterMenu)))
+        .accessibilityIdentifier("home.filters")
     }
 }
 

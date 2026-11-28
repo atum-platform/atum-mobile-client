@@ -151,8 +151,6 @@ extension HomeActions {
         }
         if let global = globalSearch {
             sources.company = global.search
-            let eligibility = global.eligibility
-            sources.companyRetained = { eligibility.retained($0) }
             let rooms = global.companyIDs.isEmpty ? 0 : global.channels.count
             sources.companyRooms = { rooms }
         }

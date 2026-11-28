@@ -117,6 +117,7 @@ final class HomeSearchController {
 
     @ObservationIgnored private let engine: Engine
     @ObservationIgnored private let sources: HomeSearchSources
+    @ObservationIgnored private var companyEligibility: CompanySearchEligibility?
     @ObservationIgnored private var isForeground = true
     @ObservationIgnored private var backfilling = false
     @ObservationIgnored private var namesInFlight = Set<String>()
@@ -129,8 +130,10 @@ final class HomeSearchController {
     /// Sender display names by room and user, filled after a page lands.
     private var senderNames = [String: String]()
 
-    init(sources: HomeSearchSources, debounce: Duration = HomePeopleSearchPolicy.debounce) {
+    init(sources: HomeSearchSources, companyEligibility: CompanySearchEligibility? = nil,
+         debounce: Duration = HomePeopleSearchPolicy.debounce) {
         self.sources = sources
+        self.companyEligibility = companyEligibility
         engine = Engine(debounce: debounce, plain: { term, isCurrent in
             await Self.plain(term, sources: sources, isCurrent: isCurrent)
         }, device: { term, isCurrent in
@@ -214,6 +217,13 @@ final class HomeSearchController {
         recompute()
     }
 
+    /// Company membership, encryption and bindings can change independently
+    /// of the visible roster. Apply the new eligibility to the settled page.
+    func updateCompanyEligibility(_ eligibility: CompanySearchEligibility?) {
+        companyEligibility = eligibility
+        revalidate()
+    }
+
     /// The live session was replaced or signed out.
     func close() {
         guard !isClosed else { return }
@@ -262,7 +272,7 @@ final class HomeSearchController {
             for hit in sources.personalRetained(plain.personal.value?.results ?? []) {
                 hits.append(message(hit, origin: .personal(hit), companyID: nil))
             }
-            for result in sources.companyRetained(plain.companyMessages.value ?? []) {
+            for result in retainedCompanyResults(plain.companyMessages.value ?? []) {
                 hits.append(HomeMessageHit(
                     origin: .company(result),
                     target: ChatSearchEventTarget(roomID: result.roomID, eventID: result.eventID,
@@ -272,7 +282,7 @@ final class HomeSearchController {
                     snippet: result.snippet, timestamp: result.at,
                     companyLabel: sources.companyLabel(result.roomID, result.companyID)))
             }
-            next.files = sources.companyRetained(plain.companyFiles.value ?? [])
+            next.files = retainedCompanyResults(plain.companyFiles.value ?? [])
             let personal = plain.personal.value?.coverage
             next.coverage = .plain(
                 personalSearched: personal?.searchedRooms, personalEncrypted: personal?.encryptedRooms ?? 0,
@@ -327,6 +337,11 @@ final class HomeSearchController {
             self.senderNames.merge(found) { _, new in new }
             self.recompute()
         }
+    }
+
+    private func retainedCompanyResults(_ results: [CompanySearchResult]) -> [CompanySearchResult] {
+        let retained = sources.companyRetained(results)
+        return companyEligibility?.retained(retained) ?? retained
     }
 
     private static func nameKey(_ roomID: String, _ userID: String) -> String { roomID + "\u{0}" + userID }

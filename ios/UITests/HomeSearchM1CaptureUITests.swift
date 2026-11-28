@@ -37,38 +37,48 @@ final class HomeSearchM1CaptureUITests: TranscriptUITestCase {
             XCTAssertTrue(focused, "the Home search did not take focus")
             XCTAssertTrue(element(app, "home.search.scope.device").waitForExistence(timeout: 5), boundedHierarchy(app))
             keepScreenshot("m1-open-\(suffix)", of: app)
-            search.typeText("launch")
-            let coverage = element(app, "home.search.coverage")
-            XCTAssertTrue(coverage.waitForExistence(timeout: 15), boundedHierarchy(app))
-            XCTAssertTrue(element(app, "home.messages.$luna-budget").exists, boundedHierarchy(app))
-            XCTAssertTrue(element(app, "home.messages.$launch-review").exists, boundedHierarchy(app))
-            XCTAssertTrue(app.staticTexts["Atum Studio"].exists, "company label missing")
-            XCTAssertTrue(coverage.label.hasPrefix("Searched "), coverage.label)
+            search.typeText("launch\n")
+            let list = element(app, "home.list")
+            let personal = element(app, "home.messages.$luna-budget")
+            XCTAssertTrue(personal.waitForExistence(timeout: 15), boundedHierarchy(app))
+            let company = element(app, "home.messages.$launch-review")
+            XCTAssertTrue(revealByScrolling(company, in: list), boundedHierarchy(app))
+            let companyCard = element(app, "home.messages.room.!general:atum.test")
+            XCTAssertTrue(companyCard.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Atum Studio"))
+                .firstMatch.exists, "company label missing")
             XCTAssertFalse(element(app, "home.messages.$lan-photos").exists, "a private hit in plain results")
-            app.swipeDown() // keyboard away, results in view
             keepScreenshot("m1-results-\(suffix)", of: app)
+
+            // The settled coverage lives at the bottom of the lazy results list.
+            let coverage = element(app, "home.search.coverage")
+            XCTAssertTrue(revealByScrolling(coverage, in: list), boundedHierarchy(app))
+            XCTAssertTrue(coverage.label.hasPrefix("Searched "), coverage.label)
 
             // S2: choosing the private scope clears the field; the private
             // term reaches only the device index, never a remote source.
             let remoteBefore = remoteSearches()
-            element(app, "home.search.scope.device").tap()
-            XCTAssertTrue(waitFor(5) { (search.value as? String).map { $0.isEmpty || $0 != "launch" } ?? true })
+            let privateProbeStart = probeLines("home-actions.txt").count
+            let deviceScope = element(app, "home.search.scope.device")
+            deviceScope.tap()
+            XCTAssertTrue(waitFor(5) { deviceScope.isSelected && (search.value as? String) != "launch" })
             search.tap()
-            search.typeText("launch")
-            XCTAssertTrue(waitFor(15) { self.element(app, "home.messages.$lan-photos").exists }, boundedHierarchy(app))
-            XCTAssertFalse(element(app, "home.messages.$luna-budget").exists, "a plain hit in private results")
-            XCTAssertTrue(coverage.waitForExistence(timeout: 5))
+            search.typeText("launch\n")
+            let privateHit = element(app, "home.messages.$lan-photos")
+            XCTAssertTrue(privateHit.waitForExistence(timeout: 15), boundedHierarchy(app))
+            XCTAssertFalse(personal.exists, "a plain hit in private results")
+            keepScreenshot("m1-private-\(suffix)", of: app)
+            XCTAssertTrue(revealByScrolling(coverage, in: list), boundedHierarchy(app))
             XCTAssertTrue(coverage.label.contains("private chats on this device"), coverage.label)
             XCTAssertEqual(remoteSearches(), remoteBefore, "the private term reached a remote source")
-            XCTAssertTrue(probeLines("home-actions.txt").contains { $0.text == "deviceSearch launch" })
-            XCTAssertTrue(probeLines("home-actions.txt").contains { $0.text == "backfill start" })
-            app.swipeDown()
-            keepScreenshot("m1-private-\(suffix)", of: app)
-
-            // Opening routes the exact event; Cancel returns to the roster.
-            element(app, "home.messages.$lan-photos").tap()
+            let privateProbes = probeLines("home-actions.txt").dropFirst(privateProbeStart)
+            XCTAssertTrue(privateProbes.contains { $0.text == "deviceSearch launch" })
+            XCTAssertTrue(privateProbes.contains { $0.text == "backfill start" })
+            // Opening routes the exact event.
+            XCTAssertTrue(revealByScrolling(privateHit, in: list, up: false), boundedHierarchy(app))
+            privateHit.tap()
             XCTAssertTrue(waitFor(5) {
-                self.probeLines("home-actions.txt").contains { $0.text == "openHit $lan-photos deviceOnly" }
+                self.probeLines("home-actions.txt").dropFirst(privateProbeStart)
+                    .contains { $0.text == "openHit $lan-photos deviceOnly" }
             })
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))

@@ -823,16 +823,21 @@ final class HomeShellUITests: TranscriptUITestCase {
     /// landed (same query, same companies, so no new search): its message row
     /// goes, the others stay.
     @MainActor
-    func testHomeSearchHidesResultsOfARoomLeftWhileShown() {
+    func testHomeSearchHidesResultsOfARoomLeftWhileShown() throws {
         let app = launchPeopleSearch(language: "en",
                                      extraArguments: ["-AtumScriptedLeaveAfterSearch", "!launch-vn:atum.test"])
         element(app, "home.search").typeText("launch\n")
         let draft = element(app, "home.messages.$launch-draft")
-        XCTAssertTrue(draft.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "home.messages.$launch-review").waitForExistence(timeout: 15),
+                      boundedHierarchy(app))
+        let list = element(app, "home.list")
+        XCTAssertTrue(revealByScrolling(draft, in: list), boundedHierarchy(app))
+        try Data().write(to: probeFolder.appendingPathComponent("leave-search-room"), options: .atomic)
         XCTAssertTrue(waitFor(15) { self.probeLines("home-actions.txt").map(\.text).contains("left !launch-vn:atum.test") })
         XCTAssertTrue(waitFor(10) { !draft.exists }, "a left room's result stayed on screen")
-        XCTAssertTrue(element(app, "home.messages.$launch-review").exists)
-        XCTAssertTrue(element(app, "home.files.$launch-deck").exists)
+        XCTAssertTrue(revealByScrolling(element(app, "home.messages.$launch-review"), in: list, up: false),
+                      boundedHierarchy(app))
+        XCTAssertTrue(revealByScrolling(element(app, "home.files.$launch-deck"), in: list), boundedHierarchy(app))
         let searches = probeLines("home-actions.txt").map(\.text).filter { $0 == "companySearch messages launch" }
         XCTAssertEqual(searches.count, 1, "the row went by rendering, not by a new search")
     }
