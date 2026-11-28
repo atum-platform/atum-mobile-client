@@ -78,3 +78,40 @@ quote contract.
   UI tests and copies the `w4ac3-*` PNGs (Home, Home row, Start chat;
   light/dark × default/AX L; plus the opened sheet) into
   `/Volumes/AtumTestFlight/w4-ac3/shots/{before,after}`.
+
+## Fix round 1 (2026-11-29): hosted run 46187541623
+
+`HomeShellUITests.testRosterAccessibilityAudit` failed on shard 1 with
+"Dynamic Type font sizes are partially unsupported". `main` passes the same
+test. The finding's element is the new row, `Trợ lý mới` at
+(16, 406, 358, 52), and it is reported as a StaticText. The roster rows
+that pass are reported as Buttons.
+
+Cause: `HomeNewAssistantRowLabel` replaced its own accessibility node with
+`children: .ignore` and a `Text(verbatim:)` label that had no font. The
+node then showed up as static text whose text did not scale. The label also
+changed its `lineLimit` (1 → 3) and its face size (52 → 44 pt) at
+accessibility sizes, so the node changed while the audit stepped through
+text sizes.
+
+Fix (`ios/App/Home/HomeScreen.swift`): the enclosing `Button` is now the only
+element. Its name comes from the title `Text` itself, whose `.body.weight(.medium)`
+font scales; the dashed circle stays hidden. Nothing in the label switches
+on the text size any more. The face is 52 pt at every size, the same as
+`HomeRowView`'s avatar, and the title wraps up to three lines. At the
+default size the row looks as it did before. The audit and its handler are
+unchanged, and no exception was added.
+
+Verification:
+
+- `python3 scripts/design_lint.py`: OK (exit 0).
+- Debug simulator build, iPhone 17 arm64 (locked, derived data
+  `/Volumes/AtumTestFlight/w4-ac3/dd/after`): BUILD SUCCEEDED. A first try
+  with `generic/platform=iOS Simulator` also built x86_64 and failed to link
+  `MatrixRustSDK` for that slice. No Swift errors; that is an environment
+  issue, not this change.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD`: exit 0
+  before push.
+- Hosted `ui-tests.yml`, dispatched for `HomeShellUITests`,
+  `AssistantsWave3UITests` and `ListingHireUITests`: run ID in the branch
+  handoff. UI tests are not run locally.

@@ -2366,16 +2366,23 @@ private struct HomeDebugBadgeValue: ViewModifier {
 /// The roster's "New assistant" row face (desktop `NewAssistantButton`): a
 /// dashed circle with a plus, the size of a row's face, and the title in the
 /// muted ink, medium weight. Dimmed when its button is disabled.
+///
+/// Accessibility: the enclosing `Button` is the one element, named by the
+/// title `Text` itself (its `.body` font scales with Dynamic Type); the
+/// circle is hidden. Overriding the node (`children: .ignore` plus a
+/// font-less `Text` label) surfaced it as a static text the hosted Dynamic
+/// Type audit called "partially unsupported" (W4-AC3 fix 1). Nothing here
+/// switches on the text size, so the node is the same at every size: the
+/// face stays 52 pt like `HomeRowView`'s avatar, and the title wraps.
 private struct HomeNewAssistantRowLabel: View {
     let design: LiveDesign
     let title: String
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var side: CGFloat { dynamicTypeSize.isAccessibilitySize ? 44 : 52 }
+    private let side: CGFloat = 52
 
     var body: some View {
         HStack(spacing: atum.kit.space(.s3)) {
@@ -2392,16 +2399,14 @@ private struct HomeNewAssistantRowLabel: View {
             Text(verbatim: title)
                 .font(.body.weight(.medium))
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                .lineLimit(3)
                 .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .contentShape(Rectangle())
         .opacity(isEnabled ? 1 : 0.45)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: title))
-        .accessibilityAddTraits(.isButton)
     }
 }
 
