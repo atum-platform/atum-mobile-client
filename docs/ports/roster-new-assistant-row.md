@@ -52,6 +52,29 @@ only). Desktop source read on `origin/main` `1ceed177`, read-only:
 Paid custom creation and Top up Protons from this row: they need a platform
 quote contract.
 
-## Verification
+## Verification (2026-11-28)
 
-See the session log section below.
+- `python3 scripts/design_lint.py`: OK (exit 0). The roster row uses kit
+  spacing tokens and shares `rowInsets` with `decoratedRow`.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD`: PASS,
+  exit 0.
+- **Xcode: not run yet (blocked).** The single locked run
+  `/Volumes/AtumTestFlight/w4-ac3/locked-run.sh` waited 2 h on
+  `/Volumes/AtumTestFlight/.heavy-build.lock` behind other sessions' queued
+  jobs. The background limit then stopped it, so it never got the lock
+  (`logs/run.log` is empty). No build, UI test or capture has run. To resume,
+  run this command once:
+
+  ```sh
+  TMPDIR=/Volumes/AtumTestFlight/tmp lockf -k /Volumes/AtumTestFlight/.heavy-build.lock \
+    /Volumes/AtumTestFlight/w4-ac3/locked-run.sh > /Volumes/AtumTestFlight/w4-ac3/logs/run.log 2>&1
+  ```
+
+  It builds **before** (detached `origin/main` `f923168` at
+  `/Volumes/AtumTestFlight/w4-ac3/before-src`, with only the UI-test patch
+  applied, so its placement asserts are expected to fail after capturing).
+  It then builds **after** (this branch) with derived data in
+  `/Volumes/AtumTestFlight/w4-ac3/dd/{before,after}`, runs the five focused
+  UI tests and copies the `w4ac3-*` PNGs (Home, Home row, Start chat;
+  light/dark × default/AX L; plus the opened sheet) into
+  `/Volumes/AtumTestFlight/w4-ac3/shots/{before,after}`.
