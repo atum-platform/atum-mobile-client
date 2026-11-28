@@ -381,6 +381,14 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         XCTAssertEqual(PhoneModelPickerProjection.canSelectSubscription(rows[2], snapshot: saved, account: status),
                        .high, "OpenCode Go's model accepts only high")
 
+        let work = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5"))
+        let cloudRows = PhoneModelPickerProjection.subscriptions(saved, destination: cloud, account: status,
+                                                                answeringWork: work)
+        XCTAssertFalse(cloudRows[0].selected)
+        XCTAssertTrue(cloudRows[0].selectable)
+        XCTAssertEqual(PhoneModelPickerProjection.canSelectSubscription(
+            cloudRows[0], snapshot: saved, account: status, answeringWork: work), .medium)
+
         let atum = PhoneModelPickerProjection.destination(saved, destination: cloud,
                                                           cloudEligibleAliases: ["nguyet-thuc"])
         XCTAssertFalse(atum.contains(where: \.selected), "no Atum row claims the check under a plan")

@@ -620,25 +620,35 @@ private struct ComposerModelChoiceButton: View {
     /// The account's subscription status, last read here or by the picker:
     /// the catalog that names a subscription model as the list names it.
     @State private var accountState = PhoneModelPickerAccount()
+    /// W4-Y2: the assistant's Work selection, read (never written) so the
+    /// chip names the plan model that answers, as desktop #143 does.
+    @State private var work: PhoneModelPickerWorkSelection?
+    /// A Work pick the picker saved in this session, until a fresh read.
+    @State private var workPick: WorkModelSelection?
+    /// A cloud pick the picker saved in this session: the server cleared the
+    /// Work choice with it, so the last Work read no longer names the model.
+    @State private var cloudPicked = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
-    private var display: (face: PhoneModelPickerProjection.ChipFace?, label: String) {
+    private var display: (face: PhoneModelPickerProjection.ChipFace?, work: PhoneModelPickerProjection.WorkFace?, label: String) {
         switch presentation {
         case let .pending(modelName):
             let status = savingChoice ? design.text("desktop.common.saving")
                 : design.text("desktop.atum.managedModel.turnStatus.reconciliation_pending")
-            return (nil, "\(status) · \(modelName)")
-        case let .confirmed(value):
-            return (value, value.name)
+            return (nil, nil, "\(status) · \(modelName)")
+        case let .work(face):
+            return (nil, face, face.name)
+        case let .confirmed(face):
+            return (face, nil, face.name)
         case nil:
-            return (nil, design.text("desktop.atum.settings.model"))
+            return (nil, nil, design.text("desktop.atum.settings.model"))
         }
     }
 
     var body: some View {
-        let (face, label) = display
+        let (face, workFace, label) = display
         let warning = face?.planUnavailable.map { PhoneModelPickerCopy(design: design).planWarning($0) }
         // The desktop's chip (model-picker-spec.json `trigger`, #119): a plain
         // capsule, the answering model's mark before its name, weight 500,
@@ -648,6 +658,8 @@ private struct ComposerModelChoiceButton: View {
                 if warning != nil {
                     ProviderMark(design: design, art: .template(asset: atum.symbol(.alertCircle),
                                                                 color: atum.color(.danger, scheme: scheme)))
+                } else if let workFace {
+                    AccountPlanMark(design: design, plan: workFace.plan, size: 16)
                 } else if let face {
                     let markArt = ProviderMark.art(source: face.source, connectionLabel: face.connectionLabel)
                     ProviderMark(design: design, art: markArt, size: 16)
@@ -674,13 +686,16 @@ private struct ComposerModelChoiceButton: View {
                     onDestination: { adopt(destination: $0) },
                     accountState: accountState,
                     onPick: { pick in
-                        if pick == nil {
-                            picked = nil
-                        } else if let current = PhoneModelPickerProjection.reconciled(
+                        workPick = nil
+                        cloudPicked = true
+                        picked = PhoneModelPickerProjection.reconciled(
                             pick, destination: latestDestination, offer: latestOffer
-                        ) {
-                            picked = current
-                        }
+                        )
+                    },
+                    onWorkPick: { choice in
+                        picked = nil
+                        cloudPicked = false
+                        workPick = choice
                     }
                 )
                 // KitPhone › Sheet: a trailing close circle, not a text button.
@@ -701,18 +716,55 @@ private struct ComposerModelChoiceButton: View {
             .atumDesign(visual: atum)
         }
         .task(id: refreshToken) { await read() }
+        .onChange(of: unsettledChoice) { previous, current in
+            // A cloud readback can settle a lost receipt. Refresh Work too,
+            // since a cloud write that landed also clears the Work choice.
+            if previous != nil, current == nil { Task { await readWork() } }
+        }
     }
 
     private func read() async {
         if let actions, case let .value(value) = await actions.read() { adopt(offer: value) }
         if let destinations, case let .value(value) = await destinations.read() { adopt(destination: value) }
-        // A saved subscription is named by the account's catalog, as the list
-        // names it (desktop `relayCurrentName`). An Atum choice needs no read.
+        // The Work selection answers ahead of the cloud choice (desktop #143).
+        // A read only: the chip never writes a Work or cloud choice.
+        if !presented { await readWork() }
+        // A saved subscription or Work model is named by the account's
+        // catalog, as the list names it (desktop `relayCurrentName`). An Atum
+        // choice needs no read.
         if !Task.isCancelled, !presented,
-           destination?.choice(for: Self.cloud)?.source.isSubscription == true,
+           destination?.choice(for: Self.cloud)?.source.isSubscription == true || answeringWork != nil,
            let readAccount = destinations?.subscriptions?.read {
             await accountState.reload(readAccount)
         }
+    }
+
+    private func readWork() async {
+        guard !Task.isCancelled else { return }
+        if work?.value == nil { work = destinations?.makeWorkSelection?() }
+        guard let work else { return }
+        let pickAtStart = workPick
+        let cloudPickedAtStart = cloudPicked
+        await work.reload()
+        guard !Task.isCancelled, workPick == pickAtStart, cloudPicked == cloudPickedAtStart,
+              let readback = work.value?.readySnapshot else { return }
+        workPick = nil
+        cloudPicked = false
+        // A fresh Work read naming a selection supersedes the cached cloud pick.
+        if readback.selection != nil { picked = nil }
+    }
+
+    /// The Work model that answers: a pick just saved, else (unless a cloud
+    /// pick was made since) the last Work read.
+    private var answeringWork: WorkModelSelection? {
+        if let workPick { return workPick }
+        if cloudPicked { return nil }
+        return PhoneModelPickerProjection.answeringWork(work?.value)
+    }
+
+    private var workFace: PhoneModelPickerProjection.WorkFace? {
+        PhoneModelPickerProjection.workFace(answeringWork, reported: accountState.value?.workPlanHandoffs ?? [],
+                                            state: work?.value)
     }
 
     private func adopt(offer: ManagedModelSnapshot) {
@@ -730,6 +782,9 @@ private struct ComposerModelChoiceButton: View {
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }
     private var latestOffer: ManagedModelSnapshot? { actions?.store?.snapshot ?? snapshot }
     private var latestDestination: ManagedModelDestinationSnapshot? { destinations?.store?.snapshot ?? destination }
+    private var unsettledChoice: ManagedModelPickerChoice? {
+        destinations?.store?.unsettledChoice ?? actions?.store?.unsettledChoice
+    }
 
     private var savingChoice: Bool {
         if let store = destinations?.store, store.unsettledChoice != nil {
@@ -740,8 +795,8 @@ private struct ComposerModelChoiceButton: View {
 
     private var presentation: PhoneModelPickerProjection.ChipPresentation? {
         PhoneModelPickerProjection.chipPresentation(
-            unsettled: destinations?.store?.unsettledChoice ?? actions?.store?.unsettledChoice,
-            pick: picked, destination: latestDestination, offer: latestOffer, account: accountState.value
+            unsettled: unsettledChoice, pick: picked, destination: latestDestination,
+            offer: latestOffer, account: accountState.value, work: workFace
         )
     }
 }

@@ -22,3 +22,27 @@ The first locked Debug build caught assignments inside the SwiftUI result builde
 The next locked Debug build passed, as did all 28 focused AppTests and all three picker UI tests. The desk UI test hit the same half-height sheet with collection and grabber gestures on iOS 27. It now uses the suite's scroll-to-control helper to exercise the desk at its current detent.
 
 A slower simulator pass reached the desk's routine controls and timed out on the Pause tap and picker status. The desk test activates the native switch after the list stops moving, before scrolling into More. The picker test waits for the scripted store to start its held write before dismissing.
+
+## Integration with main at 2077449
+
+The merge keeps the Work picker, composer label and assistant card from #115.
+The existing per-agent stores settle cloud writes and accept strictly newer
+overlapping readbacks. The Work engine still owns Work eligibility, revision
+checks and retry ordering. An effort-only cloud write requires the matching
+Work revision at dispatch. Once dispatched, its receipt can settle in the
+account store even if the sheet closes.
+
+The composer shows a pending cloud choice ahead of a cached Work model. Both
+pickers withhold Current while the cloud write is unresolved, and the composer
+refreshes Work after settlement to recover from a lost cloud receipt. A saved
+cloud default remains selectable when Work is answering, for both Atum models
+and eligible subscriptions. The scripted held write clears Work at the
+revision it commits. The desk retains its independent retries and resets when
+the room resolves to a new principal.
+
+The focused Swift package run uses external scratch and covers model picker
+projection, Work eligibility and revisions, native writes, desk policy and
+composer rules. The integration adds cases for pending chip priority and
+switching from Work back to an already saved cloud choice. Design lint,
+copy-pin checks, project lint and Swift syntax parsing of the conflicted files
+passed. The app target and simulator remain for hosted verification.

@@ -10,6 +10,73 @@ public enum PhoneModelPickerProjection {
         public let models: [AccountConnectionModel]
         public var id: AccountPlan { plan }
         public var reason: Reason { .openOnMac }
+
+        public init(plan: AccountPlan, models: [AccountConnectionModel]) {
+            self.plan = plan
+            self.models = models
+        }
+    }
+
+    public struct WorkRow: Equatable, Sendable, Identifiable {
+        public let id: WorkModelSelection
+        public let displayName: String
+        public let selected: Bool
+        public let selectable: Bool
+    }
+
+    /// The Work identity includes the plan even when two catalogs report the
+    /// same model ID. A saved model stays visible if its catalog omits it.
+    public static func workRows(state: PhoneModelPickerWorkSelectionState?, showsSelection: Bool = true) -> [WorkRow] {
+        guard let state else { return [] }
+        let current = showsSelection ? state.readySnapshot?.selection : nil
+        var rows = state.selectableModels.map { model in
+            let name = ModelDisplayName.name(model: model.choice.model, displayName: model.name)
+            return WorkRow(id: model.choice, displayName: name, selected: model.choice == current, selectable: true)
+        }
+        if let saved = state.snapshot?.selection, !rows.contains(where: { $0.id == saved }) {
+            let modelName = ModelDisplayName.destinationLabel(model: saved.model)
+            rows.append(.init(id: saved, displayName: "\(saved.plan.productName) · \(modelName)",
+                              selected: saved == current, selectable: false))
+        }
+        return rows
+    }
+
+    /// The Work model that answers, as the composer chip and the card's
+    /// Model row name it (desktop #143 `relayCurrentName`): the eligible
+    /// catalog's display name, the account catalog's label for a saved model
+    /// outside eligibility, or readable words for the id.
+    public struct WorkFace: Equatable, Sendable {
+        public let selection: WorkModelSelection
+        public let name: String
+        public var plan: AccountPlan { selection.plan }
+    }
+
+    public static func workFace(_ selection: WorkModelSelection?, reported: [WorkPlanHandoff],
+                                state: PhoneModelPickerWorkSelectionState? = nil) -> WorkFace? {
+        guard let selection else { return nil }
+        let eligible = state?.selectableModels.first { $0.choice == selection }
+        let listed = reported.first { $0.plan == selection.plan }?.models
+            .first { $0.id.utf8.elementsEqual(selection.model.utf8) }
+        return WorkFace(selection: selection,
+                        name: ModelDisplayName.name(model: selection.model,
+                                                    displayName: eligible?.name ?? listed?.displayName))
+    }
+
+    /// The Work selection the phone last read for this assistant. A cached
+    /// one still names the model during a refresh or after a failed read, as
+    /// the W4-Y1 contract allows; only `readySnapshot` makes a row Current.
+    public static func answeringWork(_ state: PhoneModelPickerWorkSelectionState?) -> WorkModelSelection? {
+        if case let .saving(choice)? = state?.saveState { return choice }
+        return state?.snapshot?.selection
+    }
+
+    /// While a Work model answers, no cloud row is Current (desktop
+    /// `!relayCurrent`), so tapping Atum's or a subscription's row is a real,
+    /// explicit switch. Nothing here writes: the server clears the Work choice
+    /// only when the owner picks a cloud row (work-route v1.3 §151-153).
+    public static func yieldingToWork(_ rows: [Row], answering work: WorkModelSelection?) -> [Row] {
+        guard work != nil else { return rows }
+        return rows.map { $0.selected ? $0.selecting(false) : $0 }
     }
 
     public struct Row: Equatable, Sendable {
@@ -264,7 +331,8 @@ public enum PhoneModelPickerProjection {
     public static func subscriptions(_ snapshot: ManagedModelDestinationSnapshot?,
                                      destination: ManagedModelDestinationID,
                                      account: PhoneSubscriptionAccount? = nil,
-                                     destinationReady: Bool = true) -> [Row] {
+                                     destinationReady: Bool = true,
+                                     answeringWork: WorkModelSelection? = nil) -> [Row] {
         let saved = snapshot?.choices.first { $0.destination == destination && $0.source.isSubscription }
         guard destination.isCloud else {
             return saved.map { [savedRow($0, selected: destinationReady, unavailable: nil)] } ?? []
@@ -282,10 +350,11 @@ public enum PhoneModelPickerProjection {
             }
             var rows = models.map { model in
                 let matchesSaved = savedModel?.model == model.id
+                let current = matchesSaved && answeringWork == nil
                 let effort = ready ? model.writeEffort : nil
                 return Row(favoriteID: nil, source: source, model: model.id,
                            displayName: ModelDisplayName.name(model: model.id, displayName: model.displayName),
-                           selected: ready && matchesSaved, selectable: !matchesSaved && effort != nil,
+                           selected: ready && current, selectable: !current && effort != nil,
                            isSubscription: true, subscriptionEffort: effort,
                            unavailable: matchesSaved ? reason : nil)
             }
@@ -316,9 +385,10 @@ public enum PhoneModelPickerProjection {
     /// model as choosable on the cloud.
     public static func canSelectSubscription(_ row: Row,
                                              snapshot: ManagedModelDestinationSnapshot,
-                                             account: PhoneSubscriptionAccount?) -> ManagedModelEffort? {
+                                             account: PhoneSubscriptionAccount?,
+                                             answeringWork: WorkModelSelection? = nil) -> ManagedModelEffort? {
         let destination = try! ManagedModelDestinationID("cloud")
-        return subscriptions(snapshot, destination: destination, account: account).first {
+        return subscriptions(snapshot, destination: destination, account: account, answeringWork: answeringWork).first {
             $0.source == row.source && $0.model == row.model && $0.selectable && !$0.selected
         }?.subscriptionEffort
     }
@@ -348,12 +418,14 @@ public enum PhoneModelPickerProjection {
     public static func canSelectAtumModel(_ model: String,
                                           snapshot: ManagedModelDestinationSnapshot,
                                           destination: ManagedModelDestinationID,
-                                          cloudEligibleAliases: Set<String>) -> Bool {
-        PhoneModelPickerProjection.destination(
+                                          cloudEligibleAliases: Set<String>,
+                                          answeringWork: WorkModelSelection? = nil) -> Bool {
+        let rows = PhoneModelPickerProjection.destination(
             snapshot,
             destination: destination,
             cloudEligibleAliases: cloudEligibleAliases
-        ).contains {
+        )
+        return yieldingToWork(rows, answering: destination.isCloud ? answeringWork : nil).contains {
             $0.source == .atum && $0.model == model && $0.selectable && !$0.selected
         }
     }
@@ -505,6 +577,7 @@ public enum PhoneModelPickerProjection {
 
     public enum ChipPresentation: Equatable, Sendable {
         case pending(modelName: String)
+        case work(WorkFace)
         case confirmed(ChipFace)
     }
 
@@ -512,12 +585,14 @@ public enum PhoneModelPickerProjection {
     /// after a lost reply when readback has not established what will bill.
     public static func chipPresentation(unsettled: ManagedModelPickerChoice?, pick: ChipPick?,
                                         destination: ManagedModelDestinationSnapshot?, offer: ManagedModelSnapshot?,
-                                        account: PhoneSubscriptionAccount? = nil) -> ChipPresentation? {
+                                        account: PhoneSubscriptionAccount? = nil,
+                                        work: WorkFace? = nil) -> ChipPresentation? {
         if let (source, model) = cloudSelection(unsettled) {
             let name = source == .atum ? ManagedModelLineup.productName(for: model)
                 : listedSubscription(source, model: model, destination: destination, account: account)?.displayName
             return .pending(modelName: name ?? ModelDisplayName.name(model: model))
         }
+        if let work { return .work(work) }
         return chip(pick: pick, destination: destination, offer: offer, account: account).map(ChipPresentation.confirmed)
     }
 
@@ -570,8 +645,9 @@ public enum PhoneModelPickerProjection {
     /// The offer can drive thinking only when its choice agrees with the
     /// selected Atum row. The offer and destination have separate revisions.
     public static func conversationThinking(offer: ManagedModelSnapshot,
-                                            rows: [Row]) -> Thinking? {
-        guard rows.contains(where: { $0.selected && $0.source == .atum && $0.model == offer.choice.model })
+                                            rows: [Row], work: WorkModelSelectionSnapshot?) -> Thinking? {
+        guard work?.permitsCloudEffortWrite(at: offer.revision) == true,
+              rows.contains(where: { $0.selected && $0.source == .atum && $0.model == offer.choice.model })
         else { return nil }
         return thinking(offer)
     }
