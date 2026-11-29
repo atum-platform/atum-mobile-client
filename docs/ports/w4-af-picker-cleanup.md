@@ -96,10 +96,17 @@ carries no moniker string, so no exported key has to be removed for the phone.
 
 ## Verification
 
-See the commit's run record (`/Volumes/AtumTestFlight/w4-af/run.log`): focused
-swift tests, Debug `build-for-testing`, picker AppTests, and the
-`PhoneModelPickerShortlistUITests` captures in light, dark and AX-XL, all in
-one heavy-build-locked run with `-j 2`.
+- Run 1 (`/Volumes/AtumTestFlight/w4-af/run.log`, heavy-build lock, `-j 2`):
+  the focused SwiftPM suite exited 1. 290 tests ran with 5 failures, in two
+  `PhoneModelPickerProjectionTests` cases that still expected the retired
+  third row; those are fixed. The Debug `build-for-testing` was stopped by the
+  coordinator (exit 143) after 57 min stuck in disk-wait. AppTests and UI
+  captures did not run.
+- Coordinator decision: no local Debug build or UI tests for this lane. The
+  app build, AppTests and UI tests (including the new
+  `PhoneModelPickerShortlistUITests` captures) run on hosted CI after client
+  #122 merges.
+- Run 2: the SwiftPM suite only (`swift-rerun.sh`, `swift-r2.log`).
 
 ## Follow-ups
 

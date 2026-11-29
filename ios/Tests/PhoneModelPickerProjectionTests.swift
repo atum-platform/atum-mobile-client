@@ -209,8 +209,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             destination: try ManagedModelDestinationID("cloud"),
             cloudEligibleAliases: [ManagedModelLineup.defaultAlias]
         )
-        XCTAssertEqual(rows.map(\.source), [.atum, .atum, .atum])
-        XCTAssertEqual(rows.map(\.selectable), [true, false, false])
+        XCTAssertEqual(rows.map(\.source), [.atum, .atum])
+        XCTAssertEqual(rows.map(\.selectable), [true, false])
         XCTAssertEqual(rows.filter(\.selected).map(\.model), [ManagedModelLineup.defaultAlias])
     }
 
@@ -248,14 +248,14 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let cloud = try ManagedModelDestinationID("cloud")
         let fresh = PhoneModelPickerProjection.destination(
             snapshot, destination: cloud, cloudEligibleAliases: [ManagedModelLineup.defaultAlias])
-        XCTAssertEqual(fresh.map(\.selectable), [true, false, false])
+        XCTAssertEqual(fresh.map(\.selectable), [true, false])
         XCTAssertEqual(fresh.filter(\.selected).map(\.model), [ManagedModelLineup.defaultAlias])
         let stale = PhoneModelPickerProjection.destination(
             snapshot, destination: cloud, cloudEligibleAliases: [ManagedModelLineup.defaultAlias],
             destinationReady: false)
         XCTAssertEqual(stale.map(\.model), fresh.map(\.model))
-        XCTAssertEqual(stale.map(\.selectable), [false, false, false])
-        XCTAssertEqual(stale.map(\.selected), [false, false, false])
+        XCTAssertEqual(stale.map(\.selectable), [false, false])
+        XCTAssertEqual(stale.map(\.selected), [false, false])
         let mac = PhoneModelPickerProjection.destination(
             snapshot, destination: try ManagedModelDestinationID("mac:mini-b"), cloudEligibleAliases: [],
             destinationReady: false)
