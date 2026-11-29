@@ -425,6 +425,18 @@ struct ScriptedChatHost: View {
         }) { _, arrived in
             if arrived { UITestProbe.append("moon-answer-projected", to: "clock.txt") }
         }
+        .onChange(of: ChatBlipProbe.enabled ? store.snapshot : .empty, initial: true) { old, new in
+            guard ChatBlipProbe.enabled else { return }
+            let ids = new.rows.map(\.id)
+            let seen = new.rows.filter { if case .seen = $0.delivery { true } else { false } }.count
+            ChatBlipProbe.record("snapshot generation=\(new.generation) rows=\(ids.count) "
+                                 + "idsChanged=\(ids != old.rows.map(\.id)) "
+                                 + "marker=\(ids.contains(DisplayIdentityTable.readMarkerID)) "
+                                 + "loading=\(ids.contains(Projection.loadingEarlierRowID)) seen=\(seen)")
+        }
+        .onChange(of: ChatBlipProbe.enabled ? store.scrollRequest.sequence : 0) { _, sequence in
+            ChatBlipProbe.record("scroll sequence=\(sequence)")
+        }
         .task {
             if let startAt = Self.startAt, startAt > Date() {
                 try? await Task.sleep(for: .seconds(startAt.timeIntervalSinceNow))

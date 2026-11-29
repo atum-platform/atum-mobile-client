@@ -1,6 +1,9 @@
 import AtumChat
 import SwiftUI
 import UIKit
+#if DEBUG
+import OSLog
+#endif
 
 /// One display row (plan §2.2): picks the row view for the row's kind and
 /// the room's kind (§2.7), and adds the spacing grouping decided (B16; the
@@ -25,6 +28,9 @@ struct ChatRowView: View, Equatable {
         }
         .padding(.top, topSpacing)
         .frame(maxWidth: .infinity)
+        #if DEBUG
+        .modifier(ChatBlipRowProbe(row: row))
+        #endif
     }
 
     @ViewBuilder private var content: some View {
@@ -72,6 +78,57 @@ struct ChatRowView: View, Equatable {
         }
     }
 }
+
+#if DEBUG
+/// Opt-in lifecycle and layout trace for the simulator fixture and live Debug
+/// chats. Keep the lifetime token in SwiftUI state to distinguish a repeated
+/// appearance from discarded row state.
+private struct ChatBlipRowProbe: ViewModifier {
+    let row: ChatRow
+    @State private var lifetime = UUID()
+
+    func body(content: Content) -> some View {
+        if ChatBlipProbe.enabled, row.item.kind.isEventContent {
+            content
+                .onAppear { record("appear") }
+                .onDisappear { record("disappear") }
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    let frame = proxy.frame(in: .global)
+                    // Report viewport position for the latest message and
+                    // dimension changes for the other loaded event rows.
+                    return CGRect(x: 0, y: row.isLatest ? frame.minY.rounded() : 0,
+                                  width: frame.width.rounded(), height: frame.height.rounded())
+                } action: { bounds in
+                    record("layout", detail: " y=\(Int(bounds.minY)) w=\(Int(bounds.width)) h=\(Int(bounds.height))")
+                }
+        } else {
+            content
+        }
+    }
+
+    private func record(_ event: String, detail: String = "") {
+        let isScriptedFixture = AtumScriptedLaunch.selection?.name == ScriptedScenario.chatOpenBlip.rawValue
+        let id = isScriptedFixture ? row.id : LiveFlowLog.fingerprint(row.id)
+        ChatBlipProbe.record("\(event) id=\(id) lifetime=\(lifetime.uuidString)\(detail)")
+    }
+}
+
+enum ChatBlipProbe {
+    static let flag = "-AtumChatBlipProbe"
+    static let enabled = ProcessInfo.processInfo.arguments.contains(flag)
+    static let file = "chat-blip.txt"
+    private static let logger = Logger(subsystem: "app.atum.mobile", category: "chat-blip")
+
+    static func record(_ line: String) {
+        guard enabled else { return }
+        if UITestProbe.folder != nil {
+            UITestProbe.append(line, to: file)
+        } else {
+            logger.notice("\(line, privacy: .public)")
+        }
+    }
+}
+#endif
 
 extension View {
     /// B20: the long-press menu (WS3's `messageMenu`) on an event row's

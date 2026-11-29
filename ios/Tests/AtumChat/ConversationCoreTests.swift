@@ -481,6 +481,21 @@ final class ConversationCoreTests: XCTestCase {
         XCTAssertGreaterThan(core.scrollRequest.sequence, before)
     }
 
+    func testIdenticalInPlaceProjectionDoesNotScrollButChangedRowsDo() {
+        let answer = F.text("a", from: F.agent)
+        var core = attachedCore([answer])
+        let before = core.scrollRequest
+        _ = core.receive(projection([answer], change: .inPlace), now: now)
+        _ = core.receive(projection([answer], change: .mixed(appendedAtEnd: 0, localEcho: false)), now: now)
+        XCTAssertEqual(core.scrollRequest, before)
+
+        var edited = answer
+        edited.body = "Updated answer"
+        _ = core.receive(projection([edited], change: .inPlace), now: now)
+        XCTAssertEqual(core.scrollRequest.sequence, before.sequence + 1)
+        XCTAssertEqual(core.scrollRequest.command, .scrollToBottom(animated: false))
+    }
+
     func testTypingAppearingKeepsAFollowingViewPinned() {
         var core = attachedCore([F.mine("q")])
         let before = core.scrollRequest.sequence
