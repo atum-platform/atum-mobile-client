@@ -872,7 +872,34 @@ final class LiveMatrixSession {
                                      body: JSONEncoder().encode(selection))
     }
 
+    /// The room's look as the homeserver holds it now: one bounded read
+    /// after a save (review r1). It sees a conflicting desktop write that
+    /// landed after ours, which the local sync cache may not report before
+    /// the next poll, or ever, when the write put back the value the cache
+    /// already holds. No record yet is Default (desktop's reading).
+    func readRoomLookFromServer(roomID: String, timeout: TimeInterval = 5) async throws -> RoomLookSelection {
+        guard isReady, try room(id: roomID).membership() == .joined else {
+            throw LiveMatrixAdapterFailure.unavailable
+        }
+        let (data, status) = try await roomAccountData(roomID: roomID, eventType: RoomLookSelection.eventType,
+                                                       method: "GET", body: nil, timeout: timeout)
+        switch status {
+        case 200: return RoomLookSelection.read(eventJSON: String(data: data, encoding: .utf8))
+        case 404: return .default
+        default: throw LiveMatrixAdapterFailure.unavailable
+        }
+    }
+
     private func putRoomAccountData(roomID: String, eventType: String, body: Data) async throws {
+        let (_, status) = try await roomAccountData(roomID: roomID, eventType: eventType, method: "PUT",
+                                                    body: body, timeout: 30)
+        guard status == 200 else { throw LiveMatrixAdapterFailure.unavailable }
+    }
+
+    /// One room account-data request to the session's own homeserver with
+    /// the session's bearer (HTTPS only, no cookies, no redirects, no cache).
+    private func roomAccountData(roomID: String, eventType: String, method: String, body: Data?,
+                                 timeout: TimeInterval) async throws -> (Data, Int) {
         try Task.checkCancellation()
         try runtime.requireCurrent()
         let session = try runtime.client.session()
@@ -886,24 +913,25 @@ final class LiveMatrixSession {
             ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
         components.percentEncodedPath = base + "/_matrix/client/v3/user/\(user)/rooms/\(room)/account_data/\(type)"
         guard let url = components.url else { throw LiveMatrixAdapterFailure.unavailable }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.httpMethod = "PUT"
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
         request.httpShouldHandleCookies = false
         request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = timeout
         let transport = URLSession(configuration: configuration, delegate: LiveMatrixNoRedirect(),
                                    delegateQueue: nil)
         defer { transport.finishTasksAndInvalidate() }
-        let (_, response) = try await transport.data(for: request)
+        let (data, response) = try await transport.data(for: request)
         try runtime.requireCurrent()
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw LiveMatrixAdapterFailure.unavailable
-        }
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
     // MARK: Private assistant screen

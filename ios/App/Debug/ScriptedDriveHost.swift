@@ -19,6 +19,9 @@ import UIKit
 enum ScriptedDrive {
     static let flag = "-AtumScriptedDrive"
     static let keepFlag = "-AtumScriptedDriveKeep"
+    /// `-AtumScriptedDriveEmpty`: the Drive root lists nothing (review r1's
+    /// empty-Drive fixture).
+    static let emptyFlag = "-AtumScriptedDriveEmpty"
 
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains(flag) }
 
@@ -119,7 +122,8 @@ final class ScriptedDriveReader: DriveReading {
     }
 
     func rootPage() async throws -> DrivePage {
-        try DrivePage(driveID: Self.driveID, parentID: DrivePage.rootParentID, items: root)
+        let empty = ProcessInfo.processInfo.arguments.contains(ScriptedDrive.emptyFlag)
+        return try DrivePage(driveID: Self.driveID, parentID: DrivePage.rootParentID, items: empty ? [] : root)
     }
 
     func children(driveID: String, parentID: String) async throws -> DrivePage {

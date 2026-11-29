@@ -131,4 +131,62 @@ final class RoomLookTests: XCTestCase {
         await fulfillment(of: [released], timeout: 2)
         XCTAssertEqual(events, ["old subscribe", "old release", "new subscribe", "new release"])
     }
+
+    /// Review r1: an initial subscription failure is tried again, and the
+    /// observation then follows the room.
+    @MainActor
+    func testAFailedSubscriptionIsTriedAgain() async {
+        let loaded = expectation(description: "the room's look after a retry")
+        var attempts = 0
+        let observer = RoomLookObservation()
+        observer.start(roomID: "room", interval: .milliseconds(5)) {
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+        } release: {
+        } read: {
+            #"{"v":1,"background":{"kind":"none"}}"#
+        } onChange: { value in
+            XCTAssertEqual(value, .none)
+            loaded.fulfill()
+        }
+        await fulfillment(of: [loaded], timeout: 2)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(observer.observedRoomID, "room")
+        observer.stop()
+    }
+
+    /// Review r1: a subscription that keeps failing no longer leaves the room
+    /// marked observed, so starting the same room again restarts it.
+    @MainActor
+    func testASubscriptionThatKeepsFailingLetsTheSameRoomStartAgain() async throws {
+        let released = expectation(description: "the failed attempt released")
+        var attempts = 0
+        let observer = RoomLookObservation()
+        observer.start(roomID: "room", interval: .milliseconds(5)) {
+            attempts += 1
+            throw URLError(.notConnectedToInternet)
+        } release: {
+            released.fulfill()
+        } read: {
+            XCTFail("A failed subscription read the cache")
+            return nil
+        } onChange: { _ in
+            XCTFail("A failed subscription published a look")
+        }
+        await fulfillment(of: [released], timeout: 2)
+        XCTAssertEqual(attempts, RoomLookObservation.subscribeAttempts)
+        XCTAssertNil(observer.observedRoomID, "the room stayed marked observed")
+
+        let loaded = expectation(description: "the restarted observation")
+        observer.start(roomID: "room", interval: .milliseconds(5)) {
+        } release: {
+        } read: {
+            nil
+        } onChange: { value in
+            XCTAssertEqual(value, .default)
+            loaded.fulfill()
+        }
+        await fulfillment(of: [loaded], timeout: 2)
+        observer.stop()
+    }
 }

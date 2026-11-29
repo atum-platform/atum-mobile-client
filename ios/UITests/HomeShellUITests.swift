@@ -205,7 +205,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-               "-AtumDebugSettings", "teamSpace"]
+               "-AtumDebugSettings", "teamSpace", "-AtumScriptedRetainedChannel"]
         app.launch()
 
         XCTAssertTrue(element(app, "account.settings.teamSpace").waitForExistence(timeout: 15),
@@ -217,12 +217,91 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(element(app, "account.settings.index.general").exists, "Back did not land on the index")
 
         openSettingsPage("teamSpace", in: app)
+        XCTAssertTrue(element(app, "account.settings.teamSpace.tab.people").waitForExistence(timeout: 3),
+                      "the fixture offers People too")
         let ai = element(app, "account.settings.teamSpace.tab.ai")
         XCTAssertTrue(ai.waitForExistence(timeout: 3), "no AI tab link")
         ai.tap()
         XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+        assertCompanySheetOpened(on: "ai", in: app)
+    }
+
+    /// Review r1: from Home, with a Team Space channel retained behind it (a
+    /// notification moved the person to Home) and the live-style tab callback,
+    /// Settings › Team Space › a tab lands on Team Space's root with the
+    /// company sheet on that tab, never on the retained channel. People, then
+    /// AI, each opens its own tab once Settings has dismissed.
+    @MainActor
+    func testTeamSpaceSettingsFromHomeLeavesTheRetainedChannelForTheCompanySheet() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+               "-AtumScriptedRetainedChannel"]
+        app.launch()
+
+        for tab in ["people", "ai"] {
+            let account = element(app, "home.account")
+            XCTAssertTrue(account.waitForExistence(timeout: 15), "Home is not showing")
+            account.tap()
+            XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 3))
+            openSettingsPage("teamSpace", in: app)
+            let link = element(app, "account.settings.teamSpace.tab." + tab)
+            XCTAssertTrue(link.waitForExistence(timeout: 3), "no \(tab) tab link")
+            link.tap()
+            XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+            assertCompanySheetOpened(on: tab, in: app)
+            XCTAssertFalse(element(app, "teamSpace.scripted.destination").exists,
+                           "the retained channel opened under the company sheet")
+            element(app, "company.overview.close").tap()
+            XCTAssertTrue(waitFor(3) { !element(app, "company.overview").exists }, "the company sheet stayed")
+            // A late reopen of the retained channel would land within a turn or two.
+            XCTAssertFalse(element(app, "teamSpace.scripted.destination").waitForExistence(timeout: 1.5),
+                           "Settings › Team Space landed on the retained channel")
+            XCTAssertTrue(element(app, "teamSpace.screen").exists, "Team Space's root is not showing")
+            app.buttons.matching(identifier: "phone.tab.chats").firstMatch.tap()
+        }
+    }
+
+    /// Review r1: a row route lands on a row in its fallback state too. The
+    /// scripted Home host wires neither the account's Connections read nor
+    /// the device reader, so `aiPlans` must land on the subscription row and
+    /// `signedInDevices` on the unavailable devices row, both on screen.
+    @MainActor
+    func testRowRoutesLandOnARowWithoutTheirReaders() {
+        let routes = [("aiPlans", "account.settings.connections", "account.settings.connections.subscription"),
+                      ("signedInDevices", "account.settings.privacy", "account.settings.privacy.devices.others")]
+        for (route, page, row) in routes {
+            let app = XCUIApplication()
+            app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+                + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+                   "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
+                   "-AtumDebugSettings", route]
+            app.launch()
+            XCTAssertTrue(element(app, page).waitForExistence(timeout: 15), "\(route) did not open \(page)")
+            let target = element(app, row)
+            XCTAssertTrue(target.waitForExistence(timeout: 3), "\(route) has no \(row)")
+            XCTAssertTrue(waitFor(3) { target.isHittable }, "\(route) did not bring \(row) on screen")
+            let window = app.windows.firstMatch.frame
+            XCTAssertTrue(window.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)),
+                          "\(row) is outside the window")
+            app.terminate()
+        }
+    }
+
+    /// The company sheet is up, on `tab`: People draws the members row, AI
+    /// the hiring line, and neither draws the other's.
+    @MainActor
+    private func assertCompanySheetOpened(on tab: String, in app: XCUIApplication,
+                                          file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(element(app, "company.overview").waitForExistence(timeout: 5),
-                      "the company sheet did not open")
+                      "the company sheet did not open", file: file, line: line)
+        let people = element(app, "company.overview.members")
+        let ai = element(app, "company.settings.hiringPreparing")
+        let (shown, hidden) = tab == "people" ? (people, ai) : (ai, people)
+        XCTAssertTrue(shown.waitForExistence(timeout: 3), "the sheet did not open on \(tab)",
+                      file: file, line: line)
+        XCTAssertFalse(hidden.exists, "the sheet opened on another tab than \(tab)", file: file, line: line)
     }
 
     /// Old destination ids still open their new home: Protons is Billing &

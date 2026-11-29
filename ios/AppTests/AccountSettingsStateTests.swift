@@ -219,12 +219,20 @@ final class AccountSettingsStateTests: XCTestCase {
         XCTAssertEqual(url.absoluteString, "mailto:support@atumplatform.com?subject=Atum%20support")
     }
 
-    func testTheBalanceLineCarriesOnlyTheTotal() {
-        XCTAssertEqual(AccountSettingsText.protonsLeft.fallback(locale: "en")
-            .replacingOccurrences(of: "%1$@", with: "1,240"),
-                       "1,240 left · used for Atum’s built-in models and the Store")
+    /// Review r1: the balance line is desktop's `protons.balance` with the
+    /// total only. It no longer names the Store beside the Discover row.
+    func testTheBalanceLineCarriesOnlyTheTotal() throws {
+        let copy = try AtumCopy()
+        XCTAssertEqual(AccountSettingsCopy.balanceKey, "desktop.atum.protons.balance")
+        XCTAssertEqual(try copy.text(AccountSettingsCopy.balanceKey, locale: "en", arguments: [.text("1,240")]),
+                       "1,240 Protons")
+        XCTAssertEqual(try copy.text(AccountSettingsCopy.balanceKey, locale: "vi", arguments: [.text("1.240")]),
+                       "1.240 Proton")
         for locale in Self.locales {
-            XCTAssertTrue(AccountSettingsText.protonsLeft.fallback(locale: locale).contains("%1$@"), locale)
+            let line = try copy.text(AccountSettingsCopy.balanceKey, locale: locale, arguments: [.text("1")])
+            for store in ["Store", "Cửa hàng", "ストア", "商店"] {
+                XCTAssertFalse(line.contains(store), "\(locale) names the Store: \(line)")
+            }
         }
     }
 
@@ -433,7 +441,7 @@ final class AccountSettingsStateTests: XCTestCase {
             "desktop.atum.account.photoFailed",
             "src.matrix.assistant-card.copy.assistantCardCopies.photoError",
             // AC-3 pages.
-            "desktop.atum.protons.title", "desktop.common.loading",
+            "desktop.atum.protons.title", "desktop.atum.protons.balance", "desktop.common.loading",
             "desktop.atum.settings.textSize", "desktop.atum.settings.about",
             "src.matrix.settings-copy.copy.display", "src.matrix.settings-copy.copy.notifications",
             "src.matrix.settings-copy.copy.encryptedMessages",
@@ -521,24 +529,96 @@ final class SettingsRouteTests: XCTestCase {
         XCTAssertEqual(router.settingsRoute, AccountSettingsRoute(section: .privacy, row: .recoveryKey))
     }
 
-    func testTeamSpaceLinkClosesSettingsAndAsksTheCompanySheetOnce() {
+    func testTeamSpaceLinkClosesSettingsAndAsksTheCompanySheetOnceSettingsHasDismissed() {
         let router = Router()
         router.openTeamSpace(roomId: "!channel:atum.test")
         router.presentSettings(entrance: .teamSpace)
 
-        router.openTeamSpaceSettings(.ai)
+        router.openTeamSpaceSettings(.ai, companyID: "anka")
         XCTAssertFalse(router.isAccountPresented)
         XCTAssertEqual(router.selectedTab, .teamSpace)
         XCTAssertNil(router.teamSpaceRoomID, "the company sheet opens over the channel list")
-        XCTAssertEqual(router.teamSpaceSettingsRequest, .ai)
-        router.teamSpaceSettingsShown()
+        XCTAssertNil(router.teamSpaceSettingsRequest, "nothing presents while Settings is still dismissing")
+
+        router.accountSheetDismissed()
+        let request = try? XCTUnwrap(router.teamSpaceSettingsRequest)
+        XCTAssertEqual(request?.tab, .ai)
+        XCTAssertEqual(request?.companyID, "anka")
+        router.teamSpaceSettingsShown(request?.serial ?? 0)
         XCTAssertNil(router.teamSpaceSettingsRequest)
+        router.accountSheetDismissed()
+        XCTAssertNil(router.teamSpaceSettingsRequest, "a hand-off arms once")
 
         router.presentSettings(entrance: .teamSpace)
-        router.openTeamSpaceSettings(nil)
+        router.openTeamSpaceSettings(nil, companyID: "anka")
+        router.accountSheetDismissed()
         XCTAssertFalse(router.isAccountPresented)
         XCTAssertEqual(router.selectedTab, .teamSpace)
         XCTAssertNil(router.teamSpaceSettingsRequest, "Open Team Space only shows Team Space")
+    }
+
+    /// Review r1: from Home with a retained Team Space channel, the live tab
+    /// callback would reopen that channel after the root was cleared. The
+    /// programmatic transition never calls it, and a late reopen claimed
+    /// before the hand-off is stale.
+    func testTeamSpaceSettingsFromHomeNeverReopensTheRetainedChannel() {
+        let router = Router()
+        router.openTeamSpace(roomId: "!channel:atum.test")
+        router.showHomeRoot()
+        XCTAssertEqual(router.retainedRoomID(for: .teamSpace), "!channel:atum.test")
+        var reopened = [String]()
+        router.onUserSelectedTab = { tab in
+            // AppRoot.configureRouter: a tab return reopens its retained room.
+            if let roomID = router.retainedRoomID(for: tab) { reopened.append(roomID) }
+        }
+        router.presentSettings(entrance: .teamSpace)
+
+        router.openTeamSpaceSettings(.people, companyID: "anka")
+        XCTAssertEqual(reopened, [], "the user tab callback ran for a programmatic transition")
+        XCTAssertEqual(router.selectedTab, .teamSpace)
+        XCTAssertNil(router.teamSpaceRoomID)
+        XCTAssertTrue(router.teamSpacePath.isEmpty)
+        XCTAssertEqual(router.pushScreen, .other, "Team Space shows its root")
+        router.accountSheetDismissed()
+        XCTAssertEqual(router.teamSpaceSettingsRequest?.tab, .people)
+    }
+
+    /// A hand-off is dropped when anything navigates, the tab changes or the
+    /// account changes while Settings is dismissing.
+    func testTeamSpaceHandOffIsDroppedWhenItIsNoLongerCurrent() {
+        let navigated = Router()
+        navigated.openTeamSpaceSettings(.ai, companyID: "anka")
+        navigated.open(roomId: "!dm:atum.test")
+        navigated.accountSheetDismissed()
+        XCTAssertNil(navigated.teamSpaceSettingsRequest, "a notification's room owns the route")
+
+        let switched = Router()
+        switched.openTeamSpaceSettings(.ai, companyID: "anka")
+        switched.select(tab: .drive)
+        switched.accountSheetDismissed()
+        XCTAssertNil(switched.teamSpaceSettingsRequest, "the person moved to another tab")
+
+        let signedOut = Router()
+        signedOut.openTeamSpaceSettings(.people, companyID: "anka")
+        let account = signedOut.accountScopeGeneration
+        signedOut.resetAccountScope()
+        XCTAssertGreaterThan(signedOut.accountScopeGeneration, account)
+        signedOut.accountSheetDismissed()
+        XCTAssertNil(signedOut.teamSpaceSettingsRequest, "another account never inherits it")
+
+        let noCompany = Router()
+        noCompany.openTeamSpaceSettings(.ai, companyID: nil)
+        noCompany.accountSheetDismissed()
+        XCTAssertNil(noCompany.teamSpaceSettingsRequest, "a tab needs the company it belongs to")
+
+        let stale = Router()
+        stale.openTeamSpaceSettings(.ai, companyID: "anka")
+        stale.accountSheetDismissed()
+        let first = stale.teamSpaceSettingsRequest?.serial ?? 0
+        stale.openTeamSpaceSettings(.people, companyID: "anka")
+        stale.accountSheetDismissed()
+        stale.teamSpaceSettingsShown(first)
+        XCTAssertEqual(stale.teamSpaceSettingsRequest?.tab, .people, "a stale answer leaves the newer request")
     }
 
     func testDiscoverPurchasedClosesSettingsOnDiscoversOwnList() {
@@ -553,12 +633,14 @@ final class SettingsRouteTests: XCTestCase {
     func testASignedOutAccountLeavesNoRouteBehind() {
         let router = Router()
         router.presentSettings(AccountSettingsRoute(section: .privacy, row: .recoveryKey))
-        router.openTeamSpaceSettings(.people)
+        router.openTeamSpaceSettings(.people, companyID: "anka")
+        router.accountSheetDismissed()
         router.presentSettings(entrance: .chat)
 
         router.resetAccountScope()
         XCTAssertFalse(router.isAccountPresented)
         XCTAssertEqual(router.settingsRoute, .index)
         XCTAssertNil(router.teamSpaceSettingsRequest)
+        XCTAssertNil(router.pendingTeamSpaceSettings)
     }
 }

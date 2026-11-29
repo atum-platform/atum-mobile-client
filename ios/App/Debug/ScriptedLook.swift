@@ -15,13 +15,18 @@ import SwiftUI
 /// - `moon`: an app chat starts on Default (Moon's ground and bubbles).
 /// - `fails`: as `moon`, but every save is refused (the failure band).
 /// - `atum`: the chat starts on Dusk (opaque Atum bubbles in a person chat).
+/// - `conflict`: as `moon`, but desktop writes Moon over the phone's save
+///   right after it, and sync never reports it (review r1): only the
+///   post-save read of the "server" (`confirm`) can show it.
 ///
 /// A save is logged to `look.txt` (`save default` / `save pack <id>`), answers
-/// after 0.4 s, and its sync echo lands 0.3 s later.
+/// after 0.4 s, and its sync echo lands 0.3 s later. The confirming read logs
+/// `confirm <selection>`, and every change of the room's own selection logs
+/// `room <selection>`, so a test can tell the room's value from a preview.
 @MainActor
 enum ScriptedLook {
     enum Mode: String {
-        case moon, fails, atum
+        case moon, fails, atum, conflict
     }
 
     static let duskID = "00000000-0000-4000-8000-0000000d05c0"
@@ -61,11 +66,23 @@ enum ScriptedLook {
                 }
                 try? await Task.sleep(for: .milliseconds(400))
                 guard mode != .fails else { return false }
+                state.server = selection
+                if mode == .conflict {
+                    // Desktop writes Moon over ours; the poll never sees it.
+                    state.server = .pack(moon.id)
+                    return true
+                }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(300))
                     state.selection = selection
                 }
                 return true
+            },
+            confirm: {
+                try? await Task.sleep(for: .milliseconds(100))
+                UITestProbe.append("confirm " + ScriptedLookState.describe(state.server), to: "look.txt")
+                state.selection = state.server
+                return state.server
             },
             panel: { appearance in
                 roomKind == .appBot ? LookResolver.appPanel(pack: moon, appearance: appearance) : nil
@@ -170,13 +187,28 @@ enum ScriptedLook {
 final class ScriptedLookState {
     static let shared = ScriptedLookState()
 
-    var selection: RoomLookSelection = .default
+    var selection: RoomLookSelection = .default {
+        didSet {
+            if selection != oldValue { UITestProbe.append("room " + Self.describe(selection), to: "look.txt") }
+        }
+    }
+    /// What the scripted homeserver holds (the confirming read's answer).
+    @ObservationIgnored var server: RoomLookSelection = .default
     @ObservationIgnored private var started = false
 
     func start(_ initial: RoomLookSelection) {
         guard !started else { return }
         started = true
         selection = initial
+        server = initial
+    }
+
+    static func describe(_ selection: RoomLookSelection) -> String {
+        switch selection {
+        case .default: "default"
+        case .none: "none"
+        case let .pack(id): "pack " + id
+        }
     }
 }
 

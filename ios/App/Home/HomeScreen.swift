@@ -813,12 +813,15 @@ struct HomeScreen: View {
     }
 
     /// The controller clears the field before anything is typed in the new
-    /// scope (#119's `select`). The private scope is then searched by typing,
-    /// so the field takes focus.
+    /// scope (#119's `select`, which also fences the old scope's input). The
+    /// new scope is then searched by typing, so the field takes focus after
+    /// either change. Without it, Plain chats after a submitted private
+    /// search (field unfocused, query cleared) would end the search session
+    /// (review r1).
     private func selectSearchScope(_ next: GlobalChatSearchScope) {
         guard let search else { return }
         search.select(next)
-        if next == .deviceOnly { searchFocused = true }
+        searchFocused = true
     }
 
     /// The field's text belongs to the search controller (its input token

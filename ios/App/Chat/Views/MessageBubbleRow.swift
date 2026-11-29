@@ -302,7 +302,8 @@ struct MessageBubbleRow: View {
                          onOwnFill: style.onOwnFill, ink: style.metaInk) {
                     BubbleStack(tightens: true) {
                         VStack(alignment: .leading, spacing: 6) {
-                            QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: style.onOwnFill)
+                            QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: style.onOwnFill,
+                                      ink: style.quoteInk)
                             messageText(theme, room: room(theme, corner), ink: style.text)
                                 .messageFold(fold.folded, lineHeight: foldLineHeight)
                                 .spokenMessage(speech, links: links, actions: actions)
@@ -365,11 +366,15 @@ struct MessageBubbleRow: View {
         /// opaque look on my side): the corner time and the quote then take
         /// `on-bubble-own`. A pack bubble is not, even when mine.
         var onOwnFill: Bool
-        /// The corner time's ink on my pack bubble: the pack's text at
-        /// desktop's own-bubble 0.66 (`.composer-human-message
-        /// .matrix-bubble-meta` is `currentColor` at 0.66). Nil elsewhere:
-        /// a person's pack bubble keeps `ink-3`, re-scoped by `innerScheme`.
+        /// The corner time's ink on a pack bubble: the pack's text at
+        /// desktop's meta 0.66 (`.composer-human-message .matrix-bubble-meta`
+        /// is `currentColor` at 0.66), or at full strength when that would
+        /// read below 4.5:1 on this side's fill (`LookSecondaryInk`, review
+        /// r1). Nil without a pack: the Kit inks.
         var metaInk: Color?
+        /// The quote's ink on a pack bubble, resolved the same way from the
+        /// quote's 0.72. Nil without a pack.
+        var quoteInk: Color?
     }
 
     private func bubbleStyle(_ theme: ChatTheme, standardShape: UnevenRoundedRectangle,
@@ -387,11 +392,17 @@ struct MessageBubbleRow: View {
             let bubble = trailing ? owner : app
             let tone = LookColorComponents(hex: bubble.fill)?.tone ?? LookAppearance(scheme)
             let text = Color(lookHex: bubble.text)
+            // Secondary ink is measured against this side's own fill; Kit
+            // `ink-3` on a pack fill is not (about 1.3:1 on `#777777`).
+            func secondary(_ dimmed: Double) -> Color {
+                text.opacity(LookSecondaryInk.opacity(foreground: bubble.text, fill: bubble.fill, dimmed: dimmed))
+            }
             return BubbleStyle(shape: ChatBubbleLook.shape(bubble.corners, kit: kit),
                                fill: Color(lookHex: bubble.fill), text: text,
                                border: Color(lookHex: bubble.border), innerScheme: tone.colorScheme,
                                onOwnFill: false,
-                               metaInk: trailing ? text.opacity(BubbleMeta.ownOpacity) : nil)
+                               metaInk: secondary(BubbleMeta.ownOpacity),
+                               quoteInk: secondary(QuoteView.ownOpacity))
         }
     }
 

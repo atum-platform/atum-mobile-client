@@ -23,6 +23,10 @@ struct ChatLookActions {
     var materialize: @MainActor (ResolvedLookGround, CGSize) async -> MaterializedLookGround?
     /// Sends the selection; true when the session accepted it.
     var save: @MainActor (RoomLookSelection) async -> Bool
+    /// After a successful save: the room's selection as the server holds it
+    /// now, read once with a bound, and applied as the room's own (review
+    /// r1). Nil when it could not be read; the next sync then decides.
+    var confirm: (@MainActor () async -> RoomLookSelection?)? = nil
     /// The app side panel's own ground and page treatment (app chats only).
     var panel: (@MainActor (LookAppearance) -> ResolvedAppPanelLook?)? = nil
 }
@@ -50,9 +54,11 @@ final class ChatLookModel {
         session.begin(selection, current: current)
     }
 
-    fileprivate func finish(saved: Bool, current: RoomLookSelection) {
-        session.finish(saved: saved, current: current)
+    fileprivate func finish(saved: Bool, current: RoomLookSelection, confirmed: Bool) {
+        session.finish(saved: saved, current: current, confirmed: confirmed)
     }
+
+    fileprivate func echoExpired(save: UInt64) { session.echoExpired(save: save) }
 }
 
 /// The actions and the shared preview together: what the panel's picker needs.
@@ -72,11 +78,25 @@ struct ChatLookContext {
         return actions.resolve(appearance, preview)
     }
 
-    /// Desktop `look-picker.tsx` `apply`.
+    /// How long an unconfirmed save may keep its preview before the room's
+    /// own selection shows again (review r1): the poll's 2 s, three times.
+    static let echoBound: Duration = .seconds(6)
+
+    /// Desktop `look-picker.tsx` `apply`. A save is reconciled at once with
+    /// the server's value (`confirm`); when that read fails, the next sync
+    /// change is authoritative, and past `echoBound` the room's own shows.
     func choose(_ selection: RoomLookSelection, appearance: LookAppearance) async {
         guard model.begin(selection, current: current(appearance)) else { return }
+        let save = model.session.save
         let saved = await actions.save(selection)
-        model.finish(saved: saved, current: current(appearance))
+        let confirmed = saved ? await actions.confirm?() : nil
+        model.finish(saved: saved, current: current(appearance), confirmed: confirmed != nil)
+        guard saved, confirmed == nil else { return }
+        let model = model
+        Task { @MainActor in
+            guard (try? await Task.sleep(for: Self.echoBound)) != nil else { return }
+            model.echoExpired(save: save)
+        }
     }
 }
 
@@ -116,9 +136,12 @@ struct LookGroundView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var loaded: Loaded?
 
+    /// The load's identity. Reduce Transparency is part of it, so turning it
+    /// off loads the art that was skipped while it was on (review r1).
     private struct Request: Equatable {
         let ground: ResolvedLookGround
         let pixels: CGSize
+        let reduceTransparency: Bool
     }
 
     private struct Loaded {
@@ -130,7 +153,8 @@ struct LookGroundView: View {
         GeometryReader { proxy in
             let request = Request(ground: ground,
                                   pixels: CGSize(width: (proxy.size.width * displayScale).rounded(),
-                                                 height: (proxy.size.height * displayScale).rounded()))
+                                                 height: (proxy.size.height * displayScale).rounded()),
+                                  reduceTransparency: reduceTransparency)
             // A resize keeps the current art until the new size is decoded.
             let layers = loaded?.request.ground == ground && !reduceTransparency ? loaded?.layers ?? [] : []
             ZStack {
@@ -246,12 +270,13 @@ enum ChatBubbleLook: Equatable {
 extension EnvironmentValues {
     /// The open chat's bubble look; nil keeps the phone's own bubbles.
     @Entry var chatBubbleLook: ChatBubbleLook? = nil
-    /// The look's send accent (desktop `--look-accent` on the composer's send).
-    @Entry var chatSendAccent: Color? = nil
+    /// The look's send accent (desktop `--look-accent` on the composer's send),
+    /// with the ink that reads on it (`LookAccentFill`, review r1).
+    @Entry var chatSendAccent: LookAccentFill? = nil
     /// An app panel's ground tone: its page capsules take the ground's material.
     @Entry var lookPanelTone: LookAppearance? = nil
-    /// An app panel's accent for its one primary action.
-    @Entry var lookPanelAccent: Color? = nil
+    /// An app panel's accent for its one primary action, with its ink.
+    @Entry var lookPanelAccent: LookAccentFill? = nil
     /// An open app page's host: the declared page base and its own tone.
     @Entry var lookPanelPage: LookPanelPage? = nil
 }
@@ -291,7 +316,7 @@ struct ChatLookScope: ViewModifier {
         content
             .environment(\.colorScheme, look?.ground.map { $0.tone.colorScheme } ?? scheme)
             .environment(\.chatBubbleLook, ChatBubbleLook(look?.bubbles))
-            .environment(\.chatSendAccent, look?.accent.map { Color(lookHex: $0) })
+            .environment(\.chatSendAccent, LookAccentFill(accentHex: look?.accent))
     }
 }
 
@@ -299,9 +324,10 @@ struct ChatLookScope: ViewModifier {
 
 /// Desktop `panel.css`: on a dark ground a page capsule is a translucent tint
 /// of white over the art; on a light ground solid white with the Kit's first
-/// shadow. The panel's primary takes the pack's accent with white ink.
+/// shadow. The panel's primary takes the pack's accent with the ink the
+/// accent policy chose for it (review r1: forced white read 3.70:1 on Moon).
 struct LookPanelButtonStyle: ButtonStyle {
-    enum Kind { case page(LookAppearance), primary(Color) }
+    enum Kind { case page(LookAppearance), primary(LookAccentFill) }
 
     let kind: Kind
 
@@ -344,7 +370,7 @@ private struct LookPanelButtonBody: View {
     private func foreground(_ kit: AtumKit) -> Color {
         switch kind {
         case .page: kit.color(.ink, scheme: scheme)
-        case .primary: .white
+        case let .primary(accent): Color(lookHex: accent.ink)
         }
     }
 
@@ -356,7 +382,8 @@ private struct LookPanelButtonBody: View {
             Capsule().fill(pressed ? Color.white.mix(with: kit.color(.ink, scheme: scheme), by: 0.06) : .white)
                 .atumKitElevation(.one, in: Capsule())
         case let .primary(accent):
-            Capsule().fill(pressed ? accent.mix(with: .black, by: 0.12) : accent)
+            // Pressed moves away from the ink, so it never reads worse.
+            Capsule().fill(Color(lookHex: pressed ? accent.pressedFill : accent.fill))
         }
     }
 }
@@ -372,7 +399,7 @@ extension View {
     }
 
     /// The panel's one primary action, in the pack's accent when it has one.
-    @ViewBuilder func lookPanelPrimaryStyle(_ accent: Color?) -> some View {
+    @ViewBuilder func lookPanelPrimaryStyle(_ accent: LookAccentFill?) -> some View {
         if let accent {
             buttonStyle(LookPanelButtonStyle(kind: .primary(accent)))
         } else {
@@ -394,7 +421,7 @@ struct AppPanelLookScope: ViewModifier {
             content
                 .environment(\.colorScheme, ground.tone.colorScheme)
                 .environment(\.lookPanelTone, ground.tone)
-                .environment(\.lookPanelAccent, look.accent.map { Color(lookHex: $0) })
+                .environment(\.lookPanelAccent, LookAccentFill(accentHex: look.accent))
                 .environment(\.lookPanelPage, look.pageBase.flatMap { base in
                     look.pageTone.map { LookPanelPage(base: base, tone: $0) }
                 })
@@ -669,6 +696,7 @@ extension LiveAppModel {
             save: { [weak self] selection in
                 await self?.setConversationLook(roomID: roomID, selection: selection) ?? false
             },
+            confirm: { [weak self] in await self?.confirmConversationLook(roomID: roomID) },
             panel: { [weak self] appearance in self?.appPanelLook(roomID: roomID, appearance: appearance) })
     }
 }

@@ -206,22 +206,31 @@ struct AccountConnectionsSections: View {
         let content = content
         let now = max(Date.now, expiryTick)
         let expiry = content.readiness?.nextExpiry(after: now)
+        let plans = content.showsPlans
+            ? AccountConnectionsView.planRows(content.registry, readiness: content.readiness, now: now) : []
+        // The row route `aiPlans` lands on this section's first row in every
+        // state: loading, failed, the plans, or OpenCode Go alone (review r1).
         Section {
             if content.load == .loading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .accessibilityIdentifier("account.settings.connections.loading")
+                    .id(AccountSettingsRow.plans)
             }
             if content.showsRetry {
                 failedRow
+                    .id(AccountSettingsRow.plans)
             }
-            if content.showsPlans {
-                ForEach(AccountConnectionsView.planRows(content.registry, readiness: content.readiness, now: now),
-                        id: \.plan) { row in
-                    planRow(row)
-                }
+            ForEach(Array(plans.enumerated()), id: \.element.plan) { index, row in
+                planRow(row)
+                    .id(index == 0 && content.load != .loading && !content.showsRetry
+                        ? AnyHashable(AccountSettingsRow.plans) : AnyHashable(row.plan))
             }
-            if let line = content.openCodeGoLine { openCodeGoRow(line) }
+            if let line = content.openCodeGoLine {
+                openCodeGoRow(line)
+                    .id(plans.isEmpty && content.load != .loading && !content.showsRetry
+                        ? AnyHashable(AccountSettingsRow.plans) : AnyHashable("opencode-go"))
+            }
         } header: {
             Text(words(AccountConnectionsCopy.subscriptions))
         }

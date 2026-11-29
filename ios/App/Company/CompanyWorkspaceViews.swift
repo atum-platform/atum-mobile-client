@@ -73,9 +73,10 @@ struct TeamSpacePresentation: Equatable {
     /// The room pushed over the list (the router's Team Space room), so a held channel
     /// failure clears when another room comes on screen (W4-E7).
     var activeRoomID: String?
-    /// Settings › Team Space asked for the company sheet on this tab
-    /// (`Router.openTeamSpaceSettings`); shown once the company is.
-    var settingsRequest: CompanySettingsSection?
+    /// Settings › Team Space asked for the company sheet on a tab of one
+    /// company (`Router.openTeamSpaceSettings`), armed once Settings has
+    /// dismissed; shown once that company is open.
+    var settingsRequest: Router.TeamSpaceSettingsIntent?
 }
 
 struct TeamSpaceActions {
@@ -116,8 +117,8 @@ struct TeamSpaceActions {
     /// A channel tap with its answer: true opened, false failed, nil replaced by
     /// another open. Nil falls back to `openRoom`, with no failure line (W4-E7).
     var openChannel: ((_ roomID: String, _ companyID: String) async -> RoomOpenResult)?
-    /// The Settings request was shown; the router clears it.
-    var settingsRequestShown: (() -> Void)?
+    /// The Settings request with this serial was shown or dropped; the router clears it.
+    var settingsRequestShown: ((UInt64) -> Void)?
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -237,18 +238,22 @@ struct TeamSpaceScreen: View {
         actions.clearBoardLink?(request)
     }
 
-    /// Settings › Team Space's request, once a company is open to answer it.
-    private var pendingSettingsTab: CompanySettingsSection? {
-        presentation.workspace == nil ? nil : presentation.settingsRequest
-    }
-
     /// Opens the company sheet on the tab Settings asked for (desktop
-    /// `requestTeamSpaceSettings`), then clears the request.
-    private func applySettingsRequest(_ tab: CompanySettingsSection) {
+    /// `requestTeamSpaceSettings`), then clears the request. The router arms
+    /// it only after the Settings sheet has dismissed, so it presents at once.
+    /// It waits while no company is open yet; it is dropped when another
+    /// company is open, or when this member can no longer open that tab.
+    private func applySettingsRequest() {
+        guard let request = presentation.settingsRequest,
+              let workspace = presentation.workspace else { return }
+        defer { actions.settingsRequestShown?(request.serial) }
+        let menu = presentation.menu
+        let tabs = CompanySettingsSections.available(people: menu.members, workspace: false, billing: false)
+        guard workspace.id == request.companyID, menu.overview || menu.settings,
+              tabs.contains(request.tab), !showsOverview else { return }
         overviewFromSettings = true
-        overviewSection = tab
+        overviewSection = request.tab
         showsOverview = true
-        actions.settingsRequestShown?()
     }
 
     private var threadRows: [CompanyThreadListRow]? {
@@ -351,15 +356,13 @@ struct TeamSpaceScreen: View {
                 .atumDesign(visual: atum)
         }
         .onChange(of: presentation.boardLinkRequest?.serial, initial: true) { _, _ in applyBoardLink() }
-        // Settings closes first: its sheet and this one share the root, so the
-        // company sheet waits out the dismissal before it presents.
-        .task(id: pendingSettingsTab) {
-            guard let tab = pendingSettingsTab else { return }
-            try? await Task.sleep(for: .milliseconds(450))
-            guard !Task.isCancelled else { return }
-            applySettingsRequest(tab)
+        // Settings closes first: the router arms the request from the Settings
+        // sheet's onDismiss, so it never races that dismissal (review r1).
+        .onChange(of: presentation.settingsRequest, initial: true) { _, _ in applySettingsRequest() }
+        .onChange(of: presentation.workspace?.id) { _, _ in
+            applyBoardLink()
+            applySettingsRequest()
         }
-        .onChange(of: presentation.workspace?.id) { _, _ in applyBoardLink() }
         .onChange(of: presentation.switcher.map(\.id)) { _, _ in applyBoardLink() }
         .task(id: presentation.workspace?.id) {
             query = ""

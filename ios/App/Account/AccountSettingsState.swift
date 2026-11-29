@@ -391,7 +391,6 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
     case assistantReady
     case assistantPreparing
     case openAssistant
-    case protonsLeft
     case topUp
     case walletUnavailableHelp
     case yourSubscription
@@ -431,7 +430,7 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
         case .destinationAdvanced: Self.desktopKey + "destinations.advanced"
         case .assistantPrepared: Self.desktopKey + "assistantsEmpty"
         case .assistantsLead, .assistantReady, .assistantPreparing, .openAssistant,
-             .protonsLeft, .topUp, .walletUnavailableHelp,
+             .topUp, .walletUnavailableHelp,
              .yourSubscription, .subscriptionHelp, .notAvailableYet, .google, .apps,
              .otherDevices, .memory, .remembers, .remembersHelp, .memoryDisclosure,
              .activity, .shareActivity, .shareActivityHelp, .chats, .chatsStored,
@@ -508,13 +507,6 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
         case .openAssistant:
             Self.t("Open assistant", "Mở trợ lý", ja: "アシスタントを開く", zh: "打开助手",
                    zhHant: "開啟助理")
-        case .protonsLeft:
-            // `%1$@` is the whole-Proton balance, already formatted.
-            Self.t("%1$@ left · used for Atum’s built-in models and the Store",
-                   "Còn %1$@ · dùng cho mô hình tích hợp của Atum và Cửa hàng",
-                   ja: "残り %1$@ · Atum の内蔵モデルとストアで使用",
-                   zh: "剩余 %1$@ · 用于 Atum 内置模型和商店",
-                   zhHant: "剩餘 %1$@ · 用於 Atum 內建模型和商店")
         case .topUp:
             Self.t("Top up", "Nạp thêm", ja: "チャージ", zh: "充值", zhHant: "儲值")
         case .walletUnavailableHelp:

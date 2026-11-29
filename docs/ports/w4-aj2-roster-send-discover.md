@@ -177,3 +177,25 @@ Hosted lane-check inputs:
 - The P6/Settings lane resolves the Discover balance chip against Billing &
   Protons.
 - The export owner fixes `shelvesAria` and `store.discover` (vi).
+
+## Review r1 fixes
+
+Branch `fix/r15-settings-roster-looks-r1` (from `cccb35fb`).
+
+6. **P2 · Switching from a submitted private search to Plain chats ended the
+   search.** Return unfocuses the field. Plain chats then cleared the query
+   (#119's `select`), so the field was empty, unfocused and in the plain
+   scope, and the header fell back to the roster. `selectSearchScope` now
+   focuses the field after either scope change. The controller's
+   `select` still clears the field and results and fences the old scope's
+   input. Test: `HomeSearchM1CaptureUITests.testSearchInLivesInTheRosterFilterMenu`
+   now asserts keyboard focus after choosing Private. It then submits
+   `photos`, switches to Plain chats, and asserts the field is focused,
+   cleared and still searching (Cancel shown). It switches back to Private
+   and asserts focus and the private prompt again.
+
+### Hosted lane-check inputs (r1)
+
+- `app_tests`: `AtumMobileTests/HomeSearchControllerTests`
+- `swift_filter`: `ChatRoomListFilterTests|ChatRoomListFilterSessionTests`
+- UI classes: `HomeSearchM1CaptureUITests`

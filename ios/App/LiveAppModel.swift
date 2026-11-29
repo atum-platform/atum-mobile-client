@@ -3441,6 +3441,18 @@ final class LiveAppModel {
         }
     }
 
+    /// After a successful save: the room's look as the homeserver holds it,
+    /// read once with a bound (review r1). It becomes the open chat's look at
+    /// once, so a desktop write that conflicted with ours wins over the
+    /// phone's preview. Nil when the read failed or the chat moved on.
+    func confirmConversationLook(roomID: String) async -> RoomLookSelection? {
+        guard case .signedIn = stage, conversation?.roomID == roomID, let liveMatrix else { return nil }
+        guard let value = try? await liveMatrix.readRoomLookFromServer(roomID: roomID),
+              self.liveMatrix === liveMatrix, conversation?.roomID == roomID else { return nil }
+        openRoomLook = value
+        return value
+    }
+
     /// The catalog app behind a chat, by the room's bot.
     private func appDescriptor(roomID: String) -> AppDescriptor? {
         guard let room = liveMatrix?.rooms.first(where: { $0.roomID == roomID }),

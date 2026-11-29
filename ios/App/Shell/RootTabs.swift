@@ -53,7 +53,9 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
         }
         .atumDesign(design)
-        .sheet(isPresented: accountPresentation) {
+        // Settings › Team Space hands the company sheet off only once this
+        // sheet has finished dismissing (both present from this root).
+        .sheet(isPresented: accountPresentation, onDismiss: { router.accountSheetDismissed() }) {
             NavigationStack {
                 // The sheet is Settings; Account is its first destination, as
                 // on the desktop (2026-10-25 reorg).

@@ -288,6 +288,9 @@ struct ChatComposer: View {
 
     private var sendButton: some View {
         let editing = store.editTarget != nil
+        // A look accent brings the ink chosen with it (`LookAccentFill`,
+        // review r1); the idle Send keeps desktop's tint whatever the pack.
+        let accent = canSend ? sendAccent : nil
         return Button(action: send) {
             Image(design.symbol(editing ? "Check" : "ArrowUp"))
                 // Polish P3 (audit issue 9): the glyph follows the text (callout
@@ -299,16 +302,21 @@ struct ChatComposer: View {
                 // Desktop #190 keeps Send drawn with nothing to send: a 12 %
                 // ink tint with a muted glyph (`.atum-composer-send:disabled`)
                 // until there is a draft or a ready file.
-                .foregroundStyle(canSend ? design.color("onInk", scheme: scheme)
-                                         : design.color("muted", scheme: scheme))
+                .foregroundStyle(accent.map { Color(lookHex: $0.ink) }
+                                 ?? (canSend ? design.color("onInk", scheme: scheme)
+                                             : design.color("muted", scheme: scheme)))
                 .frame(width: circle, height: circle)
-                // Look packs tint the live Send; idle Send keeps desktop's
-                // 12 % ink tint whatever the pack.
-                .background(Circle().fill(canSend ? (sendAccent ?? design.color("ink", scheme: scheme))
-                                                  : design.color("ink", scheme: scheme).opacity(0.12)))
+                // Look packs tint the live Send (its style draws the fill and
+                // the pressed fill); idle Send keeps desktop's 12 % ink tint.
+                .background {
+                    if accent == nil {
+                        Circle().fill(canSend ? design.color("ink", scheme: scheme)
+                                              : design.color("ink", scheme: scheme).opacity(0.12))
+                    }
+                }
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LookSendButtonStyle(accent: accent))
         .disabled(!canSend)
         .accessibilityLabel(ChatCopy.text(design, editing ? ChatCopy.Key.saveEdit : ChatCopy.Key.send))
         .accessibilityIdentifier(AccessibilityID.composerSend)
@@ -1063,6 +1071,23 @@ struct ComposerMentionPicker: View {
             .transition(.opacity)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer.mentions")
+        }
+    }
+}
+
+/// The live Send on a look accent: the accent fill, and pressed the fill the
+/// accent policy moved away from the ink, at full strength, so the glyph
+/// keeps its contrast while pressed (review r1). Without an accent, the plain
+/// style as before.
+private struct LookSendButtonStyle: ButtonStyle {
+    let accent: LookAccentFill?
+
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if let accent {
+            configuration.label
+                .background(Circle().fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill)))
+        } else {
+            PlainButtonStyle().makeBody(configuration: configuration)
         }
     }
 }
