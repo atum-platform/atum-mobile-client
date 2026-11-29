@@ -762,3 +762,8 @@ dimmed by the default soft edge (pocket at y 696.2 over a tab button top of
   other audit type changed.
 - **Evidence:** `HomeShellUITests/testRosterUnderTabBarGlassAppearances` keeps
   light and dark screenshots of the long roster scrolled beneath the bar.
+- **Local run:** skipped. The heavy-build lock was still held by other work
+  after 60 minutes (queued 13:26, given up 14:27 +07), so no before/after
+  screenshots were taken locally. The hosted UI shard that runs
+  `HomeShellUITests` proves the audit and keeps the capture test's light and
+  dark screenshots in its result bundle.
