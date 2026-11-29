@@ -117,8 +117,8 @@ Local xcodebuild was not run because the Mac mini's swap is nearly full.
 - `xcrun swiftc -parse` ran on every touched and new Swift file. It parses
   only and does not type-check.
 - `python3 scripts/design_lint.py` exited 0.
-- `python3 scripts/public_guard.py --base origin/main --head HEAD`: see the
-  commit's session note.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD` exited 0
+  ("PASS: 50 new commits"; no leaks found) on the feature commit.
 - Hosted CI should run the classes `AtumMobileUITests/ChatFirstPaintUITests`,
   `AtumMobileTests/ChatFirstPaintTests`, and, as regressions,
   `TranscriptUITests`, `GScrollUITests`, `HomeShellUITests`,
