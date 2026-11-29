@@ -73,6 +73,76 @@ public enum AgentPetProjection: Equatable, Sendable {
     }
 }
 
+/// The last-known companion appearance. Asset lookups and pet actions retain
+/// their existing authorization checks. Timed visits never use this snapshot.
+public enum NativeDisplayPet: Codable, Equatable, Sendable {
+    case none, off
+    case bundled(slug: String, scale: Double)
+    case personal(id: String, name: String, contentSHA256: String, byteSize: Int, scale: Double)
+
+    public var projection: AgentPetProjection {
+        switch self {
+        case .none: return .none
+        case .off: return .off
+        case .bundled(let slug, let scale):
+            guard let name = AgentPetName.bundled[slug] else { return .unavailable }
+            return .selected(.init(id: .bundled(slug: slug), asset: .bundled(slug: slug), name: name, scale: scale))
+        case .personal(let id, let name, let hash, let size, let scale):
+            return .selected(.init(id: .personal(petID: id), asset: .personal(contentSHA256: hash, byteSize: size),
+                                   name: name, scale: scale))
+        }
+    }
+
+    var isValid: Bool {
+        switch self {
+        case .none, .off: true
+        case .bundled(let slug, let scale): AgentPetName.bundled[slug] != nil && (0.1...3).contains(scale)
+        case .personal(let id, let name, let hash, let size, let scale):
+            NativeDisplayField.text(id, limit: 128) == id && NativeDisplayField.text(name, limit: 128) == name
+                && hash.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+                && (1...4_300_000).contains(size) && (0.1...3).contains(scale)
+        }
+    }
+
+    fileprivate static func from(_ value: AgentPetProjection, selection: AgentPetSelection,
+                                 catalog: AgentPetCatalog?) -> Self? {
+        guard selection.access != .visiting, selection.access != .available,
+              selection.pet != nil || catalog?.primaryStandIn?.access != .visiting else { return nil }
+        let display: Self
+        switch value {
+        case .loading, .unavailable: return nil
+        case .none: display = .none
+        case .off: display = .off
+        case .selected(let pet):
+            switch (pet.id, pet.asset) {
+            case (.bundled(let slug), .bundled): display = .bundled(slug: slug, scale: pet.scale)
+            case (.personal(let id), .personal(let hash, let size)) where selection.access == .owned:
+                display = .personal(id: id, name: pet.name, contentSHA256: hash, byteSize: size, scale: pet.scale)
+            default: return nil
+            }
+        }
+        return display.isValid ? display : nil
+    }
+
+    fileprivate func matches(_ selection: AgentPetSelection, isPrimary: Bool) -> Bool {
+        guard selection.access != .visiting, selection.access != .available else { return false }
+        guard let binding = selection.pet else {
+            if case .bundled(slug: "gigi", scale: 1) = self { return isPrimary }
+            return self == .none
+        }
+        guard let ref = binding.ref else { return self == .none }
+        guard binding.enabled else { return self == .off }
+        switch (self, ref) {
+        case (.bundled(let slug, let scale), .bundled(let selected)):
+            return slug == selected && scale == binding.scale
+        case (.personal(let id, _, _, _, let scale), .personal(let selected)):
+            return id == selected && scale == binding.scale && selection.access == .owned
+        default:
+            return false
+        }
+    }
+}
+
 /// One assistant's read and retry timer, owned by a single signed-in account session.
 @available(macOS 14.0, *)
 @MainActor @Observable
@@ -88,7 +158,9 @@ public final class AgentPetReader {
     private let readSelection: @MainActor () async throws -> AgentPetSelection
     private let readCatalog: @MainActor () async throws -> AgentPetCatalog
     private let sleep: Sleep
+    private let cacheDisplay: @MainActor (NativeDisplayValue<NativeDisplayPet>?) -> Void
     private var projection: AgentPetProjection?
+    private var lastKnownDisplay: NativeDisplayValue<NativeDisplayPet>?
     private var retired = false
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var scheduled: Task<Void, Never>?
@@ -96,18 +168,31 @@ public final class AgentPetReader {
     @ObservationIgnored private var observers = 0
 
     public var value: AgentPetProjection? { scopeIsCurrent ? projection : nil }
+    /// UI may draw this during a cold read or transient failure. The live
+    /// value still distinguishes a loading, unavailable or expired selection.
+    public var cachedDisplay: NativeDisplayValue<NativeDisplayPet>? {
+        guard scopeIsCurrent, let lastKnownDisplay,
+              (0..<NativeDisplaySnapshots.petAge).contains(Date().timeIntervalSince(lastKnownDisplay.observedAt)) else {
+            return nil
+        }
+        return lastKnownDisplay
+    }
     private var scopeIsCurrent: Bool { !retired && isCurrent() }
 
     public init(agentPrincipal: String, isPrimary: Bool, isCurrent: @escaping NativeDispatchGate,
                 readSelection: @escaping @MainActor () async throws -> AgentPetSelection,
                 readCatalog: @escaping @MainActor () async throws -> AgentPetCatalog,
-                sleep: @escaping Sleep = { try await ContinuousClock().sleep(for: $0) }) {
+                sleep: @escaping Sleep = { try await ContinuousClock().sleep(for: $0) },
+                seed: NativeDisplayValue<NativeDisplayPet>? = nil,
+                cacheDisplay: @escaping @MainActor (NativeDisplayValue<NativeDisplayPet>?) -> Void = { _ in }) {
         self.agentPrincipal = agentPrincipal
         self.isPrimary = isPrimary
         self.isCurrent = isCurrent
         self.readSelection = readSelection
         self.readCatalog = readCatalog
         self.sleep = sleep
+        self.lastKnownDisplay = seed
+        self.cacheDisplay = cacheDisplay
     }
 
     /// Starts a read when the first surface begins observing this reader.
@@ -154,6 +239,7 @@ public final class AgentPetReader {
         retired = true
         observers = 0
         cancelReads()
+        lastKnownDisplay = nil
         publish(nil)
     }
 
@@ -171,6 +257,9 @@ public final class AgentPetReader {
             let selection = try await readSelection()
             guard scopeIsCurrent, !Task.isCancelled else { return }
             guard selection.agent == agentPrincipal else { throw NativeDomainClientFailure.invalidResponse }
+            if let previous = lastKnownDisplay, !previous.value.matches(selection, isPrimary: isPrimary) {
+                updateDisplay(nil)
+            }
             let catalog: AgentPetCatalog?
             if AgentPetName.needsCatalog(selection, isPrimary: isPrimary) {
                 let response = try await readCatalog()
@@ -183,6 +272,7 @@ public final class AgentPetReader {
 
             failureIndex = 0
             let value = AgentPetProjection.resolve(selection, catalog: catalog, isPrimary: isPrimary)
+            updateDisplay(NativeDisplayPet.from(value, selection: selection, catalog: catalog))
             let remaining = Self.visitRemaining(selection, catalog: catalog)
             if value.companion != nil, let remaining {
                 guard remaining > 0 else { return publish(.unavailable) }
@@ -191,10 +281,17 @@ public final class AgentPetReader {
             publish(value)
         } catch {
             guard scopeIsCurrent, !Task.isCancelled else { return }
+            if NativeDisplaySnapshots.wasWithdrawn(error) { updateDisplay(nil) }
             publish(.unavailable)
             schedule(after: Self.retryDelays[failureIndex], expiresVisit: false)
             failureIndex = min(failureIndex + 1, Self.retryDelays.count - 1)
         }
+    }
+
+    private func updateDisplay(_ value: NativeDisplayPet?) {
+        let entry = value.map { NativeDisplayValue(value: $0, observedAt: Date()) }
+        lastKnownDisplay = entry
+        cacheDisplay(entry)
     }
 
     private func schedule(after delay: Duration, expiresVisit: Bool) {

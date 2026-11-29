@@ -122,6 +122,16 @@ public final class LookAssetStore {
         return data
     }
 
+    /// Prime only the selected appearance's verified raster bytes. The view
+    /// still owns reduced-transparency handling and materialization geometry.
+    public func warm(_ ground: ResolvedLookGround, scope: Scope, reduceTransparency: Bool) async {
+        guard !reduceTransparency else { return }
+        for layer in ground.layers {
+            guard cache.scope == scope, !Task.isCancelled else { return }
+            _ = await bytes(for: layer.variant, scope: scope)
+        }
+    }
+
     /// Layer preparation is atomic for each appearance. A failed or
     /// unsupported layer leaves the declared base and its ink ramp.
     public func materialize(_ ground: ResolvedLookGround, viewportPixels: CGSize,
@@ -140,5 +150,141 @@ public final class LookAssetStore {
         }
         guard cache.scope == scope, !Task.isCancelled else { return nil }
         return MaterializedLookGround(tone: ground.tone, base: ground.base, ink: ground.ink, layers: layers)
+    }
+}
+
+// Persist only the decoded Look projection. Encoding with the manifest's
+// field names lets the existing validator recheck every restored component.
+private extension KeyedEncodingContainer<Field> {
+    mutating func put<T: Encodable>(_ value: T, _ key: String) throws {
+        try encode(value, forKey: Field(key))
+    }
+}
+
+extension LookPack: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(LookPackContract.packProfile, "profile")
+        try c.put(id, "pack_id")
+        try c.put(version, "version")
+        try c.put(digest, "digest")
+        try c.put(publisher, "publisher")
+        try c.put(name, "name")
+        try c.put(accent, "accent")
+        try c.put(chat, "chat")
+        try c.put(panel, "panel")
+        try c.put(startCardBand.map { ["band": $0] }, "start_card")
+        try c.put(derived.mapKeysToAppearanceNames(), "derived")
+    }
+}
+
+extension LookPack.Publisher: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        switch self {
+        case .atum:
+            try c.put("atum", "kind")
+        case .app(let appID):
+            try c.put("app", "kind")
+            try c.put(appID, "app_id")
+        }
+    }
+}
+
+extension LookAppearances: Encodable where Value: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(light, "light")
+        try c.put(dark, "dark")
+    }
+}
+
+extension LookPack.Chat: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(background, "background")
+        try c.put(tokens, "tokens")
+    }
+}
+
+extension LookPack.Panel: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(background, "background")
+        try c.put(derived.mapKeysToAppearanceNames(), "derived")
+        try c.put(chrome, "chrome")
+        try c.put(chromeDerived.mapKeysToAppearanceNames(), "chrome_derived")
+        try c.put(pageBase, "page_base")
+    }
+}
+
+private extension Dictionary where Key == LookAppearance, Value == LookInkRamp {
+    func mapKeysToAppearanceNames() -> [String: LookInkRamp] {
+        Dictionary<String, LookInkRamp>(uniqueKeysWithValues: map { ($0.key.rawValue, $0.value) })
+    }
+}
+
+extension LookGround: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(tone.rawValue, "tone")
+        try c.put(base, "base")
+        try c.put(layers, "layers")
+    }
+}
+
+extension LookLayer: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(asset, "asset")
+        try c.put(fit.rawValue, "fit")
+        try c.put(tilePixels, "tile_px")
+        try c.put(position.rawValue, "position")
+        try c.put(opacity, "opacity")
+    }
+}
+
+extension LookAssetReference: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(sha256, "sha256")
+        try c.put(kind.rawValue, "kind")
+        try c.put(width, "width")
+        try c.put(height, "height")
+        try c.put(variants, "variants")
+    }
+}
+
+extension LookAssetVariant: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(mime.rawValue, "mime")
+        try c.put(sha256, "sha256")
+        try c.put(bytes, "bytes")
+        try c.put(width, "width")
+        try c.put(height, "height")
+        try c.put(use.rawValue, "use")
+    }
+}
+
+extension LookInkRamp: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        try ["worst": worst, "ink": ink, "ink_soft": inkSoft, "ink_muted": inkMuted,
+             "ink_faint": inkFaint, "line": line, "scrim": scrim].encode(to: encoder)
+    }
+}
+
+extension LookChatTokens: Encodable {
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Field.self)
+        try c.put(["foreground": colors.foreground, "background": colors.background,
+                   "owner_bubble": colors.ownerBubble, "app_bubble": colors.appBubble,
+                   "bubble_foreground": colors.bubbleForeground, "border": colors.border], "colors")
+        try c.put(["owner_bubble": radii.ownerBubble.rawValue, "app_bubble": radii.appBubble.rawValue,
+                   "composer": radii.composer.rawValue], "radii")
+        try c.put(["ui": fonts.ui.rawValue, "body": fonts.body.rawValue], "fonts")
+        try c.put(composer.map {
+            ["fill": $0.fill, "ink": $0.ink, "action": $0.action, "action_ink": $0.actionInk]
+        }, "composer")
     }
 }

@@ -17,6 +17,13 @@ public final class AppWorkspaceReads {
             versionID = app.appVersionID
             slug = app.app
         }
+
+        var diskKey: String { appID.rawValue + "-" + versionID.rawValue + "-" + slug }
+
+        var lookSlot: NativeDisplaySnapshots.Slot<LookPack> {
+            .init(path: "app-look/" + diskKey, maximumBytes: 64 * 1024, maximumAge: lookAge,
+                  accepts: { $0.publisher == .app(appID.rawValue) })
+        }
     }
 
     private struct CachedWorkspace {
@@ -33,8 +40,13 @@ public final class AppWorkspaceReads {
     // pass can cover a full catalog of 100 and still leave room for direct reads.
     private static let prefetchWindow: TimeInterval = 60 * 60
     private static let prefetchLimit = 100
+    nonisolated private static let lookAge: TimeInterval = 7 * 24 * 60 * 60
     private let now: @MainActor () -> Date
     private var cache = [Key: CachedWorkspace]()
+    private var lastKnownLooks = [Key: NativeDisplayValue<LookPack>]()
+    private var withdrawnLooks = Set<Key>()
+    @ObservationIgnored private var seededLookKeys = Set<Key>()
+    @ObservationIgnored private var displayCache: (NativeDisplaySnapshots, NativeDisplaySnapshots.Generation)?
     @ObservationIgnored private var catalogKeys = Set<Key>()
     @ObservationIgnored private var flights = [Key: Flight]()
     @ObservationIgnored private var retryAt: Date?
@@ -53,16 +65,31 @@ public final class AppWorkspaceReads {
         // Resolve against the published descriptor every time. A matching
         // workspace can supply pages after an explicit catalog withdrawal.
         if app.hasLookProjection { return app.look }
-        return workspace(for: app)?.look
+        let key = Key(app)
+        guard !withdrawnLooks.contains(key) else { return nil }
+        if let workspace = workspace(for: app), workspace.hasLookProjection { return workspace.look }
+        guard let (snapshots, generation) = displayCache, snapshots.isCurrent(generation),
+              let entry = lastKnownLooks[key], (0..<Self.lookAge).contains(now().timeIntervalSince(entry.observedAt))
+        else { return nil }
+        return entry.value
+    }
+
+    /// Bind ahead of the first live catalog. The saved packs only become
+    /// eligible after a matching live descriptor is published.
+    public func bindDisplayCache(_ snapshots: NativeDisplaySnapshots, generation: NativeDisplaySnapshots.Generation) {
+        guard displayCache?.1 != generation else { return }
+        reset()
+        displayCache = (snapshots, generation)
     }
 
     /// Call only when a catalog is published or cleared. A failed catalog
     /// read leaves its last good catalog and matching manifest flights in place.
-    public func updateCatalog(_ catalog: AppCatalogResponse?) {
+    public func updateCatalog(_ catalog: AppCatalogResponse?, withdrawDisplay: Bool = false) {
         prefetchTask?.cancel()
         prefetchTask = nil
         catalogKeys = Set((catalog?.apps ?? []).filter(\.hasSurface).map(Key.init))
         cache = cache.filter { catalogKeys.contains($0.key) }
+        updateLookCache(catalog, withdrawDisplay: withdrawDisplay)
         for key in Array(flights.keys) where !catalogKeys.contains(key) {
             flights.removeValue(forKey: key)?.task.cancel()
         }
@@ -80,6 +107,10 @@ public final class AppWorkspaceReads {
         cancelReads()
         catalogKeys.removeAll()
         cache.removeAll()
+        displayCache = nil
+        lastKnownLooks.removeAll()
+        withdrawnLooks.removeAll()
+        seededLookKeys.removeAll()
         retryAt = nil
         prefetchAttempts.removeAll()
     }
@@ -145,14 +176,48 @@ public final class AppWorkspaceReads {
         case .success(let workspace):
             guard workspace.slug == key.slug, workspace.appVersionID == key.versionID else { return false }
             cache[key] = CachedWorkspace(value: workspace, readAt: now())
+            withdrawnLooks.remove(key)
+            if workspace.hasLookProjection { saveLook(workspace.look, key: key) }
             return true
         case .failure(let error):
+            if NativeDisplaySnapshots.wasWithdrawn(error) {
+                withdrawnLooks.insert(key)
+                saveLook(nil, key: key)
+            }
             if case let .http(http)? = error as? NativeDomainClientFailure,
                http.response.error == .rateLimited, let seconds = http.retryAfterSeconds {
                 let end = now().addingTimeInterval(TimeInterval(max(1, seconds)))
                 retryAt = max(retryAt ?? end, end)
             }
             return false
+        }
+    }
+
+    private func updateLookCache(_ catalog: AppCatalogResponse?, withdrawDisplay: Bool) {
+        let legacy = Set((catalog?.apps ?? []).filter { $0.hasSurface && !$0.hasLookProjection }.map(Key.init))
+        lastKnownLooks = lastKnownLooks.filter { legacy.contains($0.key) }
+        withdrawnLooks.formIntersection(legacy)
+        seededLookKeys.formIntersection(legacy)
+        guard catalog != nil || withdrawDisplay, let (snapshots, generation) = displayCache,
+              snapshots.isCurrent(generation) else { return }
+        snapshots.retainFiles(in: "app-look", names: Set(legacy.map(\.diskKey)), generation: generation)
+        for key in legacy {
+            if seededLookKeys.insert(key).inserted {
+                lastKnownLooks[key] = snapshots.read(key.lookSlot, in: generation)
+            }
+        }
+    }
+
+    private func saveLook(_ pack: LookPack?, key: Key) {
+        guard seededLookKeys.contains(key), let (snapshots, generation) = displayCache,
+              snapshots.isCurrent(generation) else { return }
+        if let pack, key.lookSlot.accepts(pack) {
+            let entry = NativeDisplayValue(value: pack, observedAt: now())
+            snapshots.write(entry, to: key.lookSlot, in: generation)
+            lastKnownLooks[key] = entry
+        } else {
+            snapshots.remove(key.lookSlot.path, in: generation)
+            lastKnownLooks[key] = nil
         }
     }
 }
