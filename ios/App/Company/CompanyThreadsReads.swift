@@ -2,12 +2,14 @@ import AtumChat
 import AtumNativeAPI
 import Foundation
 
-/// The room-list membership change signal. Admission itself uses the
-/// synchronized joined members, since the room list contains only heroes.
+/// The room-list membership change signal. Admission still requires a
+/// successful synchronized joined-member read on this session epoch.
 struct CompanyTurnMembershipKey: Equatable {
     let session: ObjectIdentifier
+    let epoch: UInt64
     let memberCount: UInt64
-    let heroes: Set<String>
+    let confirmedMembers: Set<String>?
+    let membersCurrent: Bool
 }
 
 /// The joined-member proof has its own clock. Neither a blocked refresh nor
@@ -65,9 +67,12 @@ final class CompanyTurnProofLease {
 extension LiveAppModel {
     func companyTurnMembershipKey(roomID: String) -> CompanyTurnMembershipKey? {
         guard let liveMatrix, liveMatrix.isReady,
+              liveMatrix.roomMembership(roomID) == .joined,
               let room = liveMatrix.rooms.first(where: { $0.roomID == roomID }) else { return nil }
-        return CompanyTurnMembershipKey(session: ObjectIdentifier(liveMatrix), memberCount: room.memberCount,
-                                        heroes: Set(room.memberUserIDs))
+        return CompanyTurnMembershipKey(session: ObjectIdentifier(liveMatrix), epoch: liveMatrix.sessionEpoch,
+                                        memberCount: room.memberCount,
+                                        confirmedMembers: room.membersConfirmed ? Set(room.memberUserIDs) : nil,
+                                        membersCurrent: room.membersCurrent)
     }
 
     /// The rooms whose threads Team Space lists: the company's channels and

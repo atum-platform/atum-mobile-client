@@ -3,6 +3,10 @@ import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 
+protocol UnreadFlagTimelineSource: ChatTimelineSource {
+    func clearUnreadFlag() async throws
+}
+
 // One open room's timeline as the store uses it (plan §2.2, §2.3), over any
 // `ChatTimelineSource`: the SDK's (`SDKTimelineSource`) in the app, the
 // scripted one in Debug UI tests. Everything here is the same for both, so a
@@ -29,6 +33,9 @@ struct TimelinePublication: Sendable {
     /// to the next timeline, so a renewal keeps their rows' IDs.
     let echoAliases: [String: String]
     let agentScreenAskEventID: String?
+    let companyTurnScope: RoomContext.CompanyTurnScope?
+    let mappedSenderIDs: Set<String>
+    var followsChanges = true
 }
 
 struct ParsedBody: Equatable, Sendable {
@@ -46,6 +53,9 @@ actor TimelinePipeline {
     private var projector: TimelineProjector
     private var parsedBodies = [String: ParsedBody]()
     private var echoAliases = [String: String]()
+    private var mappedSenderIDs = Set<String>()
+    private var knownNames = [String: String]()
+    private var lastPublishedRows = [ChatRow]()
 
     init(roomID: String, context: RoomContext, generation: UInt64, calendar: Calendar,
          echoAliases: [String: String]) {
@@ -80,9 +90,26 @@ actor TimelinePipeline {
         return publication(projected)
     }
 
-    func setTyping(_ names: [String], now: Date) -> TimelinePublication {
+    func setTyping(_ names: [String], now: Date) -> TimelinePublication? {
+        guard projector.typingNames != names else { return nil }
         projector.typingNames = names
         return publication(projector.project(now: now))
+    }
+
+    func updatePresentation(scope: RoomContext.CompanyTurnScope?, knownNames: [String: String],
+                            now: Date) -> TimelinePublication? {
+        let scopeChanged = projector.context.companyTurnScope != scope
+        guard scopeChanged || self.knownNames != knownNames else { return nil }
+        projector.context.companyTurnScope = scope
+        self.knownNames = knownNames
+        guard projector.sequence > 0 else { return nil }
+        let projected = projector.project(now: now)
+        if scopeChanged { absorb(projected.snapshot.rows.map(\.item)) }
+        let previousRows = lastPublishedRows
+        var publication = publication(projected)
+        guard scopeChanged || publication.projected.snapshot.rows != previousRows else { return nil }
+        publication.followsChanges = scopeChanged
+        return publication
     }
 
     func setLoadingEarlier(_ loading: Bool, now: Date) -> TimelinePublication? {
@@ -135,6 +162,7 @@ actor TimelinePipeline {
             }
         }
         let live = Set(projector.buffer.items.lazy.map(\.id))
+        mappedSenderIDs = Set(projector.buffer.items.lazy.map(\.sender))
         parsedBodies = parsedBodies.filter { live.contains($0.key) }
         projector.replyDetails = projector.replyDetails.filter { live.contains($0.key) }
     }
@@ -145,8 +173,28 @@ actor TimelinePipeline {
                      context.agentUserIDs.count == 1, let agent = context.agentUserIDs.first {
             AgentScreenAsk.eventID(in: projector.buffer.items, agentUserID: agent)
         } else { nil }
+        var projected = projected
+        for index in projected.snapshot.rows.indices where !knownNames.isEmpty {
+            var row = projected.snapshot.rows[index]
+            if row.item.kind.isEventContent {
+                row.item.senderName = MobileSenderLabelPolicy.label(senderID: row.item.sender,
+                    profileDisplayName: row.item.senderName, knownNames: knownNames)
+            }
+            if var details = row.replyDetails, case let .ready(sender, profile, preview) = details.state {
+                details.state = .ready(sender: sender, senderName: MobileSenderLabelPolicy.label(
+                    senderID: sender, profileDisplayName: profile, knownNames: knownNames), preview: preview)
+                row.replyDetails = details
+            }
+            for reader in row.readers.indices {
+                row.readers[reader].name = MobileSenderLabelPolicy.label(senderID: row.readers[reader].userID,
+                    profileDisplayName: row.readers[reader].name, knownNames: knownNames)
+            }
+            projected.snapshot.rows[index] = row
+        }
+        lastPublishedRows = projected.snapshot.rows
         return TimelinePublication(projected: projected, parsedBodies: parsedBodies, echoAliases: echoAliases,
-                                   agentScreenAskEventID: ask)
+                                   agentScreenAskEventID: ask, companyTurnScope: context.companyTurnScope,
+                                   mappedSenderIDs: mappedSenderIDs)
     }
 
     private static func rendersMarkdown(_ kind: ChatItem.Kind) -> Bool {
@@ -177,6 +225,7 @@ final class TimelineController {
     private var pageRequest: Task<Bool, Error>?
     private var outputEnded = false
     private var paginationState = PaginationState.idle(hitTimelineStart: false)
+    private var projectionTail: Task<Void, Never>?
     private let pagePublicationTimeout: Duration
 
     /// Called on the main actor, in source order.
@@ -232,41 +281,26 @@ final class TimelineController {
         let (initialBatch, completion) = AsyncStream<Void>.makeStream()
         if awaitingInitialBatch { initialBatchApplied = completion }
         let outputs = source.outputs
-        consumer = Task { [weak self, pipeline, clock] in
+        consumer = Task { [weak self] in
             for await output in outputs {
                 guard let self, !self.isClosed else { return }
                 switch output {
                 case let .batch(batch):
-                    do {
-                        let publication = try await pipeline.apply(batch, now: clock())
-                        guard !self.isClosed else { return }
-                        self.onPublication?(publication)
-                        let initial = self.onInitialBatch
-                        self.onInitialBatch = nil
-                        initial?(publication)
-                        self.finishInitialBatch()
-                    } catch {
-                        guard !self.isClosed else { return }
-                        self.outputEnded = true
-                        self.finishInitialBatch()
-                        self.pagePublication?.completion.finish()
-                        self.onFailure?()
-                        return
+                    await self.projectInOrder { controller in
+                        await controller.consume(batch)
                     }
+                    if self.outputEnded { return }
                 case let .pagination(state):
-                    self.paginationState = state
-                    if state == .paginating {
-                        self.pagePublication?.started = true
-                        self.pagePublication?.idle = false
-                    }
-                    self.onPaginationStatus?(state)
-                    if let publication = await pipeline.setLoadingEarlier(state == .paginating, now: clock()),
-                       !self.isClosed {
-                        self.onPublication?(publication)
-                    }
-                    if state != .paginating {
-                        self.pagePublication?.idle = true
-                        self.pagePublication?.completion.yield(.idle)
+                    await self.projectInOrder { controller in
+                        if state == .paginating {
+                            controller.pagePublication?.started = true
+                            controller.pagePublication?.idle = false
+                        }
+                        await controller.publishPagination(state)
+                        if state != .paginating {
+                            controller.pagePublication?.idle = true
+                            controller.pagePublication?.completion.yield(.idle)
+                        }
                     }
                 case let .outputBoundary(id):
                     if id == self.pagePublication?.id {
@@ -286,6 +320,38 @@ final class TimelineController {
             _ = await iterator.next()
             finishInitialBatch()
         }
+    }
+
+    private func consume(_ batch: ChatTimelineBatch) async {
+        do {
+            let publication = try await pipeline.apply(batch, now: clock())
+            guard !isClosed else { return }
+            onPublication?(publication)
+            let initial = onInitialBatch
+            onInitialBatch = nil
+            initial?(publication)
+            finishInitialBatch()
+        } catch {
+            guard !isClosed else { return }
+            outputEnded = true
+            finishInitialBatch()
+            pagePublication?.completion.finish()
+            onFailure?()
+        }
+    }
+
+    /// A scope, name or typing update can arrive while a batch is projecting.
+    /// Deliver each sequence before its successor so the store still sees
+    /// the batch's insert, reply and retry effects.
+    private func projectInOrder(_ update: @escaping @MainActor @Sendable (TimelineController) async -> Void) async {
+        let previous = projectionTail
+        let next = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !self.isClosed else { return }
+            await update(self)
+        }
+        projectionTail = next
+        await next.value
     }
 
     private func finishInitialBatch() {
@@ -312,21 +378,39 @@ final class TimelineController {
 
     // MARK: Non-diff inputs
 
+    func updatePresentation(scope: RoomContext.CompanyTurnScope?, knownNames: [String: String]) async {
+        await projectInOrder { controller in
+            let publication = await controller.pipeline.updatePresentation(scope: scope, knownNames: knownNames,
+                                                                             now: controller.clock())
+            controller.publish(publication)
+        }
+    }
+
+    func clearUnreadFlag() async throws {
+        guard !isClosed, let live = source as? any UnreadFlagTimelineSource else { throw CancellationError() }
+        try await live.clearUnreadFlag()
+    }
+
     func setTyping(_ names: [String]) async {
-        let publication = await pipeline.setTyping(names, now: clock())
-        guard !isClosed else { return }
-        onPublication?(publication)
+        await projectInOrder { controller in
+            controller.publish(await controller.pipeline.setTyping(names, now: controller.clock()))
+        }
     }
 
     func settleSchedule(_ execution: ChatScheduleExecution) async {
-        let publication = await pipeline.settleSchedule(execution, now: clock())
-        guard !isClosed else { return }
-        onPublication?(publication)
+        await projectInOrder { controller in
+            controller.publish(await controller.pipeline.settleSchedule(execution, now: controller.clock()))
+        }
     }
 
     func tick() async {
-        let publication = await pipeline.tick(now: clock())
-        guard !isClosed else { return }
+        await projectInOrder { controller in
+            controller.publish(await controller.pipeline.tick(now: controller.clock()))
+        }
+    }
+
+    private func publish(_ publication: TimelinePublication?) {
+        guard !isClosed, let publication else { return }
         onPublication?(publication)
     }
 
@@ -433,12 +517,16 @@ final class TimelineController {
     /// A missing idle must not leave the core/pager at `.paginating` after
     /// the call completed: that would make the next search wait forever too.
     private func finishPageStatusIfNeeded(hitStart: Bool) async {
-        guard paginationState == .paginating else { return }
-        paginationState = .idle(hitTimelineStart: hitStart)
-        onPaginationStatus?(paginationState)
-        if let publication = await pipeline.setLoadingEarlier(false, now: clock()), !isClosed {
-            onPublication?(publication)
+        await projectInOrder { controller in
+            guard controller.paginationState == .paginating else { return }
+            await controller.publishPagination(.idle(hitTimelineStart: hitStart))
         }
+    }
+
+    private func publishPagination(_ state: PaginationState) async {
+        paginationState = state
+        onPaginationStatus?(state)
+        publish(await pipeline.setLoadingEarlier(state == .paginating, now: clock()))
     }
 
     /// B13 (`.readPublic` / `.readPrivate`) and B15 (`.fullyRead(eventID:)`).

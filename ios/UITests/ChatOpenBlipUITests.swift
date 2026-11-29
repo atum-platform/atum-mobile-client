@@ -27,8 +27,10 @@ final class ChatOpenBlipUITests: TranscriptUITestCase {
             XCTAssertFalse(lines.contains { $0.hasPrefix("disappear id=\(id) ") }, id)
         }
         let snapshots = trace.filter { $0.text.hasPrefix("snapshot ") }
-        XCTAssertTrue(snapshots.contains { $0.text.contains("marker=true") }, "Missing unread marker")
-        XCTAssertTrue(snapshots.contains { $0.text.contains("loading=true") }, "Missing history load")
+        let cached = try XCTUnwrap(snapshots.first { $0.text.contains("marker=true loading=false") },
+                                   "Expected cached content before automatic history loading")
+        let loading = try XCTUnwrap(snapshots.first { $0.text.contains("loading=true") }, "Missing history load")
+        XCTAssertLessThan(cached.time, loading.time)
         let late = snapshots.filter { $0.time.timeIntervalSince(start) >= 29 }
         XCTAssertEqual(late.count, 1, "Expected one UI-observed change at the receipt and none for duplicate typing")
         XCTAssertTrue(late.first?.text.contains("idsChanged=false") == true)

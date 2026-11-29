@@ -98,9 +98,29 @@ final class ReadPolicyTests: XCTestCase {
         policy.setMarkedUnread(true, now: 5)
         XCTAssertEqual(policy.tick(now: 5.3), .privateReceipt(eventID: "$a", clearsUnreadFlag: true),
                        "marked unread on the Mac while reading here")
-        policy.finished(succeeded: true, now: 5.4)
+        policy.finished(succeeded: true, clearedUnreadFlag: true, now: 5.4)
         XCTAssertFalse(policy.markedUnread)
         XCTAssertNil(policy.nextDeadline)
+    }
+
+    func testFlagClearFailureAcknowledgesTheReceiptAndWaitsForAnAuthoritativeRemark() {
+        var policy = reading()
+        policy.setMarkedUnread(true, now: 0)
+        XCTAssertEqual(policy.tick(now: 0.3), .privateReceipt(eventID: "$a", clearsUnreadFlag: true))
+        policy.finished(succeeded: true, clearedUnreadFlag: false, now: 0.5)
+        XCTAssertEqual(policy.acknowledgedEventID, "$a")
+        XCTAssertTrue(policy.markedUnread)
+        assertDeadline(policy, 1.5)
+
+        XCTAssertEqual(policy.tick(now: 1.5), .privateReceipt(eventID: "$a", clearsUnreadFlag: true))
+        policy.finished(succeeded: true, clearedUnreadFlag: true, now: 1.6)
+        policy.setMarkedUnread(true, now: 2)
+        XCTAssertFalse(policy.markedUnread)
+        XCTAssertNil(policy.nextDeadline)
+        policy.setMarkedUnread(false, now: 3)
+        policy.setMarkedUnread(true, now: 4)
+        XCTAssertTrue(policy.markedUnread)
+        assertDeadline(policy, 4.3)
     }
 
     func testAMarkUnreadThatArrivesWhileAReceiptIsInFlightIsClearedByAFollowUp() {
@@ -112,7 +132,7 @@ final class ReadPolicyTests: XCTestCase {
         XCTAssertTrue(policy.markedUnread, "the receipt in flight did not clear the flag")
         assertDeadline(policy, 0.7)
         XCTAssertEqual(policy.tick(now: 0.7), .privateReceipt(eventID: "$a", clearsUnreadFlag: true))
-        policy.finished(succeeded: true, now: 0.8)
+        policy.finished(succeeded: true, clearedUnreadFlag: true, now: 0.8)
         XCTAssertFalse(policy.markedUnread)
         XCTAssertNil(policy.nextDeadline)
     }
@@ -124,7 +144,7 @@ final class ReadPolicyTests: XCTestCase {
         // RoomInfo reports our own clear, then the Mac marks it unread again.
         policy.setMarkedUnread(false, now: 0.35)
         policy.setMarkedUnread(true, now: 0.38)
-        policy.finished(succeeded: true, now: 0.4)
+        policy.finished(succeeded: true, clearedUnreadFlag: true, now: 0.4)
         XCTAssertTrue(policy.markedUnread)
         XCTAssertEqual(policy.tick(now: 0.7), .privateReceipt(eventID: "$a", clearsUnreadFlag: true))
     }

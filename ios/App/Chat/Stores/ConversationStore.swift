@@ -42,6 +42,24 @@ struct ConversationRoomInfo: Sendable {
     /// Decision 7: the platform authority desktop's `mentionRoom` asks for
     /// (channel owner or company owner/admin). Only read in a company channel.
     var roomMentionAuthority = false
+    /// The roster's confirmed members. Keep directory decisions conservative
+    /// while membership is unknown, and also consider senders in loaded history.
+    var confirmedMemberUserIDs: Set<String>? = nil
+
+    fileprivate var mappingContext: RoomContext {
+        var context = context
+        context.knownAgentUserIDs = nil
+        switch context.companyTurnScope {
+        case let .channel(root, _): context.companyTurnScope = .channel(threadRoot: root, binding: nil)
+        case .privateCos: context.companyTurnScope = .privateCos(binding: nil)
+        case nil: break
+        }
+        return context
+    }
+
+    fileprivate var mappingAgentUserIDs: Set<String> {
+        context.companyTurnScope == nil ? context.transientAgentUserIDs : []
+    }
 }
 
 /// Builds the room's typing controller (WS3's `TypingController`, B10–B12)
@@ -375,6 +393,7 @@ final class LiveConversationStore: ConversationStore {
     /// owns the in-flight race and schedules a follow-up receipt when the Mac
     /// marks the room unread while this phone is reading at the bottom.
     func markedUnreadChanged(_ marked: Bool) {
+        guard info.threadRootID == nil else { return }
         run(core.markedUnreadChanged(marked, now: clock()))
     }
 
@@ -409,6 +428,8 @@ final class LiveConversationStore: ConversationStore {
     @ObservationIgnored private var lastDraftEditAt: TimeInterval?
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private var controller: TimelineController?
+    @ObservationIgnored private var mapperInfo: ConversationRoomInfo
+    @ObservationIgnored private var mappedSenderIDs = Set<String>()
     /// The store owns a requested page through publication. Replacing a
     /// query cancels its walk, not the shared page or its projection barrier.
     @ObservationIgnored private var searchPage: Task<ChatHistorySearch.Page, Never>?
@@ -457,6 +478,7 @@ final class LiveConversationStore: ConversationStore {
         agentUserIDs = info.context.agentUserIDs
         shareActivity = info.shareActivity
         self.info = info
+        mapperInfo = info
         self.mediaComposer = mediaComposer
         self.localMediaDraft = localMediaDraft
         self.turnStop = turnStop
@@ -465,7 +487,7 @@ final class LiveConversationStore: ConversationStore {
         draftValue = draft
         localMediaFiles = localMediaDraft.filesByDisplayID
         core = ConversationCore(context: info.context, draft: draft, history: history)
-        _ = core.markedUnreadChanged(info.isMarkedUnread, now: clock())
+        if info.threadRootID == nil { _ = core.markedUnreadChanged(info.isMarkedUnread, now: clock()) }
         actions = ChatActions(
             retrySend: { [weak self] id in self?.retrySend(id) },
             deleteSend: { [weak self] id in self?.deleteSend(id) },
@@ -486,34 +508,75 @@ final class LiveConversationStore: ConversationStore {
     }
 
     /// Reconcile late account/room identity without replacing the store or
-    /// dropping its draft and send state. A true result requires reattaching:
-    /// the old SDK mapper discarded unrecognized markers, so reprojecting its
-    /// already-mapped values would leave stale centred notices on screen.
+    /// dropping its draft and send state. Reattach only if the raw mapping
+    /// for this room can change. Names and company proof project over the buffer.
     @discardableResult
     func updateRoomInfo(_ updated: ConversationRoomInfo,
                         makeTyping: ConversationTypingFactory? = nil) -> Bool {
         guard !isClosed, updated.roomID == roomID,
               updated.context.ownUserID == ownUserID else { return false }
-        guard info.context != updated.context || info.knownNames != updated.knownNames
-                || info.catalogBotUserIDs != updated.catalogBotUserIDs else { return false }
-        // Close callbacks before changing identity so an in-flight publication
-        // from the old mapper cannot consume the refreshed projection boundary.
-        detach()
+        let scopeChanged = info.context.companyTurnScope != updated.context.companyTurnScope
+        let namesChanged = info.knownNames != updated.knownNames
+        let changedSenders = mapperInfo.mappingAgentUserIDs.symmetricDifference(updated.mappingAgentUserIDs)
+            .union(mapperInfo.catalogBotUserIDs.symmetricDifference(updated.catalogBotUserIDs))
+        let relevantSenders = updated.confirmedMemberUserIDs?.union(mappedSenderIDs)
+        let mappingChanged = mapperInfo.mappingContext != updated.mappingContext
+            || (mapperInfo.roomIsEncrypted == false) != (updated.roomIsEncrypted == false)
+            || (mapperInfo.languageCode != updated.languageCode
+                && updated.context.kind == .appBot)
+            || (relevantSenders.map { !$0.isDisjoint(with: changedSenders) } ?? !changedSenders.isEmpty)
         info = updated
+        if let makeTyping { self.makeTyping = makeTyping }
+        if !mappingChanged {
+            if scopeChanged {
+                core.updateCompanyTurnScope(updated.context.companyTurnScope)
+                sync()
+            }
+            if namesChanged, let typing = typing as? TypingController {
+                typing.updateLabel { userID, profile in
+                    MobileSenderLabelPolicy.label(senderID: userID, profileDisplayName: profile,
+                                                  knownNames: updated.knownNames)
+                }
+            }
+            if scopeChanged || namesChanged { updateTimelinePresentation() }
+            return false
+        }
+        // Withdraw protected rows before retaining anything for handover.
+        core.updateContext(updated.context, replacingMapping: true)
+        detach()
+        mapperInfo = updated
         if kind != updated.context.kind { hasTurnStopSnapshot = false }
         kind = updated.context.kind
         agentUserIDs = updated.context.agentUserIDs
-        self.makeTyping = makeTyping
-        core.updateContext(updated.context)
         typingChanged(typingNames)
         return true
     }
 
-    func updateChannelThreadBinding(_ binding: CompanyTurnBinding?) -> Bool {
-        guard let rootID = info.threadRootID, case .channel = info.context.companyTurnScope else { return false }
-        var updated = info
-        updated.context.companyTurnScope = .channel(threadRoot: rootID, binding: binding)
-        return updateRoomInfo(updated)
+    func updateChannelThreadBinding(_ binding: CompanyTurnBinding?) {
+        guard let rootID = info.threadRootID, case .channel = info.context.companyTurnScope else { return }
+        updateCompanyTurnScope(.channel(threadRoot: rootID, binding: binding))
+    }
+
+    func withdrawPrivateCosTurnBinding() {
+        guard case .privateCos = info.context.companyTurnScope else { return }
+        updateCompanyTurnScope(.privateCos(binding: nil))
+    }
+
+    private func updateCompanyTurnScope(_ scope: RoomContext.CompanyTurnScope) {
+        guard info.context.companyTurnScope != scope else { return }
+        info.context.companyTurnScope = scope
+        core.updateCompanyTurnScope(scope)
+        sync()
+        updateTimelinePresentation()
+    }
+
+    private func updateTimelinePresentation() {
+        guard let controller else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.controller === controller else { return }
+            await controller.updatePresentation(scope: self.info.context.companyTurnScope,
+                                                knownNames: self.info.knownNames)
+        }
     }
 
     // MARK: Protocol
@@ -726,7 +789,8 @@ final class LiveConversationStore: ConversationStore {
 
     /// The parsed markdown for a row, if its body has not changed since.
     func parsedBody(for row: ChatRow) -> AttributedString? {
-        guard let parsed = parsedBodies[row.id], parsed.body == row.item.body else { return nil }
+        guard let parsed = parsedBodies[row.id], parsed.body == row.item.body,
+              parsed.markdownBody == row.item.markdownBody else { return nil }
         return parsed.attributed
     }
 
@@ -747,10 +811,13 @@ final class LiveConversationStore: ConversationStore {
         roomIsCurrent = isCurrent
         generation &+= 1
         let generation = generation
+        mapperInfo = info
         let isEncrypted = TimelineController.cachedEncryption(of: room)
         roomIsEncrypted = isEncrypted
+        // Keep SDK profile labels as fallbacks in the buffer. Account names
+        // are applied by the existing controller to every projection.
         let mapperRoom = ItemMapperRoom(roomID: roomID, context: info.context, isEncrypted: isEncrypted,
-                                        knownNames: info.knownNames,
+                                        knownNames: [:],
                                         catalogBotUserIDs: info.catalogBotUserIDs,
                                         languageCode: info.languageCode)
         do {
@@ -811,6 +878,8 @@ final class LiveConversationStore: ConversationStore {
         }
         self.controller = controller
         lastSequence = 0
+        await controller.updatePresentation(scope: info.context.companyTurnScope, knownNames: info.knownNames)
+        guard generation == self.generation, !isClosed else { return }
         controller.onPublication = { [weak self] publication in self?.receive(publication) }
         controller.onInitialBatch = { [weak self] publication in
             guard let self, self.generation == generation, !self.isClosed,
@@ -927,11 +996,14 @@ final class LiveConversationStore: ConversationStore {
             agentScreenAskEventID = publication.agentScreenAskEventID
         }
         identityAliases = publication.echoAliases
+        mappedSenderIDs = publication.mappedSenderIDs
         rebuildsAfterFailure = 0
         if parsedBodies.mapValues(\.body) != publication.parsedBodies.mapValues(\.body) {
             parsedBodies = publication.parsedBodies
         }
-        let effects = core.receive(projected, now: clock())
+        let effects = core.receive(projected, now: clock(),
+                                   companyTurnScopeIsCurrent: publication.companyTurnScope == info.context.companyTurnScope,
+                                   followsChanges: publication.followsChanges)
         matchLocalMedia(in: projected.snapshot.rows)
         sync()
         run(effects)
@@ -1212,10 +1284,12 @@ final class LiveConversationStore: ConversationStore {
         let roomKind = info.context.kind.rawValue
         let receipt = mainEventID.map { ChatReceipt.readMain(eventID: $0, isPrivate: !shareActivity) }
             ?? ShareActivityPreference.receipt(sharing: shareActivity)
+        let needsReceipt = core.read.inFlight != core.read.acknowledgedEventID
+        let generation = generation
         Task { @MainActor [weak self] in
             var succeeded = true
             do {
-                try await controller.sendReceipt(receipt)
+                if needsReceipt { try await controller.sendReceipt(receipt) }
             } catch {
                 succeeded = false
                 LiveFlowLog.send(outcome: "read_failed", roomKind: roomKind, roomID: roomID)
@@ -1223,7 +1297,19 @@ final class LiveConversationStore: ConversationStore {
             // Always reported, also after a renewal replaced the timeline:
             // the policy holds one request in flight until it hears back.
             guard let self else { return }
-            self.run(self.core.receiptFinished(succeeded: succeeded, now: self.clock()))
+            var cleared = false
+            if succeeded, generation == self.generation, self.roomIsCurrent?() != false,
+               self.core.read.shouldClearUnreadAfterReceipt {
+                do {
+                    try await controller.clearUnreadFlag()
+                    cleared = true
+                } catch {
+                    LiveFlowLog.send(outcome: "unread_clear_failed", roomKind: roomKind, roomID: roomID)
+                }
+            }
+            self.run(self.core.receiptFinished(succeeded: succeeded,
+                                              clearedUnreadFlag: cleared && generation == self.generation,
+                                              now: self.clock()))
         }
     }
 
