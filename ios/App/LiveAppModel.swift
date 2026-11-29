@@ -799,7 +799,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return false
         }
-        signOutInProgress = true
+        beginSignOutPreflight()
         personalChatRestoreSession.beginSignOut()
         liveMatrix?.clearPersonalChatClaimChecks()
         // Phone approvals: fence any in-flight set-up, revoke this iPhone's
@@ -912,7 +912,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return false
         }
-        signOutInProgress = true
+        beginSignOutPreflight()
         do {
             let recoveryState = try contextlessRecoveryState()
             guard StatusRecoverySignOutPolicy.authorizesArchive(
@@ -4248,7 +4248,13 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
-        activeAgentScreen?.suspend()
+        if let cleanup = activeAgentScreen?.suspend() {
+            let assertion = LiveBackgroundAssertion(name: "atum.screen-release")
+            Task {
+                await cleanup.value
+                assertion.end()
+            }
+        }
         returningFromBackground = true
         // B13: nothing is marked read in the background.
         conversation?.bottomVisible = false
@@ -7771,7 +7777,7 @@ extension LiveAppModel {
     /// Non-visual desk entry point. One viewer engine survives panel changes
     /// within the same foreground conversation and Matrix device.
     func agentScreen(roomID: String) async -> AgentScreen? {
-        guard let activeChat = conversation, activeChat.roomID == roomID,
+        guard !signOutInProgress, let activeChat = conversation, activeChat.roomID == roomID,
               let matrix = liveMatrix, let current = context,
               let desk = agentDeskContext(roomID: roomID), desk.agent.runsOnHermes,
               let agentUserID = desk.agent.matrixUser?.rawValue else { return nil }
@@ -7792,8 +7798,6 @@ extension LiveAppModel {
         guard isCurrent(), (try? await matrix.requireAgentScreenRoom(scope, agentUserID: agentUserID)) != nil,
               !Task.isCancelled, isCurrent(), liveMatrix === matrix else { return nil }
         if let engine = activeAgentScreen, !engine.isStopped, engine.scope == scope { return engine }
-        stopAgentScreen()
-
         let engine = AgentScreen(
             scope: scope, isCurrent: isCurrent,
             accessToken: { [weak self] in
@@ -7826,13 +7830,12 @@ extension LiveAppModel {
                         isCurrent() && self?.liveMatrix === matrix && activeChat?.agentScreenAskEventID == ask
                     })
             })
-        activeAgentScreen = engine
-        return engine
+        return installAgentScreen(engine)
     }
 
     private func screenScopeIsCurrent(_ scope: AgentScreenScope, agentUserID: String,
                                       store: LiveConversationStore) -> Bool {
-        guard isSceneActive, case .signedIn = stage, conversation === store,
+        guard isSceneActive, !signOutInProgress, case .signedIn = stage, conversation === store,
               store.roomID == scope.roomID, store.kind == .assistant,
               let session = liveMatrix?.runtime.ticket.session,
               session.userID == scope.ownerUserID, session.deviceID == scope.deviceID,
@@ -7845,6 +7848,22 @@ extension LiveAppModel {
         case .personal, .unknown: return true
         default: return false
         }
+    }
+
+    func beginSignOutPreflight() {
+        signOutInProgress = true
+        stopAgentScreen()
+    }
+
+    @discardableResult
+    func installAgentScreen(_ engine: AgentScreen) -> AgentScreen? {
+        guard !signOutInProgress else {
+            engine.stop()
+            return nil
+        }
+        stopAgentScreen()
+        activeAgentScreen = engine
+        return engine
     }
 
     private func stopAgentScreen() {

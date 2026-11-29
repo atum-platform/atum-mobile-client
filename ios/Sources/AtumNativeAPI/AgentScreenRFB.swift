@@ -46,11 +46,15 @@ actor AgentScreenRFB {
 
     init(wire: any AgentScreenRFBWire) { self.wire = wire }
 
-    func nextFrame() async throws -> AgentScreenFrame {
+    func connect() async throws {
         if needsHandshake {
             try await handshake()
             needsHandshake = false
         }
+    }
+
+    func nextFrame() async throws -> AgentScreenFrame {
+        try await connect()
         while true {
             try Task.checkCancellation()
             let type = try await read(1).first

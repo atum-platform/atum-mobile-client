@@ -56,6 +56,98 @@ final class AgentScreenEngineTests: XCTestCase {
         fixture.engine.stop()
     }
 
+    func testExplicitTakeoverFromAnotherViewerUsesObservedRevision() async {
+        let fixture = Fixture()
+        fixture.transport.currentStatus = Fixture.other(5)
+        await connectWatch(fixture)
+        XCTAssertTrue(fixture.engine.controlHeldElsewhere)
+
+        fixture.transport.currentStatus = Fixture.other(6)
+        await fixture.engine.takeControl()
+        XCTAssertEqual(fixture.transport.opens.last, .control(session: Fixture.session, revision: 5))
+        XCTAssertEqual(fixture.engine.problem, .controlMoved)
+        XCTAssertEqual(fixture.transport.redeemed.count, 1)
+        XCTAssertTrue(fixture.transport.releases.isEmpty)
+
+        await fixture.engine.discover(follow: true)
+        XCTAssertEqual(fixture.transport.opens.last, .watch(session: Fixture.session))
+        fixture.control.push(.success(Fixture.frame))
+        await until { fixture.engine.phase == .watching }
+        await fixture.engine.takeControl()
+        XCTAssertEqual(fixture.transport.opens.last, .control(session: Fixture.session, revision: 6))
+        fixture.reconnectedWatch.push(.success(Fixture.frame))
+        await until { fixture.engine.inputEnabled }
+        XCTAssertEqual(fixture.engine.status, Fixture.controlled(7))
+        fixture.engine.stop()
+    }
+
+    func testCloseDuringAcquireReconcilesLostReplyBeforeReusingSession() async {
+        let fixture = Fixture()
+        await connectWatch(fixture)
+        fixture.transport.parkOpen = true
+        fixture.transport.openErrorOnce = AgentScreenFailure.unavailable
+        let takeover = Task { await fixture.engine.takeControl() }
+        await until { fixture.transport.openWaiter != nil }
+        XCTAssertEqual(fixture.transport.currentStatus, Fixture.controlled(1))
+
+        fixture.engine.closeViewer()
+        let reopening = Task { await fixture.engine.watch() }
+        fixture.transport.parkOpen = false
+        fixture.transport.openWaiter?.resume()
+        await takeover.value
+        await reopening.value
+
+        XCTAssertEqual(fixture.transport.releases, [.release(session: Fixture.session, revision: 1)])
+        XCTAssertEqual(fixture.transport.statusSessions, [nil, Fixture.session, Fixture.session])
+        XCTAssertEqual(fixture.transport.opens, [.watch(session: nil), .control(session: Fixture.session, revision: 0),
+                                                .watch(session: Fixture.session)])
+        XCTAssertEqual(fixture.transport.redeemed.count, 2)
+        XCTAssertEqual(fixture.engine.status, Fixture.agent(2))
+        XCTAssertFalse(fixture.engine.inputEnabled)
+        fixture.engine.stop()
+    }
+
+    func testBackgroundDuringRedemptionRollsBackAfterCustodyEnds() async {
+        let fixture = Fixture()
+        await connectWatch(fixture)
+        fixture.transport.parkRedeem = true
+        let takeover = Task { await fixture.engine.takeControl() }
+        await until { fixture.transport.redeemWaiter != nil }
+        XCTAssertEqual(fixture.transport.currentStatus, Fixture.controlled(1))
+
+        fixture.isCurrent = false
+        let cleanup = fixture.engine.suspend()
+        XCTAssertNotNil(cleanup)
+        XCTAssertNil(fixture.engine.frame)
+        XCTAssertNil(fixture.engine.status)
+        XCTAssertFalse(fixture.engine.inputEnabled)
+        fixture.transport.redeemWaiter?.resume()
+        await cleanup?.value
+        await takeover.value
+
+        XCTAssertEqual(fixture.transport.statusSessions, [nil, Fixture.session])
+        XCTAssertEqual(fixture.transport.releases, [.release(session: Fixture.session, revision: 1)])
+        XCTAssertEqual(fixture.transport.currentStatus, Fixture.agent(2))
+        fixture.engine.stop()
+    }
+
+    func testInterruptedTakeoverCannotReleaseNewerRevisionForSameViewer() async {
+        let fixture = Fixture()
+        await connectWatch(fixture)
+        fixture.transport.parkRedeem = true
+        let takeover = Task { await fixture.engine.takeControl() }
+        await until { fixture.transport.redeemWaiter != nil }
+        fixture.engine.closeViewer()
+        fixture.transport.currentStatus = Fixture.controlled(3)
+        fixture.transport.redeemWaiter?.resume()
+        await takeover.value
+
+        XCTAssertEqual(fixture.transport.statusSessions, [nil, Fixture.session])
+        XCTAssertTrue(fixture.transport.releases.isEmpty)
+        XCTAssertEqual(fixture.transport.currentStatus, Fixture.controlled(3))
+        fixture.engine.stop()
+    }
+
     func testInterruptedControlReusesConfirmedLeaseButNeverTheTicket() async {
         let clock = WaitFixture()
         let fixture = Fixture(wait: clock.wait)
@@ -123,13 +215,52 @@ final class AgentScreenEngineTests: XCTestCase {
         XCTAssertTrue(fixture.engine.canContinue)
 
         fixture.locale = "ja"
+        fixture.transport.statusError = AgentScreenFailure.unavailable
+        await fixture.engine.handBackAndContinue()
+        XCTAssertEqual(fixture.sendAttempts, [Fixture.transaction])
+        XCTAssertTrue(fixture.engine.canContinue)
+        fixture.transport.statusError = nil
         await fixture.engine.handBackAndContinue()
         await fixture.engine.handBackAndContinue()
-        XCTAssertEqual(fixture.transport.releases.count, 2, "A confirmed receipt survives the Matrix retry")
+        XCTAssertEqual(fixture.transport.releases, Array(
+            repeating: .handback(session: Fixture.session, revision: 1, ask: "$login"), count: 4))
         XCTAssertEqual(fixture.sendAttempts, [Fixture.transaction, Fixture.transaction])
         XCTAssertEqual(fixture.bodies, ["Xong rồi, bạn làm tiếp nhé.", "Xong rồi, bạn làm tiếp nhé."])
         XCTAssertEqual(fixture.delivered.count, 1)
         XCTAssertFalse(fixture.engine.canContinue)
+        fixture.engine.stop()
+    }
+
+    func testContinuationRetryRejectsAReceiptAfterTheLeaseMoves() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+        fixture.sendFailsAfterDelivery = true
+        await fixture.engine.handBackAndContinue()
+        XCTAssertEqual(fixture.engine.status, Fixture.agent(2))
+        fixture.transport.currentStatus = Fixture.agent(4)
+
+        await fixture.engine.handBackAndContinue()
+
+        XCTAssertEqual(fixture.transport.releases.count, 2)
+        XCTAssertEqual(fixture.transport.statusSessions, [nil, Fixture.session])
+        XCTAssertEqual(fixture.sendAttempts, [Fixture.transaction])
+        XCTAssertEqual(fixture.engine.status, Fixture.agent(4))
+        XCTAssertEqual(fixture.engine.problem, .controlMoved)
+        XCTAssertFalse(fixture.engine.canContinue)
+        fixture.engine.stop()
+    }
+
+    func testHandbackAndContinueKeepsThePaneWatching() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+
+        await fixture.engine.handBackAndContinue()
+        fixture.reconnectedWatch.push(.success(Fixture.frame))
+        await until { fixture.engine.phase == .watching }
+
+        XCTAssertEqual(fixture.transport.opens.last, .watch(session: Fixture.session))
+        XCTAssertEqual(fixture.sendAttempts, [Fixture.transaction])
+        XCTAssertFalse(fixture.engine.inputEnabled)
         fixture.engine.stop()
     }
 
@@ -156,6 +287,9 @@ final class AgentScreenEngineTests: XCTestCase {
         await connectControl(plain)
         await plain.engine.handBack()
         XCTAssertEqual(plain.transport.releases, [.release(session: Fixture.session, revision: 1)])
+        XCTAssertEqual(plain.transport.opens.last, .watch(session: Fixture.session))
+        plain.reconnectedWatch.push(.success(Fixture.frame))
+        await until { plain.engine.phase == .watching }
         XCTAssertTrue(plain.sendAttempts.isEmpty)
         XCTAssertFalse(plain.engine.inputEnabled)
         plain.engine.stop()
@@ -236,7 +370,7 @@ final class AgentScreenEngineTests: XCTestCase {
         XCTAssertEqual(retry.sendAttempts, [Fixture.transaction])
         await retry.engine.handBackAndContinue()
         XCTAssertEqual(retry.sendAttempts, [Fixture.transaction, Fixture.transaction])
-        XCTAssertEqual(retry.transport.releases.count, 1)
+        XCTAssertEqual(retry.transport.releases.count, 2)
         XCTAssertEqual(retry.delivered.count, 1)
         retry.engine.stop()
     }
@@ -256,12 +390,16 @@ final class AgentScreenEngineTests: XCTestCase {
     }
 
     private func connectControl(_ fixture: Fixture) async {
-        await fixture.engine.watch()
-        fixture.watch.push(.success(Fixture.frame))
-        await until { fixture.engine.phase == .watching }
+        await connectWatch(fixture)
         await fixture.engine.takeControl()
         fixture.control.push(.success(Fixture.frame))
         await until { fixture.engine.inputEnabled }
+    }
+
+    private func connectWatch(_ fixture: Fixture) async {
+        await fixture.engine.watch()
+        fixture.watch.push(.success(Fixture.frame))
+        await until { fixture.engine.phase == .watching }
     }
 
     private func until(_ check: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
@@ -287,6 +425,7 @@ private final class Fixture {
     let transport = TestTransport()
     let watch = TestStream()
     let control = TestStream()
+    let reconnectedWatch = TestStream()
     var isCurrent = true
     var ask: String? = "$login"
     var locale = "vi"
@@ -298,7 +437,7 @@ private final class Fixture {
     private(set) var engine: AgentScreen!
 
     init(wait: @escaping @MainActor (Int) async throws -> Void = { _ in try await Task.sleep(for: .seconds(60)) }) {
-        transport.streams = [watch, control, TestStream()]
+        transport.streams = [watch, control, reconnectedWatch]
         engine = AgentScreen(
             scope: Self.scope, transport: transport, isCurrent: { [weak self] in self?.isCurrent == true },
             askEventID: { [weak self] in self?.ask },
@@ -343,9 +482,13 @@ private final class TestTransport: AgentScreenTransport {
     var device = Fixture.scope.deviceID
     var parkOpen = false
     var openWaiter: CheckedContinuation<Void, Never>?
+    var openErrorOnce: Error?
+    var parkRedeem = false
+    var redeemWaiter: CheckedContinuation<Void, Never>?
     var receiptRoom = Fixture.scope.roomID
     var releaseErrorOnce: Error?
     var afterRelease: (() -> Void)?
+    private var handbackJournal: (request: AgentScreenRequest, reply: AgentScreenReleaseReply)?
 
     func status(session: NativeID?) async throws -> AgentScreenStatus {
         statusSessions.append(session)
@@ -353,15 +496,26 @@ private final class TestTransport: AgentScreenTransport {
         return currentStatus
     }
 
-    func open(_ request: AgentScreenRequest) async throws -> AgentScreenOpenReply {
+    func openWatch(session: NativeID?) async throws -> AgentScreenOpenReply {
+        try await open(.watch(session: session))
+    }
+
+    func prepareControl(session: NativeID, revision: UInt64) async throws -> AgentScreenControlAttempt {
+        AgentScreenControlAttempt(
+            open: { try await self.open(.control(session: session, revision: revision)) },
+            status: { try await self.status(session: session) },
+            release: { try await self.release(.release(session: session, revision: $0)) })
+    }
+
+    private func open(_ request: AgentScreenRequest) async throws -> AgentScreenOpenReply {
         opens.append(request)
-        if parkOpen { await withCheckedContinuation { openWaiter = $0 } }
         let mode: AgentScreenMode
         switch request {
         case .watch: mode = .watch
         case let .control(_, revision):
+            guard revision == currentStatus.controlRevision else { throw AgentScreenFailure.staleRevision }
             mode = .control
-            currentStatus = Fixture.controlled(revision == 0 ? 1 : revision)
+            currentStatus = Fixture.controlled(revision + (currentStatus.viewerHasControl ? 0 : 1))
         default: throw AgentScreenFailure.invalidRequest
         }
         let grant = AgentScreenGrant(
@@ -370,15 +524,18 @@ private final class TestTransport: AgentScreenTransport {
             binding: .init(ownerUserId: Fixture.scope.ownerUserID, agentPrincipal: Fixture.scope.agentPrincipal,
                            computerId: Fixture.computer),
             viewerDeviceId: device, issuedAt: 900, expiresAt: 30_900)
-        return AgentScreenOpenReply(viewer: grant, status: currentStatus)
+        let reply = AgentScreenOpenReply(viewer: grant, status: currentStatus)
+        if parkOpen { await withCheckedContinuation { openWaiter = $0 } }
+        if let openErrorOnce {
+            self.openErrorOnce = nil
+            throw openErrorOnce
+        }
+        return reply
     }
 
     func release(_ request: AgentScreenRequest) async throws -> AgentScreenReleaseReply {
         releases.append(request)
-        if let releaseErrorOnce {
-            self.releaseErrorOnce = nil
-            throw releaseErrorOnce
-        }
+        if let handbackJournal, request == handbackJournal.request { return handbackJournal.reply }
         let revision: UInt64
         var receipt: AgentScreenReleaseReply.Continuation?
         switch request {
@@ -389,13 +546,22 @@ private final class TestTransport: AgentScreenTransport {
             revision = epoch
         default: throw AgentScreenFailure.invalidRequest
         }
+        guard revision == currentStatus.controlRevision else { throw AgentScreenFailure.staleRevision }
         currentStatus = Fixture.agent(revision + 1)
+        let reply = AgentScreenReleaseReply(released: true, status: currentStatus, continuation: receipt)
+        if receipt != nil { handbackJournal = (request, reply) }
         afterRelease?()
-        return AgentScreenReleaseReply(released: true, status: currentStatus, continuation: receipt)
+        if let releaseErrorOnce {
+            self.releaseErrorOnce = nil
+            throw releaseErrorOnce
+        }
+        return reply
     }
 
     func redeem(_ grant: AgentScreenGrant) async throws -> any AgentScreenStream {
         redeemed.append(grant.ticket)
+        if parkRedeem { await withCheckedContinuation { redeemWaiter = $0 } }
+        try Task.checkCancellation()
         return streams.removeFirst()
     }
 }

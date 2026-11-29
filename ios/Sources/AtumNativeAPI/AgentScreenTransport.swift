@@ -14,9 +14,23 @@ protocol AgentScreenStream: AnyObject {
 @MainActor
 protocol AgentScreenTransport {
     func status(session: NativeID?) async throws -> AgentScreenStatus
-    func open(_ request: AgentScreenRequest) async throws -> AgentScreenOpenReply
+    func openWatch(session: NativeID?) async throws -> AgentScreenOpenReply
+    func prepareControl(session: NativeID, revision: UInt64) async throws -> AgentScreenControlAttempt
     func release(_ request: AgentScreenRequest) async throws -> AgentScreenReleaseReply
     func redeem(_ grant: AgentScreenGrant) async throws -> any AgentScreenStream
+}
+
+@MainActor
+struct AgentScreenControlAttempt {
+    let open: @MainActor () async throws -> AgentScreenOpenReply
+    let status: @MainActor () async throws -> AgentScreenStatus
+    let release: @MainActor (UInt64) async throws -> AgentScreenReleaseReply
+
+    func rollback(revision: UInt64) async {
+        guard let current = try? await status(), current.isValid, current.viewerHasControl,
+              current.controlRevision == revision else { return }
+        _ = try? await release(revision)
+    }
 }
 
 @MainActor
@@ -28,8 +42,22 @@ struct AgentScreenWebSocketTransport: AgentScreenTransport {
         try await request(.status(session: session), as: AgentScreenStatus.self)
     }
 
-    func open(_ request: AgentScreenRequest) async throws -> AgentScreenOpenReply {
-        try await self.request(request, as: AgentScreenOpenReply.self)
+    func openWatch(session: NativeID?) async throws -> AgentScreenOpenReply {
+        try await request(.watch(session: session), as: AgentScreenOpenReply.self)
+    }
+
+    func prepareControl(session: NativeID, revision: UInt64) async throws -> AgentScreenControlAttempt {
+        // The foreground-authorized device token is scoped here to this open
+        // and its compensating status/release, even if UI custody ends.
+        let token = try await accessToken()
+        return AgentScreenControlAttempt(
+            open: { try await request(.control(session: session, revision: revision),
+                                      as: AgentScreenOpenReply.self, token: token) },
+            status: { try await request(.status(session: session), as: AgentScreenStatus.self, token: token) },
+            release: { confirmed in
+                try await request(.release(session: session, revision: confirmed),
+                                  as: AgentScreenReleaseReply.self, token: token)
+            })
     }
 
     func release(_ request: AgentScreenRequest) async throws -> AgentScreenReleaseReply {
@@ -44,9 +72,13 @@ struct AgentScreenWebSocketTransport: AgentScreenTransport {
         guard grant.isUsable(at: Self.timeMillis()) else { throw AgentScreenFailure.unavailable }
         let envelope = try AgentScreenRequest.redeem(ticket: grant.ticket, token: token)
         let socket = AgentScreenSocket(maxMessageSize: 256 * 1024)
+        let rfb = AgentScreenRFB(wire: socket)
         do {
-            try await socket.withDeadline { try await socket.task.send(.string(envelope)) }
-            return AgentScreenLiveStream(socket: socket)
+            try await socket.withDeadline {
+                try await socket.task.send(.string(envelope))
+                try await rfb.connect()
+            }
+            return AgentScreenLiveStream(socket: socket, rfb: rfb)
         } catch {
             socket.close(clean: false)
             throw socket.failure(error)
@@ -55,6 +87,10 @@ struct AgentScreenWebSocketTransport: AgentScreenTransport {
 
     private func request<T: Decodable & Sendable>(_ request: AgentScreenRequest, as: T.Type) async throws -> T {
         let token = try await accessToken()
+        return try await self.request(request, as: T.self, token: token)
+    }
+
+    private func request<T: Decodable & Sendable>(_ request: AgentScreenRequest, as: T.Type, token: String) async throws -> T {
         try Task.checkCancellation()
         let envelope = try request.encode(scope: scope, token: token)
         let socket = AgentScreenSocket(maxMessageSize: 8192)
@@ -152,9 +188,9 @@ private final class AgentScreenLiveStream: AgentScreenStream {
     private var pendingInput = 0
     private var closed = false
 
-    init(socket: AgentScreenSocket) {
+    init(socket: AgentScreenSocket, rfb: AgentScreenRFB) {
         self.socket = socket
-        rfb = AgentScreenRFB(wire: socket)
+        self.rfb = rfb
     }
 
     func nextFrame() async throws -> AgentScreenFrame {

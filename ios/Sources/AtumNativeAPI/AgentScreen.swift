@@ -72,6 +72,7 @@ public final class AgentScreen {
     @ObservationIgnored private var followDiscovery = false
     @ObservationIgnored private var wantsViewer = false
     @ObservationIgnored private var resumeControl = false
+    @ObservationIgnored private var openingControl = false
     @ObservationIgnored private var delay = 12
 
     private struct PendingHandback {
@@ -147,11 +148,9 @@ public final class AgentScreen {
         await run { owner, epoch in
             guard owner.wantsViewer, owner.frame != nil, let session = owner.sessionID,
                   let status = owner.status, status.running,
-                  status.holder == .agent || status.viewerHasControl,
                   !owner.hasPendingContinuation else { return }
             owner.problem = nil
-            try await owner.attach(.control(session: session, revision: status.controlRevision),
-                                   mode: .control, epoch: epoch)
+            try await owner.attachControl(session: session, observed: status, epoch: epoch)
         }
     }
 
@@ -179,10 +178,12 @@ public final class AgentScreen {
         schedule()
     }
 
-    /// Drop network work and frames on background. A retry remains attached
-    /// to this exact conversation and never sends on foreground activation.
-    public func suspend() {
-        guard !isStopped else { return }
+    /// Drop the viewer and frames on background. The app can give an
+    /// interrupted control acquisition time to reconcile before suspension.
+    @discardableResult
+    public func suspend() -> Task<Void, Never>? {
+        guard !isStopped, !isSuspended else { return nil }
+        let cleanup = openingControl ? operation : nil
         isSuspended = true
         wantsViewer = false
         followDiscovery = false
@@ -192,6 +193,7 @@ public final class AgentScreen {
         problem = nil
         sessionID = nil
         computerID = nil
+        return cleanup
     }
 
     public func resume() {
@@ -222,7 +224,6 @@ public final class AgentScreen {
     private func resetWork(clean: Bool) {
         generation = UUID()
         operation?.cancel()
-        operation = nil
         timer?.cancel()
         timer = nil
         detach(clean: clean)
@@ -255,15 +256,16 @@ public final class AgentScreen {
         timer = nil
         isBusy = true
         let task = Task { [weak self] in
-            guard let self, self.valid(epoch) else { return }
+            guard let self else { return }
             defer {
-                if self.valid(epoch) {
-                    self.operation = nil
-                    self.isBusy = false
-                    self.handingBack = false
-                    self.schedule()
-                }
+                // Reopening must wait for the previous operation to finish
+                // rollback before it can reuse the viewer and revision.
+                self.operation = nil
+                self.isBusy = false
+                self.handingBack = false
+                self.schedule()
             }
+            guard self.valid(epoch) else { return }
             do {
                 try await action(self, epoch)
                 if self.valid(epoch), !self.attaching { self.delay = 12 }
@@ -316,11 +318,12 @@ public final class AgentScreen {
             resumeControl = false
             problem = .controlMoved
         }
-        guard incoming.running, wantsViewer, stream == nil, !hasPendingContinuation else { return }
+        guard incoming.running, wantsViewer, stream == nil,
+              !hasPendingContinuation || pending?.receipt != nil else { return }
         if resumeControl, let sessionID, incoming.viewerHasControl {
-            try await attach(.control(session: sessionID, revision: incoming.controlRevision), mode: .control, epoch: epoch)
+            try await attachControl(session: sessionID, observed: incoming, epoch: epoch)
         } else {
-            try await attach(.watch(session: sessionID), mode: .watch, epoch: epoch)
+            try await attachWatch(epoch: epoch)
         }
     }
 
@@ -333,20 +336,55 @@ public final class AgentScreen {
         return true
     }
 
-    private func attach(_ request: AgentScreenRequest, mode: AgentScreenMode, epoch: UUID) async throws {
+    private func attachWatch(epoch: UUID) async throws {
+        guard valid(epoch), wantsViewer, stream == nil, status?.running == true else { return }
+        attaching = true
+        let reply = try await transport.openWatch(session: sessionID)
+        _ = try await attach(reply, mode: .watch, controlRevision: nil, epoch: epoch)
+    }
+
+    private func attachControl(session: NativeID, observed: AgentScreenStatus, epoch: UUID) async throws {
+        // Hermes keeps the revision for the same holder and advances it once
+        // on takeover. This also bounds rollback after a lost open reply.
+        let acquiredRevision = observed.controlRevision + (observed.viewerHasControl ? 0 : 1)
+        guard acquiredRevision <= AgentScreenWire.maxInteger else { throw AgentScreenFailure.unavailable }
+        let attempt = try await transport.prepareControl(session: session, revision: observed.controlRevision)
+        guard valid(epoch) else { return }
         // A clean old-socket close can release the lease as we acquire it.
         detach(clean: false)
         attaching = true
-        let reply = try await transport.open(request)
-        guard valid(epoch) else { return }
-        let minimumRevision: UInt64
-        if case let .control(_, revision) = request { minimumRevision = revision } else { minimumRevision = 0 }
+        openingControl = true
+        defer { openingControl = false }
+
+        let failure: Error?
+        do {
+            // Do not cancel a sent mutation on teardown. Let it settle before
+            // querying the original viewer, even if its reply is lost.
+            let reply = try await Task {
+                guard self.valid(epoch) else { throw CancellationError() }
+                return try await attempt.open()
+            }.value
+            if try await attach(reply, mode: .control, controlRevision: acquiredRevision, epoch: epoch) { return }
+            failure = nil
+        } catch {
+            failure = error
+        }
+        if !valid(epoch) || !observed.viewerHasControl {
+            await Task { await attempt.rollback(revision: acquiredRevision) }.value
+            if valid(epoch) { resumeControl = false }
+        }
+        if let failure { throw failure }
+    }
+
+    private func attach(_ reply: AgentScreenOpenReply, mode: AgentScreenMode, controlRevision: UInt64?,
+                        epoch: UUID) async throws -> Bool {
+        guard valid(epoch) else { return false }
         guard reply.viewer.matches(scope, mode: mode, session: sessionID, computer: computerID) else {
             throw AgentScreenFailure.forbidden
         }
         guard reply.viewer.isUsable(at: now()) else { throw AgentScreenFailure.unavailable }
-        guard reply.status.running, reply.status.controlRevision >= minimumRevision,
-              mode == .watch || (reply.status.viewerHasControl && reply.status.holder == .human),
+        guard reply.status.running,
+              controlRevision == nil || (reply.status.viewerHasControl && reply.status.controlRevision == controlRevision),
               accept(reply.status) else {
             throw AgentScreenFailure.staleRevision
         }
@@ -354,10 +392,14 @@ public final class AgentScreen {
         computerID = reply.viewer.binding.computerId
         resumeControl = mode == .control
         let opened = try await transport.redeem(reply.viewer)
-        guard valid(epoch) else { opened.close(clean: true); return }
+        guard valid(epoch) else {
+            opened.close(clean: mode == .watch)
+            return false
+        }
         stream = opened
-        controlStreamRevision = mode == .control ? reply.status.controlRevision : nil
+        controlStreamRevision = controlRevision
         receive(opened, epoch: epoch)
+        return true
     }
 
     private func receive(_ opened: any AgentScreenStream, epoch: UUID) {
@@ -375,12 +417,7 @@ public final class AgentScreen {
                 let code = (error as? AgentScreenDisconnected)?.code
                 self.detach(clean: false)
                 if code == 4000 {
-                    self.resumeControl = false
-                    self.problem = .evicted
-                    if let status = self.status {
-                        self.status = AgentScreenStatus(running: status.running, holder: .human,
-                                                        controlRevision: status.controlRevision, viewerHasControl: false)
-                    }
+                    self.recordEviction()
                 } else {
                     self.problem = .streamLost
                 }
@@ -388,6 +425,15 @@ public final class AgentScreen {
                 // fresh ticket only after the next session-scoped status.
                 self.backOff()
             }
+        }
+    }
+
+    private func recordEviction() {
+        resumeControl = false
+        problem = .evicted
+        if let status {
+            self.status = AgentScreenStatus(running: status.running, holder: .human,
+                                            controlRevision: status.controlRevision, viewerHasControl: false)
         }
     }
 
@@ -407,19 +453,21 @@ public final class AgentScreen {
             defer {
                 // A lost reply leaves the native outcome unknown. Never
                 // resume input using the pre-release lease confirmation.
-                if owner.valid(epoch), owner.stream != nil { owner.detach(clean: false) }
+                if owner.valid(epoch), owner.controlStreamRevision != nil { owner.detach(clean: false) }
             }
             let reply = try await owner.transport.release(request)
             guard owner.valid(epoch) else { return }
             guard reply.continuation == nil, Self.confirmsRelease(reply, after: status.controlRevision)
             else { throw AgentScreenFailure.unavailable }
             owner.finishRelease(reply.status)
+            try await owner.attachWatch(epoch: epoch)
         }
     }
 
     private func continueAfterRelease(epoch: UUID) async throws {
         guard supportsContinuation() else { problem = .continuationUnavailable; return }
         guard canContinue, let ask = askEventID() else { return }
+        let retrying = pending != nil
         if pending == nil {
             guard let sessionID, let status else { return }
             pending = PendingHandback(session: sessionID, revision: status.controlRevision, ask: ask,
@@ -427,28 +475,32 @@ public final class AgentScreen {
         }
         guard var intent = pending else { return }
         handingBack = true
-        if intent.receipt == nil {
-            let reply = try await transport.release(.handback(session: intent.session, revision: intent.revision, ask: ask))
+        let reply = try await transport.release(.handback(session: intent.session, revision: intent.revision, ask: ask))
+        guard valid(epoch) else { return }
+        guard Self.confirmsRelease(reply, after: intent.revision),
+              let receipt = reply.continuation, receipt.askEventId == ask, receipt.roomId == scope.roomID,
+              AgentScreenWire.isToken(receipt.transactionId), intent.receipt == nil || intent.receipt == receipt else {
+            throw AgentScreenFailure.forbidden
+        }
+        finishRelease(reply.status)
+        intent.receipt = receipt
+        pending = intent
+        if retrying {
+            // A replay can carry a historical receipt. Read the live lease
+            // even when the last local poll still shows the released revision.
+            let latest = try await transport.status(session: intent.session)
             guard valid(epoch) else { return }
-            guard Self.confirmsRelease(reply, after: intent.revision),
-                  let receipt = reply.continuation, receipt.askEventId == ask, receipt.roomId == scope.roomID,
-                  AgentScreenWire.isToken(receipt.transactionId) else {
-                throw AgentScreenFailure.forbidden
+            guard latest.isValid else { throw AgentScreenFailure.unavailable }
+            guard accept(latest), latest.controlRevision == reply.status.controlRevision, latest.holder == .agent else {
+                throw AgentScreenFailure.staleRevision
             }
-            finishRelease(reply.status)
-            intent.receipt = receipt
-            pending = intent
         }
-        if status == nil {
-            // A foreground retry can have a confirmed receipt and no local
-            // status. Recheck the native lease before sending.
-            let latest = try await transport.status(session: nil)
-            guard valid(epoch) else { return }
-            guard accept(latest) else { throw AgentScreenFailure.unavailable }
+        guard status?.controlRevision == reply.status.controlRevision, status?.holder == .agent else {
+            throw AgentScreenFailure.staleRevision
         }
-        guard askEventID() == ask, let receipt = intent.receipt,
-              status?.controlRevision == intent.revision + 1, status?.holder == .agent else {
+        guard askEventID() == ask else {
             pending = nil
+            try await attachWatch(epoch: epoch)
             return
         }
         do {
@@ -461,13 +513,13 @@ public final class AgentScreen {
         sentAsks.insert(ask)
         pending = nil
         problem = nil
+        try await attachWatch(epoch: epoch)
     }
 
     private func finishRelease(_ status: AgentScreenStatus) {
         accept(status)
-        wantsViewer = false
         resumeControl = false
-        detach(clean: false)
+        if controlStreamRevision != nil { detach(clean: false) }
         problem = nil
     }
 
@@ -488,12 +540,14 @@ public final class AgentScreen {
             problem = .controlMoved
             resumeControl = false
             pending = nil
-            detach(clean: false)
+            if controlStreamRevision != nil { detach(clean: false) }
+        case nil where (error as? AgentScreenDisconnected)?.code == 4000:
+            recordEviction()
         default:
             if hasPendingContinuation {
                 problem = .continuationPending
                 resumeControl = false
-                detach(clean: false)
+                if controlStreamRevision != nil { detach(clean: false) }
             } else if stream == nil {
                 problem = .unavailable
             }
