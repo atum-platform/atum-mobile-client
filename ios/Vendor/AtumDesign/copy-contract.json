@@ -4308,6 +4308,20 @@
         "nullable": false
       }
     ],
+    "src.matrix.agent-place-copy.COPY.aMac": [],
+    "src.matrix.agent-place-copy.COPY.cloud": [],
+    "src.matrix.agent-place-copy.COPY.mac": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.agent-place-copy.COPY.macOff": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
     "src.matrix.app-copy.matrixAppCopy.addShortcut": [],
     "src.matrix.app-copy.matrixAppCopy.addToGroup": [
       {
