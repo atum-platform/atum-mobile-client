@@ -321,9 +321,9 @@ struct AssistantModelActions {
     /// Effort-only changes supply the ready Work read whose revision must still match.
     let save: @MainActor (ManagedModelSnapshot, String, ManagedModelEffort, NativeID,
                           WorkModelSelectionSnapshot?, @escaping NativeDispatchGate) async -> AssistantModelSaveResult
-    /// This assistant in this account session: the key the chip remembers its
-    /// last real face by (`ModelNameMemory`). Nil remembers nothing.
-    var faceKey: String? = nil
+    /// This room and assistant in the same account session as the read.
+    var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
+    var isCurrent: @MainActor () -> Bool = { true }
 }
 
 typealias AssistantModelDestinationLoadResult = PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>
@@ -352,7 +352,7 @@ struct AssistantModelDestinationActions {
     /// Binds the assistant's Work reads and writes to this owner's picker scope.
     var makeWorkSelection: (@MainActor () -> PhoneModelPickerWorkSelection?)?
     /// The same key as `AssistantModelActions.faceKey`.
-    var faceKey: String? = nil
+    var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
 }
 
 enum AssistantAvatarSaveResult { case saved, failed }

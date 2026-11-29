@@ -134,8 +134,14 @@ final class AgentHomeContractTests: XCTestCase {
     }
 
     func testCatalogRowsKeepSameModelOnTwoConnectionsDistinct() throws {
-        let catalog = try NativeAPI.decode(AgentHomeMacCatalog.self,
-                                           from: pack("fixtures/mac.connection-catalog.two-plan-connections.json"))
+        var payload = try object("fixtures/mac.connection-catalog.two-plan-connections.json")
+        var connections = try XCTUnwrap(payload["connections"] as? [[String: Any]])
+        var models = try XCTUnwrap(connections[0]["models"] as? [[String: Any]])
+        models.append(["model": "gpt-5.6-luna-900K", "modelLabel": "GPT-5.6 Luna 900K",
+                       "efforts": ["medium"], "defaultEffort": "medium"])
+        connections[0]["models"] = models
+        payload["connections"] = connections
+        let catalog = try NativeAPI.decode(AgentHomeMacCatalog.self, from: JSONSerialization.data(withJSONObject: payload))
         let rows = AgentHomeModelRows.mac(catalog, selected: nil)
         XCTAssertEqual(rows.count, 2)
         XCTAssertEqual(Set(rows.map(\.model)), ["gpt-5.6-luna"])
@@ -144,6 +150,8 @@ final class AgentHomeContractTests: XCTestCase {
         XCTAssertEqual(Set(rows.map(\.accessibilityID)).count, 2)
         XCTAssertTrue(rows.compactMap(\.favoriteID).allSatisfy { !$0.contains("\u{0}") })
         XCTAssertEqual(rows.map(\.connectionLabel), ["ChatGPT", "ChatGPT"])
+        XCTAssertEqual(AgentHomeModelRows.modelName(source: .chatGPTPlan, model: "gpt-5.6-luna-900K",
+                                                    peerLabel: "GPT-5.6 Luna 900K", names: .init()), "GPT-5.6 Luna")
     }
 
     func testProgressNeverRegressesAndPostCommitFailureKeepsTheTargetAuthoritative() throws {

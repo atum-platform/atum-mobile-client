@@ -77,7 +77,7 @@ public enum PhoneModelPickerSections {
                             searchText: (PhoneModelPickerProjection.Row) -> String = { _ in "" })
         -> [PhoneModelPickerSection] {
         let starred = Set(favorites)
-        let terms = normalized(query, locale: locale).split(whereSeparator: \.isWhitespace).map(String.init)
+        let terms = queryTerms(query, locale: locale)
 
         func isStarred(_ row: PhoneModelPickerProjection.Row) -> Bool {
             row.favoriteID.map(starred.contains) ?? false
@@ -124,7 +124,8 @@ public enum PhoneModelPickerSections {
 
     /// The connections the filter can narrow to: Atum first, then each other
     /// connection in the order its rows first appear.
-    public static func connections(in rows: [PhoneModelPickerProjection.Row]) -> [String] {
+    public static func connections(in rows: [PhoneModelPickerProjection.Row],
+                                   work: [PhoneModelPickerProjection.WorkRow] = []) -> [String] {
         var seen = Set<String>()
         var connections: [String] = []
         if let atum = rows.first(where: { $0.source == .atum }) {
@@ -134,7 +135,28 @@ public enum PhoneModelPickerSections {
         for row in rows where seen.insert(row.connectionID).inserted {
             connections.append(row.connectionID)
         }
+        for row in work where seen.insert(row.connectionID).inserted {
+            connections.append(row.connectionID)
+        }
         return connections
+    }
+
+    public static func work(_ rows: [PhoneModelPickerProjection.WorkRow], query: String,
+                            filter: PhoneModelPickerFilter, locale: Locale = .current,
+                            searchText: (PhoneModelPickerProjection.WorkRow) -> String = { _ in "" })
+        -> [PhoneModelPickerProjection.WorkRow] {
+        guard !filter.favoritesOnly else { return [] }
+        let terms = queryTerms(query, locale: locale)
+        return rows.filter { row in
+            if let connection = filter.connection, row.connectionID != connection { return false }
+            guard !terms.isEmpty else { return true }
+            let haystack = normalized(row.displayName + " " + searchText(row), locale: locale)
+            return terms.allSatisfy { haystack.contains($0) }
+        }
+    }
+
+    private static func queryTerms(_ query: String, locale: Locale) -> [String] {
+        normalized(query, locale: locale).split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     /// Case- and diacritic-insensitive, as a person types it.

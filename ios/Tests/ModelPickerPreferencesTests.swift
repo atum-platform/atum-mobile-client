@@ -64,6 +64,36 @@ final class ModelPickerPreferencesTests: XCTestCase {
                        ["temporarily-offline", "nguyet-thuc"])
     }
 
+    func testResolvedModelSurvivesReopeningAndIsClearedWithItsAccount() {
+        let account = "@an:atum.test"
+        let room = "!agent-chat:atum.test"
+        let principal = "14600000-0000-4000-8000-0000000000a1"
+        let scope = ModelPickerPreferencesStore.AgentScope(accountID: account, roomID: room, principal: principal)
+        let anotherRoom = ModelPickerPreferencesStore.AgentScope(accountID: account, roomID: "!elsewhere:atum.test",
+                                                                 principal: principal)
+        let anotherAgent = ModelPickerPreferencesStore.AgentScope(accountID: account, roomID: room,
+                                                                  principal: "14600000-0000-4000-8000-0000000000a2")
+        let anotherAccount = ModelPickerPreferencesStore.AgentScope(accountID: "@other:atum.test", roomID: room,
+                                                                    principal: principal)
+        let first = ModelPickerPreferencesStore.ResolvedModel(model: "gpt-6.1-sol", name: "GPT-6.1 Sol")
+        let next = ModelPickerPreferencesStore.ResolvedModel(model: "claude-opus-5-5", name: "Claude Opus 5.5")
+        store.remember(first, for: scope)
+        let reopened = ModelPickerPreferencesStore(defaults: UserDefaults(suiteName: suiteName)!)
+        XCTAssertEqual(reopened.resolvedModel(for: scope), first)
+        XCTAssertNil(reopened.resolvedModel(for: anotherRoom))
+        XCTAssertNil(reopened.resolvedModel(for: anotherAgent))
+        XCTAssertNil(reopened.resolvedModel(for: anotherAccount))
+
+        reopened.remember(next, for: scope)
+        reopened.remember(first, for: anotherAccount)
+        XCTAssertEqual(store.resolvedModel(for: scope), next)
+        store.clearResolvedModels(accountID: account)
+        XCTAssertNil(reopened.resolvedModel(for: scope))
+        XCTAssertEqual(reopened.resolvedModel(for: anotherAccount), first)
+        store.clearResolvedModels(accountID: nil)
+        XCTAssertNil(reopened.resolvedModel(for: anotherAccount))
+    }
+
     func testCorruptDuplicateAndOversizedStorageFailClosed() throws {
         func storageKey(after writing: ModelPickerPreferences) throws -> String {
             store.write(writing, matrixAccountID: "@an:atum.test", destinationID: "cloud")

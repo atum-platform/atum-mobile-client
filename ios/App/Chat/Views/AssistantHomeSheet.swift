@@ -387,8 +387,8 @@ private struct AssistantHomeMoveSheet: View {
     }
 
     private func modelNames(_ value: AssistantHomeValue) -> ManagedModelNames {
-        let key = ModelNameMemory.scopeKey(accountID: actions.matrixAccountID, principal: value.snapshot.agentPrincipal)
-        return ManagedModelNames(offer: value.cloudModels, cached: ModelNameMemory.names(for: key).all)
+        let cached = ModelNameMemory.names(accountID: actions.matrixAccountID, principal: value.snapshot.agentPrincipal.rawValue)
+        return ManagedModelNames(offer: value.cloudModels, cached: cached.all)
     }
 
     private func disclosureSection(_ preflight: AgentHomeMovePreflight) -> some View {

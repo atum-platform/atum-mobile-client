@@ -23,32 +23,29 @@ private struct ModelPickerRefreshModifier: ViewModifier {
     }
 }
 
-/// What the phone last read about model names: each Atum alias's plain name
-/// from its offer, and the last real face each assistant's chip and Model row
-/// showed. Kept across launches as desktop does (atum-desktop #186,
-/// `atum.matrix.model-names.v1` / `agent-model-labels.v1`), in this device's
-/// defaults: model names only, keyed by account and assistant, no credential.
-/// A new chip, picker or card starts from these instead of a built-in name,
-/// so nothing draws a retired moniker or a default while its reads are in flight.
+/// Local presentation memory for plain offer names and the last resolved
+/// choice. The composer and card can read it synchronously on their first frame.
 @MainActor
 enum ModelNameMemory {
-    /// Older entries could store a protected offer under the everyday alias.
+    typealias Scope = ModelPickerPreferencesStore.AgentScope
     private static let aliasKey = "atum.model-picker.model-names.v3"
-    private static let faceKey = "atum.model-picker.assistant-model-labels.v1"
+    private static let legacyFaceKey = "atum.model-picker.assistant-model-labels.v1"
     private static var store: UserDefaults { .standard }
     private static var aliases = store.dictionary(forKey: aliasKey) as? [String: [String: String]] ?? [:]
-    private static var labels: [String: String] = store.dictionary(forKey: faceKey) as? [String: String] ?? [:]
+    private static let preferences = ModelPickerPreferencesStore()
 
-    static func scopeKey(accountID: String, principal: NativeID) -> String {
-        accountID + "\u{0}" + principal.rawValue
+    static func names(accountID: String, principal: String) -> ManagedModelNames {
+        ManagedModelNames(cached: aliases[accountID + "\u{0}" + principal] ?? [:])
     }
 
-    static func names(for key: String?) -> ManagedModelNames {
-        ManagedModelNames(cached: key.flatMap { aliases[$0] } ?? [:])
+    static func names(for scope: Scope?) -> ManagedModelNames {
+        guard let scope else { return .init() }
+        return names(accountID: scope.accountID, principal: scope.principal)
     }
 
-    static func remember(_ offer: ManagedModelSnapshot, for key: String?) {
-        guard let key else { return }
+    static func remember(_ offer: ManagedModelSnapshot, for scope: Scope?) {
+        guard let scope, offer.agentPrincipal.rawValue == scope.principal else { return }
+        let key = scope.accountID + "\u{0}" + scope.principal
         let cached = aliases[key] ?? [:]
         let next = ManagedModelNames(offer: offer, cached: cached).all
         guard next != cached else { return }
@@ -57,17 +54,46 @@ enum ModelNameMemory {
     }
 
     /// The last confirmed name is drawn without a mark until a read answers.
-    static func face(for key: String?) -> PhoneModelPickerProjection.ChipShown? {
-        guard let key, let name = labels[key], PhoneModelPickerProjection.isKnownChipName(name) else { return nil }
-        return .remembered(name)
+    static func face(for scope: Scope?) -> PhoneModelPickerProjection.ChipShown? {
+        guard let scope, let model = preferences.resolvedModel(for: scope),
+              PhoneModelPickerProjection.isKnownChipName(model.name) else { return nil }
+        return .remembered(model.name)
     }
 
-    static func remember(_ face: PhoneModelPickerProjection.ChipShown, for key: String?) {
-        guard let key, PhoneModelPickerProjection.isKnownChipName(face.name) else { return }
-        if case .remembered = face { return }
-        guard labels[key] != face.name else { return }
-        labels[key] = face.name
-        store.set(labels, forKey: faceKey)
+    static func remember(_ face: PhoneModelPickerProjection.ChipShown, for scope: Scope?) {
+        guard let scope, let model = face.model, PhoneModelPickerProjection.isKnownChipName(face.name) else { return }
+        preferences.remember(.init(model: model, name: face.name), for: scope)
+    }
+
+    static func rememberCloudChoice(destination: ManagedModelDestinationSnapshot?, offer: ManagedModelSnapshot?,
+                                    account: PhoneSubscriptionAccount?, for scope: Scope?) {
+        guard let scope, destination == nil || destination?.choices.contains(where: { $0.destination.isCloud }) == true
+        else { return }
+        if let face = PhoneModelPickerProjection.chip(pick: nil, destination: destination, offer: offer,
+                                                       account: account, names: names(for: scope)) {
+            remember(.cloud(face), for: scope)
+        }
+    }
+
+    static func rememberWorkChoice(_ state: PhoneModelPickerWorkSelectionState?,
+                                   account: PhoneSubscriptionAccount?, for scope: Scope?) {
+        if let face = PhoneModelPickerProjection.workFace(state?.readySnapshot?.selection,
+                                                         reported: account?.workPlanHandoffs ?? [], state: state) {
+            remember(.work(face), for: scope)
+        }
+    }
+
+    static func clear(accountID: String?) {
+        preferences.clearResolvedModels(accountID: accountID)
+        if let accountID {
+            let prefix = accountID + "\u{0}"
+            aliases = aliases.filter { !$0.key.hasPrefix(prefix) }
+        } else {
+            aliases.removeAll()
+        }
+        store.set(aliases, forKey: aliasKey)
+        // Legacy labels lacked room and model identity.
+        store.removeObject(forKey: legacyFaceKey)
     }
 }
 
@@ -220,7 +246,7 @@ struct PhoneConversationModelPicker: View {
         return PhoneModelPickerProjection.yieldingToWork(atum + subscriptions, answering: answeringWork)
     }
 
-    private var modelFaceKey: String? { destinations?.faceKey ?? actions?.faceKey }
+    private var modelFaceKey: ModelNameMemory.Scope? { destinations?.faceKey ?? actions?.faceKey }
 
     private var cloudSelectionConfirmed: Bool {
         pickedAtumModel == nil && PhoneModelPickerProjection.cloudSelectionConfirmed(
@@ -246,7 +272,7 @@ struct PhoneConversationModelPicker: View {
 
     private var workRows: PhoneModelPickerList.WorkRows? {
         guard let work else { return nil }
-        return .init(rows: work.rows, saving: workSaving, select: chooseWork)
+        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork)
     }
 
     private var workForThinking: WorkModelSelectionSnapshot? {
@@ -364,6 +390,7 @@ struct PhoneConversationModelPicker: View {
         Task { @MainActor in
             await work.save(choice)
             guard let saved = work.value?.readySnapshot, saved.selection == choice else { return }
+            ModelNameMemory.rememberWorkChoice(work.value, account: account, for: modelFaceKey)
             pickedAtum = nil
             cloudWriteRevision = nil
             onWorkPick(saved)
@@ -444,6 +471,9 @@ struct PhoneConversationModelPicker: View {
             case let .saved(value):
                 apply(value)
                 work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
+                if actions.isCurrent() {
+                    ModelNameMemory.rememberCloudChoice(destination: nil, offer: value, account: nil, for: modelFaceKey)
+                }
                 reportAtumPick(value.choice.model, revision: value.revision)
                 writes.settled()
                 await loadWork()
@@ -478,6 +508,7 @@ struct PhoneConversationModelPicker: View {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
+                rememberCloudChoice(value)
                 cloudWriteRevision = value.revision
                 work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
                 onPick(nil, value.revision)
@@ -584,6 +615,7 @@ struct PhoneConversationModelPicker: View {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
+                rememberCloudChoice(value)
                 cloudWriteRevision = value.revision
                 work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
                 onPick(PhoneModelPickerProjection.settledDestinationPick(row, destination: value), value.revision)
@@ -614,6 +646,11 @@ struct PhoneConversationModelPicker: View {
         pickedAtum = selected.map { .init(row: $0, destinationRevision: destination?.revision,
                                          offerRevision: revision) }
         onPick(selected, revision)
+    }
+
+    private func rememberCloudChoice(_ value: ManagedModelDestinationSnapshot) {
+        guard destinations?.isCurrent() == true else { return }
+        ModelNameMemory.rememberCloudChoice(destination: value, offer: snapshot, account: account, for: modelFaceKey)
     }
 
     private func apply(_ value: ManagedModelSnapshot) {
@@ -779,7 +816,7 @@ struct PhoneModelDestinationsPicker: View {
 
     private var workRows: PhoneModelPickerList.WorkRows? {
         guard let work else { return nil }
-        return .init(rows: work.rows, saving: workSaving, select: chooseWork)
+        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork)
     }
 
     private func chooseWork(_ choice: WorkModelSelection) {
@@ -789,11 +826,18 @@ struct PhoneModelDestinationsPicker: View {
         saveFailed = false
         Task { @MainActor in
             await work.save(choice)
-            if work.value?.readySnapshot?.selection == choice { cloudWriteRevision = nil }
+            if work.value?.readySnapshot?.selection == choice {
+                ModelNameMemory.rememberWorkChoice(work.value, account: account, for: actions.faceKey)
+                cloudWriteRevision = nil
+            }
         }
     }
 
     private func cloudPickLanded(revision: Int64) {
+        if actions.isCurrent(), let snapshot {
+            let offer: ManagedModelSnapshot? = if case let .value(value)? = self.offer { value } else { nil }
+            ModelNameMemory.rememberCloudChoice(destination: snapshot, offer: offer, account: account, for: actions.faceKey)
+        }
         cloudWriteRevision = revision
         work?.recordSavedSelection(.init(revision: revision, selection: nil))
         Task { @MainActor in await loadWork() }

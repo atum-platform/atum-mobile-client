@@ -599,7 +599,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let pick = PhoneModelPickerProjection.settledDestinationPick(tap, destination: settled).map {
             PhoneModelPickerProjection.ChipPick(row: $0, destinationRevision: settled.revision, offerRevision: nil)
         }
-        let face = PhoneModelPickerProjection.ChipFace(name: "GPT-6.1 Terra", source: .atum)
+        let face = PhoneModelPickerProjection.ChipFace(name: "GPT-6.1 Terra", source: .atum,
+                                                       model: ManagedModelLineup.hardAlias)
         let names = ManagedModelNames(cached: [ManagedModelLineup.hardAlias: "GPT-6.1 Terra"])
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: pick, destination: settled, offer: nil),
                      "no offer has named the Atum model yet: the chip waits")

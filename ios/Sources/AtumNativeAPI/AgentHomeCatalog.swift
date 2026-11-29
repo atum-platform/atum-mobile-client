@@ -219,14 +219,15 @@ public enum AgentHomeModelRows {
                            selected: AgentHomeModelChoice?,
                            names: ManagedModelNames = .init()) -> [PhoneModelPickerProjection.Row] {
         catalog.connections.flatMap { connection in
-            connection.models.map { model in
+            let source = connection.source.managedDestinationSource
+            return connection.models.filter { SubscriptionModelListing.isListed($0.model, source: source) }.map { model in
                 let exact = selected?.connectionRef == connection.connectionRef
                     && selected?.model == model.model
                 let name = modelName(source: connection.source, model: model.model,
                                      peerLabel: model.label, names: names)
                 return PhoneModelPickerProjection.Row(
                     favoriteID: connection.connectionRef + ":" + model.model,
-                    source: connection.source.managedDestinationSource,
+                    source: source,
                     model: model.model,
                     displayName: name ?? "",
                     selected: exact,
@@ -269,7 +270,8 @@ public enum AgentHomeModelRows {
             let label = ModelDisplayName.showable(peerLabel)
             return names[model] ?? (label == ModelDisplayName.pending ? nil : label)
         }
-        return ModelDisplayName.resolved(model: model, displayName: peerLabel)
+        let base = source.managedDestinationSource == .chatGPTPlan ? SubscriptionModelListing.baseModel(model) : model
+        return ModelDisplayName.resolved(model: base, displayName: base == model ? peerLabel : nil)
     }
 
     public static func cloudChoice(for offer: ManagedModelOffer) -> AgentHomeModelChoice? {

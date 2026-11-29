@@ -1,14 +1,13 @@
 import AtumChat
 import XCTest
 
-/// W4-AF (owner, 2026-11-29, TestFlight r13). Synthetic scripted data only.
+/// Model first paint and catalog coverage, using synthetic scripted data.
 ///
 /// - The picker opens short: each provider's current and top models, the rest
 ///   behind "Show all models" (`-AtumScriptedSubscriptions many`). The relay's
 ///   long-context alias (`gpt-6.1-900k`) is never listed.
 /// - Atum's models read by their plain names and the Sonnet announcement is disabled.
-/// - While the offer read is in flight (`-AtumScriptedPickerReads slow-offer`)
-///   the chip says "Loading model…", never a default model name.
+/// - A slow offer keeps the last resolved face visible, or a globe on cold open.
 ///
 /// `ATUM_PICKER_AX=1` runs at an accessibility text size; `ATUM_CAPTURE_TAG`
 /// names the captures. Light or dark comes from the simulator.
@@ -55,10 +54,65 @@ final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
         let app = launch(["-AtumScriptedPickerReads", "slow-offer"])
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
-        XCTAssertEqual(chip.label, "Đang tải mô hình…", "the neutral loading word while reads are in flight")
+        XCTAssertEqual(chip.label, "Mô hình", "the globe has the picker’s accessibility label")
+        XCTAssertFalse(app.staticTexts["Mô hình"].exists, "a cold open has no visible model placeholder text")
+        XCTAssertFalse(app.staticTexts["Đang tải mô hình…"].exists)
+        assertHeaderAndChipUsePlainNames(app, chip: chip)
         keepScreenshot("chip-loading-\(tag)", of: app)
         XCTAssertTrue(waitFor(30) { chip.label == "GPT-6 Luna" }, "chip: \(chip.label)")
         keepScreenshot("chip-loaded-\(tag)", of: app)
+    }
+
+    @MainActor
+    func testFirstFrameOnReopeningUsesTheLastChoiceThenRefreshes() {
+        let scope = ["-AtumScriptedModelMemory", probeFolder.lastPathComponent, "-AtumScriptedSubscriptions", "overlap"]
+        let first = launch(scope + ["-AtumScriptedWork", "codex:gpt-6.1"])
+        let firstChip = element(first, AccessibilityID.composerModel)
+        XCTAssertTrue(waitFor(15) { firstChip.exists && firstChip.label == "GPT-6.1" })
+        first.terminate()
+
+        let reopened = launch(scope + ["-AtumScriptedWork", "codex:gpt-6-sol", "-AtumScriptedPickerReads", "slow-offer"])
+        let chip = element(reopened, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        XCTAssertEqual(chip.label, "GPT-6.1", "the first observable frame uses the persisted model")
+        assertHeaderAndChipUsePlainNames(reopened, chip: chip)
+        XCTAssertTrue(waitFor(30) { chip.label == "GPT-6 Sol" }, "chip: \(chip.label)")
+        assertHeaderAndChipUsePlainNames(reopened, chip: chip)
+    }
+
+    @MainActor
+    func testChatGPTWorkAndRelayProjectOneListEvenWithASavedSizeAlias() {
+        let app = launch(["-AtumScriptedSubscriptions", "overlap", "-AtumScriptedWork", "codex:gpt-6.1-900k"])
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(waitFor(15) { chip.exists && chip.label == "GPT-6.1" })
+        chip.tap()
+
+        let workRow = "phone.model.work.openai-codex.model.gpt-6.1"
+        let allRow = "phone.model.work.openai-codex.model.gpt-5.6-codex"
+        XCTAssertTrue(reveal(app, workRow).exists)
+        XCTAssertFalse(element(app, allRow).exists)
+        assertOnlyWorkChatGPT(app)
+        reveal(app, "phone.model.show-all").tap()
+        XCTAssertTrue(reveal(app, allRow).exists)
+        assertOnlyWorkChatGPT(app)
+    }
+
+    @MainActor
+    private func assertHeaderAndChipUsePlainNames(_ app: XCUIApplication, chip: XCUIElement) {
+        let header = element(app, "chat.title")
+        XCTAssertTrue(header.exists)
+        for label in [header.label, header.value as? String ?? "", chip.label] {
+            XCTAssertNotEqual(label, "Model")
+            XCTAssertFalse(label.localizedCaseInsensitiveContains("Nguyệt Thực"))
+            XCTAssertFalse(label.localizedCaseInsensitiveContains("Nguyet Thuc"))
+        }
+    }
+
+    @MainActor
+    private func assertOnlyWorkChatGPT(_ app: XCUIApplication) {
+        XCTAssertFalse(element(app, "phone.model.row.gpt-6.1").exists, "no duplicate relay row")
+        XCTAssertFalse(element(app, "phone.model.row.gpt-6.1-900k").exists)
+        XCTAssertFalse(element(app, "phone.model.work.openai-codex.model.gpt-6.1-900k").exists)
     }
 
     // MARK: Helpers
