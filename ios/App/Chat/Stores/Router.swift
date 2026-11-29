@@ -592,12 +592,12 @@ final class Router: RouterOpening {
     /// own actions.  It keeps the typed mirror accurate without inspecting a
     /// type-erased `NavigationPath`.
     func didPopHomeRoom() {
-        hasActivePresentation = false
+        if selectedTab == .home { hasActivePresentation = false }
         homeRoomID = nil
     }
 
     func didPopTeamSpaceRoom() {
-        hasActivePresentation = false
+        if selectedTab == .teamSpace { hasActivePresentation = false }
         teamSpaceRoomID = nil
     }
 }

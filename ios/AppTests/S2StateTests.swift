@@ -3075,6 +3075,21 @@ extension S2StateTests {
     }
 
     @MainActor
+    func testRemovingAnInactiveRoomKeepsTheSelectedTabsPresentation() {
+        let router = Router()
+        router.open(roomId: "!removed:atum.test")
+        router.openTeamSpace(roomId: "!channel:atum.test")
+        router.presentationChanged(true)
+
+        router.removeUnavailableRoom("!removed:atum.test")
+        router.didPopHomeRoom()
+
+        XCTAssertNil(router.retainedRoomID(for: .home))
+        XCTAssertEqual(router.retainedRoomID(for: .teamSpace), "!channel:atum.test")
+        XCTAssertTrue(router.hasActivePresentation)
+    }
+
+    @MainActor
     func testChatRestorePassesHeldNotificationAsExplicitRoute() {
         let router = Router()
         router.holdDeepLink(roomID: "!push:atum.test")

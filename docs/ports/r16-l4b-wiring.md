@@ -15,7 +15,8 @@ composer model state, Matrix cache, chat first paint and native display snapshot
   chat after the first SDK batch, including a real cache miss. Notifications,
   explicit navigation and the deadline can supersede preparation. Tab return
   uses the retained tab path. SDK-confirmed removal clears that path even when
-  its tab is inactive.
+  its tab is inactive. The path observer keeps the selected tab's presentation
+  active when it receives the resulting inactive-tab pop.
 - The launch policy still requires the existing company classification and
   Matrix private Chief of Staff state check. A fully offline relaunch without
   that proof shows the roster when the launch hold ends. A same-account cached
