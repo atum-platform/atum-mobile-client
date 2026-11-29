@@ -29,7 +29,9 @@ public enum PhoneModelPickerProjection {
     public static func workRows(state: PhoneModelPickerWorkSelectionState?) -> [WorkRow] {
         guard let state else { return [] }
         let current = state.readySnapshot?.selection
-        var rows = state.selectableModels.map { model in
+        var rows = state.selectableModels.filter {
+            $0.choice == current || SubscriptionModelListing.isListed($0.choice.model, plan: $0.choice.plan)
+        }.map { model in
             let name = ModelDisplayName.name(model: model.choice.model, displayName: model.name)
             return WorkRow(id: model.choice, displayName: name, selected: model.choice == current, selectable: true)
         }
@@ -109,11 +111,11 @@ public enum PhoneModelPickerProjection {
         /// A closed, sanitized provider label from the Mac catalog. It never
         /// contains an account name or credential-derived identifier.
         public let connectionLabel: String?
-        /// Atum's own one-line description of the model, from its line-up row.
-        /// Nil for a connection's model.
+        /// Atum's own one-line description of the model. Nil for a connection's model.
         public let tagline: ManagedModelLineup.Tagline?
-        /// The announced third line-up row: always drawn, never selectable.
-        public let announced: Bool
+        /// An Atum row whose offer has not named its model yet. The view draws a
+        /// neutral word for it; no built-in name ever stands in (owner, 2026-11-29).
+        public let namePending: Bool
         /// A model that answers through an account subscription. It is drawn
         /// in the Subscriptions group, not in a connection's section.
         public let isSubscription: Bool
@@ -133,7 +135,7 @@ public enum PhoneModelPickerProjection {
                     connectionID: String? = nil,
                     connectionLabel: String? = nil,
                     tagline: ManagedModelLineup.Tagline? = nil,
-                    announced: Bool = false,
+                    namePending: Bool = false,
                     isSubscription: Bool = false,
                     subscriptionEffort: ManagedModelEffort? = nil,
                     unavailable: Unavailable? = nil) {
@@ -147,7 +149,7 @@ public enum PhoneModelPickerProjection {
             explicitConnectionID = connectionID
             self.connectionLabel = connectionLabel
             self.tagline = tagline
-            self.announced = announced
+            self.namePending = namePending
             self.isSubscription = isSubscription
             self.subscriptionEffort = subscriptionEffort
             self.unavailable = unavailable
@@ -181,7 +183,7 @@ public enum PhoneModelPickerProjection {
             Row(favoriteID: favoriteID, source: source, model: model,
                 displayName: displayName, selected: false, selectable: false,
                 badges: [], connectionID: explicitConnectionID,
-                connectionLabel: connectionLabel, tagline: tagline, announced: announced,
+                connectionLabel: connectionLabel, tagline: tagline, namePending: namePending,
                 isSubscription: isSubscription, subscriptionEffort: nil,
                 unavailable: unavailable)
         }
@@ -191,18 +193,18 @@ public enum PhoneModelPickerProjection {
             Row(favoriteID: favoriteID, source: source, model: model,
                 displayName: displayName, selected: selected, selectable: selectable,
                 badges: badges, connectionID: explicitConnectionID,
-                connectionLabel: connectionLabel, tagline: tagline, announced: announced,
+                connectionLabel: connectionLabel, tagline: tagline, namePending: namePending,
                 isSubscription: isSubscription, subscriptionEffort: subscriptionEffort,
                 unavailable: unavailable)
         }
     }
 
-    /// Cloud is exactly the 1.1 Atum offer, but the picker always shows Atum's
-    /// full three-row line-up, including the announced row: a person sees what
-    /// is coming even when the server lists only the served aliases.
-    public static func cloud(_ snapshot: ManagedModelSnapshot) -> [Row] {
+    /// Cloud is exactly the 1.1 Atum offer: Atum's served aliases, each named
+    /// by the offer's own model name.
+    public static func cloud(_ snapshot: ManagedModelSnapshot, names cached: ManagedModelNames = .init()) -> [Row] {
         let offers = Dictionary(uniqueKeysWithValues: snapshot.models.map { ($0.alias, $0) })
-        return lineupRows { alias in
+        let names = ManagedModelNames(offer: snapshot, cached: cached.all)
+        return lineupRows(names: names) { alias in
             let ready = offers[alias]?.eligibility == .ready && offers[alias]?.selectionEffort != nil
             return (selected: snapshot.choice.model == alias, selectable: ready,
                     badges: ready && alias == ManagedModelLineup.defaultAlias ? [.default] : [])
@@ -214,7 +216,8 @@ public enum PhoneModelPickerProjection {
     /// controller-backed catalog. A saved external choice remains visible by
     /// its actual source and model and is never relabelled as the recommendation.
     public static func mac(_ snapshot: ManagedModelDestinationSnapshot,
-                           destination: ManagedModelDestinationID) -> [Row] {
+                           destination: ManagedModelDestinationID,
+                           names: ManagedModelNames = .init()) -> [Row] {
         guard !destination.isCloud,
               let saved = snapshot.choice(for: destination) else { return [] }
         var rows: [Row] = []
@@ -234,7 +237,7 @@ public enum PhoneModelPickerProjection {
         }
 
         let selectedAlias = saved.source == .atum ? saved.model : nil
-        rows.append(contentsOf: lineupRows { alias in
+        rows.append(contentsOf: lineupRows(names: names) { alias in
             let canWrite = snapshot.atumWriteEffort(for: destination, model: alias) != nil
             return (selected: selectedAlias == alias, selectable: canWrite,
                     badges: canWrite && alias == snapshot.recommended.model ? [.default] : [])
@@ -251,18 +254,21 @@ public enum PhoneModelPickerProjection {
                                    destination: ManagedModelDestinationID,
                                    cloudEligibleAliases: Set<String>,
                                    selectedAtumModel: String? = nil,
-                                   destinationReady: Bool = true) -> [Row] {
+                                   destinationReady: Bool = true,
+                                   names: ManagedModelNames = .init()) -> [Row] {
         let rows = destination.isCloud
-            ? cloudDestinationRows(snapshot, destination: destination, selectedAtumModel: selectedAtumModel) {
+            ? cloudDestinationRows(snapshot, destination: destination, selectedAtumModel: selectedAtumModel,
+                                   names: names) {
                 cloudEligibleAliases.contains($0) && snapshot.atumWriteEffort(for: destination, model: $0) != nil
             }
-            : mac(snapshot, destination: destination)
+            : mac(snapshot, destination: destination, names: names)
         return destinationReady ? rows : rows.map { $0.readOnly() }
     }
 
     private static func cloudDestinationRows(_ snapshot: ManagedModelDestinationSnapshot,
                                              destination: ManagedModelDestinationID,
                                              selectedAtumModel: String?,
+                                             names: ManagedModelNames,
                                              canSelect: (String) -> Bool) -> [Row] {
         let saved = snapshot.choice(for: destination)
         // A saved subscription is the current row in its own group; no Atum
@@ -275,7 +281,7 @@ public enum PhoneModelPickerProjection {
         } else {
             selected = snapshot.recommended.model
         }
-        return lineupRows { alias in
+        return lineupRows(names: names) { alias in
             let eligible = canSelect(alias)
             return (selected: selected == alias, selectable: eligible,
                     badges: eligible && alias == snapshot.recommended.model ? [.default] : [])
@@ -295,10 +301,12 @@ public enum PhoneModelPickerProjection {
                                     destinationID: ManagedModelDestinationID,
                                     cloudEligibleAliases: Set<String>? = nil,
                                     selectedAtumModel: String? = nil,
-                                    destinationReady: Bool = true) -> [Row] {
+                                    destinationReady: Bool = true,
+                                    names cached: ManagedModelNames = .init()) -> [Row] {
         let rows = conversationRows(offer: offer, destination: destination, destinationID: destinationID,
                                     cloudEligibleAliases: cloudEligibleAliases,
-                                    selectedAtumModel: selectedAtumModel)
+                                    selectedAtumModel: selectedAtumModel,
+                                    names: ManagedModelNames(offer: offer, cached: cached.all))
         return destinationReady ? rows : rows.map { $0.readOnly() }
     }
 
@@ -306,18 +314,20 @@ public enum PhoneModelPickerProjection {
                                          destination: ManagedModelDestinationSnapshot?,
                                          destinationID: ManagedModelDestinationID,
                                          cloudEligibleAliases: Set<String>?,
-                                         selectedAtumModel: String?) -> [Row] {
+                                         selectedAtumModel: String?,
+                                         names: ManagedModelNames) -> [Row] {
         guard let destination else {
             guard let offer else { return [] }
-            return cloud(offer).map { row in
+            return cloud(offer, names: names).map { row in
                 guard let selectedAtumModel else { return row }
                 return row.selecting(row.model == selectedAtumModel)
             }
         }
-        guard destinationID.isCloud else { return mac(destination, destination: destinationID) }
+        guard destinationID.isCloud else { return mac(destination, destination: destinationID, names: names) }
         var fallbackAliases = cloudEligibleAliases ?? []
         if offer == nil, fallbackAliases.isEmpty { fallbackAliases.insert(ManagedModelLineup.defaultAlias) }
-        return cloudDestinationRows(destination, destination: destinationID, selectedAtumModel: selectedAtumModel) { alias in
+        return cloudDestinationRows(destination, destination: destinationID, selectedAtumModel: selectedAtumModel,
+                                    names: names) { alias in
             if let model = offer?.models.first(where: { $0.alias == alias }) {
                 return model.eligibility == .ready && model.selectionEffort != nil
             }
@@ -347,7 +357,10 @@ public enum PhoneModelPickerProjection {
             case .failed?: .failed
             default: unavailable
             }
-            var rows = models.map { model in
+            let listed = models.filter {
+                $0.id == savedModel?.model || SubscriptionModelListing.isListed($0.id, source: source)
+            }
+            var rows = listed.map { model in
                 let matchesSaved = savedModel?.model == model.id
                 let effort = ready ? model.writeEffort : nil
                 return Row(favoriteID: nil, source: source, model: model.id,
@@ -390,22 +403,20 @@ public enum PhoneModelPickerProjection {
         }?.subscriptionEffort
     }
 
-    /// Atum's line-up in the owner's order; `state` answers for the served
-    /// aliases, and the announced row is always present and never selectable.
+    /// Atum's served aliases in the server's order, each named by its offer.
+    /// An alias no offer has named yet is drawn with `namePending`, never with
+    /// a built-in name.
     private static func lineupRows(
+        names: ManagedModelNames,
         _ state: (String) -> (selected: Bool, selectable: Bool, badges: [Row.Badge])
     ) -> [Row] {
-        ManagedModelLineup.lineup.map { row in
-            guard let alias = row.alias else {
-                return Row(favoriteID: nil, source: .atum, model: ManagedModelLineup.announcedAlias,
-                           displayName: row.displayName, selected: false, selectable: false,
-                           tagline: row.tagline, announced: true)
-            }
+        ManagedModelLineup.servedAliases.map { alias in
             let value = state(alias)
+            let name = names[alias]
             return Row(favoriteID: alias, source: .atum, model: alias,
-                       displayName: row.displayName, selected: value.selected,
+                       displayName: name ?? "", selected: value.selected,
                        selectable: value.selectable, badges: value.badges,
-                       tagline: row.tagline)
+                       tagline: ManagedModelLineup.tagline(for: alias), namePending: name == nil)
         }
     }
 
@@ -517,9 +528,13 @@ public enum PhoneModelPickerProjection {
     public static func chip(pick: ChipPick?,
                             destination: ManagedModelDestinationSnapshot?,
                             offer: ManagedModelSnapshot?,
-                            account: PhoneSubscriptionAccount? = nil) -> ChipFace? {
+                            account: PhoneSubscriptionAccount? = nil,
+                            names cached: ManagedModelNames = .init()) -> ChipFace? {
+        let names = ManagedModelNames(offer: offer, cached: cached.all)
         if let row = reconciled(pick, destination: destination, offer: offer)?.row {
-            if row.source == .atum, let name = ManagedModelLineup.productName(for: row.model) {
+            if row.source == .atum {
+                // An Atum model is named only by an offer; until one has, the chip waits.
+                guard let name = names[row.model] ?? (row.namePending ? nil : row.displayName) else { return nil }
                 return ChipFace(name: name, source: .atum, connectionLabel: row.connectionLabel)
             }
             if let listed = listedSubscription(row.source, model: row.model, destination: destination, account: account) {
@@ -528,7 +543,7 @@ public enum PhoneModelPickerProjection {
             return ChipFace(name: row.displayName, source: row.source, connectionLabel: row.connectionLabel)
         }
         if let saved = destination?.choice(for: cloudID) {
-            if saved.source == .atum, let name = ManagedModelLineup.productName(for: saved.model) {
+            if saved.source == .atum, let name = names[saved.model] {
                 return ChipFace(name: name, source: .atum)
             }
             if saved.source != .atum {
@@ -540,7 +555,7 @@ public enum PhoneModelPickerProjection {
             }
         }
         for model in [offer?.choice.model, destination?.recommended.model].compactMap({ $0 }) {
-            if let name = ManagedModelLineup.productName(for: model) { return ChipFace(name: name, source: .atum) }
+            if let name = names[model] { return ChipFace(name: name, source: .atum) }
         }
         return nil
     }
@@ -619,5 +634,75 @@ public enum PhoneModelPickerProjection {
         return [snapshot.recommended.model, ManagedModelLineup.defaultAlias].first {
             canSelectAtumModel($0, snapshot: snapshot, destination: destination, cloudEligibleAliases: [])
         }
+    }
+}
+
+/// Which catalog models a picker lists. A ChatGPT catalog can carry the Mac
+/// runtime's long-context aliases (`gpt-6-sol-900k`): an execution detail, not
+/// a model choice. Desktop drops them from every ChatGPT list
+/// (`atumChatGptModelVisible`, `electron/matrix/subscriptions.ts`); the phone
+/// does too, so the same model is never listed twice under a size suffix. A
+/// saved choice naming one stays visible (its caller keeps it).
+public enum SubscriptionModelListing {
+    public static func isListed(_ model: String, source: ManagedModelDestinationSource) -> Bool {
+        source != .chatGPTPlan || !isContextAlias(model)
+    }
+
+    public static func isListed(_ model: String, plan: AccountPlan) -> Bool {
+        plan != .codex || !isContextAlias(model)
+    }
+
+    static func isContextAlias(_ model: String) -> Bool {
+        model.lowercased().hasSuffix("-900k")
+    }
+}
+
+extension PhoneModelPickerProjection {
+    /// One model, one row: a cloud subscription row is dropped when a Work row
+    /// lists the same plan's same model (ChatGPT's relay and its Work plan).
+    /// The Work row is the one the owner reads as right (desktop drops the
+    /// relay's ChatGPT list beside a Work ChatGPT plan, `hasCodexRelay`). A
+    /// row that is current, or names the saved choice, stays: hiding it would
+    /// hide what answers. Only drawing changes; every write path is unchanged.
+    public static func withoutWorkDuplicates(_ rows: [Row], work: [WorkRow]) -> [Row] {
+        let workModels = Set(work.compactMap { row -> String? in
+            row.id.plan == .codex ? row.id.model : nil
+        })
+        guard !workModels.isEmpty else { return rows }
+        return rows.filter { row in
+            guard row.isSubscription, row.source == .chatGPTPlan, workModels.contains(row.model) else { return true }
+            return row.selected || row.unavailable != nil
+        }
+    }
+}
+
+extension PhoneModelPickerProjection {
+    /// What the composer chip and the card's Model row show.
+    public enum ChipShown: Equatable, Sendable {
+        case work(WorkFace)
+        case cloud(ChipFace)
+        /// A name kept from an earlier launch: drawn without a mark until a read answers.
+        case remembered(String)
+
+        public var name: String {
+            switch self {
+            case let .work(face): face.name
+            case let .cloud(face): face.name
+            case let .remembered(name): name
+            }
+        }
+    }
+
+    /// The chip never guesses (owner, 2026-11-29: no default or placeholder
+    /// model name, not even while reads are in flight). A Work model that
+    /// answers is real as soon as it is read; a pick names itself at once; a
+    /// cloud face waits until every read has settled, because the Work
+    /// selection read after it may answer instead. Until then the chip shows
+    /// the last real face this assistant had, else nothing (the neutral word).
+    public static func shownChip(settled: Bool, picked: Bool, work: WorkFace?, cloud: ChipFace?,
+                                 remembered: ChipShown?) -> ChipShown? {
+        if let work { return .work(work) }
+        if let cloud, picked || settled { return .cloud(cloud) }
+        return remembered
     }
 }

@@ -848,7 +848,7 @@ struct AgentHomeCopy {
     func modelName(_ choice: AgentHomeModelChoice, cloudModels: ManagedModelSnapshot,
                    catalog: AgentHomeMacCatalog?) -> String {
         if choice.source == .atum,
-           let offer = cloudModels.models.first(where: { $0.alias == choice.model }) { return offer.displayName }
+           let offer = cloudModels.models.first(where: { $0.alias == choice.model }) { return offer.name }
         return catalog?.connections.first(where: { $0.connectionRef == choice.connectionRef })?
             .models.first(where: { $0.model == choice.model })?.label ?? choice.model
     }

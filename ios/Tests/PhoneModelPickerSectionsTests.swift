@@ -13,9 +13,15 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
     private func atum(_ alias: String, name: String? = nil, selected: Bool = false,
                       badges: [Row.Badge] = []) -> Row {
         Row(favoriteID: alias, source: .atum, model: alias,
-            displayName: name ?? ManagedModelLineup.displayName(for: alias) ?? alias,
-            selected: selected, selectable: true, badges: badges)
+            displayName: name ?? Self.syntheticName(alias), selected: selected, selectable: true, badges: badges)
     }
+
+    /// Synthetic names with diacritics, so search folding is exercised. The
+    /// live names come from the offer (`ManagedModelOffer.name`).
+    private static func syntheticName(_ alias: String) -> String {
+        alias == ManagedModelLineup.defaultAlias ? "Ánh Sáng 1.3" : "Ánh Trăng 1.1"
+    }
+
 
     private func plan(_ model: String, name: String, selected: Bool = false) -> Row {
         Row(favoriteID: model, source: .chatGPTPlan, model: model, displayName: name,
@@ -153,7 +159,7 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
     // MARK: Search across every section
 
     func testSearchFiltersEverySectionAtOnce() {
-        // "1" is in "Nguyệt Thực 1.3", "Nhật Thực 1.1", "GPT-6.1-Sol" and
+        // "1" is in "Ánh Sáng 1.3", "Ánh Trăng 1.1", "GPT-6.1-Sol" and
         // "DeepSeek V4.1 Flash": one live query, three sections, nothing else.
         let sections = make(query: "1")
         XCTAssertEqual(sections.map(\.id),
@@ -164,7 +170,7 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
     }
 
     func testSearchIgnoresCaseAndDiacriticsAndNeedsEveryWord() {
-        XCTAssertEqual(make(query: "THUC").flatMap(\.rows).map(\.model),
+        XCTAssertEqual(make(query: "ANH").flatMap(\.rows).map(\.model),
                        [ManagedModelLineup.defaultAlias, ManagedModelLineup.hardAlias])
         XCTAssertEqual(make(query: "claude 5.5").flatMap(\.rows).map(\.model), ["opus", "sonnet"])
         XCTAssertEqual(make(query: "claude opus").flatMap(\.rows).map(\.model), ["opus"])
@@ -295,10 +301,9 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
         let sections = PhoneModelPickerSections.make(rows: rows, favorites: [], query: "", filter: .none)
 
         XCTAssertEqual(sections.map(\.id), ["defaults", "connection:own_key:openrouter"])
-        XCTAssertEqual(models(sections[0]),
-                       ManagedModelLineup.servedAliases + [ManagedModelLineup.announcedAlias],
+        XCTAssertEqual(models(sections[0]), ManagedModelLineup.servedAliases,
                        "the way back to Atum's models is the first thing in the list")
-        XCTAssertTrue(sections[0].rows.filter { !$0.announced }.allSatisfy(\.selectable))
+        XCTAssertTrue(sections[0].rows.allSatisfy(\.selectable))
         XCTAssertEqual(sections[1].rows.map(\.model), ["openai/gpt-6.1-sol"])
         XCTAssertEqual(sections.filter(\.containsCurrent).map(\.id), ["connection:own_key:openrouter"],
                        "the external saved choice is current and its section is the one that opens")
@@ -401,12 +406,6 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
 
     // MARK: The line-up and the connected subscriptions
 
-    private func announced() -> Row {
-        Row(favoriteID: nil, source: .atum, model: ManagedModelLineup.announcedAlias,
-            displayName: "Thái Cực", selected: false, selectable: false,
-            tagline: .flagship, announced: true)
-    }
-
     private func subscription(_ model: String) -> Row {
         Row(favoriteID: nil, source: .opencodeGo, model: model, displayName: model,
             selected: true, selectable: false, isSubscription: true)
@@ -416,21 +415,17 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
         let rows = [
             atum(ManagedModelLineup.defaultAlias, badges: [.default]),
             atum(ManagedModelLineup.hardAlias),
-            announced(),
             subscription("glm-5.2"),
             plan("gpt-6-luna", name: "GPT-6-Luna"),
         ]
         let sections = make(rows)
         XCTAssertEqual(sections.map(\.id), ["defaults", "subscriptions", "connection:chatgpt_plan"])
         XCTAssertEqual(models(sections[0]), [ManagedModelLineup.defaultAlias,
-                                             ManagedModelLineup.hardAlias,
-                                             ManagedModelLineup.announcedAlias])
+                                             ManagedModelLineup.hardAlias])
         XCTAssertEqual(models(sections[1]), ["glm-5.2"])
         XCTAssertEqual(models(sections[2]), ["gpt-6-luna"])
         XCTAssertTrue(sections[1].containsCurrent)
         XCTAssertFalse(sections[1].isCollapsible)
-        XCTAssertEqual(sections[0].rows.last?.announced, true)
-        XCTAssertEqual(sections[0].rows.last?.selectable, false)
     }
 
     func testSubscriptionsObeySearchAndFavoritesOnly() {

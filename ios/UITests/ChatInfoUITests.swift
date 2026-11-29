@@ -317,20 +317,19 @@ final class ChatInfoUITests: TranscriptUITestCase {
 
         let model = app.buttons.matching(identifier: "composer.model").firstMatch
         XCTAssertTrue(model.waitForExistence(timeout: 15))
-        XCTAssertEqual(model.label, "Nguyệt Thực")
+        // The plain model name from the offer, once every read has settled
+        // (owner, 2026-11-29: no moniker, no default while reads are in flight).
+        XCTAssertTrue(waitFor(10) { model.label == "GPT-6 Luna" }, model.label)
         model.tap()
         let hard = app.buttons.matching(identifier: "phone.model.row.nhat-thuc").firstMatch
         XCTAssertTrue(hard.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["GPT-6.1 Terra"].exists, "each Atum model is named by its plain name")
         XCTAssertTrue(app.staticTexts["Phù hợp tác vụ hàng ngày"].exists,
-                      "Nguyệt Thực names what it is for")
+                      "the default model names what it is for")
         XCTAssertTrue(app.staticTexts["Phù hợp với tác vụ khó khăn"].exists,
-                      "Nhật Thực names what it is for")
-        XCTAssertTrue(app.staticTexts["Mô hình quyền năng nhất"].exists,
-                      "Thái Cực carries the flagship line")
-        XCTAssertTrue(app.staticTexts["Sắp có"].exists, "Thái Cực is announced, not selectable")
-        let flagship = app.buttons.matching(identifier: "phone.model.row.thai-cuc").firstMatch
-        XCTAssertTrue(flagship.exists)
-        XCTAssertFalse(flagship.isEnabled)
+                      "the hard model names what it is for")
+        XCTAssertFalse(app.buttons.matching(identifier: "phone.model.row.thai-cuc").firstMatch.exists,
+                       "the retired announced row is gone")
         XCTAssertFalse(app.staticTexts["~20× Proton"].exists)
         hard.tap()
         XCTAssertTrue(waitFor(3) {

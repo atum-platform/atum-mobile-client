@@ -111,6 +111,9 @@ struct AssistantCard: View {
     @State private var modelDestination: ManagedModelDestinationSnapshot?
     @State private var modelWork: PhoneModelPickerWorkSelection?
     @State private var modelAccount = PhoneModelPickerAccount()
+    /// The first load's reads have all answered; before that the row shows
+    /// only a real face it remembers (`PhoneModelPickerProjection.shownChip`).
+    @State private var modelFaceSettled = false
     @State private var modelPresented = false
     @State private var destinationsPresented = false
     @State private var routinesPresented = false
@@ -327,7 +330,10 @@ struct AssistantCard: View {
                         destinations: modelDestinations,
                         initialSnapshot: modelSnapshot,
                         initialDestination: modelDestination,
-                        onSnapshot: { value in modelSnapshot = value },
+                        onSnapshot: { value in
+                            ModelNameMemory.remember(value)
+                            modelSnapshot = value
+                        },
                         onDestination: { value in modelDestination = value }
                     )
                     .toolbar {
@@ -774,22 +780,24 @@ struct AssistantCard: View {
         }
     }
 
-    private var modelValue: String? {
+    /// The same face as the composer chip (`PhoneModelPickerProjection.shownChip`):
+    /// never a default or a guess while the reads are in flight.
+    private var modelShown: PhoneModelPickerProjection.ChipShown? {
         let work = modelWork?.value
-        if let face = PhoneModelPickerProjection.workFace(PhoneModelPickerProjection.answeringWork(work),
-                                                         reported: modelAccount.value?.workPlanHandoffs ?? [],
-                                                         state: work) {
-            return face.name
-        }
-        if let face = PhoneModelPickerProjection.chip(pick: nil, destination: modelDestination,
-                                                      offer: modelSnapshot, account: modelAccount.value) {
-            return face.name
-        }
-        guard let snapshot = modelSnapshot else { return nil }
-        let choice = snapshot.choice
-        return snapshot.models.first(where: { $0.alias == choice.model })?.displayName
-            ?? choice.model
+        let workFace = PhoneModelPickerProjection.workFace(PhoneModelPickerProjection.answeringWork(work),
+                                                           reported: modelAccount.value?.workPlanHandoffs ?? [],
+                                                           state: work)
+        let cloud = PhoneModelPickerProjection.chip(pick: nil, destination: modelDestination,
+                                                    offer: modelSnapshot, account: modelAccount.value,
+                                                    names: ModelNameMemory.names)
+        return PhoneModelPickerProjection.shownChip(settled: modelFaceSettled, picked: false, work: workFace,
+                                                    cloud: cloud, remembered: ModelNameMemory.face(for: modelFaceKey))
     }
+
+    /// "Loading model…" until a real model is known, as the composer chip.
+    private var modelValue: String? { modelShown?.name ?? PhoneModelPickerCopy(design: design).text(.modelLoading) }
+
+    private var modelFaceKey: String? { modelDestinations?.faceKey ?? models?.faceKey }
 
     /// Desktop's Pet row: "Pet · {name}", or "Choose" when this assistant
     /// has no pet to show; it opens the Store's Pets shelf.
@@ -940,9 +948,12 @@ struct AssistantCard: View {
     @MainActor private func loadModel() async {
         async let work: Void = loadModelFace()
         if let models, modelSnapshot == nil, case let .value(value) = await models.read() {
+            ModelNameMemory.remember(value)
             modelSnapshot = value
         }
         await work
+        modelFaceSettled = true
+        if let shown = modelShown { ModelNameMemory.remember(shown, for: modelFaceKey) }
     }
 
     /// The destination, Work selection and (when either names a plan's

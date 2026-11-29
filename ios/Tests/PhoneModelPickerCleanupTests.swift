@@ -1,0 +1,282 @@
+import Foundation
+import XCTest
+@testable import AtumNativeAPI
+
+/// W4-AF (owner, 2026-11-29, TestFlight r13): the picker names every model by
+/// its plain name, never the retired moniker and never a default while reads
+/// are in flight; each model is listed once, never under a raw size suffix;
+/// and the list opens short, by priority, with the rest behind "Show all models".
+@available(macOS 14.0, *)
+@MainActor final class PhoneModelPickerCleanupTests: XCTestCase {
+    typealias Row = PhoneModelPickerProjection.Row
+    typealias WorkRow = PhoneModelPickerProjection.WorkRow
+
+    private let cloud = try! ManagedModelDestinationID("cloud")
+    private let agent = try! NativeID("7ad4a8b3-58fa-40b9-9f68-d595bbff618e")
+
+    // MARK: Fixtures
+
+    private func decode<T: Decodable>(_ type: T.Type, _ object: [String: Any]) throws -> T {
+        try NativeAPI.decode(type, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    private func offer(_ alias: String, name: String, providerModel: String) -> [String: Any] {
+        ["alias": alias, "displayName": name, "providerModel": providerModel,
+         "contextBudget": 120_000, "outputBudget": 16_384,
+         "efforts": ["low", "medium", "high"], "defaultEffort": "medium",
+         "cost": ["currency": "USD", "inputPerMtok": "1.00", "outputPerMtok": "2.00",
+                  "maxTurnMicroProtons": 1],
+         "eligibility": ["state": "ready"], "inputModalities": ["text"], "supportsTools": true]
+    }
+
+    /// A 1.1 offer. `legacy` is a server from before platform #952, whose
+    /// display names only spell the alias (the retired monikers, built here
+    /// from the alias so no moniker string is written anywhere).
+    private func offerSnapshot(legacy: Bool = false) throws -> ManagedModelSnapshot {
+        func spelled(_ alias: String, _ version: String) -> String {
+            alias.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+                + " " + version
+        }
+        let digest = String(repeating: "a", count: 64)
+        return try decode(ManagedModelSnapshot.self, [
+            "profile": "atum.model-choice/1.1", "agentPrincipal": agent.rawValue,
+            "revision": 2, "source": "saved", "policyVersion": "2026-11-27.1", "policyDigest": digest,
+            "choice": ["v": 2, "source": "atum", "model": "nguyet-thuc", "effort": "medium"],
+            "models": [
+                offer("nguyet-thuc", name: legacy ? spelled("nguyet-thuc", "1.3") : "GPT-6 Luna",
+                      providerModel: "openai/gpt-6-luna"),
+                offer("nhat-thuc", name: legacy ? spelled("nhat-thuc", "1.2") : "GPT-6.1 Terra",
+                      providerModel: "openai/gpt-6.1-terra"),
+            ],
+            "runtimes": [["runtime": "cloud"]],
+            "grant": ["profile": "atum.model-grant/1", "state": "active", "alias": "nguyet-thuc",
+                      "model": "nguyet-thuc", "effort": "medium", "policyDigest": digest,
+                      "contextBudget": 120_000, "outputBudget": 16_384, "maxTurnMicroProtons": 1],
+        ])
+    }
+
+    private func destination(cloudChoice: [String: Any]? = nil) throws -> ManagedModelDestinationSnapshot {
+        try decode(ManagedModelDestinationSnapshot.self, [
+            "profile": "atum.model-choice/1.5", "agentPrincipal": agent.rawValue,
+            "revision": 7, "policyDigest": String(repeating: "b", count: 64),
+            "recommended": ["source": "atum", "model": "nguyet-thuc", "effort": "medium"],
+            "choices": cloudChoice.map { [$0] } ?? [],
+            "dailyCap": ["dailyProtons": 0, "timeZone": "Asia/Ho_Chi_Minh",
+                         "warningPercent": 80, "counts": "atum_billed_only"],
+            "spend": ["day": "2026-11-29", "usedProtons": 0, "state": "normal", "notice": "none"],
+        ])
+    }
+
+    private func model(_ id: String, _ name: String) -> [String: Any] {
+        ["id": id, "displayName": name, "efforts": ["low", "medium", "high"], "defaultEffort": "medium",
+         "contextBudget": 400_000, "outputBudget": 128_000]
+    }
+
+    private func relayAccount(_ models: [[String: Any]]) throws -> PhoneSubscriptionAccount {
+        let relay = try decode(ChatGPTRelayStatus.self, [
+            "profile": "atum.chatgpt-relay/1", "revision": 3, "state": "enabled",
+            "deviceServiceId": "11111111-2222-4333-8444-555555555555", "selectedAt": 1_764_000_000,
+            "models": models,
+        ])
+        return PhoneSubscriptionAccount(chatGPT: relay, openCodeGo: nil)
+    }
+
+    private func row(_ model: String, connection: String = "c", selected: Bool = false,
+                     unavailable: Row.Unavailable? = nil, subscription: Bool = false) -> Row {
+        Row(favoriteID: nil, source: subscription ? .chatGPTPlan : .ownKey("p"), model: model, displayName: model,
+            selected: selected, selectable: true, connectionID: subscription ? nil : connection,
+            isSubscription: subscription, unavailable: unavailable)
+    }
+
+    private func workRow(_ plan: AccountPlan, _ model: String, selected: Bool = false) -> WorkRow {
+        WorkRow(id: WorkModelSelection(plan: plan, model: model)!, displayName: model,
+                selected: selected, selectable: true)
+    }
+
+    // MARK: 1. Plain names, never the moniker
+
+    func testAnOfferNamesEachAliasByItsPlainModelName() throws {
+        let names = ManagedModelNames(offer: try offerSnapshot())
+        XCTAssertEqual(names["nguyet-thuc"], "GPT-6 Luna")
+        XCTAssertEqual(names["nhat-thuc"], "GPT-6.1 Terra")
+    }
+
+    func testAnOlderServersMonikerIsReplacedByTheProviderModelsWords() throws {
+        let legacy = try offerSnapshot(legacy: true)
+        // The served aliases' display names are never read (desktop #186): the plain
+        // name is the provider model's.
+        XCTAssertNotEqual(legacy.models[0].displayName, "GPT-6 Luna")
+        XCTAssertEqual(legacy.models.map(\.name), ["GPT-6 Luna", "GPT-6.1 Terra"])
+        XCTAssertEqual(ManagedModelName.name(alias: "nguyet-thuc", displayName: "Anything",
+                                             providerModel: "openai/gpt-6.1-sol"), "GPT-6.1 Sol")
+        let rows = PhoneModelPickerProjection.cloud(legacy)
+        XCTAssertEqual(rows.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra"])
+        XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: legacy)?.name, "GPT-6 Luna")
+    }
+
+    func testANewerAliasKeepsTheServersOwnName() {
+        XCTAssertEqual(ManagedModelName.name(alias: "gemini", displayName: "Gemini 3.8 Flash",
+                                             providerModel: "google/gemini-3.8-flash"), "Gemini 3.8 Flash")
+        XCTAssertEqual(ManagedModelName.name(alias: "nhat-thuc", displayName: "GPT-6.1 Terra",
+                                             providerModel: "openai/gpt-6.1-terra"), "GPT-6.1 Terra")
+    }
+
+    func testTheOfferWinsOverANameAnEarlierReadLeft() throws {
+        let names = ManagedModelNames(offer: try offerSnapshot(), cached: ["nguyet-thuc": "Old", "other": "Kept"])
+        XCTAssertEqual(names["nguyet-thuc"], "GPT-6 Luna")
+        XCTAssertEqual(names["other"], "Kept")
+    }
+
+    func testAtumRowsWithoutAnOfferHaveNoNameRatherThanABuiltInOne() throws {
+        let rows = PhoneModelPickerProjection.conversation(offer: nil, destination: try destination(),
+                                                           destinationID: cloud)
+        XCTAssertEqual(rows.map(\.model), ManagedModelLineup.servedAliases)
+        XCTAssertTrue(rows.allSatisfy { $0.namePending && $0.displayName.isEmpty })
+        XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard])
+    }
+
+    // MARK: The chip's first name (the r13 blip)
+
+    func testTheChipsFirstRenderedNameBeforeAnyReadIsNeverAMoniker() throws {
+        // Nothing read: no face at all, so the chip says only "Model".
+        let before = PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: nil)
+        XCTAssertNil(before)
+        XCTAssertNil(PhoneModelPickerProjection.shownChip(settled: false, picked: false, work: nil,
+                                                          cloud: before, remembered: nil))
+        // A cached destination alone (the reads in flight) names nothing either.
+        XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: try destination(), offer: nil))
+        // Even an old server's offer read first never shows its moniker.
+        let legacy = try offerSnapshot(legacy: true)
+        let first = PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: legacy)
+        XCTAssertEqual(first?.name, "GPT-6 Luna")
+        XCTAssertNotEqual(first?.name, legacy.models[0].displayName)
+    }
+
+    func testTheChipHoldsACloudFaceUntilTheWorkReadHasAnswered() throws {
+        let cloudFace = PhoneModelPickerProjection.ChipFace(name: "GPT-6 Luna", source: .atum)
+        let work = PhoneModelPickerProjection.workFace(WorkModelSelection(plan: .codex, model: "gpt-6-sol"),
+                                                       reported: [])
+        // In flight: the cloud's saved Atum model is not drawn; Work may answer.
+        XCTAssertNil(PhoneModelPickerProjection.shownChip(settled: false, picked: false, work: nil,
+                                                          cloud: cloudFace, remembered: nil))
+        // The last real face this assistant had stands in meanwhile.
+        let remembered = PhoneModelPickerProjection.ChipShown.work(try XCTUnwrap(work))
+        XCTAssertEqual(PhoneModelPickerProjection.shownChip(settled: false, picked: false, work: nil,
+                                                            cloud: cloudFace, remembered: remembered), remembered)
+        // Work answers: it is real at once, ahead of the cloud's choice.
+        XCTAssertEqual(PhoneModelPickerProjection.shownChip(settled: false, picked: false, work: work,
+                                                            cloud: cloudFace, remembered: nil)?.name, "GPT-6 Sol")
+        // Settled with no Work model: the cloud's face.
+        XCTAssertEqual(PhoneModelPickerProjection.shownChip(settled: true, picked: false, work: nil,
+                                                            cloud: cloudFace, remembered: remembered), .cloud(cloudFace))
+        // A pick names itself at once.
+        XCTAssertEqual(PhoneModelPickerProjection.shownChip(settled: false, picked: true, work: nil,
+                                                            cloud: cloudFace, remembered: nil), .cloud(cloudFace))
+    }
+
+    // MARK: 2. One row per model, never a size suffix
+
+    func testTheRelaysLongContextAliasesAreNotListed() throws {
+        let account = try relayAccount([model("gpt-6-sol", "GPT-6 Sol"), model("gpt-6-sol-900k", "GPT-6 Sol 900K"),
+                                        model("gpt-5.6-luna-900K", "gpt-5.6-luna-900K")])
+        let rows = PhoneModelPickerProjection.subscriptions(try destination(), destination: cloud, account: account)
+        XCTAssertEqual(rows.map(\.model), ["gpt-6-sol"])
+        XCTAssertFalse(rows.contains { $0.displayName.uppercased().contains("900K") })
+    }
+
+    func testASavedLongContextAliasStaysVisibleAndCurrent() throws {
+        let account = try relayAccount([model("gpt-6-sol", "GPT-6 Sol"), model("gpt-6-sol-900k", "GPT-6 Sol 900K")])
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "chatgpt_plan",
+                                                  "model": "gpt-6-sol-900k", "effort": "medium"])
+        let rows = PhoneModelPickerProjection.subscriptions(saved, destination: cloud, account: account)
+        XCTAssertEqual(rows.map(\.model), ["gpt-6-sol", "gpt-6-sol-900k"])
+        XCTAssertEqual(rows.filter(\.selected).map(\.model), ["gpt-6-sol-900k"])
+    }
+
+    func testWorkRowsDropTheLongContextAliasesToo() async throws {
+        let plans: [[String: Any]] = [["plan": "codex", "status": "selectable", "models": [
+            ["id": "gpt-6-sol", "displayName": "GPT-6 Sol"],
+            ["id": "gpt-6-sol-900k", "displayName": "GPT-6 Sol 900K"],
+        ]]]
+        let eligible = try decode(WorkPlanEligibilitySnapshot.self, ["plans": plans])
+        let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent, calls: WorkSelectionCalls(
+            read: { _, _ in
+                try NativeAPI.decode(WorkModelSelectionSnapshot.self, from: Data(#"{"revision":1,"selection":null}"#.utf8))
+            },
+            readEligibility: { _, _ in eligible },
+            write: { _, _, _, _ in .conflict }), isCurrent: { true })
+        await picker.reload()
+        XCTAssertEqual(PhoneModelPickerProjection.workRows(state: picker.value).map(\.id.model), ["gpt-6-sol"])
+        XCTAssertTrue(SubscriptionModelListing.isListed("gpt-6-sol-900k", plan: .claude), "only ChatGPT carries them")
+        XCTAssertTrue(SubscriptionModelListing.isListed("glm-900k", source: .opencodeGo))
+    }
+
+    func testARelayModelTheWorkPlanListsIsDrawnOnlyAsItsWorkRow() {
+        let rows = [row("gpt-6-sol", subscription: true), row("gpt-6-luna", subscription: true),
+                    row("own", connection: "k")]
+        let work = [workRow(.codex, "gpt-6-sol"), workRow(.claude, "gpt-6-luna")]
+        XCTAssertEqual(PhoneModelPickerProjection.withoutWorkDuplicates(rows, work: work).map(\.model),
+                       ["gpt-6-luna", "own"], "only the same plan's same model is a duplicate")
+        XCTAssertEqual(PhoneModelPickerProjection.withoutWorkDuplicates(rows, work: []), rows)
+    }
+
+    func testTheCloudsCurrentRelayModelIsNeverHiddenByADuplicate() {
+        let rows = [row("gpt-6-sol", selected: true, subscription: true),
+                    row("gpt-6-luna", unavailable: .notReady, subscription: true)]
+        let work = [workRow(.codex, "gpt-6-sol"), workRow(.codex, "gpt-6-luna")]
+        XCTAssertEqual(PhoneModelPickerProjection.withoutWorkDuplicates(rows, work: work), rows)
+    }
+
+    // MARK: 3. The short list
+
+    func testAGroupOpensWithTheCurrentChoiceFirstThenItsTopModels() {
+        let rows = ["a", "b", "c", "d", "e"].map { row($0, selected: $0 == "e") }
+        let short = PhoneModelPickerShortlist.group(rows, showAll: false, isCurrent: \.selected, kept: { _ in false })
+        XCTAssertEqual(short.rows.map(\.model), ["e", "a", "b"])
+        XCTAssertEqual(short.hidden, 2)
+        let full = PhoneModelPickerShortlist.group(rows, showAll: true, isCurrent: \.selected, kept: { _ in false })
+        XCTAssertEqual(full.rows.map(\.model), ["e", "a", "b", "c", "d"], "expanding only adds rows under")
+        XCTAssertEqual(full.hidden, 0)
+    }
+
+    func testAKeptRowStaysPastTheCut() {
+        let rows = ["a", "b", "c", "d", "e"].map { row($0) }
+        let short = PhoneModelPickerShortlist.group(rows, showAll: false, isCurrent: \.selected,
+                                                    kept: { $0.model == "e" })
+        XCTAssertEqual(short.rows.map(\.model), ["a", "b", "c", "e"])
+        XCTAssertEqual(short.hidden, 1)
+    }
+
+    func testTheSubscriptionsAreCutPerConnectionAndTheLineUpStaysWhole() {
+        let atum = ManagedModelLineup.servedAliases.map {
+            Row(favoriteID: $0, source: .atum, model: $0, displayName: $0, selected: false, selectable: true)
+        }
+        let relay = (1...5).map { row("gpt-\($0)", subscription: true) }
+        let go = (1...4).map {
+            Row(favoriteID: nil, source: .opencodeGo, model: "glm-\($0)", displayName: "GLM \($0)",
+                selected: $0 == 4, selectable: true, isSubscription: true)
+        }
+        let keys = (1...4).map { row("key-\($0)", connection: "k") }
+        let sections = PhoneModelPickerSections.make(rows: atum + relay + go + keys, favorites: [], query: "",
+                                                     filter: .none)
+        let short = PhoneModelPickerShortlist.sections(sections, showAll: false)
+        XCTAssertEqual(short.sections.map { $0.rows.map(\.model) }, [
+            ManagedModelLineup.servedAliases,
+            ["gpt-1", "gpt-2", "gpt-3", "glm-4", "glm-1", "glm-2"],
+            ["key-1", "key-2", "key-3"],
+        ])
+        XCTAssertEqual(short.hidden, 2 + 1 + 1)
+        let full = PhoneModelPickerShortlist.sections(sections, showAll: true)
+        XCTAssertEqual(full.hidden, 0)
+        XCTAssertEqual(full.sections.flatMap(\.rows).count, (atum + relay + go + keys).count)
+    }
+
+    func testWorkRowsAreCutPerPlanWithTheSavedModelFirst() {
+        let rows = (1...5).map { workRow(.codex, "gpt-\($0)", selected: $0 == 5) }
+            + (1...2).map { workRow(.claude, "claude-\($0)") }
+        let short = PhoneModelPickerShortlist.work(rows, showAll: false)
+        XCTAssertEqual(short.rows.map(\.id.model), ["gpt-5", "gpt-1", "gpt-2", "claude-1", "claude-2"])
+        XCTAssertEqual(short.hidden, 2)
+        XCTAssertEqual(PhoneModelPickerShortlist.work(rows, showAll: true).rows.count, rows.count)
+    }
+}

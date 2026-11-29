@@ -243,7 +243,10 @@ struct ScriptedChatHost: View {
                                 assistantModels: script.context.kind == .assistant
                                     ? AssistantModelActions(
                                         matrixAccountID: script.context.ownUserID,
-                                        read: { .value(scriptedModels) },
+                                        read: {
+                                            await Self.slowOfferRead()
+                                            return .value(scriptedModels)
+                                        },
                                         save: { snapshot, model, effort, _, work, isCurrent in
                                             guard isCurrent() else { return .failed }
                                             if let work {
@@ -271,7 +274,10 @@ struct ScriptedChatHost: View {
                                             Self.pickerReads.contains("destination-failed")
                                                 ? .failed : .value(scriptedModelDestinations)
                                         },
-                                        readOffer: { .value(scriptedModels) },
+                                        readOffer: {
+                                            await Self.slowOfferRead()
+                                            return .value(scriptedModels)
+                                        },
                                         save: { _, destination, model, _ in
                                             scriptedModelDestinations = Self.modelDestinations(
                                                 destination: destination,
@@ -618,10 +624,10 @@ struct ScriptedChatHost: View {
                                effort: ManagedModelEffort = .medium,
                                revision: Int = 1) -> ManagedModelSnapshot {
         let digest = String(repeating: "a", count: 64)
-        func offer(_ alias: String, _ name: String) -> [String: Any] {
+        func offer(_ alias: String, _ name: String, _ providerModel: String) -> [String: Any] {
             [
                 "alias": alias, "displayName": name,
-                "providerModel": "provider/\(alias)",
+                "providerModel": providerModel,
                 "contextBudget": 120_000, "outputBudget": 16_384,
                 "efforts": ["low", "medium", "high"], "defaultEffort": "medium",
                 "cost": ["currency": "USD", "inputPerMtok": "1.00",
@@ -637,8 +643,8 @@ struct ScriptedChatHost: View {
             "policyVersion": "2026-10-17.1", "policyDigest": digest,
             "choice": ["v": 2, "source": "atum", "model": model, "effort": effort.rawValue],
             "models": [
-                offer(ManagedModelLineup.defaultAlias, "Nguyệt Thực 1.3"),
-                offer(ManagedModelLineup.hardAlias, "Nhật Thực 1.1"),
+                offer(ManagedModelLineup.defaultAlias, "GPT-6 Luna", "openai/gpt-6-luna"),
+                offer(ManagedModelLineup.hardAlias, "GPT-6.1 Terra", "openai/gpt-6.1-terra"),
             ],
             "runtimes": [["runtime": "cloud"]],
             "grant": [
@@ -838,6 +844,14 @@ struct ScriptedChatHost: View {
     }()
     private struct ScriptedReadFailure: Error {}
 
+    /// `-AtumScriptedPickerReads slow-offer` (W4-AF): the 1.1 offer answers
+    /// after 20 s, so the chip's and the card's loading state can be seen and
+    /// captured. Nothing may name a model meanwhile.
+    private static func slowOfferRead() async {
+        guard pickerReads.contains("slow-offer") else { return }
+        try? await Task.sleep(for: .seconds(20))
+    }
+
     /// `-AtumScriptedTraining required`: the account has no current
     /// training-off confirmation, so a ChatGPT pick asks first (synthetic).
     /// Without it the scripted confirmation is already current.
@@ -873,16 +887,28 @@ struct ScriptedChatHost: View {
             ["id": id, "displayName": name, "efforts": efforts, "defaultEffort": "medium",
              "contextBudget": 200_000, "outputBudget": 32_000]
         }
-        let relay: [String: Any] = demo == "ready"
+        let efforts = ["low", "medium", "high"]
+        // `many` (W4-AF): a long ChatGPT catalog with the Mac runtime's
+        // long-context alias in it, and a longer OpenCode Go one, so the short
+        // list and "Show all models" have something to hold back.
+        let relayModels = demo == "many"
+            ? [model("gpt-6.1", "GPT-6.1", efforts), model("gpt-6.1-900k", "GPT-6.1 900K", efforts),
+               model("gpt-6.1-mini", "GPT-6.1 mini", efforts), model("gpt-6-luna", "GPT-6 Luna", efforts),
+               model("gpt-6-sol", "GPT-6 Sol", efforts), model("gpt-5.6-codex", "GPT-5.6 Codex", efforts)]
+            : [model("gpt-6.1", "GPT-6.1", efforts), model("gpt-6.1-mini", "GPT-6.1 mini", efforts)]
+        let goModels = demo == "many"
+            ? [model("glm-5.2", "GLM 5.2", ["medium", "high"]), model("kimi-k3", "Kimi K3", ["medium", "high"]),
+               model("qwen-3.8", "Qwen 3.8", ["medium", "high"]), model("deepseek-v4", "DeepSeek V4", ["medium", "high"])]
+            : [model("glm-5.2", "GLM 5.2", ["medium", "high"])]
+        let relay: [String: Any] = demo == "ready" || demo == "many"
             ? ["profile": "atum.chatgpt-relay/1", "revision": 2, "state": "enabled",
                "deviceServiceId": "14600000-0000-4000-8000-0000000000d1", "selectedAt": 1_760_000_000,
-               "models": [model("gpt-6.1", "GPT-6.1", ["low", "medium", "high"]),
-                          model("gpt-6.1-mini", "GPT-6.1 mini", ["low", "medium", "high"])]]
+               "models": relayModels]
             : ["profile": "atum.chatgpt-relay/1", "revision": 3, "state": "disabled", "models": []]
         let connections: [String: Any] = [
             "profile": "atum.provider-connections/1", "revision": 1,
             "connections": [["provider": "opencode_go", "state": "connected", "revision": 1,
-                             "models": [model("glm-5.2", "GLM 5.2", ["medium", "high"])],
+                             "models": goModels,
                              "modelPolicy": "subscription", "connectedAt": 1_760_000_000, "keyVersion": 1]],
         ]
         return PhoneSubscriptionAccount(

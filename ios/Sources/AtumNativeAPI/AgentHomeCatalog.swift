@@ -244,7 +244,7 @@ public enum AgentHomeModelRows {
                 favoriteID: offer.alias,
                 source: .atum,
                 model: offer.alias,
-                displayName: offer.displayName,
+                displayName: offer.name,
                 selected: selected?.source == .atum && selected?.model == offer.alias,
                 selectable: ready,
                 badges: ready && offer.alias == ManagedModelLineup.defaultAlias ? [.default] : [],
