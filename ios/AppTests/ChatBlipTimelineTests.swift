@@ -47,7 +47,7 @@ final class ChatBlipTimelineTests: XCTestCase {
                                          roomID: room, audience: .channel(id: channel))
         let lease = CompanyTurnProofLease(lifetime: .seconds(2))
         defer { lease.reset() }
-        let revoke = { store.updateChannelThreadBinding(nil) }
+        let revoke: @MainActor @Sendable () -> Void = { store.updateChannelThreadBinding(nil) }
         XCTAssertTrue(lease.arm(from: .now, onExpiry: revoke))
         store.updateChannelThreadBinding(binding)
         await eventually { store.snapshot.rows.last?.id == Projection.typingRowID }
