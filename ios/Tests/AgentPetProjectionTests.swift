@@ -64,6 +64,7 @@ import XCTest
                                         return Self.selection(nil)
                                     }, readCatalog: { throw URLError(.badURL) }, sleep: clock.sleep)
         defer { reader.retire(); clock.advance() }
+        reader.beginObserving()
         await reader.refresh()
         XCTAssertEqual(reader.value, .unavailable)
         for (index, seconds) in [2, 5, 15, 60, 60].enumerated() {
@@ -81,6 +82,38 @@ import XCTest
         await reader.refresh()
         let delay = try await clock.nextDelay()
         XCTAssertEqual(delay, .seconds(2))
+    }
+
+    func testRetryLivesOnlyWhileAtLeastOneSurfaceObservesAndReentryReadsAgain() async throws {
+        let clock = ManualClock()
+        var attempts = 0
+        let reader = AgentPetReader(agentPrincipal: Self.agent, isPrimary: false, isCurrent: { true },
+                                    readSelection: {
+                                        attempts += 1
+                                        if attempts < 3 { throw URLError(.notConnectedToInternet) }
+                                        return Self.selection(.init(ref: .bundled(slug: "cookie"), enabled: true))
+                                    }, readCatalog: { throw URLError(.badURL) }, sleep: clock.sleep)
+        defer { reader.retire(); clock.advance() }
+        reader.beginObserving()
+        reader.beginObserving()
+        _ = try await clock.nextDelay()
+        XCTAssertEqual(attempts, 1)
+
+        reader.endObserving()
+        clock.advance()
+        try await waitUntil { attempts == 2 }
+        let next = try await clock.nextDelay()
+        XCTAssertEqual(next, .seconds(5))
+
+        reader.endObserving()
+        reader.refreshIfObserved()
+        await clock.advanceAndDrain()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertNil(reader.value)
+
+        reader.beginObserving()
+        try await waitUntil { reader.value?.companion?.name == "Cookie" }
+        XCTAssertEqual(attempts, 3)
     }
 
     func testLateCatalogFromAReplacedAccountCannotPublish() async throws {
@@ -116,6 +149,7 @@ import XCTest
                                         throw URLError(.notConnectedToInternet)
                                     }, readCatalog: { throw URLError(.badURL) }, sleep: clock.sleep)
         defer { reader.retire(); clock.advance() }
+        reader.beginObserving()
         await reader.refresh()
         _ = try await clock.nextDelay()
         signedIn = false
@@ -136,6 +170,7 @@ import XCTest
             ], personal: [], serverTime: "2026-01-01T00:00:00.500Z")
         }, sleep: clock.sleep)
         defer { reader.retire(); clock.advance() }
+        reader.beginObserving()
         await reader.refresh()
         XCTAssertEqual(reader.value?.companion?.id, .bundled(slug: "gigi"))
         let delay = try await clock.nextDelay()

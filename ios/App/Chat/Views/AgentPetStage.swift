@@ -23,6 +23,40 @@ extension LiveAppModel {
     }
 }
 
+extension View {
+    func observeAgentPet(_ reader: AgentPetReader?) -> some View {
+        modifier(AgentPetObservation(reader: reader))
+    }
+}
+
+private struct AgentPetObservation: ViewModifier {
+    let reader: AgentPetReader?
+    @State private var isVisible = false
+    @State private var observing: AgentPetReader?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                isVisible = true
+                observe(reader)
+            }
+            .onChange(of: reader.map(ObjectIdentifier.init)) { _, _ in
+                if isVisible { observe(reader) }
+            }
+            .onDisappear {
+                isVisible = false
+                observe(nil)
+            }
+    }
+
+    private func observe(_ next: AgentPetReader?) {
+        guard observing !== next else { return }
+        observing?.endObserving()
+        observing = next
+        next?.beginObserving()
+    }
+}
+
 /// A companion's art from the pinned design export. Bundled pets are the
 /// Store's `pet/<slug>` stills (`store-art.json`, desktop
 /// `src/assets/pets/<slug>-preview.webp`), checked against the pinned digest
@@ -96,7 +130,7 @@ struct AgentPetStage: View {
         }
         .frame(maxWidth: .infinity)
         .chatMotion(.standard, value: companion?.id)
-        .task(id: reader.map { ObjectIdentifier($0) }) { await reader?.refresh() }
+        .observeAgentPet(reader)
     }
 
     private func companionView(_ companion: AgentPetProjection.Companion, art: AgentPetArt.Art) -> some View {

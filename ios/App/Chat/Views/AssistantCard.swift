@@ -130,7 +130,6 @@ struct AssistantCard: View {
     @State private var routineTaskGeneration: UInt64 = 0
     @State private var routinePhase: AgentRoutinesProbe.Phase = .idle
     @State private var routineProbed = false
-    @State private var petName: String?
     /// The name's own width, so the place icon sits right after it.
     @State private var nameWidth: CGFloat?
     @State private var confirmsRetire = false
@@ -142,6 +141,7 @@ struct AssistantCard: View {
     /// "You're offline. You can edit once you're connected."
     @Environment(\.showsConnectionGlyph) private var offline
     @Environment(\.assistantPlaces) private var places
+    @Environment(\.assistantCompanions) private var companions
 
     private enum Field: Hashable {
         case name, what, who, instructions
@@ -847,13 +847,16 @@ struct AssistantCard: View {
     /// Desktop's Pet row: "Pet · {name}", or "Choose" when this assistant
     /// has no pet to show; it opens the Store's Pets shelf.
     private var petRow: some View {
-        Button {
+        let reader = companions.reader(identity.roomID)
+        let petName = reader?.value?.companion?.name
+        return Button {
             onOpenStore?(.pets)
         } label: {
             cardRow(label: copy.text(.pet), value: petName ?? copy.text(.petChoose))
         }
         .disabled(onOpenStore == nil)
         .accessibilityIdentifier("assistant.card.pet")
+        .observeAgentPet(reader)
     }
 
     private var skills: [PortableSkillReference] {
@@ -959,16 +962,7 @@ struct AssistantCard: View {
         loading = true
         await loadDefinition(force: false)
         loading = false
-        async let model: Void = loadModel()
-        async let pet: Void = loadPet()
-        _ = await (model, pet)
-    }
-
-    /// Desktop reads the pet only where the row is drawn (with a Store) and
-    /// keeps "Choose" when the read fails.
-    @MainActor private func loadPet() async {
-        guard onOpenStore != nil, let pet = definition?.pet else { return }
-        petName = await pet.read()
+        await loadModel()
     }
 
     @MainActor private func loadDefinition(force: Bool) async {
@@ -1567,12 +1561,6 @@ struct AssistantRetireCopy {
         }
         return AssistantShellPendingCopy.text(key, locale: design.locale, name: name)
     }
-}
-
-/// The card's pet read: the name of the pet this assistant has, or nil for
-/// "Choose" (none saved, hidden, not nameable, or the read failed).
-struct AssistantPetActions {
-    let read: () async -> String?
 }
 
 /// The few card words that live outside the assistant-card export group, plus

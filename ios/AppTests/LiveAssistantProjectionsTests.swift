@@ -45,12 +45,65 @@ import XCTest
         await projections.loadPlace(for: assistant, client: client, accountID: "@owner:example.com", isCurrent: current)
 
         let requests = AssistantProjectionProtocol.requests
-        XCTAssertEqual(Set(requests.map(\.operation)), ["owner", "work_selection_read", "work_plan_eligibility_read", "work_subscription_read"])
-        XCTAssertEqual(requests.count, 4)
+        XCTAssertEqual(requests.map(\.operation), ["owner", "work_selection_read", "work_subscription_read"])
         XCTAssertTrue(requests.allSatisfy { $0.authorization == "Bearer fixture-owner" })
         XCTAssertEqual(requests.first(where: { $0.operation == "work_subscription_read" })?.provider, "codex")
         projections.retire()
         XCTAssertNil(projections.place(for: assistant))
+    }
+
+    func testAConfirmedCloudPickReplacesWorkEvenWhenItsReadStillLags() async throws {
+        AssistantProjectionProtocol.reset()
+        let assistant = try agent()
+        let projections = LiveAssistantProjections()
+        let client = makeClient(token: "fixture-owner")
+        let current: NativeDispatchGate = { true }
+        let owner = "@owner:example.com"
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current)
+        XCTAssertEqual(projections.place(for: assistant), .mac(name: "MacBook Air", machine: .laptop, online: true))
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current,
+                                    update: .work(.init(revision: 2, selection: nil)))
+        XCTAssertEqual(projections.place(for: assistant), .cloud)
+        XCTAssertEqual(AssistantProjectionProtocol.requests.map(\.operation).last, "owner")
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current, refresh: true)
+        XCTAssertEqual(projections.place(for: assistant), .cloud)
+    }
+
+    func testACommittedMoveReplacesThePreviousExecutorWithTheMacHome() async throws {
+        AssistantProjectionProtocol.reset()
+        let assistant = try agent()
+        let projections = LiveAssistantProjections()
+        let client = makeClient(token: "move-owner")
+        let current: NativeDispatchGate = { true }
+        let owner = "@owner:example.com"
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current)
+        XCTAssertEqual(projections.place(for: assistant), .mac(name: "MacBook Air", machine: .laptop, online: true))
+        let move = try NativeAPI.decode(AgentHomeMoveProgress.self, from: Data("""
+        {"profile":"atum.agent-home/2.4","ownerUserId":"\(owner)","agentPrincipal":"\(assistant.principal.rawValue)",
+         "moveId":"00000000-0000-4000-8000-303617b97302","sequence":5,"source":{"kind":"cloud"},
+         "target":\(AssistantProjectionProtocol.macHome),"updatedAtPlatform":1800000000000,"state":"ready",
+         "baseMoveStatus":"committed","reason":null,"authoritativeHome":\(AssistantProjectionProtocol.macHome),
+         "servingSigner":"mac_executor","modelApplication":"pending_next_turn","conversationOverridesCleared":true}
+        """.utf8))
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current,
+                                    update: .moved(move))
+        XCTAssertEqual(projections.place(for: assistant), .mac(name: "Mac mini", machine: .macMini, online: true))
+        XCTAssertEqual(AssistantProjectionProtocol.requests.map(\.operation).last, "owner")
+    }
+
+    func testFailedFirstPlaceReadRemainsEligibleForForegroundRefresh() async throws {
+        AssistantProjectionProtocol.reset()
+        let assistant = try agent()
+        let projections = LiveAssistantProjections()
+        let client = makeClient(token: "retry-owner")
+        let current: NativeDispatchGate = { true }
+        let owner = "@owner:example.com"
+        XCTAssertFalse(projections.didRequestPlace(for: assistant))
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current)
+        XCTAssertNil(projections.place(for: assistant))
+        XCTAssertTrue(projections.didRequestPlace(for: assistant))
+        await projections.loadPlace(for: assistant, client: client, accountID: owner, isCurrent: current, refresh: true)
+        XCTAssertEqual(projections.place(for: assistant), .mac(name: "MacBook Air", machine: .laptop, online: true))
     }
 
     private func makeClient(token: String) -> NativeDomainClient {
@@ -75,6 +128,10 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
     }
 
     static let principal = "550a5b7a-acdc-4a31-89c8-33af4d6cf12e"
+    private static let homeDevice = "00000000-0000-4000-8000-b454f82c5857"
+    static let macHome = """
+    {"kind":"mac","deviceServiceId":"\(homeDevice)"}
+    """
     private static let captured = OSAllocatedUnfairLock(initialState: [Read]())
 
     static var requests: [Read] { captured.withLock { $0 } }
@@ -92,7 +149,10 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
         let fields = requestFields()
         let operation = fields["operation"] ?? url.lastPathComponent
         let token = request.value(forHTTPHeaderField: "Authorization")
-        Self.captured.withLock { $0.append(Read(operation: operation, authorization: token, provider: fields["provider"])) }
+        let operationCount = Self.captured.withLock { reads in
+            reads.append(Read(operation: operation, authorization: token, provider: fields["provider"]))
+            return reads.filter { $0.operation == operation }.count
+        }
 
         let response: (status: Int, body: String)
         switch operation {
@@ -102,10 +162,23 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
                 {"agent":"\(Self.principal)","revision":1,
                  "pet":{"ref":{"kind":"bundled","slug":"\(slug)"},"enabled":true,"scale":1}}
                 """)
+        case "work_selection_read" where token == "Bearer retry-owner" && operationCount == 1:
+            response = (503, "{}")
         case "work_selection_read":
             response = (200, #"{"revision":1,"selection":{"provider":"atum-work","plan":"codex","model":"fixture-model"}}"#)
-        case "work_plan_eligibility_read":
-            response = (200, #"{"plans":[{"plan":"codex","status":"selectable","models":[{"id":"fixture-model","displayName":"Fixture"}]}]}"#)
+        case "owner" where token == "Bearer move-owner" && operationCount > 1:
+            response = (200, """
+                {"profile":"atum.agent-home/2.4","ownerUserId":"@owner:example.com","agentPrincipal":"\(Self.principal)",
+                 "meta":{"requestId":"00000000-0000-4000-8000-f1d11edf5c5c","commandId":"00000000-0000-4000-8000-fbfe405ca65f",
+                  "signer":"platform_controller","signerKeyId":"\(String(repeating: "A", count: 43))","sequence":12,
+                  "issuedAt":1800000000000,"expiresAt":1800000015000,"nonce":"\(String(repeating: "C", count: 43))",
+                  "signature":"\(String(repeating: "B", count: 86))"},
+                 "placement":{"ownerUserId":"@owner:example.com","agentPrincipal":"\(Self.principal)",
+                  "homeId":"00000000-0000-4000-8000-e8d95748107a","location":\(Self.macHome),"homeEpoch":4,"activeMove":null},
+                 "currentHomeReachability":{"state":"reachable","lastSeenAtPlatform":1800000000000},
+                 "eligibleDevices":[{"deviceServiceId":"\(Self.homeDevice)","displayName":"Mac mini","eligibility":"ready"}],
+                 "moveCapability":{"state":"available","profile":"atum.agent-home/2.4"},"observedAtPlatform":1800000000000}
+                """)
         case "work_subscription_read":
             response = (200, """
                 {"consent":{"provider":"codex","state":"off","devices":[]},"facts":[

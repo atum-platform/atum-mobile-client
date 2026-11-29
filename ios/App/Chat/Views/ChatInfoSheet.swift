@@ -298,8 +298,6 @@ struct AssistantDefinitionActions {
     /// The platform's own rename, fenced by the same revisions as the other
     /// definition writes. Nil where the host cannot rename.
     var rename: ((AgentDefinitionSnapshot, String) async -> AssistantRenameResult)?
-    /// The card's Pet row value (AS-2). Nil where the host has no pet read.
-    var pet: AssistantPetActions?
 }
 
 enum AssistantRenameResult {
