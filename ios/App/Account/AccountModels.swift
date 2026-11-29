@@ -44,6 +44,7 @@ struct AccountAssistantSummary: Identifiable, Hashable, Sendable {
     /// False while the assistant's chat has not reached this phone yet: it is
     /// listed as being prepared, and there is no card to open.
     var isReady = true
+    var isCachedDisplay = false
 
     var id: String { roomID }
 }

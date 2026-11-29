@@ -235,7 +235,8 @@ struct ChatScreen: View {
                 .modifier(ChatLookScope(look: look))
             }
             .background {
-                ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize)
+                ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize,
+                                 warm: lookActions?.warm)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

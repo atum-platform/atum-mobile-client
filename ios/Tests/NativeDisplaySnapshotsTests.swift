@@ -53,6 +53,19 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         XCTAssertNotNil(reopened.profile(in: reopenedGeneration))
     }
 
+    func testRuntimeReplacementKeepsDiskSeedButRetiresTheOldWriter() {
+        let store = NativeDisplaySnapshots(root: root)
+        let first = store.activate(scope)
+        let original = NativeDisplayValue(value: profile, observedAt: Date())
+        store.saveProfile(original, in: first)
+
+        store.retire(clear: false)
+        let replacement = store.activate(scope)
+        XCTAssertNotEqual(first, replacement)
+        store.saveProfile(.init(value: .init(displayName: "Late", avatarURL: nil), observedAt: Date()), in: first)
+        XCTAssertEqual(store.profile(in: replacement), original)
+    }
+
     func testVersionMismatchCorruptionAndOversizedFilesAreDiscarded() throws {
         let store = NativeDisplaySnapshots(root: root)
         let generation = store.activate(scope)

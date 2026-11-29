@@ -1,3 +1,4 @@
+import AtumNativeAPI
 import Foundation
 
 /// Settings > Assistants lists the assistants Home lists, in Home's order, then
@@ -11,7 +12,8 @@ enum AccountAssistantRoster {
     ///   - titles: the one-line title each assistant was given, by agent ID.
     static func summaries(readyRoomIDs: [String],
                           rooms: [LiveProductRoom],
-                          titles: [String: String]) -> [AccountAssistantSummary] {
+                          titles: [String: String],
+                          cached: [NativeDisplayAssistant] = []) -> [AccountAssistantSummary] {
         var byID = [String: LiveProductRoom]()
         for room in rooms where byID[room.id] == nil { byID[room.id] = room }
 
@@ -26,6 +28,17 @@ enum AccountAssistantRoster {
         for room in rooms where room.kind == .agent && room.isAwaitingRoom && !room.isAppBotRoom {
             guard listed.insert(room.id).inserted else { continue }
             result.append(summary(room, isReady: false, titles: titles))
+        }
+        let liveIDs = Set(rooms.compactMap { $0.assistant?.id })
+        for assistant in cached where !liveIDs.contains(assistant.id.rawValue) {
+            let id = "agent:" + assistant.id.rawValue
+            guard listed.insert(id).inserted else { continue }
+            result.append(AccountAssistantSummary(
+                roomID: id, name: assistant.displayName, title: assistant.title,
+                avatarURL: assistant.avatarURL.flatMap { URL(string: $0) },
+                isAtum: assistant.isDefault && assistant.avatarURL == nil,
+                isPrimary: assistant.isDefault, isReady: false, isCachedDisplay: true
+            ))
         }
         return result
     }

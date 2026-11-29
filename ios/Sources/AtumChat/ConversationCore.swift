@@ -270,13 +270,14 @@ public struct ConversationCore: Sendable {
     /// caught up, and the `whileFollowing` depth.
     public mutating func receive(_ projection: ProjectedTimeline, now: Date) -> [ConversationEffect] {
         projected = projection
-        if replacesIdentityProjection {
+        let rows = projection.snapshot.rows
+        let hasEventRows = rows.contains { $0.item.kind.isEventContent }
+        if replacesIdentityProjection, hasEventRows {
             handoverRows = nil
             mergedRows = nil
             replacesIdentityProjection = false
         }
         localChange = nil
-        let rows = projection.snapshot.rows
         if !retryingIDs.isEmpty {
             // The source's next state for a retried send ends its clock:
             // sending, sent (then just its time), failed again, or gone.
@@ -293,7 +294,8 @@ public struct ConversationCore: Sendable {
             }
         }
         settleHanding(rows, now: now)
-        apply(follow.handle(FollowInput.from(projection.snapshot.change)))
+        let keepsPreviousRows = !hasEventRows && mergedRows != nil
+        apply(follow.handle(FollowInput.from(keepsPreviousRows ? .inPlace : projection.snapshot.change)))
 
         var effects = readStep(now: now)
         for eventID in ChatReplyDetails.fetchRequests(rows: rows, alreadyRequested: requestedReplyFetches) {
@@ -302,7 +304,7 @@ public struct ConversationCore: Sendable {
         }
         if !receivedFirstProjection {
             receivedFirstProjection = true
-            if !rows.contains(where: { $0.item.kind.isEventContent }), let page = startBackgroundPage(now: now) {
+            if !hasEventRows, let page = startBackgroundPage(now: now) {
                 effects.append(page)
             }
         }

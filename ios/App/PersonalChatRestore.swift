@@ -153,16 +153,18 @@ enum PersonalChatRestorePolicy {
     private static let assistantRoomType = "io.atum.assistant"
     private static let companyChannelType = "io.atum.company_channel.v1"
 
+    static func isLocalPersonalCandidate(_ room: LiveMatrixRoomRow) -> Bool {
+        room.hasCreateState && !ConversationRoomType.isClaimed(room.roomType)
+            && !MobileRoomTypePolicy.isHiddenFromChats(room.roomType)
+            && room.roomType != companyChannelType && room.legacyAppBotMove == nil
+    }
+
     /// Check the Matrix room as well as the platform's agent identities. A
     /// former assistant's marked room can project as an ordinary people row.
     static func mayRemember(_ room: LiveMatrixRoomRow, classification: CompanyRoomClassification,
                             agents: [AgentsResponse.Agent]) -> Bool {
         guard classification == .personal || classification == .unknown else { return false }
-        guard room.hasCreateState,
-              !ConversationRoomType.isClaimed(room.roomType),
-              !MobileRoomTypePolicy.isHiddenFromChats(room.roomType),
-              room.roomType != companyChannelType,
-              room.legacyAppBotMove == nil else { return false }
+        guard isLocalPersonalCandidate(room) else { return false }
 
         if room.roomType == assistantRoomType {
             return agents.contains { $0.canOpenChat && isDirectChat(room, with: $0) }

@@ -4,7 +4,7 @@ import SwiftUI
 
 struct AssistantPlaceBindingID: Hashable, Sendable {
     let accountID: String
-    let generation: UInt64
+    let generation: NativeDisplaySnapshots.Generation
     let client: ObjectIdentifier
     let agentID: NativeID
     let principal: NativeID
