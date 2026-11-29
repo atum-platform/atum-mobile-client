@@ -647,8 +647,12 @@ private struct ComposerModelChoiceButton: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
-        let held = holdsChip
-        let shown = held ? nil : self.shown
+        // Owner, 30 Nov: the chip never steps through placeholder names. A
+        // last-known model (L3) shows at once; desktop's startup hold only
+        // replaces the neutral face when nothing is known yet.
+        let known = self.shown
+        let held = holdsChip && known == nil
+        let shown = held ? nil : known
         let label = shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelList)
         let warning = held ? nil : Self.cloudFace(shown)?.planUnavailable.map {
             PhoneModelPickerCopy(design: design).planWarning($0)
