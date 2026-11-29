@@ -121,7 +121,7 @@ public final class NativeDisplaySnapshots {
         }
     }
 
-    public struct Generation: Equatable, Sendable {
+    public struct Generation: Hashable, Sendable {
         fileprivate let nonce = UUID()
         fileprivate let diskKey: String
     }
@@ -194,10 +194,10 @@ public final class NativeDisplaySnapshots {
     }
 
     /// Also supports a contextless sign-out, before any display scope was opened.
-    public func retire() {
+    public func retire(clear: Bool = true) {
         active = nil
         assistants.removeAll()
-        if let root { try? FileManager.default.removeItem(at: root) }
+        if clear, let root { try? FileManager.default.removeItem(at: root) }
     }
 
     public func profile(in generation: Generation) -> NativeDisplayValue<NativeDisplayProfile>? {

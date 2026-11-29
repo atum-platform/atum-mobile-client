@@ -672,6 +672,21 @@ final class ConversationCoreHandoverTests: XCTestCase {
         _ = core.receive(projection([F.text("b", from: F.agent)]), now: now)
         XCTAssertEqual(F.ids(core.snapshot.rows), ["b"], "following: the new timeline as it is")
     }
+
+    func testIdentityReplacementKeepsReadingRowsThroughAnEmptyInitialBatch() {
+        var core = readingCore()
+        var updated = F.assistantRoom()
+        updated.knownAgentUserIDs = [F.agent]
+        core.updateContext(updated)
+
+        XCTAssertTrue(core.receive(projection([]), now: now).contains(.paginateBackwards(events: 20)))
+        XCTAssertEqual(F.ids(core.snapshot.rows), ["a", "b", "c", "d"])
+        XCTAssertEqual(core.snapshot.change, .inPlace)
+        XCTAssertFalse(core.follow.isFollowing)
+
+        _ = core.receive(projection([F.mine("c"), F.text("d", from: F.agent)]), now: now)
+        XCTAssertEqual(F.ids(core.snapshot.rows), ["c", "d"])
+    }
 }
 
 /// A renewed session's timeline catching up under a person reading history.

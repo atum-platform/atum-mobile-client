@@ -571,16 +571,33 @@ final class Router: RouterOpening {
         teamSpaceRoomID = nil
     }
 
+    func removeUnavailableRoom(_ roomID: String) {
+        if homeRoomID == roomID {
+            if selectedTab == .home { popHomeToRoot() }
+            else {
+                homePath = NavigationPath()
+                homeRoomID = nil
+            }
+        }
+        if teamSpaceRoomID == roomID {
+            if selectedTab == .teamSpace { popTeamSpaceToRoot() }
+            else {
+                teamSpacePath = NavigationPath()
+                teamSpaceRoomID = nil
+            }
+        }
+    }
+
     /// The shell calls this when a view-pop changed a path outside Router's
     /// own actions.  It keeps the typed mirror accurate without inspecting a
     /// type-erased `NavigationPath`.
     func didPopHomeRoom() {
-        hasActivePresentation = false
+        if selectedTab == .home { hasActivePresentation = false }
         homeRoomID = nil
     }
 
     func didPopTeamSpaceRoom() {
-        hasActivePresentation = false
+        if selectedTab == .teamSpace { hasActivePresentation = false }
         teamSpaceRoomID = nil
     }
 }

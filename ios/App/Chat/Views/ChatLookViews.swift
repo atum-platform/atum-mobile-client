@@ -29,6 +29,7 @@ struct ChatLookActions {
     var confirm: (@MainActor () async -> RoomLookSelection?)? = nil
     /// The app side panel's own ground and page treatment (app chats only).
     var panel: (@MainActor (LookAppearance) -> ResolvedAppPanelLook?)? = nil
+    var warm: (@MainActor (ResolvedLookGround, Bool) async -> Void)? = nil
 }
 
 /// The chat's preview while the picker saves (`LookSelectionSession`), owned
@@ -212,8 +213,15 @@ struct ChatLookBackdrop: View {
     let design: LiveDesign
     let look: ResolvedConversationLook?
     let materialize: (@MainActor (ResolvedLookGround, CGSize) async -> MaterializedLookGround?)?
+    var warm: (@MainActor (ResolvedLookGround, Bool) async -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private struct WarmRequest: Equatable {
+        let ground: ResolvedLookGround?
+        let reduceTransparency: Bool
+    }
 
     var body: some View {
         ZStack {
@@ -222,6 +230,9 @@ struct ChatLookBackdrop: View {
                 LookGroundView(ground: ground, materialize: materialize, probe: "chat")
                     .ignoresSafeArea(edges: [.bottom, .horizontal])
             }
+        }
+        .task(id: WarmRequest(ground: look?.ground, reduceTransparency: reduceTransparency)) {
+            if let ground = look?.ground { await warm?(ground, reduceTransparency) }
         }
     }
 }
@@ -685,6 +696,9 @@ extension LiveAppModel {
                 await self?.setConversationLook(roomID: roomID, selection: selection) ?? false
             },
             confirm: { [weak self] in await self?.confirmConversationLook(roomID: roomID) },
-            panel: { [weak self] appearance in self?.appPanelLook(roomID: roomID, appearance: appearance) })
+            panel: { [weak self] appearance in self?.appPanelLook(roomID: roomID, appearance: appearance) },
+            warm: { [weak self] ground, reduceTransparency in
+                await self?.warmLookGround(ground, roomID: roomID, reduceTransparency: reduceTransparency)
+            })
     }
 }

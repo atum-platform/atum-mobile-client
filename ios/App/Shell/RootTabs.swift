@@ -256,8 +256,7 @@ struct TeamSpaceComingSoonView: View {
         .foregroundStyle(atum.color(.soft, scheme: scheme))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(Text(verbatim: PhoneTabCopy.title(for: Router.Tab.teamSpace, design: design)))
-        .navigationBarTitleDisplayMode(.large)
+        .phoneScreenName(PhoneTabCopy.title(for: Router.Tab.teamSpace, design: design))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("teamSpace.comingSoon")
     }

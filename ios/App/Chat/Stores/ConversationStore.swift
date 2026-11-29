@@ -56,16 +56,22 @@ typealias ConversationTypingFactory = @MainActor (Room) -> any TypingControlling
 final class ChatOpenTrace {
     private static let log = OSLog(subsystem: "com.atum.mobile", category: .pointsOfInterest)
     private let id = OSSignpostID(log: ChatOpenTrace.log)
+    private var navigated = false
+    private var projectedRows = false
 
     init() {
         os_signpost(.event, log: Self.log, name: "Chat Open Requested", signpostID: id)
     }
 
     func markNavigation() {
+        guard !navigated else { return }
+        navigated = true
         os_signpost(.event, log: Self.log, name: "Chat Navigation", signpostID: id)
     }
 
     fileprivate func markFirstRows() {
+        guard !projectedRows else { return }
+        projectedRows = true
         os_signpost(.event, log: Self.log, name: "Chat First Usable Rows", signpostID: id)
     }
 }
@@ -735,6 +741,7 @@ final class LiveConversationStore: ConversationStore {
     /// after every session renewal; a previous timeline is closed first.
     func attach(room: Room, isCurrent: @escaping @MainActor () -> Bool = { true }) async {
         guard !isClosed, !Task.isCancelled, isCurrent() else { return }
+        if initialTimelineState == .unavailable { initialTimelineState = .waiting }
         detach()
         self.room = room
         roomIsCurrent = isCurrent
@@ -931,7 +938,6 @@ final class LiveConversationStore: ConversationStore {
         scheduleNoAnswer(projected.nextNoAnswerChange)
         if Self.hasUsableRows(projected.snapshot) {
             openTrace?.markFirstRows()
-            openTrace = nil
         }
         markProbes(projected.snapshot)
     }

@@ -2,6 +2,20 @@ import Foundation
 
 public struct AgentsResponse: Decodable, Equatable, Sendable {
     public let agents: [Agent]
+
+    private init(agents: [Agent]) { self.agents = agents }
+
+    /// Keep a retired assistant's identity for room classification while
+    /// immediately withdrawing its live capabilities.
+    public func retiring(_ ids: Set<NativeID>) -> Self {
+        guard !ids.isEmpty else { return self }
+        return Self(agents: agents.map { agent in
+            guard ids.contains(agent.id) else { return agent }
+            var retired = agent
+            retired.status = .retired
+            return retired
+        })
+    }
     public init(from decoder: Decoder) throws {
         let decoded = try LossyDecodableArray<Agent>(from: decoder)
         guard decoded.sourceCount <= 51,
@@ -43,7 +57,7 @@ public struct AgentsResponse: Decodable, Equatable, Sendable {
         public let mark: AgentMark?
         public let isDefault: Bool
         public let lifecycleRevision, identityRevision, definitionRevision: Int64
-        public let status: Status
+        public fileprivate(set) var status: Status
         public let answering: Answering?
         public let principal: NativeID
         public let matrixUser: NativeMatrixUser?

@@ -1132,7 +1132,7 @@ struct AccountSettingsDetail: View {
 
     @ViewBuilder private func assistantRow(_ assistant: AccountAssistantSummary) -> some View {
         // Desktop: the role, then a state only while the assistant is not ready.
-        let state = assistant.isReady ? nil : text(.assistantPreparing)
+        let state = assistant.isReady || assistant.isCachedDisplay ? nil : text(.assistantPreparing)
         let detail = [assistant.title, state].compactMap { $0 }
             .filter { !$0.isEmpty }.joined(separator: " · ")
         let opens = assistant.isReady && callbacks.assistantCard != nil

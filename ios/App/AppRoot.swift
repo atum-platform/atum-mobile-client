@@ -65,14 +65,21 @@ enum RoomPushDecision {
 /// The inputs a pending last-chat restore reads; a change retries it.
 private struct ChatRestoreSignals: Equatable {
     let intentID: UUID?
-    /// Matrix readiness (initial sync included) and each room publication:
+    /// Local Matrix readiness and each room publication:
     /// a remembered room can become eligible without the roster changing.
     let matrixReady: Bool
     let roomPublication: UInt64
     let claimRevision: UInt64
     let hasAgentRoster: Bool
     let classificationRevision: UInt64
+    let preparedTimeline: InitialChatTimelineState?
     let waiting: Bool
+}
+
+private struct HomeSnapshotPublication: Equatable {
+    let scope: ChatListSnapshotSession.Scope?
+    let authoritative: Bool
+    let rows: [HomeRow]
 }
 
 struct AppRoot: View {
@@ -408,13 +415,15 @@ struct AppRoot: View {
         }
         let home = homePresentation(from: presentation, extraRoom: founderDraft,
                                     snapshot: rosterSnapshot, companySignals: companySignals)
+        let snapshotScope = model.chatListSnapshotScope
         // Settings > Assistants lists the assistants Home lists, in Home's order.
         let accountPresentation = accountPresentation(
             account,
             assistants: AccountAssistantRoster.summaries(
                 readyRoomIDs: home.rows.filter(\.kind.isAssistant).map(\.roomID),
                 rooms: presentation.rooms.rooms,
-                titles: model.assistantTitles
+                titles: model.assistantTitles,
+                cached: model.assistantDisplayRoster.entry?.value ?? []
             )
         )
         let teamSpaceGate = self.teamSpaceGate
@@ -440,13 +449,10 @@ struct AppRoot: View {
                                router.presentationChanged(active)
                            }
                        })
-                .onAppear {
-                    model.recordChatListSnapshot(accountID: account.matrixUserID,
-                                                 rows: home.rows)
-                }
-                .onChange(of: home) { _, value in
-                    model.recordChatListSnapshot(accountID: account.matrixUserID,
-                                                 rows: value.rows)
+                .onChange(of: HomeSnapshotPublication(scope: snapshotScope,
+                                                      authoritative: model.chatListIsAuthoritative,
+                                                      rows: home.rows), initial: true) { _, publication in
+                    model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows)
                 }
                 .task(id: HomeAssistantActivityKey(
                     session: model.liveMatrix.map { ObjectIdentifier($0) },
@@ -686,6 +692,7 @@ struct AppRoot: View {
             claimRevision: model.personalChatRestoreRevision,
             hasAgentRoster: model.hasPersonalChatAgentRoster,
             classificationRevision: model.companyWorkspace.classificationRevision,
+            preparedTimeline: model.preparedChatRestoreTimeline,
             waiting: model.personalChatRestoreIsWaiting
         ), initial: true) { _, _ in attemptChatRestore() }
         // The hold is bounded: past it the roster shows and the intent ends.
@@ -693,6 +700,11 @@ struct AppRoot: View {
             guard let intent = router.chatRestoreIntent else { return }
             do { try await Task.sleep(for: Router.chatRestoreHold(for: intent.entry)) } catch { return }
             router.endChatRestore(intent.id)
+            model.discardPreparedChatRestore(keeping: router.chatRestoreIntent?.id)
+        }
+        .onChange(of: [router.homeRoomID, router.teamSpaceRoomID].compactMap { $0 }
+            .filter { model.roomRouteIsUnavailable($0) }) { _, removed in
+            for roomID in removed { router.removeUnavailableRoom(roomID) }
         }
         .onChange(of: model.shareIntakeInput(rooms: presentation.rooms.rooms), initial: true) { _, input in
             model.updateShareIntake(input)
@@ -874,7 +886,8 @@ struct AppRoot: View {
             }
         let locale = Locale(identifier: design.locale)
         let liveRows = ordered.map { HomeRow(product: $0, locale: locale) }
-        let cached = model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) }
+        let exits = model.exitedPersonalChatRoomIDs
+        let cached = model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
             // All three sources settled: the live projection is the truth,
@@ -892,7 +905,9 @@ struct AppRoot: View {
                                            live: liveRows.map(\.snapshotRow),
                                            liveIsAuthoritative: false)
                 .map { HomeRow(snapshot: $0) }
-        } else if !liveRows.isEmpty, !model.chatListHoldExpired {
+            if rows.isEmpty, state == .loading { state = .empty }
+        } else if !liveRows.isEmpty, !model.chatListHoldExpired,
+                  model.liveMatrix?.roomRosterProvenance != .sdkCache {
             // First ever launch only: wait for the bounded hold instead of
             // painting a wall of initials before /agents and /apps answer.
             rows = []
@@ -927,6 +942,8 @@ struct AppRoot: View {
             actionFailureToken: model.roomActionFailure.token,
             pinnedRoomCount: model.joinedPinnedRoomCount,
             companyAppIconRows: model.companyWorkspace.appIconRows(signals: companySignals))
+        home.rowsProvenance = model.chatListIsAuthoritative
+            || (!model.hasCachedChatList && model.liveMatrix?.roomRosterProvenance != .sdkCache) ? .live : .cached
         // S15 (desktop #160): after the access checks above, so a listed
         // predecessor never disappears behind a successor this list hides.
         home.hiddenUpgradePredecessors = model.liveMatrix?.hiddenUpgradePredecessors(
@@ -1094,7 +1111,9 @@ struct AppRoot: View {
                     },
                 threadPanelPresented: companyThreads.panel?.roomID == roomID,
                 lookActions: model.chatLookActions(roomID: roomID),
-                agentScreen: model.agentScreenEntry(roomID: roomID)
+                agentScreen: model.agentScreenEntry(roomID: roomID),
+                headerSeed: model.chatHeaderSeed(roomID: roomID),
+                transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
@@ -1454,6 +1473,7 @@ struct AppRoot: View {
             }
         }
         let alreadyStaged = openRoomID(for: authoritativeDestination) == openedRoomID
+        if model.conversation?.roomID == openedRoomID { model.conversation?.openTrace?.markNavigation() }
         open(openedRoomID, in: authoritativeDestination)
         if !alreadyStaged {
             await LivePushRouting.removeDeliveredNotifications(for: openedRoomID)
@@ -1574,6 +1594,7 @@ struct AppRoot: View {
     /// Router publishes it to Chats' path in the same turn. When nothing can
     /// apply any more, the intent ends and the roster shows.
     private func attemptChatRestore() {
+        model.discardPreparedChatRestore(keeping: router.chatRestoreIntent?.id)
         let roomID = router.attemptChatRestore(
             hasExplicitRoute: model.appOnboardingReadyRoomID != nil
         ) { entry, intentID, hasExplicitRoute, stillCurrent in
@@ -1585,6 +1606,7 @@ struct AppRoot: View {
         } else if let intent = router.chatRestoreIntent, router.chatRestoreIsCurrent(intent),
                   case .signedIn = model.stage, !model.personalChatRestoreIsWaiting {
             router.endChatRestore(intent.id)
+            model.discardPreparedChatRestore(keeping: nil)
         }
     }
 

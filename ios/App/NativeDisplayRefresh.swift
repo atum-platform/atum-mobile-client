@@ -6,7 +6,7 @@ import Observation
 /// Each live read publishes independently and carries its own request identity.
 @MainActor @Observable
 final class NativeDisplayRefresh {
-    enum Condition: Error, Equatable {
+    enum Condition: Error, Equatable, Sendable {
         case waiting, refreshing, fresh, offline, unavailable, denied, failed
     }
 
@@ -47,10 +47,10 @@ final class NativeDisplayRefresh {
         lookGallery = State(entry: snapshots.lookGallery(in: next))
     }
 
-    func retire() {
+    func retire(clear: Bool = true) {
         requests.removeAll()
         generation = nil
-        snapshots.retire()
+        snapshots.retire(clear: clear)
         profile = State()
         roster = State()
         lookGallery = State()

@@ -271,13 +271,14 @@ public struct ConversationCore: Sendable {
     public mutating func receive(_ projection: ProjectedTimeline, now: Date) -> [ConversationEffect] {
         let previousRows = displayRows
         projected = projection
-        if replacesIdentityProjection {
+        let rows = projection.snapshot.rows
+        let hasEventRows = rows.contains { $0.item.kind.isEventContent }
+        if replacesIdentityProjection, hasEventRows {
             handoverRows = nil
             mergedRows = nil
             replacesIdentityProjection = false
         }
         localChange = nil
-        let rows = projection.snapshot.rows
         if !retryingIDs.isEmpty {
             // The source's next state for a retried send ends its clock:
             // sending, sent (then just its time), failed again, or gone.
@@ -294,9 +295,11 @@ public struct ConversationCore: Sendable {
             }
         }
         settleHanding(rows, now: now)
-        let followInput = FollowInput.from(projection.snapshot.change)
-        // An SDK metadata batch or duplicate typing projection can be in-place
-        // without changing what the transcript displays.
+        // An empty replacement batch keeps the displayed rows (lane B): treat it
+        // as in-place. An SDK metadata batch or duplicate typing projection can
+        // be in-place without changing what the transcript displays (blip diag).
+        let keepsPreviousRows = !hasEventRows && mergedRows != nil
+        let followInput = FollowInput.from(keepsPreviousRows ? .inPlace : projection.snapshot.change)
         if followInput != .inPlaceEdit || previousRows != displayRows {
             apply(follow.handle(followInput))
         }
@@ -308,7 +311,7 @@ public struct ConversationCore: Sendable {
         }
         if !receivedFirstProjection {
             receivedFirstProjection = true
-            if !rows.contains(where: { $0.item.kind.isEventContent }), let page = startBackgroundPage(now: now) {
+            if !hasEventRows, let page = startBackgroundPage(now: now) {
                 effects.append(page)
             }
         }

@@ -223,7 +223,7 @@ final class LiveMatrixSession {
     private var syncStateStream: TaskHandle?
     private var roomListStateObserver: LiveRoomListStateObserver?
     private var roomListStateStream: TaskHandle?
-    private var sessionEpoch: UInt64 = 0
+    private(set) var sessionEpoch: UInt64 = 0
     private var latestRoomPublication: UInt64 = 0
     private var roomListMaximum: UInt32?
     private var publishedRoomIDs: Set<String>?
@@ -1028,6 +1028,22 @@ final class LiveMatrixSession {
         return (try? runtime.client.getRoom(roomId: roomID))?.membership()
     }
 
+    func isRoomAuthoritativelyUnavailable(_ roomID: String) -> Bool {
+        guard !rooms.contains(where: { $0.roomID == roomID }) else { return false }
+        do {
+            try runtime.requireCurrent()
+            guard let room = try runtime.client.getRoom(roomId: roomID) else {
+                return roomRosterProvenance == .synced
+            }
+            switch room.membership() {
+            case .left, .banned: return true
+            default: return false
+            }
+        } catch {
+            return false
+        }
+    }
+
     static func companySearchEligibility(targets: [String: [CompanySearchTarget]],
                                          membership: (String) -> Membership?,
                                          encryption: (String) -> EncryptionState?) -> CompanySearchEligibility {
@@ -1635,7 +1651,7 @@ final class LiveMatrixSession {
                 requestRoomPages(maximumNumberOfRooms)
                 isLoadingRooms = false
             }
-            refreshRoomRosterProvenance()
+            refreshRoomRosterProvenance(notifyIfNewlySynced: true)
         } catch {
             isLoadingRooms = false
             markSessionInvalid()
@@ -1649,14 +1665,14 @@ final class LiveMatrixSession {
         switch state {
         case .settingUp, .running:
             hasCompletedInitialSync = true
-            refreshRoomRosterProvenance()
+            refreshRoomRosterProvenance(notifyIfNewlySynced: true)
             onInitialSyncCompleted?()
         case .initial, .recovering, .error, .terminated:
             break
         }
     }
 
-    private func refreshRoomRosterProvenance() {
+    private func refreshRoomRosterProvenance(notifyIfNewlySynced: Bool = false) {
         guard let publishedRoomIDs else { return }
         // The cached list count may precede any entries, and a fetched room
         // whose local mapping failed must not silently become a deletion.
@@ -1669,9 +1685,14 @@ final class LiveMatrixSession {
             return membership == .joined || membership == .invited
         }
         let ids = Set(joinedOrInvited.filter { !$0.isSpace() }.map { $0.id() })
+        let wasSynced = roomRosterProvenance == .synced
         roomRosterProvenance = LiveRoomRosterCoverage.isComplete(
             maximum: roomListMaximum, activeCount: joinedOrInvited.count,
             activeNonSpaceIDs: ids, publishedIDs: publishedRoomIDs) ? .synced : .sdkCache
+        if notifyIfNewlySynced, !wasSynced, roomRosterProvenance == .synced {
+            roomPublication &+= 1
+            onRoomsChanged?(rooms)
+        }
     }
 
     fileprivate func publishSyncState(_ state: SyncServiceState,
