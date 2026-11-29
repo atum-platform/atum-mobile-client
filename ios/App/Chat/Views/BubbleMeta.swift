@@ -23,6 +23,9 @@ struct BubbleMeta: View {
     var onOwnBubble = false
     /// On a photo: ink on a glass capsule, so it reads over any picture.
     var onMedia = false
+    /// W4-AH2: a look pack's corner ink (the pack's text, quietened), which
+    /// replaces the Kit inks on a pack bubble. Nil keeps the Kit's.
+    var ink: Color? = nil
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var scheme
@@ -97,6 +100,7 @@ struct BubbleMeta: View {
     private func color(_ theme: ChatTheme) -> Color {
         let kit = theme.design.kit
         if onMedia { return kit.color(.ink, scheme: scheme) }
+        if let ink { return ink }
         // People's bubbles, placeholders and file cards: Kit `ink-3`, the
         // quietest text ink (`ink-4` is icons and strokes only). On `surface`
         // that is 5.95:1 in light and 6.34:1 in dark; on `ground` (a

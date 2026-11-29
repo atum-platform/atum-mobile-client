@@ -398,7 +398,8 @@ struct ScriptedChatHost: View {
                             appBot: scriptedAppBot,
                             appBotCatalog: scriptedAppBotCatalog,
                             mediaAccess: ScriptedMediaAccess.access,
-                            loadMatrixThumbnail: Self.photoLoader
+                            loadMatrixThumbnail: Self.photoLoader,
+                            lookActions: ScriptedLook.actions(roomKind: script.context.kind)
                         )
                         // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
                         .modifier(ScriptedGroupThreadsCapture(store: store, design: design,

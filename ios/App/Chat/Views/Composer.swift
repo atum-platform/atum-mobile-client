@@ -47,6 +47,8 @@ struct ChatComposer: View {
 
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
+    /// W4-AH2: a look's accent fills the send circle (desktop `--look-accent`).
+    @Environment(\.chatSendAccent) private var sendAccent
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatMediaPresenter) private var mediaPresenter
@@ -295,7 +297,7 @@ struct ChatComposer: View {
                 .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(design.color("onInk", scheme: scheme))
                 .frame(width: circle, height: circle)
-                .background(Circle().fill(design.color("ink", scheme: scheme)))
+                .background(Circle().fill(sendAccent ?? design.color("ink", scheme: scheme)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

@@ -1058,7 +1058,8 @@ struct AppRoot: View {
                         groupThreads.open(rootID.map { .thread(roomID: roomID, rootID: $0, focusEventID: nil) }
                             ?? .list(roomID: roomID))
                     },
-                threadPanelPresented: companyThreads.panel?.roomID == roomID
+                threadPanelPresented: companyThreads.panel?.roomID == roomID,
+                lookActions: model.chatLookActions(roomID: roomID)
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))

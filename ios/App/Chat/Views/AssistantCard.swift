@@ -83,6 +83,8 @@ struct AssistantCard: View {
     let onRetired: (() -> Void)?
     /// Opened from a "Rename…" entry: the name field takes focus at once.
     let startsRenaming: Bool
+    /// W4-AH2: the chat's own options (its Background row) in the chat's info.
+    let chatOptions: AnyView?
 
     @State private var snapshot: AgentDefinitionSnapshot?
     @State private var persona: AssistantPersona?
@@ -176,7 +178,7 @@ struct AssistantCard: View {
          loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil,
          onMessage: (() -> Void)? = nil, onOpenStore: ((StoreSectionKind) -> Void)? = nil,
          handles: AssistantHandleActions? = nil, retire: AssistantRetireActions? = nil,
-         onRetired: (() -> Void)? = nil, startsRenaming: Bool = false) {
+         onRetired: (() -> Void)? = nil, startsRenaming: Bool = false, chatOptions: AnyView? = nil) {
         self.design = design
         self.identity = identity
         self.entry = entry
@@ -193,6 +195,7 @@ struct AssistantCard: View {
         self.retire = identity.isPrimary ? nil : retire
         self.onRetired = onRetired
         self.startsRenaming = startsRenaming
+        self.chatOptions = chatOptions
         _nameEdit = State(initialValue: AssistantCardEdit(saved: identity.name,
                                                           requirement: .nonEmpty))
     }
@@ -251,6 +254,7 @@ struct AssistantCard: View {
                 handleSection
                 personaSection
                 rowsSection
+                if let chatOptions { chatOptions }
                 retireSection
             }
             .listStyle(.insetGrouped)

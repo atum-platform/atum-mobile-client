@@ -207,6 +207,7 @@ final class LiveMatrixSession {
     let avatarThumbnailScope: MatrixAvatarThumbnailCache.Scope
     private var syncService: SyncService?
     private var roomList: RoomList?
+    @ObservationIgnored private let roomLookObservation = RoomLookObservation()
     private var roomEntries: RoomListEntriesWithDynamicAdaptersResult?
     private var roomEntriesController: RoomListDynamicEntriesController?
     private var roomEntriesStream: TaskHandle?
@@ -827,38 +828,81 @@ final class LiveMatrixSession {
     /// redirects), as Team Space's notification read does. The row shows the
     /// new name at once; sync brings the event back into the SDK's cache.
     func setPrivateTitle(roomID: String, title: String) async -> Bool {
+        let content = ChatPrivateTitle.content(title)
         do {
-            try runtime.requireCurrent()
-            let session = try runtime.client.session()
-            let userID = try runtime.client.userId()
-            guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
-                  components.host?.isEmpty == false,
-                  let user = Self.pathSegment(userID), let room = Self.pathSegment(roomID),
-                  let type = Self.pathSegment(ChatPrivateTitle.eventType) else { return false }
-            let base = components.percentEncodedPath.hasSuffix("/")
-                ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
-            components.percentEncodedPath = base + "/_matrix/client/v3/user/\(user)/rooms/\(room)/account_data/\(type)"
-            guard let url = components.url else { return false }
-            let content = ChatPrivateTitle.content(title)
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-            request.httpMethod = "PUT"
-            request.httpShouldHandleCookies = false
-            request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: content)
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpCookieStorage = nil
-            configuration.urlCache = nil
-            let transport = URLSession(configuration: configuration, delegate: LiveMatrixNoRedirect(),
-                                       delegateQueue: nil)
-            defer { transport.finishTasksAndInvalidate() }
-            let (_, response) = try await transport.data(for: request)
-            try runtime.requireCurrent()
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+            let body = try JSONSerialization.data(withJSONObject: content)
+            try await putRoomAccountData(roomID: roomID, eventType: ChatPrivateTitle.eventType, body: body)
             patchPrivateTitle(roomID: roomID, title: content["title"])
             return true
         } catch {
             return false
+        }
+    }
+
+    func observeRoomLook(roomID: String, onChange: @escaping @MainActor (RoomLookSelection) -> Void) {
+        guard isReady, let service = syncService?.roomListService() else { return }
+        let epoch = sessionEpoch
+        roomLookObservation.start(roomID: roomID) {
+            try await service.setRoomSubscriptions(roomIds: [roomID])
+        } release: {
+            try? service.removeRoomSubscriptions(roomIds: [roomID])
+        } read: { [weak self] in
+            guard let self, self.sessionEpoch == epoch else { throw CancellationError() }
+            // The subscribed room can still be absent until the next sync.
+            let room = try self.room(id: roomID)
+            guard room.membership() == .joined else { return nil }
+            let data = try await room.accountDataRaw(eventType: RoomLookSelection.eventType)
+            try self.runtime.requireCurrent()
+            guard self.sessionEpoch == epoch else { throw CancellationError() }
+            return data
+        } onChange: { value in
+            onChange(value)
+        }
+    }
+
+    func stopObservingRoomLook() {
+        roomLookObservation.stop()
+    }
+
+    func setRoomLook(roomID: String, selection: RoomLookSelection) async throws {
+        guard isReady, try room(id: roomID).membership() == .joined else {
+            throw LiveMatrixAdapterFailure.unavailable
+        }
+        try await putRoomAccountData(roomID: roomID, eventType: RoomLookSelection.eventType,
+                                     body: JSONEncoder().encode(selection))
+    }
+
+    private func putRoomAccountData(roomID: String, eventType: String, body: Data) async throws {
+        try Task.checkCancellation()
+        try runtime.requireCurrent()
+        let session = try runtime.client.session()
+        let userID = try runtime.client.userId()
+        guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
+              components.host?.isEmpty == false, components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              let user = Self.pathSegment(userID), let room = Self.pathSegment(roomID),
+              let type = Self.pathSegment(eventType) else { throw LiveMatrixAdapterFailure.unavailable }
+        let base = components.percentEncodedPath.hasSuffix("/")
+            ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+        components.percentEncodedPath = base + "/_matrix/client/v3/user/\(user)/rooms/\(room)/account_data/\(type)"
+        guard let url = components.url else { throw LiveMatrixAdapterFailure.unavailable }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        request.httpMethod = "PUT"
+        request.httpShouldHandleCookies = false
+        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        let transport = URLSession(configuration: configuration, delegate: LiveMatrixNoRedirect(),
+                                   delegateQueue: nil)
+        defer { transport.finishTasksAndInvalidate() }
+        let (_, response) = try await transport.data(for: request)
+        try runtime.requireCurrent()
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw LiveMatrixAdapterFailure.unavailable
         }
     }
 
@@ -1370,6 +1414,7 @@ final class LiveMatrixSession {
     }
 
     private func discardLiveResources() async {
+        stopObservingRoomLook()
         clearPersonalChatClaimChecks()
         sharedCollectionsRegistry.closeAll()
         roomListener?.deactivate()

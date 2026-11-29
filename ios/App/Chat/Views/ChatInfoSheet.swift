@@ -235,6 +235,9 @@ struct ChatInfoActions {
     /// Chat parity S5: a person or group chat's shared pinned messages; nil
     /// hides the row.
     var roomPins: RoomPinsPanelActions? = nil
+    /// W4-AH2: the chat's background picker (desktop conversation menu's
+    /// "Background"); nil hides the row.
+    var look: ChatLookContext?
 }
 
 /// S3 notification modes (`docs/ports/chat-parity-notifications.md`, UI contract).
@@ -613,6 +616,10 @@ struct ChatInfoHome: View {
             actionTiles
                 .panelEmbeddedRow(bleed: kit.space(.s4))
         }
+        if actions.look != nil {
+            Section { ChatLookOptionsRow(design: design) }
+                .listRowBackground(rowBackground)
+        }
         assistantAccessSection
         if let company = info.company {
             Section {
@@ -692,6 +699,9 @@ struct ChatInfoHome: View {
             }
             if let rename = actions.rename, !info.isFounder {
                 renameRow(rename)
+            }
+            if actions.look != nil {
+                ChatLookOptionsRow(design: design)
             }
         } header: {
             Text(verbatim: design.text(PersonInfoKey.conversation))
@@ -1089,7 +1099,9 @@ struct ChatInfoHome: View {
             onRetired: {
                 close()
                 actions.onAssistantRetired?()
-            }
+            },
+            chatOptions: actions.look == nil ? nil
+                : AnyView(Section { ChatLookOptionsRow(design: design) }.listRowBackground(rowBackground))
         )
     }
 

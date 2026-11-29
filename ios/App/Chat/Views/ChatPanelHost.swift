@@ -1,5 +1,6 @@
 import AtumChat
 import AtumDesign
+import AtumNativeAPI
 import SwiftUI
 import UIKit
 
@@ -25,6 +26,8 @@ struct ChatPanelHost: View {
     /// The Shared section's scope, owned here so its See all pages share it
     /// and it closes with the panel (`SharedCollectionsController`).
     @State private var shared = SharedCollectionsController()
+    /// The window's scheme, before an app panel's ground takes its own tone.
+    @Environment(\.colorScheme) private var windowScheme
 
     init(design: LiveDesign, info: ChatInfoPresentation, actions: ChatInfoActions,
          loadMatrixThumbnail: ((String, Int) async -> Data?)?, deskChat: AgentDeskChat? = nil,
@@ -78,10 +81,18 @@ struct ChatPanelHost: View {
                                           setMuted: actions.setMuted,
                                           allSettings: { path.removeAll() }, close: close)
                         }
+                    case .background:
+                        if let look = actions.look {
+                            ChatLookPickerPage(design: design, look: look, windowScheme: windowScheme,
+                                               close: close)
+                        }
                     }
                 }
         }
         .atumDesign(visual: atum)
+        // W4-AH2: an app chat's panel stands on the app's declared panel
+        // ground (desktop `app-bots/panel.tsx`, `panel-look.ts`).
+        .modifier(AppPanelLookScope(look: appPanelLook, materialize: actions.look?.actions.materialize))
         .presentationDetents([.medium, .large], selection: $height)
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("info.sheet")
@@ -95,6 +106,11 @@ struct ChatPanelHost: View {
             guard !Task.isCancelled else { return }
             if let loaded { details = loaded }
         }
+    }
+
+    private var appPanelLook: ResolvedAppPanelLook? {
+        guard case .app = info.kind else { return nil }
+        return actions.look?.actions.panel?(LookAppearance(windowScheme))
     }
 
     private struct DetailsRequest: Hashable {

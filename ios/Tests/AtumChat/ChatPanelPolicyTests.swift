@@ -8,6 +8,7 @@ final class ChatPanelPolicyTests: XCTestCase {
         for surface in [ChatPanelPolicy.Surface.person, .group, .app, .teamSpace] {
             XCTAssertEqual(ChatPanelPolicy.openingHeight(for: surface), .medium, "\(surface)")
             XCTAssertEqual(ChatPanelPolicy.openingHeight(for: surface, page: .members), .medium, "\(surface)")
+            XCTAssertEqual(ChatPanelPolicy.openingHeight(for: surface, page: .background), .medium, "\(surface)")
             XCTAssertEqual(ChatPanelPolicy.openingHeight(for: surface, page: .appPage(routeID: "r")), .large)
         }
         XCTAssertEqual(ChatPanelPolicy.openingHeight(for: .assistant), .large)
@@ -16,7 +17,7 @@ final class ChatPanelPolicyTests: XCTestCase {
     /// Pushing a page keeps the person's height, except an app page, which raises it; nothing
     /// pushed ever lowers it.
     func testPushingAPageNeverShrinksThePanel() {
-        for page in [ChatPanelPolicy.Page.members, .shared(.media), .shared(.links)] {
+        for page in [ChatPanelPolicy.Page.members, .shared(.media), .shared(.links), .background] {
             XCTAssertEqual(ChatPanelPolicy.height(afterPushing: page, from: .medium), .medium)
             XCTAssertEqual(ChatPanelPolicy.height(afterPushing: page, from: .large), .large)
         }

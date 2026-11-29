@@ -35,6 +35,8 @@ public enum ChatPanelPolicy {
         case agentDesk
         /// A person or group chat's shared pinned messages (chat parity S5).
         case pinnedMessages
+        /// The chat's background picker (W4-AH2, desktop `look/look-picker.tsx`).
+        case background
     }
 
     public enum SharedSection: String, Hashable, Sendable, CaseIterable {

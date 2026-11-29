@@ -558,6 +558,10 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
     /// dropped (nil) and never invalidates the manifest (desktop
     /// `shared/app-panel.ts` `decodeAppPanel`).
     public let panel: AppPanelDeclaration?
+    /// Whether the producer answered the look negotiation. An explicit null
+    /// withdraws a pack; an older manifest omits the field altogether.
+    public let hasLookProjection: Bool
+    public let look: LookPack?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
@@ -571,6 +575,8 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
               descriptor.appVersionID == manifest.appVersionID else { throw ContractViolation.invariant }
         slug = descriptor.slug
         appVersionID = descriptor.appVersionID
+        hasLookProjection = descriptor.hasLookProjection
+        look = descriptor.look
         routes = manifest.routes
         supportsLaunch = manifest.supportsLaunch
         guard routes.count <= 32, Set(routes.map(\.id)).count == routes.count,
@@ -591,15 +597,21 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         self.routes = routes
         self.supportsLaunch = supportsLaunch
         self.panel = panel
+        hasLookProjection = false
+        look = nil
     }
 
     private struct WorkspaceDescriptor: Decodable {
         let slug: String
         let appVersionID: AppCatalogID
+        let hasLookProjection: Bool
+        let look: LookPack?
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
             slug = try c.string("app", minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9_-]{0,63}")
             appVersionID = try c.value("app_version_id")
+            hasLookProjection = c.contains(Field("look"))
+            look = c.lossyNullable("look")
         }
     }
 
