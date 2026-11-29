@@ -425,7 +425,6 @@ final class AccountSettingsStateTests: XCTestCase {
     }
 
 
-    @MainActor
     func testEveryExportKeyThePagesReadExistsInAllFiveLocales() throws {
         // `LiveDesign.text` stops the app on a missing key, so a key the new
         // code reads must be in the export in every locale.
@@ -444,6 +443,7 @@ final class AccountSettingsStateTests: XCTestCase {
             "src.matrix.assistant-card.copy.assistantCardCopies.photoError",
             // AC-3 pages.
             "desktop.atum.protons.title", "desktop.common.loading",
+            // `protons.balance` takes the total; testTheBalanceLineCarriesOnlyTheTotal reads it with arguments.
             "desktop.atum.settings.textSize", "desktop.atum.settings.about",
             "src.matrix.settings-copy.copy.display", "src.matrix.settings-copy.copy.notifications",
             "src.matrix.settings-copy.copy.encryptedMessages",
@@ -478,10 +478,6 @@ final class AccountSettingsStateTests: XCTestCase {
             for key in keys + SettingsIndexCopyKey.all {
                 XCTAssertFalse(try copy.text(key, locale: locale).isEmpty, "\(key) in \(locale)")
             }
-            let key = AccountSettingsCopy.balanceKey
-            let sample = "1234"
-            XCTAssertTrue(try copy.text(key, locale: locale, arguments: [.text(sample)]).contains(sample),
-                          "\(key) in \(locale)")
         }
     }
 
