@@ -101,14 +101,17 @@ public struct WorkSelectionCalls {
         self.write = write
     }
 
-    @MainActor public init(client: NativeDomainClient) {
+    @MainActor public init(client: NativeDomainClient,
+                           didSave: @escaping @MainActor () -> Void = {}) {
         read = { agent, isCurrent in try await client.workSelection(agentPrincipal: agent, isCurrent: isCurrent) }
         readEligibility = { agent, isCurrent in
             try await client.workPlanEligibility(agentPrincipal: agent, isCurrent: isCurrent)
         }
         write = { agent, selection, revision, isCurrent in
-            try await client.setWorkSelection(agentPrincipal: agent, selection: selection,
-                                              expectedRevision: revision, isCurrent: isCurrent)
+            let result = try await client.setWorkSelection(agentPrincipal: agent, selection: selection,
+                                                          expectedRevision: revision, isCurrent: isCurrent)
+            if case .saved = result { didSave() }
+            return result
         }
     }
 }

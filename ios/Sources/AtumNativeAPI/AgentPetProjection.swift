@@ -1,0 +1,203 @@
+import Foundation
+import Observation
+import os
+
+public enum AgentPetProjection: Equatable, Sendable {
+    public enum CompanionID: Hashable, Sendable {
+        case bundled(slug: String)
+        case personal(petID: String)
+    }
+
+    public enum AssetReference: Equatable, Sendable {
+        case bundled(slug: String)
+        case personal(contentSHA256: String, byteSize: Int)
+    }
+
+    public struct Companion: Equatable, Sendable, Identifiable {
+        public let id: CompanionID
+        public let asset: AssetReference
+        public let name: String
+        public let scale: Double
+    }
+
+    case loading
+    case none
+    case off
+    case unavailable
+    case selected(Companion)
+
+    public var companion: Companion? {
+        guard case let .selected(companion) = self else { return nil }
+        return companion
+    }
+
+    public static func resolve(_ selection: AgentPetSelection, catalog: AgentPetCatalog?,
+                               isPrimary: Bool) -> Self {
+        if let pet = selection.pet {
+            guard let ref = pet.ref else { return .none }
+            guard pet.enabled else { return .off }
+            switch ref {
+            case let .bundled(slug):
+                return bundled(slug, scale: pet.scale)
+            case let .personal(petID):
+                guard let record = catalog?.activePersonalPet(petID),
+                      let name = AgentPetName.resolve(selection, catalog: catalog, isPrimary: isPrimary),
+                      let hash = record.contentSHA256,
+                      hash.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
+                      let size = record.byteSize, (1...4_300_000).contains(size) else { return .unavailable }
+                return .selected(.init(id: .personal(petID: petID), asset: .personal(contentSHA256: hash, byteSize: size),
+                                       name: name, scale: pet.scale))
+            case .other:
+                return .unavailable
+            }
+        }
+        guard isPrimary else { return .none }
+        guard let catalog else { return .unavailable }
+        guard catalog.primaryStandIn != nil else { return .none }
+        return bundled("gigi", scale: 1)
+    }
+
+    private static func bundled(_ slug: String, scale: Double) -> Self {
+        guard let name = AgentPetName.bundled[slug] else { return .unavailable }
+        return .selected(.init(id: .bundled(slug: slug), asset: .bundled(slug: slug), name: name, scale: scale))
+    }
+
+    fileprivate var logValue: String {
+        switch self {
+        case .loading: "loading"
+        case .none: "none"
+        case .off: "off"
+        case .unavailable: "unavailable"
+        case .selected: "selected"
+        }
+    }
+}
+
+/// One assistant's read and retry timer, owned by a single signed-in account session.
+@available(macOS 14.0, *)
+@MainActor @Observable
+public final class AgentPetReader {
+    public typealias Sleep = @MainActor (Duration) async throws -> Void
+
+    private static let retryDelays: [Duration] = [.seconds(2), .seconds(5), .seconds(15), .seconds(60)]
+    private static let log = Logger(subsystem: "com.atum.mobile", category: "agent-pet")
+
+    private let agentPrincipal: String
+    private let isPrimary: Bool
+    private let isCurrent: NativeDispatchGate
+    private let readSelection: @MainActor () async throws -> AgentPetSelection
+    private let readCatalog: @MainActor () async throws -> AgentPetCatalog
+    private let sleep: Sleep
+    private var projection: AgentPetProjection?
+    private var retired = false
+    @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var scheduled: Task<Void, Never>?
+    @ObservationIgnored private var failureIndex = 0
+
+    public var value: AgentPetProjection? { scopeIsCurrent ? projection : nil }
+    private var scopeIsCurrent: Bool { !retired && isCurrent() }
+
+    public init(agentPrincipal: String, isPrimary: Bool, isCurrent: @escaping NativeDispatchGate,
+                readSelection: @escaping @MainActor () async throws -> AgentPetSelection,
+                readCatalog: @escaping @MainActor () async throws -> AgentPetCatalog,
+                sleep: @escaping Sleep = { try await ContinuousClock().sleep(for: $0) }) {
+        self.agentPrincipal = agentPrincipal
+        self.isPrimary = isPrimary
+        self.isCurrent = isCurrent
+        self.readSelection = readSelection
+        self.readCatalog = readCatalog
+        self.sleep = sleep
+    }
+
+    /// Waits for one read. Later retries publish through `value`.
+    public func refresh() async {
+        guard scopeIsCurrent, !Task.isCancelled else { return }
+        if let request { return await request.value }
+        scheduled?.cancel()
+        scheduled = nil
+        if projection == nil { publish(.loading) }
+        // Keep one reader across the card and stage even when one view task leaves.
+        let request = Task { [weak self] in
+            guard let self else { return }
+            await self.read()
+        }
+        self.request = request
+        await request.value
+    }
+
+    public func retire() {
+        retired = true
+        request?.cancel()
+        scheduled?.cancel()
+        publish(nil)
+    }
+
+    private func read() async {
+        defer { request = nil }
+        guard scopeIsCurrent, !Task.isCancelled else { return }
+        do {
+            let selection = try await readSelection()
+            guard scopeIsCurrent, !Task.isCancelled else { return }
+            guard selection.agent == agentPrincipal else { throw NativeDomainClientFailure.invalidResponse }
+            let catalog: AgentPetCatalog?
+            if AgentPetName.needsCatalog(selection, isPrimary: isPrimary) {
+                let response = try await readCatalog()
+                guard scopeIsCurrent, !Task.isCancelled else { return }
+                guard response.agent == agentPrincipal else { throw NativeDomainClientFailure.invalidResponse }
+                catalog = response
+            } else {
+                catalog = nil
+            }
+
+            failureIndex = 0
+            let value = AgentPetProjection.resolve(selection, catalog: catalog, isPrimary: isPrimary)
+            let remaining = Self.visitRemaining(selection, catalog: catalog)
+            if value.companion != nil, let remaining {
+                guard remaining > 0 else { return publish(.unavailable) }
+                schedule(after: .seconds(min(remaining + 1, 2_147_483)), expiresVisit: true)
+            }
+            publish(value)
+        } catch {
+            guard scopeIsCurrent, !Task.isCancelled else { return }
+            publish(.unavailable)
+            schedule(after: Self.retryDelays[failureIndex], expiresVisit: false)
+            failureIndex = min(failureIndex + 1, Self.retryDelays.count - 1)
+        }
+    }
+
+    private func schedule(after delay: Duration, expiresVisit: Bool) {
+        scheduled = Task { [weak self, sleep] in
+            do { try await sleep(delay) } catch { return }
+            guard let self, self.scopeIsCurrent, !Task.isCancelled else { return }
+            self.scheduled = nil
+            if expiresVisit { self.publish(.loading) }
+            await self.refresh()
+        }
+    }
+
+    private func publish(_ value: AgentPetProjection?) {
+        guard projection != value else { return }
+        projection = value
+        Self.log.info("agent_pet state=\(value?.logValue ?? "retired", privacy: .public)")
+    }
+
+    private static func visitRemaining(_ selection: AgentPetSelection, catalog: AgentPetCatalog?) -> TimeInterval? {
+        let endsAt: String?
+        let serverTime: String?
+        if selection.pet == nil, let standIn = catalog?.primaryStandIn, standIn.access == .visiting {
+            endsAt = standIn.visitEndsAt
+            serverTime = catalog?.serverTime
+        } else if selection.access == .visiting {
+            endsAt = selection.visitEndsAt
+            serverTime = selection.serverTime
+        } else {
+            return nil
+        }
+        guard let endsAt, let serverTime else { return nil }
+        let plain = Date.ISO8601FormatStyle()
+        let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        guard let end = (try? fractional.parse(endsAt)) ?? (try? plain.parse(endsAt)),
+              let now = (try? fractional.parse(serverTime)) ?? (try? plain.parse(serverTime)) else { return nil }
+        return end.timeIntervalSince(now)
+    }
+}
