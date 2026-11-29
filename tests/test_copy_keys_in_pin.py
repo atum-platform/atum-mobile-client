@@ -36,7 +36,9 @@ PENDING = {
     "src.matrix.mobile-device-copy.mobileDeviceCopy.dictationListening",
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
-    "src.matrix.model-picker-copy.COPY.taglineFlagship",
+    "src.matrix.model-picker-copy.COPY.showAllModels",
+    "src.matrix.model-picker-copy.COPY.showFewerModels",
+    "src.matrix.model-picker-copy.COPY.modelLoading",
 
     # App panel pages
     "src.matrix.app-bots.panel.panelCopy.failed",

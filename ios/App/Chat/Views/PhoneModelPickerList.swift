@@ -502,7 +502,9 @@ struct PhoneModelPickerList: View {
     private var showAllSection: some View {
         Section {
             Button {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { showsAll.toggle() }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { // design-lint: allow: matches picker disclosure timing and disables animation under Reduce Motion
+                    showsAll.toggle()
+                }
             } label: {
                 HStack(spacing: design.kit.space(.s3)) {
                     Text(verbatim: copy.text(showsAll ? .showFewerModels : .showAllModels))

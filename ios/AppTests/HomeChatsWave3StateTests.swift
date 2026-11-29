@@ -120,29 +120,27 @@ final class HomeChatsWave3StateTests: XCTestCase {
         XCTAssertEqual(retry, .failed)
     }
 
-    func testAJoinedSearchWalkAdvancesBeyondTheSharedPage() async throws {
+    func testAJoinedSearchWalkAdvancesBeyondTheSharedPage() async {
         let source = GatedSearchSource(needsTwoPages: true)
         let store = searchStore()
         defer { store.close() }
         await store.attach(source: source)
-        for _ in 0..<200 where store.snapshot.rows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        // Keep the original caller behind a newer interactive search. The
-        // shared operation must release its handle before either resumes.
-        // This reproducer relies on the runtime resuming the most recent
-        // waiter first; the priorities encourage that ordering.
-        let original = Task(priority: .background) { await store.loadOlderPageForSearch() }
+        let original = Task { await store.loadOlderPageForSearch() }
         await source.waitForRequest()
-        let (entered, signal) = AsyncStream.makeStream(of: Void.self)
-        let joined = Task(priority: .userInitiated) {
-            signal.yield(()); signal.finish()
-            return await ChatHistorySearch.run(query: "da lat", rows: { store.snapshot.rows },
-                                                loadPage: { await store.loadOlderPageForSearch() })
-        }
-        for await _ in entered { break }
-        await source.releasePage()
-        let result = await joined.value
-        _ = await original.value
+
+        var isFirstPage = true
+        let result = await ChatHistorySearch.run(query: "da lat", rows: { store.snapshot.rows }, loadPage: {
+            if isFirstPage {
+                isFirstPage = false
+                // The release runs on MainActor after this caller joins the
+                // held request and suspends on its value.
+                Task { @MainActor in await source.releasePage() }
+            }
+            return await store.loadOlderPageForSearch()
+        })
+        let originalPage = await original.value
         let calls = await source.calls
+        XCTAssertEqual(originalPage, .loaded(hasMore: true))
         XCTAssertEqual(result.phase, .found)
         XCTAssertEqual(result.pages, 2)
         XCTAssertEqual(calls, 2, "a completed shared page must not consume the remaining search budget")
@@ -234,12 +232,13 @@ final class PeopleHandleSearchTests: XCTestCase {
 }
 
 
-/// Delivers SDK outputs in order, but only publishes the older page when the
-/// test releases it. The call's Bool is deliberately ahead of the stream.
+/// Delivers SDK outputs in order and publishes the first older page on release.
+/// The joined-walk test also holds the SDK return until that release.
 private actor GatedSearchSource: ChatTimelineSource {
     nonisolated let outputs: AsyncStream<ChatTimelineOutput>
     private let continuation: AsyncStream<ChatTimelineOutput>.Continuation
     private var requested: CheckedContinuation<Void, Never>?
+    private var firstPageRelease: CheckedContinuation<Void, Never>?
     private(set) var calls = 0
     private let needsTwoPages: Bool
     private let releaseOnRequest: Bool
@@ -259,7 +258,7 @@ private actor GatedSearchSource: ChatTimelineSource {
         continuation.yield(.outputBoundary(id))
         return true
     }
-    func paginateBackwards(numEvents: UInt16) -> Bool {
+    func paginateBackwards(numEvents: UInt16) async -> Bool {
         calls += 1
         continuation.yield(.pagination(.paginating))
         if needsTwoPages, calls == 2 {
@@ -267,8 +266,14 @@ private actor GatedSearchSource: ChatTimelineSource {
             return true
         }
         requested?.resume(); requested = nil
+        if needsTwoPages, calls == 1 {
+            // Keep the controller's publication timeout from starting before
+            // the search walk joins the first SDK request.
+            await withCheckedContinuation { firstPageRelease = $0 }
+            return false
+        }
         if releaseOnRequest { releasePage() }
-        return !needsTwoPages
+        return true
     }
     func waitForRequest() async {
         if calls > 0 { return }
@@ -277,6 +282,8 @@ private actor GatedSearchSource: ChatTimelineSource {
     func releasePage() {
         emitPage(id: needsTwoPages ? "first-page" : "older-match",
                  body: needsTwoPages ? "still no match" : "Đi Đà Lạt", hitStart: !needsTwoPages)
+        firstPageRelease?.resume()
+        firstPageRelease = nil
     }
     private func emitPage(id: String, body: String, hitStart: Bool) {
         let item = ChatItem(id: id, kind: .message, sender: "@me:example.test", isOwn: true,

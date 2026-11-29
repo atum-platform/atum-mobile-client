@@ -111,6 +111,38 @@ carries no moniker string, so no exported key has to be removed for the phone.
   fix for run 1's failing cases is therefore unverified locally. All of it,
   the SwiftPM suite included, is verified on hosted CI.
 
+## r3 hosted check fixes
+
+- On `fb3f79ab`, hosted `swift` and `resources` passed. The copy gate failed
+  because its pending list still named the retired `COPY.taglineFlagship`
+  and omitted `COPY.showAllModels`, `COPY.showFewerModels` and
+  `COPY.modelLoading`. The pending list now matches those guarded reads.
+  `PhoneModelPickerCopy.text` checks `design.copy.contains` before looking up
+  any of the three keys. The existing five-locale fallbacks apply until the
+  next desktop export carries the two phone-first controls and desktop
+  #186's loading key.
+- `testAJoinedSearchWalkAdvancesBeyondTheSharedPage` reported one walk page
+  against the expected two. W4-AF changes picker entry points and projections.
+  This test attaches its source straight to `LiveConversationStore` and
+  exercises the same `ConversationCore`, `TimelineController` and
+  `ChatHistorySearch` code as PR #121, whose AppTests passed. It signaled before the
+  second caller reached the store, and the fake SDK call could return and
+  begin the publication timeout while the test was still arranging the
+  join. The result is consistent with the second caller missing page one.
+  The test now holds the first SDK return and its page until the joiner's
+  `MainActor` load suspends on the shared request. It asserts that the
+  original request reports more history and that the joined walk finds
+  the match after two pages and two SDK calls.
+- The client workflow runs design lint after the copy gate. Its existing
+  shortlist animation exceeded the raw-animation baseline by one. A scoped
+  lint exception preserves the picker's disclosure timing and its immediate
+  toggle under Reduce Motion.
+- Local checks passed for the copy gate, design import, design lint and
+  Swift source review. The public outbound guard runs against the committed
+  head. Swift build and runtime verification use the hosted lane check.
+  - Set `app_tests` to `PhoneModelPickerCopyTests HomeChatsWave3StateTests TimelinePaginationPublicationTests AccountConnectionsStateTests`.
+  - Set `swift_filter` to `AccountConnectionsTests|ChatSearchTests|PhoneModelPicker(Cleanup|Projection|Sections)Tests|PhoneSubscriptionModelsTests|PhoneWorkPickerFaceTests`.
+
 ## Follow-ups
 
 - The platform now offers more Atum aliases (Sonnet 5.5 in its short list,
