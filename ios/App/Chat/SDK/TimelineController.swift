@@ -28,6 +28,7 @@ struct TimelinePublication: Sendable {
     /// Event ID → display ID of my phone-sent messages. The store hands it
     /// to the next timeline, so a renewal keeps their rows' IDs.
     let echoAliases: [String: String]
+    let agentScreenAskEventID: String?
 }
 
 struct ParsedBody: Equatable, Sendable {
@@ -139,7 +140,13 @@ actor TimelinePipeline {
     }
 
     private func publication(_ projected: ProjectedTimeline) -> TimelinePublication {
-        TimelinePublication(projected: projected, parsedBodies: parsedBodies, echoAliases: echoAliases)
+        let context = projector.context
+        let ask: String? = if context.kind == .assistant, !context.isCompanyPrivateCos,
+                     context.agentUserIDs.count == 1, let agent = context.agentUserIDs.first {
+            AgentScreenAsk.eventID(in: projector.buffer.items, agentUserID: agent)
+        } else { nil }
+        return TimelinePublication(projected: projected, parsedBodies: parsedBodies, echoAliases: echoAliases,
+                                   agentScreenAskEventID: ask)
     }
 
     private static func rendersMarkdown(_ kind: ChatItem.Kind) -> Bool {

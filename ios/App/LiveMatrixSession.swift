@@ -805,6 +805,63 @@ final class LiveMatrixSession {
         }
     }
 
+    // MARK: Private assistant screen
+
+    /// The roster is a discovery hint. Confirm private room state and the
+    /// exact pair on the current SDK device before creating a viewer or
+    /// posting its continuation.
+    func requireAgentScreenRoom(_ scope: AgentScreenScope, agentUserID: String,
+                                requireJoinedAgent: Bool = false) async throws -> Room {
+        let room = try room(id: scope.roomID)
+        guard room.ownUserId() == scope.ownerUserID,
+              try runtime.client.deviceId() == scope.deviceID,
+              scope.ownerUserID != agentUserID, room.membership() == .joined,
+              room.activeMembersCount() == 2,
+              try await room.roomInfo().joinRule == .invite else { throw AgentScreenFailure.forbidden }
+        let members = try await Self.cachedMembers(from: room, synchronize: true, includeInvited: !requireJoinedAgent)
+        guard members.count == 2, Set(members.map(\.userID)) == [scope.ownerUserID, agentUserID],
+              room.activeMembersCount() == 2 else { throw AgentScreenFailure.forbidden }
+        switch await readPersonalChatCompanyClaim(scope.roomID) {
+        case .absent: break
+        case .claimed: throw AgentScreenFailure.forbidden
+        default: throw AgentScreenFailure.unavailable
+        }
+        try Task.checkCancellation()
+        try runtime.requireCurrent()
+        return room
+    }
+
+    /// The current SDK has no caller-supplied transaction ID on its sends.
+    /// Use the same custody-checked session for this Matrix PUT. Unknown or
+    /// encrypted rooms require an SDK send that can maintain E2EE.
+    func sendAgentScreenContinuation(scope: AgentScreenScope, agentUserID: String, body: String,
+                                     transactionID: String, canSend: @MainActor () -> Bool) async throws {
+        guard canSend() else { throw AgentScreenFailure.forbidden }
+        let room = try await requireAgentScreenRoom(scope, agentUserID: agentUserID, requireJoinedAgent: true)
+        guard try await room.latestEncryptionState() == .notEncrypted,
+              room.membership() == .joined, room.activeMembersCount() == 2, canSend()
+        else { throw AgentScreenFailure.forbidden }
+
+        try Task.checkCancellation()
+        try runtime.requireCurrent()
+        let session = try runtime.client.session()
+        guard session.userId == scope.ownerUserID, session.deviceId == scope.deviceID else {
+            throw AgentScreenFailure.forbidden
+        }
+        let request = try AgentScreenMatrixContinuation.request(
+            homeserver: session.homeserverUrl, accessToken: session.accessToken, roomID: scope.roomID,
+            body: body, transactionID: transactionID)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForResource = 27
+        let transport = URLSession(configuration: configuration, delegate: LiveMatrixNoRedirect(), delegateQueue: nil)
+        defer { transport.finishTasksAndInvalidate() }
+        let (bytes, response) = try await transport.data(for: request)
+        try AgentScreenMatrixContinuation.confirm(status: (response as? HTTPURLResponse)?.statusCode, body: bytes)
+    }
+
     // MARK: Personal chat restore
 
     func roomMembership(_ roomID: String) -> Membership? {
