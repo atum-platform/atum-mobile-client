@@ -1,3 +1,4 @@
+import AtumNativeAPI
 import Foundation
 
 /// In-memory fast path for authenticated Matrix thumbnails. The SDK owns
@@ -6,40 +7,20 @@ import Foundation
 final class MatrixAvatarThumbnailCache {
     static let shared = MatrixAvatarThumbnailCache()
 
-    struct Scope: Equatable {
-        let sessionGeneration: UUID
-        fileprivate let lifetime = UUID()
-    }
+    typealias Scope = AccountImageByteCache.Scope
+    private let memory = AccountImageByteCache()
 
-    private var scope: Scope?
-    private let memory: NSCache<NSString, NSData> = {
-        let cache = NSCache<NSString, NSData>()
-        cache.countLimit = 128
-        cache.totalCostLimit = 16 * 1_024 * 1_024
-        return cache
-    }()
     func beginAccountScope(sessionGeneration: UUID) -> Scope {
-        if let scope, scope.sessionGeneration == sessionGeneration { return scope }
-        let active = Scope(sessionGeneration: sessionGeneration)
-        memory.removeAllObjects()
-        scope = active
-        return active
+        memory.beginAccountScope(sessionGeneration)
     }
 
     func endAccountScope() {
-        scope = nil
-        memory.removeAllObjects()
+        memory.endAccountScope()
     }
 
-    func thumbnail(uri: String, pixelSide: Int, scope loadScope: Scope,
+    func thumbnail(uri: String, pixelSide: Int, scope: Scope,
                    fetch: () async -> Data?) async -> Data? {
-        guard scope == loadScope, !uri.isEmpty, pixelSide > 0 else { return nil }
-        let key = "\(pixelSide)|\(uri)" as NSString
-        if let cached = memory.object(forKey: key) { return cached as Data }
-        guard let data = await fetch(), scope == loadScope else { return nil }
-        if !data.isEmpty {
-            memory.setObject(data as NSData, forKey: key, cost: data.count)
-        }
-        return data
+        guard !uri.isEmpty, pixelSide > 0 else { return nil }
+        return await memory.data(key: "\(pixelSide)|\(uri)", scope: scope, fetch: fetch)
     }
 }

@@ -2424,12 +2424,13 @@ import AtumChat
     /// (desktop `electron/matrix/account.ts` `appRequest`).
     func testAppWorkspaceReadsTheManifestRouteAndNegotiatesThePanel() async throws {
         let version = "00000000-0000-4000-8000-088a99dcb870"
+        let look = try XCTUnwrap(String(data: LookFixtures.data("fixtures/moon.published.json"), encoding: .utf8))
         NativeDomainProtocol.state.handler = { request in
             guard request.url?.path == "/api/matrix/v1/apps/moon/manifest" else {
                 return .init(status: 404, chunks: [Data("{\"error\":\"matrix_404\"}".utf8)])
             }
             return .json(Data("""
-            {"profile":"atum.app-workspace/1","descriptor":{"app":"moon","app_version_id":"\(version)"},
+            {"profile":"atum.app-workspace/1","descriptor":{"app":"moon","app_version_id":"\(version)","look":\(look)},
              "manifest":{"profile":"atum.remote-app-manifest/1","app":{"slug":"moon","app_version_id":"\(version)"},
               "launch":{"profile":"atum.app-launch/1","path":"/atum/launch"},
               "routes":[{"id":"readings","label":{"vi":"Luận Giải","en":"Readings"},"icon":"book-2","path":"/readings","placements":["menu"],"session":"required"}]},
@@ -2440,11 +2441,96 @@ import AtumChat
         let workspace = try await client(TestAuthorization(first: "phone-domain-token")).appWorkspace(slug: "moon")
         XCTAssertEqual(workspace.panel?.pages.map(\.routeID), ["readings"])
         XCTAssertEqual(workspace.routes.map(\.label.en), ["Readings"])
+        XCTAssertTrue(workspace.hasLookProjection)
+        XCTAssertEqual(workspace.look?.id, LookFixtures.moonID)
         let request = try XCTUnwrap(NativeDomainProtocol.state.requests.first)
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertEqual(request.url?.path, "/api/matrix/v1/apps/moon/manifest")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-App-Panel-Profile"), "atum.app-panel/1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: LookPackContract.negotiationHeader), "1")
         XCTAssertNil(request.value(forHTTPHeaderField: "Atum-App-Launch-Profile"))
+    }
+
+    func testLookNegotiationCatalogGalleryAndOptionalCapability() async throws {
+        var catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: appCatalogBody()) as? [String: Any])
+        var apps = try XCTUnwrap(catalog["apps"] as? [[String: Any]])
+        let moon = try LookFixtures.object()
+        apps[0]["look"] = moon
+        catalog["apps"] = apps
+        let catalogBytes = try JSONSerialization.data(withJSONObject: catalog)
+        let galleryBytes = try JSONSerialization.data(withJSONObject: [
+            "profile": LookPackContract.galleryProfile, "items": [moon],
+        ])
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: LookPackContract.negotiationHeader), "1")
+            switch request.url?.path {
+            case "/api/matrix/v1/apps": return .json(catalogBytes)
+            case "/api/matrix/v1/looks/gallery": return .json(galleryBytes)
+            default: return .init(status: 500)
+            }
+        }
+        let client = client(TestAuthorization(first: "phone-domain-token"))
+        let roster = try await client.apps()
+        let app = try XCTUnwrap(roster.apps.first)
+        XCTAssertTrue(app.hasLookProjection)
+        XCTAssertEqual(app.look?.id, LookFixtures.moonID)
+        let gallery = try await client.lookGallery()
+        XCTAssertEqual(gallery?.items, [try XCTUnwrap(app.look)])
+        XCTAssertEqual(NativeDomainProtocol.state.requests.count, 2)
+
+        let choices = LookResolver.pickerChoices(gallery: gallery?.items ?? [],
+            appPacks: [(app, try XCTUnwrap(app.look))], locale: "en", atumTitle: "Atum")
+        XCTAssertEqual(choices.map(\.section), [.atum])
+        XCTAssertEqual(choices.map(\.title), ["Moon"])
+        XCTAssertEqual(choices.map(\.selection), [.pack(LookFixtures.moonID)])
+        let own = "@owner:example.test"
+        let bot = try XCTUnwrap(app.bot?.userID.rawValue)
+        XCTAssertEqual(LookResolver.identityApp(in: roster.apps, direct: true, joined: true,
+                                                ownUserID: own, activeMemberIDs: [own, bot]), app)
+        XCTAssertNil(LookResolver.identityApp(in: roster.apps, direct: true, joined: true,
+                                              ownUserID: own, activeMemberIDs: [own, bot, "@other:example.test"]))
+        XCTAssertNil(LookResolver.identityApp(in: roster.apps, direct: false, joined: true,
+                                              ownUserID: own, activeMemberIDs: [own, bot]))
+
+        NativeDomainProtocol.state.handler = { _ in .init(status: 404) }
+        let absent = try await client.lookGallery()
+        XCTAssertNil(absent)
+
+        apps[0]["look"] = ["profile": "future"]
+        catalog["apps"] = apps
+        let invalid = try NativeAPI.decode(AppCatalogResponse.self, from: JSONSerialization.data(withJSONObject: catalog))
+        XCTAssertTrue(invalid.apps[0].hasLookProjection)
+        XCTAssertNil(invalid.apps[0].look)
+    }
+
+    func testLookAssetTransportUsesAnUnauthenticatedFixedPathAndBoundsTheBody() async throws {
+        let png = LookAssetTests.png
+        let variant = try LookFixtures.decode(LookAssetVariant.self, LookFixtures.variant(mime: "image/png", data: png))
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.url?.path, "/api/matrix/v1/look-assets/" + variant.sha256)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "image/png")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            return .init(headers: ["Content-Type": "image/png"], chunks: [png])
+        }
+        let bytes = try await NativeDomainClient.fetchLookAssetBytes(variant, protocolClasses: [NativeDomainProtocol.self])
+        XCTAssertEqual(bytes, png)
+
+        NativeDomainProtocol.state.handler = { _ in
+            .init(headers: ["Content-Type": "image/png"], chunks: [png, Data([0])])
+        }
+        do {
+            _ = try await NativeDomainClient.fetchLookAssetBytes(variant, protocolClasses: [NativeDomainProtocol.self])
+            XCTFail("Oversized body was accepted")
+        } catch NativeDomainClientFailure.responseTooLarge {}
+
+        NativeDomainProtocol.state.handler = { _ in
+            .init(headers: ["Content-Type": "image/svg+xml"], chunks: [png])
+        }
+        do {
+            _ = try await NativeDomainClient.fetchLookAssetBytes(variant, protocolClasses: [NativeDomainProtocol.self])
+            XCTFail("Mismatched MIME type was accepted")
+        } catch NativeDomainClientFailure.invalidResponse {}
     }
 
     // MARK: Canonical-room arbitration (`POST /apps/{slug}/bot/start`)

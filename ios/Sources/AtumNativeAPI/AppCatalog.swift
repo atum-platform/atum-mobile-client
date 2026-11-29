@@ -70,6 +70,9 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
     /// Older catalog providers may omit this; a supplied value is fully
     /// validated before an app can be represented as a chat identity.
     public let bot: AppBotDescriptor?
+    /// Negotiated presentation from the catalog, independent of launch authority.
+    public let hasLookProjection: Bool
+    public let look: LookPack?
 
     public var id: AppCatalogID { appID }
 
@@ -107,6 +110,8 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
         supportedModes = try c.value("supported_modes")
         hasSurface = try c.value("has_surface")
         link = try c.value("link")
+        hasLookProjection = c.contains(Field("look"))
+        look = c.lossyNullable("look")
 
         if let accent {
             _ = try checkedString(accent, minimum: 7, maximum: 7, pattern: "#[0-9a-fA-F]{6}")

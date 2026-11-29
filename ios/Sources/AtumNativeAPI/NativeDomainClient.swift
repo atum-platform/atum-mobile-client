@@ -49,6 +49,7 @@ public struct AgentsRead: Sendable {
 /// SwiftUI receives typed domain values and safe failures only.
 @MainActor public final class NativeDomainClient: CompanyWorkspaceAPI, CompanyConversationsAPI, CompanyPrivateCosAPI, CompanyInvitesAPI, ApplePurchasesAPI {
     private static let baseURL = URL(string: "https://api.atumplatform.com/api/matrix/v1")!
+    private static let lookGalleryURL = baseURL.appendingPathComponent("looks/gallery")
     private static let scheduleStopOrigin = "https://api.atumplatform.com"
     private static let agentsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/agents")!
     private static let openAgentCatalogURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/agents?catalog=open")!
@@ -342,7 +343,46 @@ public struct AgentsRead: Sendable {
     /// Reads the eligible, server-authored app projection. It does not issue a
     /// launch, connect a provider, or make a Matrix room available.
     public func apps() async throws -> AppCatalogResponse {
-        try await read(AppCatalogResponse.self, url: Self.appsURL)
+        try await requestWithHeaders(
+            AppCatalogResponse.self, url: Self.appsURL, method: "GET", body: nil,
+            acceptsAssistantNameRefusal: false, maximumResponseBodyBytes: 1_048_576,
+            extraHeaders: [LookPackContract.negotiationHeader: LookPackContract.negotiationValue]
+        ).value
+    }
+
+    /// Older platforms may omit this optional collection. Callers keep
+    /// their last good account-scoped gallery when the read is unavailable.
+    public func lookGallery() async throws -> LookGallery? {
+        let result = try await response(
+            url: Self.lookGalleryURL, method: "GET", body: nil,
+            maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 1_048_576,
+            extraHeaders: [LookPackContract.negotiationHeader: LookPackContract.negotiationValue],
+            acceptedStatuses: [200, 404], reportsAuthenticationFailure: false
+        )
+        guard result.status == 200 else { return nil }
+        return try decode(LookGallery.self, data: result.body)
+    }
+
+    /// Asset URLs are derived from a validated digest on the fixed public
+    /// route. The bounded transport refuses redirects, credentials and cookies.
+    nonisolated static func fetchLookAssetBytes(
+        _ variant: LookAssetVariant, protocolClasses: [URLProtocol.Type]? = nil
+    ) async throws -> Data {
+        guard variant.isSupportedRaster else { throw NativeDomainClientFailure.invalidRequest }
+        let url = URL(string: "https://api.atumplatform.com/api/matrix/v1/look-assets/" + variant.sha256)!
+        var request = URLRequest(url: url)
+        request.setValue(variant.mime.rawValue, forHTTPHeaderField: "Accept")
+        let operation = NativeDomainBoundedOperation(
+            request: request, protocolClasses: protocolClasses, timeout: 20,
+            maximumBodyBytes: variant.bytes, expectedMediaType: variant.mime.rawValue
+        )
+        let result = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in operation.start(continuation) }
+        } onCancel: {
+            operation.cancel()
+        }
+        guard result.status == 200 else { throw NativeDomainClientFailure.invalidResponse }
+        return result.body
     }
 
     /// The platform's official accounts: who the Founder is and which accounts
@@ -361,7 +401,10 @@ public struct AgentsRead: Sendable {
         let snapshot = try await requestWithHeaders(
             AppWorkspaceSnapshot.self, url: try appURL(slug, suffix: "manifest"),
             method: "GET", body: nil, acceptsAssistantNameRefusal: false,
-            extraHeaders: [AppPanelContract.negotiationHeader: AppPanelContract.profile]
+            extraHeaders: [
+                AppPanelContract.negotiationHeader: AppPanelContract.profile,
+                LookPackContract.negotiationHeader: LookPackContract.negotiationValue,
+            ]
         ).value
         guard snapshot.slug == slug else { throw NativeDomainClientFailure.invalidResponse }
         return snapshot
@@ -1744,6 +1787,11 @@ public struct AgentsRead: Sendable {
                       return value == AppPanelContract.profile && method == "GET"
                           && isAppPath(url.path) && url.path.hasSuffix("/manifest")
                   }
+                  if name == LookPackContract.negotiationHeader {
+                      return value == LookPackContract.negotiationValue && method == "GET"
+                          && (url == Self.appsURL || url == Self.lookGalleryURL
+                              || (isAppPath(url.path) && url.path.hasSuffix("/manifest")))
+                  }
                   if name == ChatGPTTraining.contractHeader {
                       return value == ChatGPTTraining.contract && url.path == ChatGPTTraining.url.path
                           && ["GET", "POST"].contains(method)
@@ -1765,9 +1813,9 @@ public struct AgentsRead: Sendable {
         if let companyWire { request.setValue(companyWire.rawValue, forHTTPHeaderField: CompanyWire.headerName) }
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let operation = NativeDomainJSONOperation(request: request, protocolClasses: protocolClasses,
-                                                  timeout: url.path == CloudScheduleStop.path ? 40 : 15,
-                                                  maximumBodyBytes: maximumResponseBodyBytes)
+        let operation = NativeDomainBoundedOperation(request: request, protocolClasses: protocolClasses,
+                                                     timeout: url.path == CloudScheduleStop.path ? 40 : 15,
+                                                     maximumBodyBytes: maximumResponseBodyBytes)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 // Keep the context checks and URLSession start in one main-actor turn.
@@ -1863,7 +1911,7 @@ public struct AgentsRead: Sendable {
         if url.path == phoneRoot || (url.path.hasPrefix(phoneRoot + "/") && UUID(uuidString: phoneTail) != nil) { return url.query == nil }
         if url.path == Self.baseURL.path + "/cloud/controller-keys" { return url.query == nil }
         let allowedPaths = [Self.agentsURL.path, Self.agentLifecycleURL.path,
-                            Self.appsURL.path, Self.officialAccountsURL.path,
+                            Self.appsURL.path, Self.lookGalleryURL.path, Self.officialAccountsURL.path,
                             Self.storeCatalogURL.path,
                             Self.walletURL.path, Self.walletHistoryURL.path, Self.aliasLookupURL.path,
                             Self.aliasCheckURL.path, Self.aliasCurrentURL.path, Self.aliasContactsURL.path,
@@ -2012,14 +2060,15 @@ private struct NativeDomainHTTPResponse: Sendable {
     let body: Data
 }
 
-/// Mirrors MASHTTP's one-operation ephemeral session design, but retains a
-/// bounded non-200 JSON body solely to decode the frozen error envelope.
-private final class NativeDomainJSONOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// One bounded ephemeral read. JSON callers may retain a non-200 body to
+/// decode the frozen error envelope.
+private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let request: URLRequest
     private let protocolClasses: [URLProtocol.Type]?
     private let maximumBodyBytes: Int
     private let timeout: TimeInterval
+    private let expectedMediaType: String
     private var session: URLSession?
     private var task: URLSessionTask?
     private var continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>?
@@ -2029,11 +2078,13 @@ private final class NativeDomainJSONOperation: NSObject, URLSessionDataDelegate,
     private var acceptedResponse = false
     private var finished = false
 
-    init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, timeout: TimeInterval, maximumBodyBytes: Int) {
+    init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, timeout: TimeInterval,
+         maximumBodyBytes: Int, expectedMediaType: String = "application/json") {
         self.request = request
         self.protocolClasses = protocolClasses
         self.timeout = timeout
         self.maximumBodyBytes = maximumBodyBytes
+        self.expectedMediaType = expectedMediaType
     }
 
     func start(_ continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>) {
@@ -2117,7 +2168,10 @@ private final class NativeDomainJSONOperation: NSObject, URLSessionDataDelegate,
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let response = response as? HTTPURLResponse, response.url == request.url,
-              Self.isJSON(response.value(forHTTPHeaderField: "Content-Type")) else {
+              let contentType = response.value(forHTTPHeaderField: "Content-Type"),
+              let mediaType = contentType.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
+              mediaType.trimmingCharacters(in: .whitespacesAndNewlines)
+                  .caseInsensitiveCompare(expectedMediaType) == .orderedSame else {
             completionHandler(.cancel)
             finish(.failure(NativeDomainClientFailure.invalidResponse))
             return
@@ -2146,14 +2200,6 @@ private final class NativeDomainJSONOperation: NSObject, URLSessionDataDelegate,
             acceptedResponse = true
         }
         completionHandler(.allow)
-    }
-
-    private static func isJSON(_ contentType: String?) -> Bool {
-        guard let contentType else { return false }
-        let mediaType = contentType.split(separator: ";", maxSplits: 1,
-                                          omittingEmptySubsequences: false)[0]
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return mediaType.caseInsensitiveCompare("application/json") == .orderedSame
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {

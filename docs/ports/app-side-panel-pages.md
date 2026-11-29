@@ -102,8 +102,8 @@ Moon's composer "readings" action (`AppBotPresentation.composerAction`) and
 5. **Phone-only controls.** The app panel keeps the phone's pin/mute tiles, assistant
    access line and "Delete chat" below the pages (desktop has them in the roster menu).
    The Home row menu keeps pin/mute/unread/delete after "Info".
-6. **Look packs.** Desktop tints the panel with the app's look pack
-   (`resolveAppPanelLook`, `panel.tsx:120`, `:302-325`); the phone does not.
+6. **Look packs.** The phone resolves the desktop-equivalent panel look. Applying it
+   in the panel is part of the UI lane. See [the look-pack engine handoff](w4-ah1-look-packs.md).
 7. **Bot API panel link** (`panel-link`, `electron/matrix/app-workspace.ts:1050-1060`) is
    not read; the phone's pages need no account link for Bot API apps (the policy treats
    them as linked, as desktop does), but their launch gate is unchanged.
