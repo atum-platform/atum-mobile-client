@@ -256,4 +256,23 @@ final class StoreCommercePresentationTests: XCTestCase {
                        ["desktop.atum.discover.needsInternet", "desktop.atum.discover.needsScripts"])
         XCTAssertTrue(StoreRequirementPresentation.keys(for: ["Atum"]).isEmpty)
     }
+
+    /// Desktop #190 renames Store to Discover. The tab, its spoken label and
+    /// the screen title read the exported Discover words (Khám phá, 見つける,
+    /// 发现, 探索), the same words as desktop's rail and launcher.
+    @MainActor
+    func testStoreTabAndScreenSayDiscoverFromTheExport() throws {
+        let design = try LiveDesign()
+        let tabKey = "src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore"
+        let expected = ["en": "Discover", "vi": "Khám phá", "ja": "見つける", "zh": "发现", "zh-Hant": "探索"]
+        XCTAssertEqual(Set(expected.keys), Set(design.copy.locales))
+        for (locale, word) in expected {
+            XCTAssertEqual(try design.copy.text(tabKey, locale: locale), word, locale)
+            XCTAssertEqual(try design.copy.text("desktop.matrixShell.discover", locale: locale), word, locale)
+            XCTAssertEqual(try design.copy.text("src.matrix.mobile-copy.mobileScreensCopy.store.title",
+                                                locale: locale), word, locale)
+        }
+        XCTAssertEqual(PhoneTabCopy.title(for: .store, design: design), design.text(tabKey))
+    }
 }
+

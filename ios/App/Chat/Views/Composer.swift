@@ -180,29 +180,30 @@ struct ChatComposer: View {
             AttachmentTray(state: store.mediaComposer, design: design)
             field
                 .padding(.horizontal, 8)
-            if showsBottomControls {
-                HStack(alignment: .center, spacing: 8) {
-                    if showsAddButton { addButton }
-                    Spacer(minLength: 0)
-                    if modelActions != nil || modelDestinations != nil {
-                        ComposerModelChoiceButton(
-                            design: design, actions: modelActions,
-                            destinations: modelDestinations,
-                            isVisible: modelVisible,
-                            presented: $modelPickerPresented
-                        )
-                    }
-                    if showsMicButton { micButton }
-                    if showsStopButton {
-                        stopButton
-                    } else if showsSendButton {
-                        sendButton
-                    }
+            HStack(alignment: .center, spacing: 8) {
+                if showsAddButton { addButton }
+                Spacer(minLength: 0)
+                if modelActions != nil || modelDestinations != nil {
+                    ComposerModelChoiceButton(
+                        design: design, actions: modelActions,
+                        destinations: modelDestinations,
+                        isVisible: modelVisible,
+                        presented: $modelPickerPresented
+                    )
                 }
-                // The circle appearing never changes this controls row's
-                // height; the text field grows independently above it.
-                .frame(minHeight: circle)
+                if showsMicButton { micButton }
+                // Desktop #190: the round ink button is always Send,
+                // disabled with nothing to send; Stop takes its place
+                // during a live turn. The mic is the quiet icon beside it.
+                if showsStopButton {
+                    stopButton
+                } else {
+                    sendButton
+                }
             }
+            // Send ↔ Stop never changes this controls row's height; the
+            // text field grows independently above it.
+            .frame(minHeight: circle)
         }
         .padding(.horizontal, design.kit.space(.s1))
         .padding(.vertical, design.kit.space(.s1))
@@ -237,7 +238,7 @@ struct ChatComposer: View {
     }
 
     private var pillState: PillState {
-        PillState(reply: store.replyTarget, editing: store.editTarget != nil, send: showsSendButton,
+        PillState(reply: store.replyTarget, editing: store.editTarget != nil, send: canSend,
                   stop: stopControl, recording: dictation.isRecording,
                   attachments: store.mediaComposer.items.count)
     }
@@ -295,14 +296,20 @@ struct ChatComposer: View {
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 // Send ↔ Save morphs as one glyph.
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(design.color("onInk", scheme: scheme))
+                // Desktop #190 keeps Send drawn with nothing to send: a 12 %
+                // ink tint with a muted glyph (`.atum-composer-send:disabled`)
+                // until there is a draft or a ready file.
+                .foregroundStyle(canSend ? design.color("onInk", scheme: scheme)
+                                         : design.color("muted", scheme: scheme))
                 .frame(width: circle, height: circle)
-                .background(Circle().fill(sendAccent ?? design.color("ink", scheme: scheme)))
+                // Look packs tint the live Send; idle Send keeps desktop's
+                // 12 % ink tint whatever the pack.
+                .background(Circle().fill(canSend ? (sendAccent ?? design.color("ink", scheme: scheme))
+                                                  : design.color("ink", scheme: scheme).opacity(0.12)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(!canSend)
-        .opacity(canSend ? 1 : 0.4)
         .accessibilityLabel(ChatCopy.text(design, editing ? ChatCopy.Key.saveEdit : ChatCopy.Key.send))
         .accessibilityIdentifier(AccessibilityID.composerSend)
         .chatMotionTransition(ChatMotion.controlSwap)
@@ -452,14 +459,6 @@ struct ChatComposer: View {
         dictation.refusal.map { ComposerDictationCopy.refusal(design, $0) }
     }
 
-    private var showsSendButton: Bool {
-        ComposerRules.canSend(store.draft) || !store.mediaComposer.items.isEmpty
-    }
-
-    private var showsBottomControls: Bool {
-        showsAddButton || showsMicButton || modelActions != nil
-            || modelDestinations != nil || showsSendButton || showsStopButton
-    }
 
     private var canSend: Bool {
         if store.editTarget != nil { return ComposerRules.canSend(store.draft) }
@@ -517,8 +516,10 @@ struct ChatComposer: View {
                 // title3 (20 pt at the default size) stands in for the old 19.
                 .font(.title3.weight(.light))
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                // A quiet secondary icon at rest (desktop's ghost dictation
+                // button beside Send); ink-filled while listening.
                 .foregroundStyle(recording ? design.color("ground", scheme: scheme)
-                                           : design.color("ink", scheme: scheme))
+                                           : design.color("soft", scheme: scheme))
                 .frame(width: circle, height: circle)
                 .background(Circle().fill(recording ? design.color("ink", scheme: scheme) : .clear))
                 .contentShape(Circle())

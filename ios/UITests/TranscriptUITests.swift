@@ -233,7 +233,7 @@ final class TranscriptUITests: TranscriptUITestCase {
         keepScreenshot("b6-1-scrolled-up-with-draft", of: app)
 
         let send = element(app, AccessibilityID.composerSend)
-        XCTAssertTrue(send.waitForExistence(timeout: 2), "no send circle for the draft")
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 2), "Send is not enabled for the draft")
         send.tap()
         let mine = latest(app).descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch

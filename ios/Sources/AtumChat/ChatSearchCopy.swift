@@ -6,6 +6,8 @@ public enum ChatSearchCopyKey: String, CaseIterable, Sendable {
     case filterFavourites = "src.matrix.roster-create-copy.copies.filterFavourites"
     case plain = "src.matrix.roster-message-results-copy.copy.plain"
     case device = "src.matrix.roster-message-results-copy.copy.device"
+    /// The menu group heading (desktop `rosterSearchCopy.searchIn`).
+    case searchIn = "src.matrix.mobile-copy.mobileScreensCopy.search.searchIn"
     case latest = "src.matrix.roster-message-results-copy.copy.latest"
     case company = "src.matrix.roster-message-results-copy.copy.company"
     case searched = "src.matrix.roster-message-results-copy.copy.searched"

@@ -50,6 +50,11 @@
       "weight": "fill"
     },
     "Forward": "share-network",
+    "Funnel": "funnel-simple",
+    "FunnelFilled": {
+      "name": "funnel-simple",
+      "weight": "fill"
+    },
     "Globe": "globe",
     "Hash": "hash",
     "HelpCircle": "question",

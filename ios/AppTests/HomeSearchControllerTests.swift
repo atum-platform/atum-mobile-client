@@ -286,4 +286,31 @@ final class HomeSearchControllerTests: XCTestCase {
         visibility.visible = []
         XCTAssertNil(visibility.first(in: ["a"]))
     }
+
+    /// Desktop #190: "Search in", Plain chats and Private · This device are
+    /// pinned in all five locales, and the funnel speaks what is chosen after
+    /// its exported "Filter" name, the filter first, then the private scope.
+    func testRosterFilterMenuWordsArePinnedAndSpokenInDesktopOrder() throws {
+        let design = try LiveDesign()
+        let words = HomeSearchWords(design: design)
+        let expected: [String: (searchIn: String, plain: String, device: String)] = [
+            "en": ("Search in", "Plain chats", "Private · This device"),
+            "vi": ("Tìm trong", "Trò chuyện thường", "Riêng tư · Thiết bị này"),
+            "ja": ("検索対象", "通常のチャット", "プライベート · この端末"),
+            "zh": ("搜索范围", "普通聊天", "私密 · 此设备"),
+            "zh-Hant": ("搜尋範圍", "一般聊天", "私密 · 此裝置"),
+        ]
+        for (locale, value) in expected {
+            XCTAssertEqual(try design.copy.text(ChatSearchCopyKey.searchIn.rawValue, locale: locale), value.searchIn)
+            XCTAssertEqual(try design.copy.text(ChatSearchCopyKey.plain.rawValue, locale: locale), value.plain)
+            XCTAssertEqual(try design.copy.text(ChatSearchCopyKey.device.rawValue, locale: locale), value.device)
+        }
+        let menu = ChatRoomListFilterMenu(selection: .favourites, available: ChatRoomListFilter.allCases,
+                                          offersListFilter: true, searchScope: .deviceOnly)
+        XCTAssertEqual(menu.chosen(filter: words.filter, device: words.text(.device)),
+                       [words.filter(.favourites), words.text(.device)])
+        XCTAssertNotNil(PhosphorSymbols.aliases[AtumGlyph.funnel.rawValue])
+        XCTAssertNotNil(PhosphorSymbols.aliases[AtumGlyph.funnelFilled.rawValue])
+    }
 }
+

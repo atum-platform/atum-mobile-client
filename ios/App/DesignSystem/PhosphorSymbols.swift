@@ -44,6 +44,8 @@ enum PhosphorSymbols {
         "Folder": "ph.folder-simple",
         "FolderFilled": "ph.folder-simple.fill",
         "Forward": "ph.share-network",
+        "Funnel": "ph.funnel-simple",
+        "FunnelFilled": "ph.funnel-simple.fill",
         "Globe": "ph.globe",
         "Hash": "ph.hash",
         "HelpCircle": "ph.question",
