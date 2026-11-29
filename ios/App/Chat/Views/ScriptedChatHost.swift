@@ -411,6 +411,9 @@ struct ScriptedChatHost: View {
         }
         .atumDesign(design)
         .environment(\.showsConnectionGlyph, Self.showsConnectionGlyph)
+        // W4-AK2 fixtures (`-AtumScriptedAgentPlace`, `-AtumScriptedAgentPet`); none by default.
+        .environment(\.assistantPlaces, ScriptedAssistantProjections.places ?? AssistantPlaces.none)
+        .environment(\.assistantCompanions, ScriptedAssistantProjections.companions ?? AssistantCompanions.none)
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
         .onChange(of: UITestProbe.moonAnswerRelease != nil && store.snapshot.rows.contains {

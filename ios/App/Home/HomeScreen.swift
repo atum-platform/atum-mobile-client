@@ -2513,6 +2513,7 @@ private struct HomeRowView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.assistantPlaces) private var places
 
     var body: some View {
         Group {
@@ -2528,6 +2529,13 @@ private struct HomeRowView: View {
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(.isButton)
         .modifier(HomeJoiningDebugValue(isJoining: isJoining))
+        .agentPlaceRead(roomID: row.kind.isAssistant ? row.roomID : nil)
+    }
+
+    /// Desktop's roster adornment (`roster-conversations.tsx:1200`): where
+    /// an assistant is working, after its name. Unknown draws nothing.
+    private var place: AgentPlaceProjection? {
+        row.kind.isAssistant ? places.place(row.roomID) : nil
     }
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -2557,6 +2565,9 @@ private struct HomeRowView: View {
                         .font(nameFont)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(1)
+                    if let place {
+                        AgentPlaceGlyph(place: place, design: design)
+                    }
                     if row.verification != nil {
                         AppSeal(tier: row.verification)
                             .accessibilityHidden(true)
@@ -2600,6 +2611,9 @@ private struct HomeRowView: View {
                         .font(nameFont)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(2)
+                    if let place {
+                        AgentPlaceGlyph(place: place, design: design)
+                    }
                     if row.verification != nil {
                         AppSeal(tier: row.verification)
                             .accessibilityHidden(true)
@@ -2679,6 +2693,7 @@ private struct HomeRowView: View {
 
     private var accessibilityLabel: String {
         var parts = [row.name]
+        if let place { parts.append(AgentPlaceCopy.label(place, design: design)) }
         if row.kind == .app {
             parts.append(design.text(row.verification == .verified
                                      ? HomeCopyKey.partnerApp.rawValue

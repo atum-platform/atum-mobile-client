@@ -1,9 +1,7 @@
 import Foundation
 
 /// The pet one assistant has, as the platform's `GET /agents/{id}/pet` returns
-/// it (desktop `MatrixPetSnapshot`, `apps/desktop/shared/matrix-pet.ts`). The
-/// phone only reads it, for the card's Pet row; choosing a pet is a later
-/// slice. Only the fields the row needs are decoded.
+/// it (desktop `MatrixPetSnapshot`, `apps/desktop/shared/matrix-pet.ts`).
 public struct AgentPetSelection: Decodable, Equatable, Sendable {
     public enum Reference: Equatable, Sendable {
         case bundled(slug: String)
@@ -16,18 +14,22 @@ public struct AgentPetSelection: Decodable, Equatable, Sendable {
     public struct Binding: Decodable, Equatable, Sendable {
         public let ref: Reference?
         public let enabled: Bool
+        public let scale: Double
 
-        public init(ref: Reference?, enabled: Bool) {
+        public init(ref: Reference?, enabled: Bool, scale: Double = 1) {
             self.ref = ref
             self.enabled = enabled
+            self.scale = scale
         }
 
-        private enum CodingKeys: String, CodingKey { case ref, enabled }
+        private enum CodingKeys: String, CodingKey { case ref, enabled, scale }
         private enum RefKeys: String, CodingKey { case kind, slug, pet_id }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             enabled = try container.decode(Bool.self, forKey: .enabled)
+            scale = try container.decodeIfPresent(Double.self, forKey: .scale) ?? 1
+            guard (0.1...3).contains(scale) else { throw ContractViolation.invalidValue }
             guard container.contains(.ref), try !container.decodeNil(forKey: .ref) else {
                 ref = nil
                 return
@@ -46,16 +48,22 @@ public struct AgentPetSelection: Decodable, Equatable, Sendable {
     /// Nil when nothing is saved (never chosen, or the chosen pet is no
     /// longer accessible). An explicit "no companion" is a binding.
     public let pet: Binding?
+    public let access: AgentPetCatalog.Access?
+    public let visitEndsAt: String?
+    public let serverTime: String?
 
-    public init(agent: String, revision: Int64, pet: Binding?) {
+    public init(agent: String, revision: Int64, pet: Binding?, access: AgentPetCatalog.Access? = nil,
+                visitEndsAt: String? = nil, serverTime: String? = nil) {
         self.agent = agent
         self.revision = revision
         self.pet = pet
+        self.access = access
+        self.visitEndsAt = visitEndsAt
+        self.serverTime = serverTime
     }
 }
 
-/// The part of `GET /agents/{id}/pets` (desktop `MatrixPetCatalog`) that names
-/// pets: the shelf's items and the account's own hatched pets.
+/// The pet shelf and the account's own hatched pets (`GET /agents/{id}/pets`).
 public struct AgentPetCatalog: Decodable, Equatable, Sendable {
     public enum Access: String, Decodable, Sendable { case owned, visiting, available }
 
@@ -63,20 +71,23 @@ public struct AgentPetCatalog: Decodable, Equatable, Sendable {
         public let ref: AgentPetSelection.Reference
         public let name: String
         public let access: Access?
+        public let visitEndsAt: String?
 
-        public init(ref: AgentPetSelection.Reference, name: String, access: Access?) {
+        public init(ref: AgentPetSelection.Reference, name: String, access: Access?, visitEndsAt: String? = nil) {
             self.ref = ref
             self.name = name
             self.access = access
+            self.visitEndsAt = visitEndsAt
         }
 
-        private enum CodingKeys: String, CodingKey { case ref, name, access }
+        private enum CodingKeys: String, CodingKey { case ref, name, access, visitEndsAt }
         private enum RefKeys: String, CodingKey { case kind, slug, pet_id }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             name = try container.decode(String.self, forKey: .name)
             access = try? container.decode(Access.self, forKey: .access)
+            visitEndsAt = try container.decodeIfPresent(String.self, forKey: .visitEndsAt)
             let value = try container.nestedContainer(keyedBy: RefKeys.self, forKey: .ref)
             switch try value.decode(String.self, forKey: .kind) {
             case "bundled": ref = .bundled(slug: try value.decode(String.self, forKey: .slug))
@@ -90,26 +101,42 @@ public struct AgentPetCatalog: Decodable, Equatable, Sendable {
         public let petID: String
         public let displayName: String
         public let deletedAt: String?
+        public let contentSHA256: String?
+        public let byteSize: Int?
 
-        public init(petID: String, displayName: String, deletedAt: String? = nil) {
+        public init(petID: String, displayName: String, deletedAt: String? = nil,
+                    contentSHA256: String? = nil, byteSize: Int? = nil) {
             self.petID = petID
             self.displayName = displayName
             self.deletedAt = deletedAt
+            self.contentSHA256 = contentSHA256
+            self.byteSize = byteSize
         }
 
         private enum CodingKeys: String, CodingKey {
             case petID = "pet_id", displayName = "display_name", deletedAt = "deleted_at"
+            case contentSHA256 = "content_sha256", byteSize = "byte_size"
         }
     }
 
     public let agent: String
     public let items: [Item]
     public let personal: [PersonalPet]
+    public let serverTime: String?
 
-    public init(agent: String, items: [Item], personal: [PersonalPet]) {
+    public init(agent: String, items: [Item], personal: [PersonalPet], serverTime: String? = nil) {
         self.agent = agent
         self.items = items
         self.personal = personal
+        self.serverTime = serverTime
+    }
+
+    var primaryStandIn: Item? {
+        items.first { $0.ref == .bundled(slug: "gigi") && ($0.access == .owned || $0.access == .visiting) }
+    }
+
+    func activePersonalPet(_ petID: String) -> PersonalPet? {
+        personal.first { $0.petID == petID && $0.deletedAt == nil }
     }
 }
 
@@ -139,10 +166,7 @@ public enum AgentPetName {
         guard let pet = selection.pet else {
             // Nothing saved: the primary shows Gigi while the platform says the
             // account owns her or is visiting her. Display only.
-            guard isPrimary, let catalog,
-                  catalog.items.contains(where: {
-                      $0.ref == .bundled(slug: "gigi") && ($0.access == .owned || $0.access == .visiting)
-                  }) else { return nil }
+            guard isPrimary, catalog?.primaryStandIn != nil else { return nil }
             return bundled["gigi"]
         }
         guard pet.enabled, let ref = pet.ref else { return nil }
@@ -151,8 +175,7 @@ public enum AgentPetName {
             return bundled[slug]
         case let .personal(petID):
             // A personal pet is shown only while the fresh library still has it.
-            guard let record = catalog?.personal.first(where: { $0.petID == petID && $0.deletedAt == nil })
-            else { return nil }
+            guard let record = catalog?.activePersonalPet(petID) else { return nil }
             let name = record.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             return name.isEmpty ? nil : name
         case .other:

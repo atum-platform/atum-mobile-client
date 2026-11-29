@@ -1302,6 +1302,19 @@ public struct AgentsRead: Sendable {
         return try decode(WorkPlanEligibilitySnapshot.self, data: answer)
     }
 
+    /// Model-specific relay facts from the same owner-authenticated read as desktop.
+    public func workPlanMachines(
+        plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
+    ) async throws -> [WorkPlanMachine] {
+        let request = try JSONEncoder().encode(WorkPlanMachinesReadRequest(provider: plan.rawValue))
+        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        let snapshot = try decode(WorkPlanMachinesSnapshot.self, data: answer)
+        return try snapshot.machines(for: plan, now: .now)
+    }
+
     /// A single compare-and-swap. The picker owns the eligibility and retry
     /// decision and can withdraw it even while authorization is pending.
     public func setWorkSelection(

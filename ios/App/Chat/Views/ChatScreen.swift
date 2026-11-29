@@ -203,6 +203,12 @@ struct ChatScreen: View {
                                     // Read-only is the platform's word: no composer, only the banner.
                                     ConversationReadOnlyBanner(text: banner, design: design)
                                 } else {
+                                    // Desktop keeps the companion off the first-run greeting,
+                                    // company channels and conversations (`app.tsx:6122`).
+                                    if store.kind == .assistant, info?.company == nil,
+                                       conversationChat == nil, firstRunContext == nil {
+                                        AgentPetStage(roomID: store.roomID, design: design)
+                                    }
                                     composer(modelVisible: !covered)
                                 }
                             }
@@ -631,9 +637,14 @@ struct ChatTitleCapsule: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.assistantPlaces) private var places
 
     var body: some View {
         let subtitle = Self.subtitle(info)
+        // Desktop `MatrixAgentTitlePlace` (`agent-home-control.tsx:970`): the
+        // place icon right after an assistant's name; unknown draws nothing.
+        let place = info.kind == .assistant ? places.place(info.roomID) : nil
+        let placeLabel = place.map { AgentPlaceCopy.label($0, design: design) }
         Button(action: onOpen) {
             HStack(spacing: 8) {
                 ChatInfoAvatar(info: info, size: 32, loadMatrixThumbnail: loadMatrixThumbnail)
@@ -646,6 +657,9 @@ struct ChatTitleCapsule: View {
                             AppSeal(tier: verification, placement: .chatTitle)
                         } else if info.isFounder {
                             AppSeal(tier: .official, placement: .chatTitle, label: .officialAccount)
+                        }
+                        if let place {
+                            AgentPlaceGlyph(place: place, design: design)
                         }
                     }
                     // HC-6 (desktop `data-matrix-agent-title`, the group
@@ -664,10 +678,11 @@ struct ChatTitleCapsule: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(info.title)
-        .accessibilityValue(subtitle ?? "")
+        .accessibilityValue([subtitle, placeLabel].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint(ChatCopy.text(design, .infoOpen))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("chat.title")
+        .agentPlaceRead(roomID: info.kind == .assistant ? info.roomID : nil)
         // The navigation bar caps its text size; a long press shows the name
         // large instead, as system bar titles do.
         .accessibilityShowsLargeContentViewer {
