@@ -1,5 +1,6 @@
 import Accessibility
 import AtumChat
+import AtumNativeAPI
 import QuickLook
 import SwiftUI
 import UIKit

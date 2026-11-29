@@ -232,3 +232,5 @@ Lane-check inputs after the merge:
 -f app_tests="ChatLookStateTests AppSidePanelStateTests S6PresentationTests GroupTranscriptSDKTests"
 -f swift_filter="LookPresentationTests|LookPackTests|LookAssetTests|RoomLookTests|ChatPanelPolicyTests|ChatCopyContractTests|BubbleGroupingTests|GroupTranscriptTests|WorkPlanReadinessTests"
 ```
+
+- Lane check 46274812061 (merge head `7f21653f`): `ChatScreen.swift:128` could not find `LookAppearance`; the file now imports `AtumNativeAPI` (coordinator, 29 Nov).
