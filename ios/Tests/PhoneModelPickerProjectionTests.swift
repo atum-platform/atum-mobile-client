@@ -3,6 +3,8 @@ import XCTest
 
 final class PhoneModelPickerProjectionTests: XCTestCase {
     private let lineup = ManagedModelLineup.servedAliases + [ManagedModelLineup.announcedID]
+    private func names() throws -> ManagedModelNames { ManagedModelNames(offer: try cloudSnapshot()) }
+
     private func fixture(_ name: String) throws -> Data {
         let url = try XCTUnwrap(Bundle.module.url(
             forResource: name, withExtension: "json", subdirectory: "model-choice-v1.3"
@@ -96,7 +98,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let offline = PhoneModelPickerProjection.destination(
             try NativeAPI.decode(ManagedModelDestinationSnapshot.self, from: fixture("destination.snapshot")),
             destination: try ManagedModelDestinationID("cloud"),
-            cloudEligibleAliases: [ManagedModelLineup.hardAlias]
+            cloudEligibleAliases: [ManagedModelLineup.hardAlias],
+            names: try names()
         )
         XCTAssertEqual(offline.map(\.badges), [[], [], []])
     }
@@ -109,7 +112,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
 
         let cloud = PhoneModelPickerProjection.destination(
             snapshot, destination: try ManagedModelDestinationID("cloud"),
-            cloudEligibleAliases: Set(ManagedModelLineup.servedAliases)
+            cloudEligibleAliases: Set(ManagedModelLineup.servedAliases),
+            names: try names()
         )
         XCTAssertEqual(cloud.filter { $0.badges.contains(.default) }.map(\.model),
                        [ManagedModelLineup.defaultAlias])
@@ -117,13 +121,15 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         // Default is not "current": this Mac runs the hard model and the badge
         // stays on the recommendation. An external saved row never carries it.
         let mini = PhoneModelPickerProjection.destination(
-            snapshot, destination: try ManagedModelDestinationID("mac:mini-b"), cloudEligibleAliases: []
+            snapshot, destination: try ManagedModelDestinationID("mac:mini-b"), cloudEligibleAliases: [],
+            names: try names()
         )
         XCTAssertEqual(mini.filter(\.selected).map(\.model), [ManagedModelLineup.hardAlias])
         XCTAssertEqual(mini.filter { $0.badges.contains(.default) }.map(\.model),
                        [ManagedModelLineup.defaultAlias])
         let external = PhoneModelPickerProjection.destination(
-            snapshot, destination: try ManagedModelDestinationID("mac:book-a"), cloudEligibleAliases: []
+            snapshot, destination: try ManagedModelDestinationID("mac:book-a"), cloudEligibleAliases: [],
+            names: try names()
         )
         XCTAssertEqual(external.first?.badges, [])
         XCTAssertEqual(external.filter { $0.badges.contains(.default) }.map(\.model),
@@ -135,7 +141,7 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             ManagedModelDestinationSnapshot.self, from: fixture("destination.snapshot")
         )
         let destination = try ManagedModelDestinationID("mac:book-a")
-        let rows = PhoneModelPickerProjection.mac(snapshot, destination: destination)
+        let rows = PhoneModelPickerProjection.mac(snapshot, destination: destination, names: try names())
 
         XCTAssertEqual(rows.first?.source, .ownKey("openrouter"))
         XCTAssertEqual(rows.first?.model, "openai/gpt-6.1-sol")
@@ -168,13 +174,15 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
     func testActiveMacAtumChoiceRemainsSelectable() throws {
         let snapshot = try destinationSnapshot()
         let destination = try ManagedModelDestinationID("mac:mini-b")
-        let rows = PhoneModelPickerProjection.mac(snapshot, destination: destination)
+        let names = try names()
+        let rows = PhoneModelPickerProjection.mac(snapshot, destination: destination, names: names)
         XCTAssertEqual(rows.filter(\.selected).map(\.model), [ManagedModelLineup.hardAlias])
         XCTAssertTrue(PhoneModelPickerProjection.canSelectAtumModel(
             ManagedModelLineup.defaultAlias,
             snapshot: snapshot,
             destination: destination,
-            cloudEligibleAliases: []
+            cloudEligibleAliases: [],
+            names: names
         ))
     }
 
@@ -185,7 +193,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             ManagedModelLineup.defaultAlias,
             snapshot: before,
             destination: destination,
-            cloudEligibleAliases: []
+            cloudEligibleAliases: [],
+            names: try names()
         ))
 
         // This is the authoritative snapshot the UI installs from a conflict
@@ -198,7 +207,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             ManagedModelLineup.defaultAlias,
             snapshot: afterConflict,
             destination: destination,
-            cloudEligibleAliases: []
+            cloudEligibleAliases: [],
+            names: try names()
         ))
     }
 
@@ -209,7 +219,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let rows = PhoneModelPickerProjection.destination(
             snapshot,
             destination: try ManagedModelDestinationID("cloud"),
-            cloudEligibleAliases: [ManagedModelLineup.defaultAlias]
+            cloudEligibleAliases: [ManagedModelLineup.defaultAlias],
+            names: try names()
         )
         XCTAssertEqual(rows.map(\.source), [.atum, .atum, .atum])
         XCTAssertEqual(rows.map(\.selectable), [true, false, false])
@@ -249,12 +260,13 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             ManagedModelDestinationSnapshot.self, from: fixture("destination.snapshot"))
         let cloud = try ManagedModelDestinationID("cloud")
         let fresh = PhoneModelPickerProjection.destination(
-            snapshot, destination: cloud, cloudEligibleAliases: [ManagedModelLineup.defaultAlias])
+            snapshot, destination: cloud, cloudEligibleAliases: [ManagedModelLineup.defaultAlias],
+            names: try names())
         XCTAssertEqual(fresh.map(\.selectable), [true, false, false])
         XCTAssertEqual(fresh.filter(\.selected).map(\.model), [ManagedModelLineup.defaultAlias])
         let stale = PhoneModelPickerProjection.destination(
             snapshot, destination: cloud, cloudEligibleAliases: [ManagedModelLineup.defaultAlias],
-            destinationReady: false)
+            destinationReady: false, names: try names())
         XCTAssertEqual(stale.map(\.model), fresh.map(\.model))
         XCTAssertEqual(stale.map(\.selectable), [false, false, false])
         XCTAssertEqual(stale.map(\.selected), [false, false, false])
@@ -414,9 +426,12 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
                                          from: JSONSerialization.data(withJSONObject: before))
         let pending = PhoneModelPickerProjection.conversation(offer: nil, destination: prior, destinationID: cloud)
         XCTAssertEqual(pending.filter(\.selected).map(\.model), [ManagedModelLineup.hardAlias])
-        XCTAssertEqual(pending.filter { $0.selectable && !$0.selected }.map(\.model), [ManagedModelLineup.defaultAlias])
+        XCTAssertFalse(pending.contains(where: \.selectable), "an unnamed fallback is read-only")
+        let named = PhoneModelPickerProjection.conversation(offer: nil, destination: prior, destinationID: cloud,
+                                                             names: try names())
+        XCTAssertEqual(named.filter { $0.selectable && !$0.selected }.map(\.model), [ManagedModelLineup.defaultAlias])
 
-        // The destination fallback saves the default while the offer read is pending.
+        // A previously named destination fallback saves the default while the offer read is pending.
         let late = try readySnapshot(model: ManagedModelLineup.hardAlias, revision: 1)
         let withLateOffer = PhoneModelPickerProjection.conversation(
             offer: late, destination: savedDefault, destinationID: cloud
@@ -467,10 +482,11 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         // `mac:book-a` runs its own OpenRouter key, `mac:mini-a` a ChatGPT plan.
         for mac in ["mac:book-a", "mac:mini-a"] {
             let destination = try ManagedModelDestinationID(mac)
-            let model = try XCTUnwrap(PhoneModelPickerProjection.switchBackModel(snapshot, destination: destination), mac)
+            let model = try XCTUnwrap(PhoneModelPickerProjection.switchBackModel(
+                snapshot, destination: destination, names: try names()), mac)
             XCTAssertEqual(model, snapshot.recommended.model, mac)
             XCTAssertTrue(PhoneModelPickerProjection.canSelectAtumModel(
-                model, snapshot: snapshot, destination: destination, cloudEligibleAliases: []),
+                model, snapshot: snapshot, destination: destination, cloudEligibleAliases: [], names: try names()),
                 "the way back is the same write boundary as picking that model")
         }
     }
@@ -480,7 +496,7 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             ManagedModelDestinationSnapshot.self, from: fixture("destination.snapshot"))
         for destination in ["mac:mini-b", "cloud", "mac:new-device"] {
             XCTAssertNil(PhoneModelPickerProjection.switchBackModel(
-                snapshot, destination: try ManagedModelDestinationID(destination)), destination)
+                snapshot, destination: try ManagedModelDestinationID(destination), names: try names()), destination)
         }
     }
 
@@ -491,7 +507,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let snapshot = try NativeAPI.decode(ManagedModelDestinationSnapshot.self,
                                             from: JSONSerialization.data(withJSONObject: object))
         XCTAssertEqual(PhoneModelPickerProjection.switchBackModel(
-            snapshot, destination: try ManagedModelDestinationID("mac:book-a")), ManagedModelLineup.defaultAlias)
+            snapshot, destination: try ManagedModelDestinationID("mac:book-a"), names: try names()),
+            ManagedModelLineup.defaultAlias)
     }
 
     func testCloudDestinationCannotUseMacProjectionOrDecodeExternalSource() throws {
@@ -635,6 +652,9 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         XCTAssertEqual(unnamed.map(\.model), lineup)
         XCTAssertEqual(unnamed.map(\.namePending), [true, true, false], "the served rows wait for their names")
         XCTAssertEqual(unnamed.map(\.displayName), ["", "", "Sonnet 5.5"])
+        XCTAssertFalse(unnamed.contains(where: \.selectable))
+        XCTAssertFalse(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.defaultAlias, snapshot: snapshot, destination: destination, cloudEligibleAliases: []))
         let named = PhoneModelPickerProjection.mac(snapshot, destination: destination,
                                                    names: ManagedModelNames(offer: try cloudSnapshot()))
         XCTAssertEqual(named.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra", "Sonnet 5.5"])

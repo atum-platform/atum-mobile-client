@@ -167,3 +167,49 @@ The source regression check covers them and the phone's JSON fixtures.
 
 - Promoting the Sonnet announcement or listing additional platform aliases
   needs a separate change to the selectable lineup.
+
+## Review r1 fixes
+
+- **Retired names.** The integration base already rejects retired monikers in
+  offers and remembered labels. The settled no-Work path now also uses the
+  offer's safe display name when its provider reference cannot supply one.
+  With neither name it uses “Loading model…”. The source scan found the
+  retired name only in regression assertions.
+- **Current Cloud subscription.** A destination and catalog can arrive
+  before Work. The saved subscription stays listed and unchecked until Work
+  confirms an empty selection or a successful Cloud write acknowledges the
+  clear at the active revision. An eligible saved route can be explicitly
+  chosen while unchecked. A retained destination after an unavailable
+  refresh supplies only a remembered name to the composer and assistant
+  card. The existing Work fence still gates effort writes.
+- **Cloud and Work route identity.** Following desktop's preference for a
+  usable Work plan, the default list suppresses a duplicate legacy ChatGPT
+  row only when the list shows a selectable Work entry. Saved Cloud routes
+  are retained independently of the checkmark or catalog membership. A
+  Cloud row being saved stays in the list if its catalog changes.
+- **Pending names.** The picker keeps unnamed Atum rows read-only. Both
+  dispatch paths check the current named row before calling the existing
+  writers, and the conversation can still use the destination fallback with
+  a previously learned name.
+- **Exact aliases.** The selected offer supplies the row and chip identity.
+  A protected Gemini offer keeps its own name and wire alias alongside Luna.
+  Only the documented `binh-minh` runtime equivalent falls back to the
+  everyday alias when no exact offer or name exists. The alias cache uses a
+  new key because older entries could associate a protected name with Luna.
+  The per-assistant remembered chip label remains available.
+
+The focused package regressions cover the settled no-Work name, unavailable
+destination labels, failed and confirmed Work reads, Cloud write readback,
+deduplication during catalog omission and refresh, unnamed Mac and
+conversation rows, and the protected offer's encoded wire ID.
+
+The first package run exposed an empty relay fixture that the wire contract
+rejects and two Mac section fixtures that needed offer names. After those
+fixtures were corrected, the filtered Swift package suite passed all 210
+tests. Swift parsing passed for all four edited app sources. The pinned
+copy, design lint and iOS project source checks passed all 24 Python tests.
+App build and UI runtime coverage remain with the coordinator's hosted lane.
+
+- `app_tests` uses `PhoneModelPickerCopyTests AccountConnectionsStateTests`.
+- `swift_filter` uses `AccountConnectionsTests|AgentHomeContractTests|ModelChoiceDestinationContractTests|ModelPickerPreferencesTests|PhoneModelPicker(Cleanup|Projection|Sections|Status)Tests|PhoneSubscriptionModelsTests|PhoneWork(PickerFace|Selection)Tests|WorkPlanReadinessTests|ManagedModelPickerStateTests|ModelWriteRequestsTests`.
+- The UI classes are `PhoneModelPickerShortlistUITests PhoneModelPickerSettledReadsUITests PhoneModelPickerWorkUITests PhoneModelPickerVisualsUITests ChatInfoUITests`.

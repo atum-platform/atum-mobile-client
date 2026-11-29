@@ -287,6 +287,10 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
 
     // MARK: Real projections
 
+    private let offeredNames = ManagedModelNames(cached: [
+        ManagedModelLineup.defaultAlias: "GPT-6 Luna", ManagedModelLineup.hardAlias: "GPT-6.1 Terra"
+    ])
+
     private func fixture() throws -> ManagedModelDestinationSnapshot {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "destination.snapshot", withExtension: "json",
                                                   subdirectory: "model-choice-v1.3"))
@@ -297,7 +301,7 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
         let snapshot = try fixture()
         let destination = try ManagedModelDestinationID("mac:book-a")
         let rows = PhoneModelPickerProjection.destination(snapshot, destination: destination,
-                                                          cloudEligibleAliases: [])
+                                                          cloudEligibleAliases: [], names: offeredNames)
         let sections = PhoneModelPickerSections.make(rows: rows, favorites: [], query: "", filter: .none)
 
         XCTAssertEqual(sections.map(\.id), ["defaults", "connection:own_key:openrouter"])
@@ -314,7 +318,7 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
         let snapshot = try fixture()
         let destination = try ManagedModelDestinationID("mac:mini-b")
         let rows = PhoneModelPickerProjection.destination(snapshot, destination: destination,
-                                                          cloudEligibleAliases: [])
+                                                          cloudEligibleAliases: [], names: offeredNames)
         let sections = PhoneModelPickerSections.make(rows: rows, favorites: [], query: "", filter: .none)
         XCTAssertEqual(sections.map(\.id), ["defaults"])
         XCTAssertEqual(sections[0].rows.filter(\.selected).map(\.model), [ManagedModelLineup.hardAlias])

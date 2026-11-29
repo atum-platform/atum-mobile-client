@@ -32,7 +32,9 @@ import XCTest
     /// A 1.1 offer. `legacy` is a server from before platform #952, whose
     /// display names only spell the alias (the retired monikers, built here
     /// from the alias so no moniker string is written anywhere).
-    private func offerSnapshot(legacy: Bool = false) throws -> ManagedModelSnapshot {
+    private func offerSnapshot(legacy: Bool = false, selectedAlias: String = ManagedModelLineup.defaultAlias,
+                               defaultName: String = "GPT-6 Luna", defaultProvider: String = "openai/gpt-6-luna",
+                               extra: [[String: Any]] = []) throws -> ManagedModelSnapshot {
         func spelled(_ alias: String, _ version: String) -> String {
             alias.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
                 + " " + version
@@ -41,16 +43,16 @@ import XCTest
         return try decode(ManagedModelSnapshot.self, [
             "profile": "atum.model-choice/1.1", "agentPrincipal": agent.rawValue,
             "revision": 2, "source": "saved", "policyVersion": "2026-11-27.1", "policyDigest": digest,
-            "choice": ["v": 2, "source": "atum", "model": "nguyet-thuc", "effort": "medium"],
+            "choice": ["v": 2, "source": "atum", "model": selectedAlias, "effort": "medium"],
             "models": [
-                offer("nguyet-thuc", name: legacy ? spelled("nguyet-thuc", "1.3") : "GPT-6 Luna",
-                      providerModel: "openai/gpt-6-luna"),
+                offer("nguyet-thuc", name: legacy ? spelled("nguyet-thuc", "1.3") : defaultName,
+                      providerModel: defaultProvider),
                 offer("nhat-thuc", name: legacy ? spelled("nhat-thuc", "1.2") : "GPT-6.1 Terra",
                       providerModel: "openai/gpt-6.1-terra"),
-            ],
+            ] + extra,
             "runtimes": [["runtime": "cloud"]],
-            "grant": ["profile": "atum.model-grant/1", "state": "active", "alias": "nguyet-thuc",
-                      "model": "nguyet-thuc", "effort": "medium", "policyDigest": digest,
+            "grant": ["profile": "atum.model-grant/1", "state": "active", "alias": selectedAlias,
+                      "model": selectedAlias, "effort": "medium", "policyDigest": digest,
                       "contextBudget": 120_000, "outputBudget": 16_384, "maxTurnMicroProtons": 1],
         ])
     }
@@ -88,9 +90,10 @@ import XCTest
             isSubscription: subscription, unavailable: unavailable)
     }
 
-    private func workRow(_ plan: AccountPlan, _ model: String, selected: Bool = false) -> WorkRow {
+    private func workRow(_ plan: AccountPlan, _ model: String, selected: Bool = false,
+                         selectable: Bool = true) -> WorkRow {
         WorkRow(id: WorkModelSelection(plan: plan, model: model)!, displayName: model,
-                selected: selected, selectable: true)
+                selected: selected, selectable: selectable)
     }
 
     // MARK: 1. Plain names, never the moniker
@@ -161,6 +164,39 @@ import XCTest
         XCTAssertEqual(saved.choice(for: cloud)?.model, "binh-minh")
     }
 
+    func testTheExactProtectedOfferNamesTheCurrentRowAndKeepsItsWireID() throws {
+        let alias = "google-protected"
+        let offer = try offerSnapshot(selectedAlias: alias, extra: [
+            self.offer(alias, name: "Gemini 3.8 Flash", providerModel: "google/gemini-3.8-flash")
+        ])
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "atum",
+                                                  "model": alias, "effort": "medium"])
+        let rows = PhoneModelPickerProjection.conversation(offer: offer, destination: saved, destinationID: cloud)
+        let current = try XCTUnwrap(rows.first(where: \.selected))
+        XCTAssertEqual(rows.filter(\.selected).map(\.model), [alias])
+        XCTAssertEqual(current.displayName, "Gemini 3.8 Flash")
+        XCTAssertEqual(rows.first?.displayName, "GPT-6 Luna")
+        XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: offer)?.name,
+                       current.displayName)
+        XCTAssertNil(ManagedModelNames(offer: try offerSnapshot())[alias], "Luna cannot name an unoffered protected alias")
+        XCTAssertNil(ManagedModelNames(offer: try offerSnapshot())["default"])
+
+        let write = try ManagedModelWrite(requestId: agent, snapshot: offer, model: current.model, effort: .medium)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(write)) as? [String: Any])
+        let choice = try XCTUnwrap(payload["choice"] as? [String: Any])
+        XCTAssertEqual(choice["model"] as? String, alias)
+    }
+
+    func testAnExactRuntimeEquivalentOfferWinsOverTheFallbackName() throws {
+        let alias = "binh-minh"
+        let snapshot = try offerSnapshot(selectedAlias: alias, extra: [
+            offer(alias, name: "GPT-6 Sol", providerModel: "openai/gpt-6-sol")
+        ])
+        let rows = PhoneModelPickerProjection.cloud(snapshot)
+        XCTAssertEqual(rows.filter(\.selected).map(\.model), [alias])
+        XCTAssertEqual(rows.first(where: \.selected)?.displayName, "GPT-6 Sol")
+    }
+
     func testAnUnnamedSavedChoiceDoesNotFallBackToTheOfferDefault() throws {
         let saved = try destination(cloudChoice: ["destination": "cloud", "source": "atum",
                                                   "model": "future-model", "effort": "medium"])
@@ -172,6 +208,7 @@ import XCTest
                                                            destinationID: cloud)
         XCTAssertEqual(rows.map(\.model), ManagedModelLineup.servedAliases + [ManagedModelLineup.announcedID])
         XCTAssertTrue(rows.dropLast().allSatisfy { $0.namePending && $0.displayName.isEmpty })
+        XCTAssertFalse(rows.contains(where: \.selectable))
         XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard, .flagship])
     }
 
@@ -215,6 +252,34 @@ import XCTest
         // A pick names itself at once.
         XCTAssertEqual(PhoneModelPickerProjection.shownChip(settled: false, picked: true, work: nil,
                                                             cloud: cloudFace, remembered: nil), .cloud(cloudFace))
+    }
+
+    func testSettledCloudFacesWithNoWorkUseTheOfferOrStayUnnamed() throws {
+        let retired = "Nguyệt Thực"
+        let alias = ManagedModelLineup.defaultAlias
+        let provider = "atum-managed/\(alias)"
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "atum",
+                                                  "model": alias, "effort": "medium"])
+        for (offered, expected) in [("GPT-6 Luna", Optional("GPT-6 Luna")), (retired, nil)] {
+            let offer = try offerSnapshot(defaultName: offered, defaultProvider: provider)
+            let cloud = PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: offer)
+            let shown = PhoneModelPickerProjection.shownChip(settled: true, picked: false, work: nil,
+                                                            cloud: cloud, remembered: .remembered(retired))
+            XCTAssertEqual(shown?.name, expected)
+        }
+    }
+
+    func testUnavailableDestinationKeepsOnlyARememberedCloudName() throws {
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "chatgpt_plan",
+                                                  "model": "gpt-6-sol", "effort": "medium"])
+        let account = try relayAccount([model("gpt-6-sol", "GPT-6 Sol")])
+        let face = try XCTUnwrap(PhoneModelPickerProjection.chip(pick: nil, destination: saved,
+                                                                offer: nil, account: account))
+        for picked in [true, false] {
+            XCTAssertEqual(PhoneModelPickerProjection.shownChip(settled: true, picked: picked, work: nil,
+                                                                cloud: face, remembered: nil,
+                                                                destinationIsRemembered: true), .remembered("GPT-6 Sol"))
+        }
     }
 
     // MARK: 2. One row per model, never a size suffix
@@ -268,6 +333,75 @@ import XCTest
                     row("gpt-6-luna", unavailable: .notReady, subscription: true)]
         let work = [workRow(.codex, "gpt-6-sol"), workRow(.codex, "gpt-6-luna")]
         XCTAssertEqual(PhoneModelPickerProjection.withoutWorkDuplicates(rows, work: work), rows)
+    }
+
+    func testWorkMustConfirmBeforeTheSavedCloudRouteGetsACheck() async throws {
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "chatgpt_plan",
+                                                  "model": "gpt-6-sol", "effort": "medium"])
+        let account = try relayAccount([model("gpt-6-sol", "GPT-6 Sol")])
+        var workReadFails = true
+        let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent, calls: WorkSelectionCalls(
+            read: { _, _ in
+                if workReadFails { throw ContractViolation.invalidValue }
+                return .init(revision: saved.revision, selection: nil)
+            },
+            readEligibility: { _, _ in try self.decode(WorkPlanEligibilitySnapshot.self, ["plans": []]) },
+            write: { _, _, _, _ in .conflict }), isCurrent: { true })
+        func cloudRow(acknowledged: Int64? = nil) throws -> Row {
+            let confirmed = PhoneModelPickerProjection.cloudSelectionConfirmed(
+                work: picker.value, expectsWork: true, cloudWriteRevision: acknowledged)
+            return try XCTUnwrap(PhoneModelPickerProjection.subscriptions(
+                saved, destination: cloud, account: account, cloudSelectionConfirmed: confirmed).first)
+        }
+
+        XCTAssertTrue(try cloudRow().isSavedChoice)
+        XCTAssertFalse(try cloudRow().selected)
+        await picker.reload()
+        XCTAssertEqual(picker.value?.readState, .failed)
+        let unresolved = try cloudRow()
+        XCTAssertFalse(unresolved.selected)
+        XCTAssertEqual(PhoneModelPickerProjection.canSelectSubscription(
+            unresolved, snapshot: saved, account: account, cloudSelectionConfirmed: false), .medium)
+
+        picker.recordSavedSelection(.init(revision: saved.revision, selection: nil))
+        await picker.reload()
+        XCTAssertFalse(try cloudRow().selected, "an unresolved read alone cannot confirm Cloud")
+        XCTAssertTrue(try cloudRow(acknowledged: saved.revision).selected)
+
+        workReadFails = false
+        await picker.reload()
+        XCTAssertTrue(try cloudRow().selected, "a successful nil Work selection confirms Cloud")
+
+        let work = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6-sol"))
+        picker.recordSavedSelection(.init(revision: saved.revision + 1, selection: work))
+        XCTAssertFalse(try cloudRow(acknowledged: saved.revision).selected, "newer Work supersedes the cloud write")
+    }
+
+    func testDedupKeepsASavedRouteAcrossCatalogOmissionAndDestinationRefresh() throws {
+        let id = "gpt-6-sol"
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "chatgpt_plan",
+                                                  "model": id, "effort": "medium"])
+        let work = [workRow(.codex, id)]
+        for (models, destinationReady) in [([model("gpt-6-luna", "GPT-6 Luna")], true),
+                                            ([model(id, "GPT-6 Sol")], false)] {
+            let rows = PhoneModelPickerProjection.subscriptions(saved, destination: cloud,
+                                                                account: try relayAccount(models),
+                                                                destinationReady: destinationReady)
+            let row = try XCTUnwrap(rows.first { $0.model == id })
+            XCTAssertFalse(row.selected)
+            XCTAssertTrue(row.isSavedChoice)
+            XCTAssertEqual(PhoneModelPickerProjection.withoutWorkDuplicates(rows, work: work), rows)
+            XCTAssertTrue(row.readOnly().isSavedChoice)
+        }
+    }
+
+    func testDedupKeepsLegacyRouteBesideReadOnlyWorkOrWhileSaving() {
+        let row = row("gpt-6-sol", subscription: true)
+        let readOnlyWork = workRow(.codex, row.model, selected: true, selectable: false)
+        XCTAssertEqual(PhoneModelPickerProjection.withoutWorkDuplicates([row], work: [readOnlyWork]), [row])
+        let actionableWork = workRow(.codex, row.model)
+        XCTAssertEqual(PhoneModelPickerProjection.withoutWorkDuplicates(
+            [row], work: [actionableWork], savingRowID: row.stableID), [row])
     }
 
     // MARK: 3. The short list
