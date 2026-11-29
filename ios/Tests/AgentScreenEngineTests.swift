@@ -401,7 +401,116 @@ final class AgentScreenEngineTests: XCTestCase {
         fixture.reconnectedWatch.push(.success(Fixture.frame))
         await until { fixture.engine.inputEnabled }
         XCTAssertEqual(fixture.engine.phase, .controlling)
+        fixture.engine.closeViewer()
+        XCTAssertEqual(fixture.reconnectedWatch.closes, [true])
+        XCTAssertTrue(fixture.transport.releases.isEmpty, "the replacement stream now owns clean close")
+    }
+
+    func testCloseDuringReconnectStatusReleasesBeforeTheReadReturns() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+        fixture.transport.parkNextStatus = true
+        let reconnect = Task { await fixture.engine.reconnect() }
+        await until { fixture.transport.statusWaiter != nil }
+        XCTAssertEqual(fixture.control.closes, [false])
+
+        fixture.engine.closeViewer()
+        await until { fixture.transport.currentStatus == Fixture.agent(2) }
+        fixture.transport.statusWaiter?.resume()
+        await reconnect.value
+
+        XCTAssertEqual(fixture.transport.releases, [.release(session: Fixture.session, revision: 1)])
+        XCTAssertEqual(fixture.transport.opens.count, 2)
+        XCTAssertTrue(fixture.sendAttempts.isEmpty)
+    }
+
+    func testSuspendDuringReconnectStatusUsesTheOriginalViewerAfterCustodyEnds() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+        fixture.transport.parkNextStatus = true
+        let reconnect = Task { await fixture.engine.reconnect() }
+        await until { fixture.transport.statusWaiter != nil }
+
+        fixture.isCurrent = false
+        let cleanup = fixture.engine.suspend()
+        XCTAssertNotNil(cleanup)
+        await cleanup?.value
+        fixture.transport.statusWaiter?.resume()
+        await reconnect.value
+
+        XCTAssertEqual(fixture.transport.releases, [.release(session: Fixture.session, revision: 1)])
+        XCTAssertEqual(fixture.transport.currentStatus, Fixture.agent(2))
+        XCTAssertNil(fixture.engine.status)
+        XCTAssertFalse(fixture.engine.inputEnabled)
+        XCTAssertTrue(fixture.sendAttempts.isEmpty)
+    }
+
+    func testStoppingDuringReconnectCannotReleaseANewerRevision() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+        fixture.transport.parkNextStatus = true
+        let reconnect = Task { await fixture.engine.reconnect() }
+        await until { fixture.transport.statusWaiter != nil }
+
+        fixture.transport.currentStatus = Fixture.controlled(3)
         fixture.engine.stop()
+        await until { !fixture.transport.releases.isEmpty }
+        fixture.transport.statusWaiter?.resume()
+        await reconnect.value
+
+        XCTAssertEqual(fixture.transport.releases, [.release(session: Fixture.session, revision: 1)])
+        XCTAssertEqual(fixture.transport.currentStatus, Fixture.controlled(3))
+        XCTAssertTrue(fixture.sendAttempts.isEmpty)
+    }
+
+    func testReconnectFallsBackToWatchWhenControlMovesBeforeOpening() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+        fixture.transport.afterStatus = { fixture.transport.currentStatus = Fixture.other(2) }
+        await fixture.engine.reconnect()
+
+        XCTAssertEqual(fixture.transport.opens.suffix(2),
+                       [.control(session: Fixture.session, revision: 1), .watch(session: Fixture.session)])
+        XCTAssertEqual(fixture.transport.currentStatus, Fixture.other(2))
+        XCTAssertEqual(fixture.engine.problem, .controlMoved)
+        fixture.reconnectedWatch.push(.success(Fixture.frame))
+        await until { fixture.engine.phase == .watching }
+        XCTAssertFalse(fixture.engine.inputEnabled)
+        fixture.engine.stop()
+    }
+
+    func testReconnectStatusFailureReleasesTheDetachedLease() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+        fixture.transport.statusError = AgentScreenFailure.unavailable
+        await fixture.engine.reconnect()
+
+        await until { fixture.transport.currentStatus == Fixture.agent(2) }
+        XCTAssertEqual(fixture.transport.releases, [.release(session: Fixture.session, revision: 1)])
+        XCTAssertFalse(fixture.engine.inputEnabled)
+        XCTAssertTrue(fixture.sendAttempts.isEmpty)
+        fixture.engine.stop()
+    }
+
+    func testReconnectUsesWatchWhenTheDetachedLeaseExpiresOrMoves() async {
+        for latest in [Fixture.agent(2), Fixture.other(2), Fixture.controlled(3)] {
+            let fixture = Fixture()
+            await connectControl(fixture)
+            fixture.transport.parkNextStatus = true
+            let reconnect = Task { await fixture.engine.reconnect() }
+            await until { fixture.transport.statusWaiter != nil }
+            fixture.transport.currentStatus = latest
+            fixture.transport.statusWaiter?.resume()
+            await reconnect.value
+
+            XCTAssertEqual(fixture.transport.opens.last, .watch(session: Fixture.session))
+            XCTAssertTrue(fixture.transport.releases.isEmpty)
+            fixture.reconnectedWatch.push(.success(Fixture.frame))
+            await until { fixture.engine.phase == .watching }
+            XCTAssertFalse(fixture.engine.inputEnabled)
+            XCTAssertFalse(fixture.engine.snapshot.viewerHasControl)
+            fixture.engine.stop()
+        }
     }
 
     func testReconnectWhileWatchingDialsAFreshWatchTicket() async {
@@ -551,6 +660,9 @@ private final class TestTransport: AgentScreenTransport {
     var currentStatus = Fixture.agent(0)
     var statusError: Error?
     var statusSessions = [NativeID?]()
+    var parkNextStatus = false
+    var statusWaiter: CheckedContinuation<Void, Never>?
+    var afterStatus: (() -> Void)?
     var opens = [AgentScreenRequest]()
     var redeemed = [String]()
     var releases = [AgentScreenRequest]()
@@ -568,8 +680,17 @@ private final class TestTransport: AgentScreenTransport {
 
     func status(session: NativeID?) async throws -> AgentScreenStatus {
         statusSessions.append(session)
+        if parkNextStatus {
+            parkNextStatus = false
+            await withCheckedContinuation { statusWaiter = $0 }
+            statusWaiter = nil
+        }
         if let statusError { throw statusError }
-        return currentStatus
+        let snapshot = currentStatus
+        let afterStatus = self.afterStatus
+        self.afterStatus = nil
+        afterStatus?()
+        return snapshot
     }
 
     func openWatch(session: NativeID?) async throws -> AgentScreenOpenReply {
@@ -655,6 +776,12 @@ private final class TestStream: AgentScreenStream {
     }
 
     func send(_ input: AgentScreenInput) throws { delivered.append(input) }
+    func sendKeys(_ keysyms: [UInt32]) throws {
+        for keysym in keysyms {
+            delivered.append(.key(keysym: keysym, down: true))
+            delivered.append(.key(keysym: keysym, down: false))
+        }
+    }
 
     func close(clean: Bool) {
         closes.append(clean)

@@ -122,7 +122,7 @@ struct AgentScreenPage: View {
         }
         .background(alignment: .topLeading) {
             if presentation.keyboard {
-                AgentScreenKeyCapture(isActive: $keyboardShown) { screen.sendInput($0) }
+                AgentScreenKeyCapture(isActive: $keyboardShown) { screen.sendKeys($0) }
                     .frame(width: 1, height: 1)
                     .accessibilityHidden(true)
             }
@@ -293,7 +293,7 @@ private struct AgentScreenCanvas: View {
     let value: String
     let send: (AgentScreenInput) -> Bool
 
-    @State private var pressing = false
+    @State private var lastPressedPixel: (x: UInt16, y: UInt16)?
 
     var body: some View {
         GeometryReader { proxy in
@@ -308,22 +308,22 @@ private struct AgentScreenCanvas: View {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                .onChanged { drag in
-                    guard inputEnabled, let pixel = pixel(drag.location, size) else { return }
-                    if !pressing {
-                        pressing = true
+            .gesture(AgentScreenTouchGesture(
+                enabled: inputEnabled,
+                move: { point in
+                    guard inputEnabled, let pixel = pixel(point, size) else { return }
+                    if let lastPressedPixel, lastPressedPixel.x == pixel.x, lastPressedPixel.y == pixel.y { return }
+                    if lastPressedPixel == nil {
                         _ = send(.pointer(x: pixel.x, y: pixel.y, buttons: 0))
                     }
-                    _ = send(.pointer(x: pixel.x, y: pixel.y, buttons: 1))
-                }
-                .onEnded { drag in
-                    defer { pressing = false }
-                    guard inputEnabled, pressing, let pixel = pixel(drag.location, size) else { return }
-                    _ = send(.pointer(x: pixel.x, y: pixel.y, buttons: 0))
+                    if send(.pointer(x: pixel.x, y: pixel.y, buttons: 1)) {
+                        lastPressedPixel = pixel
+                    }
                 },
-                including: inputEnabled ? .all : .subviews)
+                finish: { point in release(at: point.flatMap { pixel($0, size) }) }))
         }
+        .onChange(of: inputEnabled) { _, enabled in if !enabled { release() } }
+        .onDisappear { release() }
         .accessibilityElement()
         .accessibilityLabel(label)
         .accessibilityValue(value)
@@ -334,14 +334,48 @@ private struct AgentScreenCanvas: View {
     private func pixel(_ point: CGPoint, _ size: CGSize) -> (x: UInt16, y: UInt16)? {
         AgentScreenPointer.pixel(at: point, in: size, frameWidth: frame.width, frameHeight: frame.height)
     }
+
+    private func release(at liftedPixel: (x: UInt16, y: UInt16)? = nil) {
+        guard let lastPressedPixel else { return }
+        self.lastPressedPixel = nil
+        let pixel = liftedPixel ?? lastPressedPixel
+        _ = send(.pointer(x: pixel.x, y: pixel.y, buttons: 0))
+    }
+}
+
+/// Recognize the press at touch-down and receive UIKit's explicit cancellation.
+private struct AgentScreenTouchGesture: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let move: (CGPoint) -> Void
+    let finish: (CGPoint?) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = 0
+        recognizer.isEnabled = enabled
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        if recognizer.isEnabled != enabled { recognizer.isEnabled = enabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began, .changed: move(context.converter.location(in: .local))
+        case .ended: finish(context.converter.location(in: .local))
+        case .cancelled, .failed: finish(nil)
+        default: break
+        }
+    }
 }
 
 /// The iPhone keyboard while in control: each typed character goes to the
 /// agent's browser as an X11 key press and release. No autocorrection, no
 /// clipboard: the native client sends no ClientCutText.
-private struct AgentScreenKeyCapture: UIViewRepresentable {
+struct AgentScreenKeyCapture: UIViewRepresentable {
     @Binding var isActive: Bool
-    let send: (AgentScreenInput) -> Bool
+    let send: ([UInt32]) -> Bool
 
     func makeUIView(context: Context) -> KeyView {
         let view = KeyView()
@@ -363,7 +397,7 @@ private struct AgentScreenKeyCapture: UIViewRepresentable {
     }
 
     final class KeyView: UIView, UIKeyInput {
-        var send: ((AgentScreenInput) -> Bool)?
+        var send: (([UInt32]) -> Bool)?
         var autocorrectionType: UITextAutocorrectionType = .no
         var autocapitalizationType: UITextAutocapitalizationType = .none
         var spellCheckingType: UITextSpellCheckingType = .no
@@ -377,17 +411,10 @@ private struct AgentScreenKeyCapture: UIViewRepresentable {
         var hasText: Bool { true }
 
         func insertText(_ text: String) {
-            for character in text {
-                guard let keysym = AgentScreenPointer.keysym(for: character) else { continue }
-                press(keysym)
-            }
+            let keysyms = AgentScreenPointer.keysyms(for: text)
+            if !keysyms.isEmpty { _ = send?(keysyms) }
         }
 
-        func deleteBackward() { press(AgentScreenPointer.backspace) }
-
-        private func press(_ keysym: UInt32) {
-            _ = send?(.key(keysym: keysym, down: true))
-            _ = send?(.key(keysym: keysym, down: false))
-        }
+        func deleteBackward() { _ = send?([AgentScreenPointer.backspace]) }
     }
 }

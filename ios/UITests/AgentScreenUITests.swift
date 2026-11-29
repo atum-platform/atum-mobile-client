@@ -72,9 +72,30 @@ final class AgentScreenUITests: TranscriptUITestCase {
             XCTAssertTrue(keyboard.waitForExistence(timeout: 2), boundedHierarchy(app))
             XCTAssertEqual(keyboard.label, "Keyboard")
             XCTAssertTrue(keyboard.isHittable, "Keyboard: \(tag)")
+            let previousTaps = pointerEvents().count
             canvas.tap()
-            XCTAssertTrue(waitFor(3) { self.probeLines("agent-screen.txt").contains { $0.text.hasPrefix("pointer ") } },
-                          "a tap in control reaches the agent as pointer input")
+            XCTAssertTrue(waitFor(3) { self.pointerEvents().count >= previousTaps + 3 })
+            let tap = pointerEvents().dropFirst(previousTaps)
+            XCTAssertEqual(tap.map { $0.last }, ["0", "1", "0"])
+            XCTAssertTrue(tap.allSatisfy { $0.dropLast() == tap.first?.dropLast() })
+
+            let size = canvas.frame.size
+            XCTAssertGreaterThan(size.height, size.width * 800 / 1280, "the centered frame has a vertical letterbox")
+            let beforeDrag = pointerEvents().count
+            let center = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let letterbox = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
+            center.press(forDuration: 0.1, thenDragTo: letterbox)
+            XCTAssertTrue(waitFor(3) {
+                let drag = self.pointerEvents().dropFirst(beforeDrag)
+                return drag.count >= 3 && drag.last?.last == "0"
+            })
+            let drag = Array(pointerEvents().dropFirst(beforeDrag))
+            XCTAssertEqual(drag.first?.last, "0")
+            XCTAssertFalse(drag.dropFirst().dropLast().isEmpty)
+            XCTAssertTrue(drag.dropFirst().dropLast().allSatisfy { $0.last == "1" })
+            XCTAssertEqual(drag.last?.last, "0")
+            XCTAssertEqual(drag.last?.dropLast(), drag.dropLast().last?.dropLast(),
+                           "release in the letterbox uses the last accepted framebuffer position")
             keepScreenshot("w4-ag2-control-\(tag)", of: app)
 
             primary.tap()
@@ -90,6 +111,11 @@ final class AgentScreenUITests: TranscriptUITestCase {
                           "closing the Screen closes the viewer and sends nothing")
             app.terminate()
         }
+    }
+
+    @MainActor
+    private func pointerEvents() -> [[Substring]] {
+        probeLines("agent-screen.txt").map { $0.text.split(separator: " ") }.filter { $0.first == "pointer" }
     }
 
     @MainActor

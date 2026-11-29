@@ -161,13 +161,9 @@ final class AgentScreenPresentationTests: XCTestCase {
     }
 
     func testTypedCharactersBecomeX11Keysyms() {
-        XCTAssertEqual(AgentScreenPointer.keysym(for: "a"), 0x61)
-        XCTAssertEqual(AgentScreenPointer.keysym(for: "7"), 0x37)
-        XCTAssertEqual(AgentScreenPointer.keysym(for: "\u{E9}"), 0xE9)
-        XCTAssertEqual(AgentScreenPointer.keysym(for: "\u{1EC7}"), 0x0100_1EC7)
-        XCTAssertEqual(AgentScreenPointer.keysym(for: "\n"), 0xFF0D)
-        XCTAssertEqual(AgentScreenPointer.keysym(for: "\t"), 0xFF09)
-        XCTAssertNil(AgentScreenPointer.keysym(for: "\u{1F44D}\u{1F3FD}"), "a multi-scalar character has no single keysym")
+        XCTAssertEqual(AgentScreenPointer.keysyms(for: "a7\u{E9}e\u{323}\u{302}\r\n\t"),
+                       [0x61, 0x37, 0xE9, 0x0100_1EC7, 0xFF0D, 0xFF09])
+        XCTAssertEqual(AgentScreenPointer.keysyms(for: "\u{1F44D}\u{1F3FD}"), [0x0101_F44D, 0x0101_F3FD])
         XCTAssertEqual(AgentScreenPointer.backspace, 0xFF08)
     }
 }

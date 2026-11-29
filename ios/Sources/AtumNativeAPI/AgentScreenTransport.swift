@@ -8,7 +8,54 @@ struct AgentScreenDisconnected: Error {
 protocol AgentScreenStream: AnyObject {
     func nextFrame() async throws -> AgentScreenFrame
     func send(_ input: AgentScreenInput) throws
+    func sendKeys(_ keysyms: [UInt32]) throws
     func close(clean: Bool)
+}
+
+/// One FIFO for RFB input. Pointer motion may be dropped during congestion,
+/// but an accepted press reserves space for its release.
+struct AgentScreenInputQueue {
+    private struct Packet {
+        let bytes: Data
+        let isPointer: Bool
+    }
+
+    private var packets: [Packet] = []
+    private var pendingPointers = 0
+    private var buttons: UInt8 = 0
+
+    mutating func enqueue(_ input: AgentScreenInput) throws {
+        let isPointer: Bool
+        if case let .pointer(_, _, nextButtons) = input {
+            let releasesPress = buttons != 0 && nextButtons == 0
+            guard releasesPress || pendingPointers < 31 else { throw AgentScreenFailure.unavailable }
+            buttons = nextButtons
+            pendingPointers += 1
+            isPointer = true
+        } else {
+            isPointer = false
+        }
+        packets.append(Packet(bytes: input.bytes, isPointer: isPointer))
+    }
+
+    mutating func enqueueKeys(_ keysyms: [UInt32]) {
+        // Each wire message is at most 4 KiB and ends on a complete key pair.
+        for start in stride(from: 0, to: keysyms.count, by: 256) {
+            var bytes = Data()
+            for keysym in keysyms[start..<min(start + 256, keysyms.count)] {
+                bytes.append(AgentScreenInput.key(keysym: keysym, down: true).bytes)
+                bytes.append(AgentScreenInput.key(keysym: keysym, down: false).bytes)
+            }
+            packets.append(Packet(bytes: bytes, isPointer: false))
+        }
+    }
+
+    mutating func dequeue() -> Data? {
+        guard !packets.isEmpty else { return nil }
+        let packet = packets.removeFirst()
+        if packet.isPointer { pendingPointers -= 1 }
+        return packet.bytes
+    }
 }
 
 @MainActor
@@ -185,8 +232,9 @@ private final class AgentScreenLiveStream: AgentScreenStream {
     private let socket: AgentScreenSocket
     private let rfb: AgentScreenRFB
     private var connected = false
-    private var pendingInput = 0
     private var closed = false
+    private var input = AgentScreenInputQueue()
+    private var sender: Task<Void, Never>?
 
     init(socket: AgentScreenSocket, rfb: AgentScreenRFB) {
         self.socket = socket
@@ -207,15 +255,34 @@ private final class AgentScreenLiveStream: AgentScreenStream {
     }
 
     func send(_ input: AgentScreenInput) throws {
-        guard connected, !closed, socket.task.closeCode.rawValue == 0, pendingInput < 32 else {
+        try requireWritable()
+        try self.input.enqueue(input)
+        drainInput()
+    }
+
+    func sendKeys(_ keysyms: [UInt32]) throws {
+        try requireWritable()
+        input.enqueueKeys(keysyms)
+        drainInput()
+    }
+
+    private func requireWritable() throws {
+        guard connected, !closed, socket.task.closeCode.rawValue == 0 else {
             throw AgentScreenFailure.unavailable
         }
-        pendingInput += 1
-        socket.task.send(.data(input.bytes)) { [weak self] error in
-            Task { @MainActor in
-                guard let self else { return }
-                self.pendingInput -= 1
-                if error != nil { self.close(clean: false) }
+    }
+
+    private func drainInput() {
+        guard sender == nil else { return }
+        sender = Task { [weak self] in
+            guard let self else { return }
+            defer { self.sender = nil }
+            do {
+                while !self.closed, let bytes = self.input.dequeue() {
+                    try await self.socket.sendBytes(bytes)
+                }
+            } catch {
+                self.close(clean: false)
             }
         }
     }
@@ -223,6 +290,8 @@ private final class AgentScreenLiveStream: AgentScreenStream {
     func close(clean: Bool) {
         guard !closed else { return }
         closed = true
+        sender?.cancel()
+        input = AgentScreenInputQueue()
         socket.close(clean: clean)
     }
 }

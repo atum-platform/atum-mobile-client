@@ -21,6 +21,7 @@ protocol AgentScreenDriving: AnyObject {
     func forceRelease() async
     func closeViewer()
     @discardableResult func sendInput(_ input: AgentScreenInput) -> Bool
+    @discardableResult func sendKeys(_ keysyms: [UInt32]) -> Bool
 }
 
 extension AgentScreen: AgentScreenDriving {}
@@ -28,7 +29,25 @@ extension AgentScreen: AgentScreenDriving {}
 /// The chat's way to its agent's Screen. Offered only in my private chat with
 /// a native (Hermes) agent; the engine itself re-checks the room and owner.
 struct AgentScreenEntry {
-    let roomID: String
+    struct Viewer: Hashable {
+        let roomID: String
+        let conversation: ObjectIdentifier
+        let account: ObjectIdentifier
+        let matrixGeneration: UUID
+        let ownerUserID: String
+        let deviceID: String
+        let agentPrincipal: NativeID
+        let agentUserID: String
+    }
+
+    enum Identity: Hashable {
+        case live(Viewer)
+        #if DEBUG
+        case scripted(String)
+        #endif
+    }
+
+    let identity: Identity
     let load: @MainActor () async -> (any AgentScreenDriving)?
 }
 
@@ -84,10 +103,17 @@ extension LiveAppModel {
     /// engine (`agentScreen(roomID:)`) refuses anything but my private,
     /// invite-only assistant room on this device.
     func agentScreenEntry(roomID: String) -> AgentScreenEntry? {
-        guard conversation?.roomID == roomID, conversation?.kind == .assistant,
-              let desk = agentDeskContext(roomID: roomID), desk.agent.runsOnHermes else { return nil }
-        return AgentScreenEntry(roomID: roomID) { [weak self] in
-            await self?.agentScreen(roomID: roomID)
+        guard !signOutInProgress, let conversation, conversation.roomID == roomID, conversation.kind == .assistant,
+              let ticket = liveMatrix?.runtime.ticket, let desk = agentDeskContext(roomID: roomID),
+              desk.agent.runsOnHermes, let agentUserID = desk.agent.matrixUser?.rawValue else { return nil }
+        let identity = AgentScreenEntry.Identity.live(.init(
+            roomID: roomID, conversation: ObjectIdentifier(conversation), account: ObjectIdentifier(desk.client),
+            matrixGeneration: ticket.generation, ownerUserID: ticket.session.userID, deviceID: ticket.session.deviceID,
+            agentPrincipal: desk.agent.principal, agentUserID: agentUserID))
+        return AgentScreenEntry(identity: identity) { [weak self] in
+            guard let self, agentScreenEntry(roomID: roomID)?.identity == identity else { return nil }
+            let engine = await agentScreen(roomID: roomID)
+            return agentScreenEntry(roomID: roomID)?.identity == identity ? engine : nil
         }
     }
 }

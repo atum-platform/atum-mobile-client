@@ -18,7 +18,12 @@ struct AgentScreenHost: ViewModifier {
     @Binding var presented: Bool
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var screen: (any AgentScreenDriving)?
+    @State private var loaded: Loaded?
+
+    private var screen: (any AgentScreenDriving)? {
+        guard let loaded, loaded.identity == entry?.identity else { return nil }
+        return loaded.screen
+    }
 
     private var available: Bool {
         guard let snapshot = screen?.snapshot, screen?.isStopped == false else { return false }
@@ -29,44 +34,54 @@ struct AgentScreenHost: ViewModifier {
     /// the closure its `@MainActor` type; a closure inside a ternary is typed
     /// as a plain `() -> ()` and does not convert to the environment value.
     private var watch: (@MainActor () -> Void)? {
-        guard available else { return nil }
+        guard available, let screen else { return nil }
         let opener = $presented
-        return { opener.wrappedValue = true }
+        return { if !screen.isStopped { opener.wrappedValue = true } }
     }
 
     func body(content: Content) -> some View {
         content
             .environment(\.agentScreenWatch, watch)
-            .task(id: Probe(roomID: entry?.roomID, working: working)) {
+            .task(id: Probe(identity: entry?.identity, working: working)) {
+                guard !Task.isCancelled else { return }
                 guard let entry else {
-                    screen = nil
+                    loaded = nil
                     return
                 }
-                if screen == nil || screen?.isStopped == true {
-                    screen = await entry.load()
+                if let screen, !screen.isStopped {
+                    await screen.discover(follow: working)
+                } else {
+                    guard let screen = await entry.load(), !Task.isCancelled, !screen.isStopped else { return }
+                    loaded = Loaded(identity: entry.identity, screen: screen)
+                    await screen.discover(follow: working)
                 }
-                guard !Task.isCancelled else { return }
-                await screen?.discover(follow: working)
             }
             .onChange(of: scenePhase) { _, phase in
                 // Backgrounding drops the engine's status. While the agent
                 // still works, look again on return, as desktop polls during a run.
-                guard phase == .active, working, let screen else { return }
+                guard phase == .active, working, let screen, !screen.isStopped else { return }
                 Task { await screen.discover(follow: true) }
             }
-            .onChange(of: entry?.roomID) { _, _ in
+            .onChange(of: entry?.identity) { _, _ in
                 presented = false
-                screen = nil
+            }
+            .onChange(of: screen?.isStopped) { _, stopped in
+                if stopped == true { presented = false }
             }
             .fullScreenCover(isPresented: $presented) {
-                if let screen {
+                if let screen, !screen.isStopped {
                     AgentScreenPage(screen: screen, design: design, name: name) { presented = false }
                 }
             }
     }
 
+    private struct Loaded {
+        let identity: AgentScreenEntry.Identity
+        let screen: any AgentScreenDriving
+    }
+
     private struct Probe: Hashable {
-        let roomID: String?
+        let identity: AgentScreenEntry.Identity?
         let working: Bool
     }
 }

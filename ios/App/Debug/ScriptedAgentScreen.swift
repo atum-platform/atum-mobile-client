@@ -39,7 +39,7 @@ final class ScriptedAgentScreen: AgentScreenDriving {
     static func entry(scenario: String) -> AgentScreenEntry? {
         guard scenario == ScriptedScenario.chatAgentDesk.rawValue, let mode else { return nil }
         let screen = ScriptedAgentScreen(mode: mode)
-        return AgentScreenEntry(roomID: scenario) { screen }
+        return AgentScreenEntry(identity: .scripted(scenario)) { screen }
     }
 
     let mode: Mode
@@ -99,10 +99,22 @@ final class ScriptedAgentScreen: AgentScreenDriving {
     func handBackAndContinue() async { await release("hand back and continue") }
     func forceRelease() async { await release("force") }
 
+    func stop() { isStopped = true }
+
     func closeViewer() {
         UITestProbe.append("close", to: "agent-screen.txt")
         frame = nil
         snapshot = AgentScreenSnapshot(phase: .idle, statusKnown: true, running: mode != .idle)
+    }
+
+    @discardableResult
+    func sendKeys(_ keysyms: [UInt32]) -> Bool {
+        guard snapshot.inputEnabled else { return false }
+        for keysym in keysyms {
+            sendInput(.key(keysym: keysym, down: true))
+            sendInput(.key(keysym: keysym, down: false))
+        }
+        return true
     }
 
     @discardableResult

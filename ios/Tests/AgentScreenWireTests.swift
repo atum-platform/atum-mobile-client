@@ -2,6 +2,44 @@
 import XCTest
 
 final class AgentScreenWireTests: XCTestCase {
+    func testSaturatedPointerQueueStillAcceptsTheMatchingRelease() throws {
+        var queue = AgentScreenInputQueue()
+        let down = AgentScreenInput.pointer(x: 20, y: 30, buttons: 1)
+        let up = AgentScreenInput.pointer(x: 20, y: 30, buttons: 0)
+        try queue.enqueue(down)
+        for _ in 1..<31 { try queue.enqueue(down) }
+        XCTAssertThrowsError(try queue.enqueue(.pointer(x: 40, y: 50, buttons: 1)))
+        try queue.enqueue(up)
+        XCTAssertThrowsError(try queue.enqueue(up), "only a matching release can use the reserved slot")
+
+        for _ in 0..<31 { XCTAssertEqual(queue.dequeue(), down.bytes) }
+        XCTAssertEqual(queue.dequeue(), up.bytes)
+        XCTAssertNil(queue.dequeue())
+    }
+
+    func testKeyboardBatchesDrainInOrderWithCompletePairs() throws {
+        var queue = AgentScreenInputQueue()
+        let first = AgentScreenInput.pointer(x: 1, y: 2, buttons: 0)
+        let last = AgentScreenInput.pointer(x: 3, y: 4, buttons: 0)
+        let keysyms = AgentScreenPointer.keysyms(for: String(repeating: "e", count: 300) + "e\u{323}\u{302}")
+        try queue.enqueue(first)
+        queue.enqueueKeys(keysyms)
+        try queue.enqueue(last)
+
+        XCTAssertEqual(queue.dequeue(), first.bytes)
+        let firstBatch = try XCTUnwrap(queue.dequeue())
+        let lastBatch = try XCTUnwrap(queue.dequeue())
+        XCTAssertEqual(firstBatch.count, 256 * 16)
+        XCTAssertEqual(lastBatch.count, 45 * 16)
+        let expected = keysyms.reduce(into: Data()) { bytes, keysym in
+            bytes.append(AgentScreenInput.key(keysym: keysym, down: true).bytes)
+            bytes.append(AgentScreenInput.key(keysym: keysym, down: false).bytes)
+        }
+        XCTAssertEqual(firstBatch + lastBatch, expected)
+        XCTAssertEqual(queue.dequeue(), last.bytes)
+        XCTAssertNil(queue.dequeue())
+    }
+
     func testHandbackAndRedeemEnvelopeMatchesPlatformContract() throws {
         let scope = AgentScreenScope(ownerPrincipal: try NativeID("11111111-1111-4111-8111-111111111111"),
                                      ownerUserID: "@owner:example.test", deviceID: "PHONE",

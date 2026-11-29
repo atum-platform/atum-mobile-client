@@ -566,6 +566,7 @@ struct ChatScreen: View {
     private func dismissPresentations() {
         infoPresented = false
         composerModelPresented = false
+        agentScreenPresented = false
         links.presented = nil
         links.showsHeld = false
         presenter.selectText = nil

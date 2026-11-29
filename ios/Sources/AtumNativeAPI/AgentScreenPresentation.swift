@@ -39,11 +39,13 @@ public struct AgentScreenSnapshot: Equatable, Sendable {
 @available(macOS 14.0, *)
 extension AgentScreen {
     public var snapshot: AgentScreenSnapshot {
-        AgentScreenSnapshot(phase: phase, problem: problem, statusKnown: status != nil,
-                            running: status?.running == true, heldByHuman: status?.holder == .human,
-                            viewerHasControl: status?.viewerHasControl == true, hasFrame: frame != nil,
-                            inputEnabled: inputEnabled, canContinue: canContinue,
-                            continuationSupported: continuationSupported, hasAsk: hasAsk)
+        let phase = phase
+        return AgentScreenSnapshot(
+            phase: phase, problem: problem, statusKnown: status != nil,
+            running: status?.running == true, heldByHuman: status?.holder == .human,
+            viewerHasControl: phase != .watching && status?.viewerHasControl == true, hasFrame: frame != nil,
+            inputEnabled: inputEnabled, canContinue: canContinue,
+            continuationSupported: continuationSupported, hasAsk: hasAsk)
     }
 }
 
@@ -208,20 +210,31 @@ public enum AgentScreenPointer {
         return (UInt16(x), UInt16(y))
     }
 
-    /// X11 keysyms for one typed character (Latin-1 directly, the rest as
-    /// Unicode keysyms) and the editing keys the phone keyboard sends.
+    /// X11 keysyms for committed text. Compose diacritics where possible and
+    /// send every remaining scalar in order, including within one grapheme.
+    public static func keysyms(for text: String) -> [UInt32] {
+        text.precomposedStringWithCanonicalMapping.flatMap { character -> [UInt32] in
+            if let keysym = keysym(for: character) { return [keysym] }
+            return character.unicodeScalars.compactMap(keysym(for:))
+        }
+    }
+
+    /// X11 keysym for one character with a single key event representation.
     public static func keysym(for character: Character) -> UInt32? {
         switch character {
         case "\n", "\r", "\r\n": return 0xFF0D
         case "\t": return 0xFF09
-        default: break
+        default:
+            let scalars = character.unicodeScalars
+            guard scalars.count == 1, let scalar = scalars.first else { return nil }
+            return keysym(for: scalar)
         }
-        let scalars = character.unicodeScalars
-        guard scalars.count == 1, let scalar = scalars.first, scalar.value >= 0x20, scalar.value != 0x7F else {
-            return nil
-        }
-        if scalar.value <= 0xFF { return scalar.value }
-        return 0x0100_0000 + scalar.value
+    }
+
+    private static func keysym(for scalar: Unicode.Scalar) -> UInt32? {
+        let value = scalar.value
+        guard value >= 0x20, value != 0x7F else { return nil }
+        return value <= 0xFF ? value : 0x0100_0000 + value
     }
 
     public static let backspace: UInt32 = 0xFF08
