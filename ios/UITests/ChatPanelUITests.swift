@@ -71,8 +71,9 @@ final class ChatPanelUITests: TranscriptUITestCase {
         let app = launchPanelChat(.chatPeople)
         element(app, "chat.title").tap()
         XCTAssertTrue(panel(app).waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Thông tin hội thoại"].waitForExistence(timeout: 3))
         XCTAssertTrue(element(app, "info.team-spaces").waitForExistence(timeout: 3))
+        // No drawn "Conversation info" title (owner, 29 Nov 2026).
+        XCTAssertFalse(app.navigationBars.staticTexts["Thông tin hội thoại"].exists, boundedHierarchy(app))
         XCTAssertTrue(app.staticTexts["Example Team"].exists)
         XCTAssertTrue(element(app, "info.started").waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(element(app, "info.started").label.contains("Bắt đầu"))
@@ -114,8 +115,9 @@ final class ChatPanelUITests: TranscriptUITestCase {
         let app = launchPanelChat(.chatKinds)
         element(app, "chat.title").tap()
         XCTAssertTrue(panel(app).waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["Thông tin nhóm"].waitForExistence(timeout: 3))
-        XCTAssertTrue(element(app, "info.topic").exists)
+        XCTAssertTrue(element(app, "info.topic").waitForExistence(timeout: 3))
+        // No drawn "Group info" title (owner, 29 Nov 2026).
+        XCTAssertFalse(app.navigationBars.staticTexts["Thông tin nhóm"].exists, boundedHierarchy(app))
         keepScreenshot("m2-group-medium-\(appearanceTag)-vi", of: app)
 
         element(app, "info.members.open").tap()

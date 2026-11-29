@@ -57,8 +57,8 @@ struct StoreScreen: View {
             }
         }
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore"))
-        .navigationBarTitleDisplayMode(.large)
+        // No drawn "Store" title (owner, 29 Nov 2026); the name is spoken only.
+        .phoneScreenName(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore"))
         // P6 root header rule: trailing items are system bar items, status
         // first and only while it says something (no empty glass), then the
         // root's own control, here the balance.

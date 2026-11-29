@@ -168,8 +168,7 @@ struct AssistantRoutinesView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(copy(.routines))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.routines))
         .toolbar {
             if let snapshot, snapshot.legacyState == .clear,
                snapshot.routines.count < Self.maximumRoutines, !loading {
@@ -424,8 +423,7 @@ private struct AssistantRoutineEditor: View {
         }
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(base == nil ? copy(.addRoutine) : copy(.routines))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(base == nil ? copy(.addRoutine) : copy(.routines))
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(saving ? copy(.saving) : design.text("src.matrix.chat-copy.copies.save")) { save() }
@@ -709,8 +707,7 @@ private struct AssistantRoutineTimezonePicker: View {
             }
         }
         .searchable(text: $query)
-        .navigationTitle(design.text(AssistantCardCopyKey.routineTimezone.rawValue))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(design.text(AssistantCardCopyKey.routineTimezone.rawValue))
     }
     private var filtered: [String] {
         let values = TimeZone.knownTimeZoneIdentifiers
@@ -745,8 +742,7 @@ private struct AssistantRoutineRunsView: View {
                 } actions: { Button(copy(.retry)) { Task { await load() } } }
             } else { ProgressView() }
         }
-        .navigationTitle(copy(.routineHistory))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.routineHistory))
         .task { if snapshot == nil { await load() } }
     }
     @MainActor private func load() async {

@@ -161,8 +161,8 @@
       "radius": 2
     },
     "ios/App/Company/CompanyInviteViews.swift": {
-      "padding": 3,
-      "spacing": 13
+      "padding": 2,
+      "spacing": 12
     },
     "ios/App/Company/CompanyLogo.swift": {
       "padding": 1

@@ -573,8 +573,7 @@ struct ConversationPickerSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(copy.cancel) { dismiss() }

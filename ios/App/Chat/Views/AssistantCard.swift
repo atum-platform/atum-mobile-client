@@ -258,9 +258,8 @@ struct AssistantCard: View {
         }
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(entry == .settingsRoster
+        .phoneScreenName(entry == .settingsRoster
                          ? copy.text(.sheetLabel, [.text(identity.name)]) : "")
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // Only for the card's own fields. The handle editor's field has
             // its own focus, Cancel and Save, and return; this Done could not

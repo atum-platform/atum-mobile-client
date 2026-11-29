@@ -17,10 +17,12 @@ them.
 
 ### Root header (every tab root)
 
-1. **Title:** the root's exported title through `.navigationTitle`. Home,
-   Drive and Store use a large title. Team Space with a company open uses the
-   company name inline, because its title is the company switcher
-   (`.toolbarTitleMenu`). With no company it keeps the large "Team space".
+1. **Title:** none drawn (fix round 4, owner 29 Nov 2026, below). The root's
+   exported title stays its `.navigationTitle` for VoiceOver only, through
+   `phoneScreenName(_:)`. The bar is the compact inline bar. Team Space's
+   company switcher moved from the title menu to the company's logo in the
+   leading slot. *(Before r4: Home, Drive and Store used a large title; Team
+   Space showed the company name inline as its title menu.)*
 2. **Search:** the system `.searchable` in the bar's drawer
    (`.navigationBarDrawer`). No hand-built search fields.
 3. **Leading:** only Home has a leading item, the account face. Account and
@@ -34,10 +36,10 @@ them.
 
 | Root | Leading | Title | Trailing |
 |---|---|---|---|
-| Home | account face (carries the attention dot) | large "Chats" | compose (+) |
-| Team Space | — | company name, title menu = switcher | view menu · Activity, "…" |
-| Drive | — | large "Drive" | "…" view options |
-| Store | — | large "Store" | connection glyph (only while offline) · balance |
+| Home | account face (carries the attention dot) | none (spoken "Chats") | compose (+) |
+| Team Space | company logo = switcher menu | none (spoken company name) | view menu · Activity, "…" |
+| Drive | — | none (spoken "Drive" / folder name) | "…" view options |
+| Store | — | none (spoken "Store") | connection glyph (only while offline) · balance |
 
 ### Back vs X (sheets and panels)
 
@@ -427,3 +429,103 @@ downloaded result bundles (`p6r2-hosted/ui-0`, `ui-3`), through
   `ChatPanelUITests`, `SharedCollectionsUITests`, `AppSidePanelUITests`,
   `StoreCommerceUITests` and `TeamSpaceInviteUITests`. The two ML3 failures
   (category c) are expected to persist.
+
+## Fix round 4 (29 Nov): no screen titles on the phone
+
+Owner, 29 Nov 2026 (~06:00 UTC), verbatim: "no i don't want the screen titles
+on any screen on mobile; just takes up valuable space". The owner also declined
+putting the Atum mark and the "Atum" name in a top bar on the phone.
+
+### The rule
+
+- No screen draws a title, at a tab root, on a pushed page or in a sheet.
+- One modifier, `phoneScreenName(_:)` (`ios/App/Shell/RootTabs.swift`), names
+  every screen. It is three native calls:
+  - `.navigationTitle(name)`: kept so VoiceOver, the back button's long-press
+    history menu and the app switcher still have the screen's name;
+  - `.navigationBarTitleDisplayMode(.inline)`: never the large title, so the
+    bar is the compact one;
+  - `.toolbar(removing: .title)` (iOS 18+): the bar does not draw the name.
+- Back, Close (X), Cancel, Done and every bar button are unchanged, and so
+  are P6's other rules: one Back-vs-X rule, system sheet backgrounds, the bell
+  in the account face, and Home's system search in the bar's drawer.
+- Where the bar would hold nothing, it is hidden and its height goes to the
+  page: the Coming soon tab pages, and Team Space with no company and no
+  invitation. The selected tab still tells VoiceOver where it is.
+- Kept on purpose, because they are identity or content, not a screen title:
+  - a chat's face and name in its bar (`ChatTitleCapsule`, company channel
+    title), and a thread's "Thread / place" heading inside the conversation;
+  - identity heroes at the top of a sheet's content: the app's name under its
+    face (app card, onboarding), the company's name beside its logo (Company
+    overview), the assistant's name (assistant card, New assistant listing),
+    the founder draft's name under its avatar;
+  - dialog-style headlines that are the sheet's message (Delete account,
+    the plan sheet in Connections), and empty-state headings.
+
+### Screens whose titles were removed
+
+- **Tab roots:** Home ("Chats", was large); Drive (root "Drive", was large,
+  and each folder's name, was inline); Store ("Store", was large); Team Space
+  (the company name inline, or the large "Team space" with no company); the
+  Coming soon tab pages (was large).
+- **Settings sheet:** its root "Settings" (was large); each Settings page
+  (`AccountSettingsDetail`); Ignored people; Legal; Open-source licences;
+  Phone approvals settings.
+- **Home sheets:** Start chat; Add friend; New group; the founder draft;
+  New assistant (listing hire).
+- **Chat panel and chat sheets:** Conversation info / Group info; Members;
+  Shared "See all"; an app's page; Pinned messages; the agent desk; the group's
+  Threads list (its principal "Threads · place" heading); Select text; Report
+  (message menu); the assistant card in Settings › Assistants; the assistant
+  home sheet and its Choose model; New assistant; Routines, Add routine /
+  edit, Time zone and Run history; the conversation model picker and its
+  destinations picker.
+- **Recovery:** the recovery key sheet; Restore messages.
+- **Team Space sheets and pages:** Company overview; Activity; Saved;
+  Threads; the thread's company page; Companies (switcher); New company;
+  Members; New message / Add people; message search; Pinned messages; Invite
+  people, Join with a link and New channel (each drew its title as a
+  `title3` section header; New channel keeps its explanatory line).
+- **Store sheets:** item detail; Review; Purchased; Proton top-up.
+
+### Team Space switcher
+
+`.toolbarTitleMenu` needs a drawn title, so the switcher moved to a leading
+bar `Menu` whose label is the open company's logo (`CompanyLogo`, the same
+36 pt as Home's account face, without the bar's shared glass). Its menu is the
+same list: every company, the open one checked, each with its mark in words,
+then Companies. VoiceOver reads the company's name; identifier
+`company.switcher`. The UI test helper `companyTitle(_:_:)` finds it by that
+identifier and the company's name.
+
+### Tests changed
+
+- `HomeShellUITests`: Home asserts no "Chats" title in the bar; Start chat
+  waits on its Add friend row instead of its title, asserts no title, and
+  finds the sheet's bar by frame instead of by title.
+- `ChatPanelUITests`: the person and group panels wait on their first rows
+  and assert no "Conversation info" / "Group info" title.
+- `AppSidePanelUITests`: an app's page asserts its name is not drawn in the
+  bar.
+- `TeamSpaceRevampUITests`: message search waits on its close button and
+  asserts no "Search" title.
+- `TeamSpaceInviteUITests`: asserts the invite sheet's title is gone.
+- `TranscriptUITestSupport.companyTitle`, `TeamSpaceDailyUITests`,
+  `HomeShellUITests` and `KitBoardCaptureUITests`: the switcher is the logo.
+- No copy keys were added. `design-lint-baseline.json` was lowered for
+  `CompanyInviteViews.swift` (two header styles left with the titles).
+
+### Decisions taken without the owner (fix round 4)
+
+- **Drive folders lose their visible name too.** The owner said every
+  screen. The back button and its long-press menu still lead up the path,
+  and VoiceOver reads the folder's name.
+- **Back-button text.** With the title kept for VoiceOver, a pushed page's
+  back button may still carry the previous screen's name where iOS has room
+  for it. iOS 26's glass back button shows the chevron; the locked run's
+  screenshots confirm or refute this.
+
+### Verification (fix round 4)
+
+See the locked run entry below. Not run: `swift build` / `swift test`, because
+no Swift package code changed (`ios/Sources` untouched).

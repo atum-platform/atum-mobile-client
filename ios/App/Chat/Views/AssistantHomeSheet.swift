@@ -237,8 +237,7 @@ private struct AssistantHomeMoveSheet: View {
                 }
             } else { ProgressView().accessibilityIdentifier("assistant.home.loading") }
         }
-        .navigationTitle(copy.text(.title))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.text(.title))
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button { dismiss() } label: { atum.barIcon(.close) }
@@ -383,8 +382,7 @@ private struct AssistantHomeMoveSheet: View {
             context: home == .cloud ? .cloudAssistant : .mac,
             savingRowID: modelSavingRowID, saveFailed: modelSaveFailed
         ) { row in choose(row, home: home, value: value) }
-        .navigationTitle(copy.text(.chooseModel))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.text(.chooseModel))
     }
 
     private func disclosureSection(_ preflight: AgentHomeMovePreflight) -> some View {

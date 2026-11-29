@@ -49,8 +49,7 @@ struct SelectTextSheet: View {
                 openLink(url.absoluteString)
                 return .handled
             })
-            .navigationTitle(ChatCopy.text(design, ChatCopy.Key.selectText))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(ChatCopy.text(design, ChatCopy.Key.selectText))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(ChatCopy.text(design, ChatCopy.Key.done)) { dismiss() }

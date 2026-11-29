@@ -559,11 +559,12 @@ struct HomeScreen: View {
     private var homeHeader: some View {
         homeContent
         // P6 (UX audit issue 7, owner 28 Nov 2026): the one iOS root header.
-        // A large "Chats" title with the system search in the bar's drawer,
-        // the account face leading and compose trailing (Messages, Element X).
-        // It replaces the hidden bar and the hand-built top row.
-        .navigationTitle(copy(.chats))
-        .navigationBarTitleDisplayMode(.large)
+        // The system search in the bar's drawer, the account face leading and
+        // compose trailing (Messages, Element X). It replaces the hidden bar
+        // and the hand-built top row. No drawn "Chats" title (owner, 29 Nov
+        // 2026: "no i don't want the screen titles on any screen on mobile"):
+        // the name is spoken only, and the bar is the compact inline one.
+        .phoneScreenName(copy(.chats))
         .toolbar { homeToolbar }
         .searchable(text: searchText, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: searchPrompt)
@@ -1517,8 +1518,7 @@ private struct HomeStartChatSheet: View {
             }
             .listStyle(.insetGrouped)
             // P6: a sheet keeps the system sheet background, not a custom fill.
-            .navigationTitle(copy(.startTitle))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy(.startTitle))
             .searchable(text: $queryText, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: Text(verbatim: copy(.startSearch)))
             // Return picks the first row, else finds the typed @name (desktop).
@@ -1903,8 +1903,7 @@ private struct HomeAddFriendView: View {
             }
         }
         // P6: a sheet keeps the system sheet background, not a custom fill.
-        .navigationTitle(copy(.addFriendTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.addFriendTitle))
         .task(id: query) {
             matches = []
             directoryFailed = false
@@ -2061,8 +2060,7 @@ struct FounderDraftSheet: View {
                 .padding(.bottom, 12)
             }
             // P6: a sheet keeps the system sheet background, not a custom fill.
-            .navigationTitle(Text(verbatim: draft.name))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(Text(verbatim: draft.name))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
@@ -2184,8 +2182,7 @@ private struct HomeNewGroupView: View {
             }
         }
         // P6: a sheet keeps the system sheet background, not a custom fill.
-        .navigationTitle(copy(.groupCreateTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.groupCreateTitle))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { create() } label: {
                 HStack(spacing: 8) {

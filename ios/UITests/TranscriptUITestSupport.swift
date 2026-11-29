@@ -181,12 +181,14 @@ class TranscriptUITestCase: AtumUITestCase {
         return inBar.exists ? inBar : app.buttons.matching(named).firstMatch
     }
 
-    /// Team Space's inline company title, which opens its title menu (P6
-    /// `.toolbarTitleMenu`, owner decision 4).
+    /// Team Space's company switcher: the open company's logo leading the bar,
+    /// named by the company (owner decision 4; it replaced the title menu when
+    /// screen titles left the phone, owner 29 Nov 2026).
     @MainActor func companyTitle(_ app: XCUIApplication, _ company: String) -> XCUIElement {
-        let bar = app.navigationBars.firstMatch
-        let button = bar.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", company)).firstMatch
-        return button.exists ? button : bar.staticTexts[company]
+        // The open company's name is the switcher's label, so "Studio" does
+        // not match while Anka is open.
+        app.navigationBars.buttons.matching(NSPredicate(
+            format: "identifier == 'company.switcher' AND label BEGINSWITH %@", company)).firstMatch
     }
 
     /// The title menu's Companies entry ("Your companies"), which opens the

@@ -69,7 +69,7 @@ final class KitBoardSettingsCaptureUITests: TranscriptUITestCase {
         let tab = app.buttons.matching(identifier: "phone.tab.team_space").firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
         tab.tap()
-        // P6: the open company is the bar's inline title; its menu switches.
+        // The open company's logo leads the bar; its menu switches.
         XCTAssertTrue(openCompanyTitleMenu(app, "Anka") || companyTitle(app, "Studio").exists,
                       "no company title")
         if !companyTitle(app, "Studio").exists {

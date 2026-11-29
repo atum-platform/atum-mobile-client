@@ -1170,8 +1170,7 @@ struct ReportSheet: View {
                 .padding(16)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(ChatCopy.text(design, .cancel)) { dismiss() }

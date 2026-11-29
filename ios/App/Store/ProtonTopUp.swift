@@ -264,8 +264,7 @@ struct ProtonTopUpSheet: View {
             .scrollBounceBehavior(.basedOnSize)
             .background(kit.color(.ground, scheme: scheme).ignoresSafeArea())
             .safeAreaInset(edge: .bottom) { finishBar }
-            .navigationTitle(copy(ProtonTopUpCopyKey.title))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy(ProtonTopUpCopyKey.title))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }

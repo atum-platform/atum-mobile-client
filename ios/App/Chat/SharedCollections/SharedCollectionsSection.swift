@@ -204,8 +204,7 @@ struct SharedCollectionPage: View {
                 .padding(.vertical, 16)
         }
         .background(context.atum.color(.ground, scheme: scheme).opacity(0.001))
-        .navigationTitle(context.copy.title(section))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(context.copy.title(section))
         // A page pushed inside the panel: the system Back only (P6 rule).
         .task(id: controller.generation) {
             await controller.model(section)?.seeAll()

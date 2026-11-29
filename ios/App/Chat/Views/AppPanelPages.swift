@@ -261,8 +261,7 @@ struct AppPanelPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AtumVisualSystem(design: design).color(.ground, scheme: scheme).opacity(0.001))
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(title)
         // A page pushed inside the panel: the system Back only (P6 rule).
         .task(id: attempt) {
             guard launchedAttempt != attempt else { return }

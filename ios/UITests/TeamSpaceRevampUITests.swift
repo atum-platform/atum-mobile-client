@@ -202,7 +202,11 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         keepScreenshot("w4-e7-search-row-\(tag)", of: app)
         row.tap()
 
-        XCTAssertTrue(app.navigationBars[expected.search].waitForExistence(timeout: 5), boundedHierarchy(app))
+        // The results sheet draws no "Search" title (owner, 29 Nov 2026): it
+        // is found by its close button.
+        XCTAssertTrue(app.buttons.matching(identifier: "company.search.close").firstMatch
+            .waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertFalse(app.navigationBars.staticTexts[expected.search].exists, boundedHierarchy(app))
         let result = app.buttons.matching(identifier: "company.search.result.$scripted-launch-date").firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(probeLines("team-actions.txt").contains { $0.text == "search anka launch" })

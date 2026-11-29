@@ -235,8 +235,7 @@ struct ChatMembersPage: View {
             .accessibilityIdentifier("info.members")
         }
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))
-        .navigationTitle(design.text("src.matrix.chat-copy.copies.members"))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(design.text("src.matrix.chat-copy.copies.members"))
         // A page pushed inside the panel: the system Back only (P6 rule).
         .confirmationDialog(confirmationTitle, isPresented: Binding(
             get: { confirming != nil }, set: { if !$0 { confirming = nil } }

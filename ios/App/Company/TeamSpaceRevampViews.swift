@@ -135,8 +135,7 @@ struct TeamSpaceMessageSearchSheet: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: Text(verbatim: design.text("shared.matrix-company-copy.copy.searchPlaceholder")))
             .onSubmit(of: .search) { searchState.submit(query) }
-            .navigationTitle(copy.search)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy.search)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }

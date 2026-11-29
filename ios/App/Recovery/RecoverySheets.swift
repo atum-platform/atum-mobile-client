@@ -67,8 +67,7 @@ struct RecoveryKeySheet: View {
                 }
                 .padding(kit.space(.s4))
             }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
@@ -205,8 +204,7 @@ struct RestoreMessagesSheet: View {
                 if state == .done { doneContent }
                 else { form }
             }
-            .navigationTitle(copy("src.matrix.chat-copy.copies.restoreMessages"))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy("src.matrix.chat-copy.copies.restoreMessages"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }

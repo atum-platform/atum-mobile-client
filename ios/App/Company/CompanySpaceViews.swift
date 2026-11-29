@@ -199,8 +199,7 @@ struct CompanyOverviewSheet: View {
                 }
             }
             // P6: a sheet keeps the system sheet background, not a custom fill.
-            .navigationTitle(team.companyOverview)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(team.companyOverview)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }
@@ -333,8 +332,7 @@ struct TeamSpaceActivitySheet: View {
             // P6: a sheet keeps the system sheet background, not a custom fill.
             .refreshable { await reload() }
             .onChange(of: filter) { _, _ in visible = CompanyActivityFeed.pageSize }
-            .navigationTitle(copy.activityTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy.activityTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }
@@ -443,8 +441,7 @@ struct TeamSpaceSavedSheet: View {
             }
             .listStyle(.plain)
             // P6: a sheet keeps the system sheet background, not a custom fill.
-            .navigationTitle(copy.savedTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy.savedTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }

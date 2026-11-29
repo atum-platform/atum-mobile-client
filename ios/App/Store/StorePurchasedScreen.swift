@@ -78,8 +78,7 @@ struct StorePurchasedScreen: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(kit.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(copy(StoreCopyKey.purchasedTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(StoreCopyKey.purchasedTitle))
         .refreshable { await commerce.refresh() }
         .task { if !commerce.busy { await commerce.refresh() } }
         .accessibilityIdentifier("store.purchased")

@@ -134,10 +134,10 @@ private struct DriveDirectoryView: View {
             }
         }
         .background(atum?.color(.ground, scheme: scheme).ignoresSafeArea())
-        // FlowPhone2 › Drive: a large title at the root; a folder keeps its
-        // name inline with native back.
-        .navigationTitle(Text(verbatim: route?.current.name ?? copy.title))
-        .navigationBarTitleDisplayMode(route == nil ? .large : .inline)
+        // No drawn title at the root or in a folder (owner, 29 Nov 2026: no
+        // screen titles on the phone). The folder's name is spoken only; the
+        // native back and the long-press back menu still lead up the path.
+        .phoneScreenName(Text(verbatim: route?.current.name ?? copy.title))
         .toolbar {
             if !presentation.items.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) { viewMenu }

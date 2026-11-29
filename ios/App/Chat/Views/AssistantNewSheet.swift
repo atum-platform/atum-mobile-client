@@ -197,8 +197,7 @@ struct AssistantNewSheet: View {
         }
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(copy("src.matrix.roster-create-copy.copies.newAssistant"))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy("src.matrix.roster-create-copy.copies.newAssistant"))
         .toolbar {
             if let created, running == nil {
                 // Desktop: once the assistant exists, Cancel becomes Done and

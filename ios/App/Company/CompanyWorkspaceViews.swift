@@ -273,16 +273,19 @@ struct TeamSpaceScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         // P6 (UX audit issue 7, owner decision 4): one header row. The open
-        // company's name is the inline title and its title menu switches
-        // company; the page, Board · List and Mine sit in one bar menu. It
-        // replaces the company capsule, the large title and the segmented
-        // rows. With no company the root keeps the large "Team space" (the
-        // board's short "Team" has no exported key, gap F12).
-        .navigationTitle(presentation.workspace?.title
+        // company's logo leads the bar and opens the company switcher menu;
+        // the page, Board · List and Mine sit in one bar menu. It replaces the
+        // company capsule, the large title and the segmented rows.
+        // No drawn title (owner, 29 Nov 2026: "no i don't want the screen
+        // titles on any screen on mobile"): the company's name, or "Team
+        // space" with no company, is spoken only. With nothing in the bar (no
+        // company and no invitation) the bar is hidden and its height goes to
+        // the page.
+        .phoneScreenName(presentation.workspace?.title
                          ?? design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceTitle"))
-        .navigationBarTitleDisplayMode(presentation.workspace == nil ? .large : .inline)
-        .toolbarTitleMenu { titleMenu }
         .toolbar { toolbar }
+        .toolbarVisibility(presentation.workspace == nil && presentation.invitations.isEmpty
+                           ? .hidden : .automatic, for: .navigationBar)
         .sensoryFeedback(.selection, trigger: page.wrappedValue)
         .sensoryFeedback(.selection, trigger: boardPreference.wrappedValue.view)
         .sheet(isPresented: $showsOverview) {
@@ -732,6 +735,11 @@ struct TeamSpaceScreen: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if let workspace = presentation.workspace {
+            // The company switcher, where the title menu was before titles
+            // left the phone (owner, 29 Nov 2026). Drawn without the bar's
+            // shared glass, like Home's account face, so it reads as the logo.
+            ToolbarItem(placement: .topBarLeading) { switcherMenu(workspace) }
+                .sharedBackgroundVisibility(.hidden)
             // P6 root header rule: the page's view menu, then the company's
             // Activity and "…" as their own group.
             ToolbarItem(placement: .topBarTrailing) { viewMenu }
@@ -807,9 +815,21 @@ struct TeamSpaceScreen: View {
         .accessibilityIdentifier("company.menu")
     }
 
-    /// The open company's title menu (`.toolbarTitleMenu`, owner decision 4):
-    /// every company, the open one checked and each with its mark in words,
-    /// then Companies, the switcher sheet with invitations and Create.
+    /// The open company's logo in the bar's leading slot. It opens the
+    /// company menu below (owner decision 4's switcher, formerly the title
+    /// menu). VoiceOver reads the company's name.
+    private func switcherMenu(_ workspace: CompanyWorkspacePresentation) -> some View {
+        Menu { titleMenu } label: {
+            CompanyLogo(name: workspace.title, logoURI: presentation.logos[workspace.id],
+                        size: HomeAccountFace.size, loadMatrixThumbnail: actions.loadMatrixThumbnail)
+        }
+        .accessibilityLabel(Text(verbatim: workspace.title))
+        .accessibilityIdentifier("company.switcher")
+    }
+
+    /// The switcher menu (owner decision 4): every company, the open one
+    /// checked and each with its mark in words, then Companies, the switcher
+    /// sheet with invitations and Create.
     @ViewBuilder private var titleMenu: some View {
         if presentation.workspace != nil {
             Section {
@@ -1276,8 +1296,7 @@ struct CompanySwitcherSheet: View {
                 }
             }
             // P6: a sheet keeps the system sheet background, not a custom fill.
-            .navigationTitle(copy.companiesTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy.companiesTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }
@@ -1429,8 +1448,7 @@ struct CompanyCreateForm: View {
                 .atumDesign(visual: AtumVisualSystem(design: design))
             }
         }
-        .navigationTitle(copy.newCompanyTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.newCompanyTitle)
         .sensoryFeedback(.error, trigger: failure)
         .task { nameFocused = true }
         .accessibilityIdentifier("company.create")
@@ -1511,8 +1529,7 @@ struct CompanyMembersView: View {
                 }
             }
         }
-        .navigationTitle(copy.membersTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.membersTitle)
         .accessibilityIdentifier("company.members.list")
     }
 }

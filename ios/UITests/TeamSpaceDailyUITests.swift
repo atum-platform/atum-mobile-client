@@ -35,7 +35,7 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
         XCTAssertTrue(element(app, "company.section").waitForExistence(timeout: 3))
         let general = app.buttons.matching(identifier: "company.channel.general").firstMatch
         XCTAssertTrue(general.waitForExistence(timeout: 3), boundedHierarchy(app))
-        XCTAssertTrue(companyTitle(app, "Anka").exists, "the company title carries the switcher")
+        XCTAssertTrue(companyTitle(app, "Anka").exists, "the company logo carries the switcher")
         XCTAssertFalse(element(app, "company.channels.sheet").exists)
 
         general.tap()

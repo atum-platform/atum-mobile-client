@@ -200,8 +200,7 @@ struct PhoneConversationModelPicker: View {
                 ProgressView().accessibilityIdentifier("assistant.model.loading")
             }
         }
-        .navigationTitle(phoneCopy(.title))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(phoneCopy(.title))
     }
 
     @MainActor private func load() async {
@@ -521,8 +520,7 @@ struct PhoneModelDestinationsPicker: View {
         // the list giving way to the training card.
         ZStack { content }
             .onDisappear(perform: retire)
-            .navigationTitle(design.text("desktop.atum.settings.model"))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(design.text("desktop.atum.settings.model"))
             .task { await load() }
     }
 

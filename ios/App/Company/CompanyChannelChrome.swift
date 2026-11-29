@@ -418,8 +418,7 @@ struct CompanyPinnedMessagesView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle(rows.map { team.pinnedMessageCount($0.count) } ?? team.pinnedMessages)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(rows.map { team.pinnedMessageCount($0.count) } ?? team.pinnedMessages)
         .task(id: roomID) {
             rows = await actions?.loadPinned?(roomID)
             loaded = true
