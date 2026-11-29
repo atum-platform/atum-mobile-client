@@ -3,6 +3,28 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+struct PendingRecoverySave: Identifiable {
+    let id: UUID
+}
+
+extension View {
+    @MainActor
+    func recoverySignOutTimeoutAlert(design: LiveDesign, isPresented: Binding<Bool>,
+                                    wait: @escaping () -> Void, signOut: @escaping () -> Void) -> some View {
+        // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting
+        // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait
+        let bodyKey = "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting"
+        let waitKey = "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait"
+        return alert(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"), isPresented: isPresented) {
+            Button(design.copy.contains(waitKey) ? design.text(waitKey) : "Keep Waiting", role: .cancel, action: wait)
+            Button(design.text("desktop.dm.signOut"), role: .destructive, action: signOut)
+        } message: {
+            Text(design.copy.contains(bodyKey) ? design.text(bodyKey)
+                 : "Recovery is taking longer than expected. If you sign out now, you could lose a new recovery key.")
+        }
+    }
+}
+
 enum RecoveryKeyDisplay {
     static func value(_ rawValue: String, sceneIsActive: Bool) -> String {
         let grouped = grouped(rawValue)

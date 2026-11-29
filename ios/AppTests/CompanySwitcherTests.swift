@@ -205,14 +205,18 @@ final class CompanySwitcherTests: XCTestCase {
 
         // A result whose company does not own the room changes nothing.
         let mislabeled = result(company: companyA, room: roomB, channel: channelB)
-        var opened = await HomeSearchRoute.open(mislabeled, workspace: workspace, confirm: { true }, route: route)
+        var opened = await HomeSearchRoute.open(mislabeled, workspace: workspace,
+                                               router: router, navigation: router.claimNavigation(),
+                                               confirm: { true }, route: route)
         XCTAssertFalse(opened)
         XCTAssertEqual(workspace.activeCompanyID, companyA)
         XCTAssertNil(router.teamSpaceRoomID)
 
         // An unconfirmed result changes nothing either.
         let fromB = result(company: companyB, room: roomB, channel: channelB)
-        opened = await HomeSearchRoute.open(fromB, workspace: workspace, confirm: { false }, route: route)
+        opened = await HomeSearchRoute.open(fromB, workspace: workspace,
+                                           router: router, navigation: router.claimNavigation(),
+                                           confirm: { false }, route: route)
         XCTAssertFalse(opened)
         XCTAssertEqual(workspace.activeCompanyID, companyA)
 
@@ -220,6 +224,7 @@ final class CompanySwitcherTests: XCTestCase {
         search.text.wrappedValue = "launch"
         let generation = search.generation
         opened = await HomeSearchRoute.open(fromB, workspace: workspace,
+                                            router: router, navigation: router.claimNavigation(),
                                             isCurrent: { search.isCurrent(generation) },
                                             confirm: {
             search.dismiss()
@@ -230,11 +235,45 @@ final class CompanySwitcherTests: XCTestCase {
         XCTAssertNil(router.teamSpaceRoomID)
 
         // The confirmed result from B: B active, B's room open in Workplace.
-        opened = await HomeSearchRoute.open(fromB, workspace: workspace, confirm: { true }, route: route)
+        opened = await HomeSearchRoute.open(fromB, workspace: workspace,
+                                           router: router, navigation: router.claimNavigation(),
+                                           confirm: { true }, route: route)
         XCTAssertTrue(opened, "a valid result from another company did not open")
         XCTAssertEqual(workspace.activeCompanyID, companyB)
         XCTAssertEqual(router.selectedTab, .teamSpace)
         XCTAssertEqual(router.teamSpaceRoomID, roomB)
+    }
+
+    @MainActor
+    func testSlowHomeCompanyHitCannotOverrideDriveTab() async throws {
+        let account = "switcher-" + UUID().uuidString
+        defer { clearPrefs(account) }
+        let workspace = try model(try api(companies: [companyA, companyB]), account: account)
+        await workspace.refresh()
+        let router = Router()
+        let result = CompanySearchResult(companyID: companyB, channelID: channelB, roomID: roomB,
+                                         channelName: "general", eventID: "$hit", sender: "@lan:atum.test",
+                                         snippet: "launch", at: 0)
+        let search = HomeSearchController(sources: HomeSearchSources())
+        search.text.wrappedValue = "launch"
+        let query = search.generation
+        let navigation = router.claimNavigation()
+        let opened = await HomeSearchRoute.open(result, workspace: workspace, router: router, navigation: navigation,
+                                               isCurrent: { search.isCurrent(query) }, confirm: {
+            await Task { @MainActor in
+                router.select(tab: .drive)
+                search.setForeground(false)
+            }.value
+            XCTAssertTrue(search.isCurrent(query), "disappearing Home retains the query")
+            return true
+        }) { roomID, _ in
+            router.openTeamSpace(roomId: roomID)
+            return true
+        }
+        XCTAssertFalse(opened)
+        XCTAssertEqual(router.selectedTab, .drive)
+        XCTAssertEqual(workspace.activeCompanyID, companyA)
+        XCTAssertNil(router.teamSpaceRoomID)
     }
 
     // MARK: Last-used company

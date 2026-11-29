@@ -84,11 +84,15 @@ struct AppRoot: View {
     @State private var assistantActivity = HomeAssistantActivity()
     /// A listing hire outlives the New assistant sheet (desktop D9).
     @State private var listingHire = ListingHireFlow()
-    @State private var openRequestGeneration: UInt64 = 0
     @State private var dismissChatPresentationRequest: UInt64 = 0
     @State private var signInAttempt = SignInAttemptGate()
     @State private var confirmsStatusSignOut = false
     @State private var statusRecoverySheet = false
+    @State private var statusPendingRecoverySave: PendingRecoverySave?
+    @State private var statusSavedPendingKey = false
+    @State private var statusRecoverySignOutTimedOut = false
+    @State private var statusSavedLegacyKey = false
+    @State private var statusAllowUnfinishedAfterLegacySave = false
     @State private var statusSignOutError = false
     @State private var legalLinks = ChatLinkRouter()
     @State private var roomlessAppFallback: AppBotContinueRequest?
@@ -236,7 +240,13 @@ struct AppRoot: View {
             }
             .atumDesign(design)
         }
-        .sheet(isPresented: $statusRecoverySheet) {
+        .sheet(isPresented: $statusRecoverySheet, onDismiss: {
+            let allowUnfinished = statusAllowUnfinishedAfterLegacySave
+            statusAllowUnfinishedAfterLegacySave = false
+            guard statusSavedLegacyKey else { return }
+            statusSavedLegacyKey = false
+            Task { await performStatusSignOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: allowUnfinished) }
+        }) {
             RecoveryKeySheet(design: design, mode: .saveBeforeSignOut,
                              load: {
                                  model.currentRecoveryKey().map(RecoveryKeyLoadResult.value)
@@ -244,12 +254,28 @@ struct AppRoot: View {
                              },
                              primary: {
                                  model.markRecoveryKeySaved()
-                                 let succeeded = await model.signOutFromStatus(
-                                     confirmedRecoverySaved: true
-                                 )
-                                 if !succeeded { statusSignOutError = true }
-                                 return succeeded
+                                 statusSavedLegacyKey = true
+                                 return true
                              })
+        }
+        .sheet(item: $statusPendingRecoverySave, onDismiss: {
+            guard statusSavedPendingKey else { return }
+            statusSavedPendingKey = false
+            if model.statusRequiresRecoverySave { statusRecoverySheet = true }
+            else { Task { await performStatusSignOut() } }
+        }) { pending in
+            if let security = securityActions {
+                NavigationStack {
+                    RecoveryKeySaveView(design: design, id: pending.id, actions: security,
+                                        mode: .beforeSignOut(signOut: {
+                                            statusSavedPendingKey = true
+                                            return true
+                                        }),
+                                        onSaved: {},
+                                        close: { statusPendingRecoverySave = nil })
+                }
+                .atumDesign(design)
+            }
         }
         .confirmationDialog(
             design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
@@ -257,17 +283,21 @@ struct AppRoot: View {
             titleVisibility: .visible
         ) {
             Button(design.text("desktop.dm.signOut"), role: .destructive) {
-                Task {
-                    let succeeded = await model.signOutFromStatus(confirmedRecoverySaved: false)
-                    if !succeeded {
-                        statusSignOutError = true
-                    }
-                }
+                Task { await performStatusSignOut() }
             }
             Button(design.text("src.matrix.chat-copy.copies.cancel")) {}
         } message: {
             Text(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutBody"))
         }
+        .recoverySignOutTimeoutAlert(design: design, isPresented: $statusRecoverySignOutTimedOut,
+                                    wait: { Task { await performStatusSignOut() } }, signOut: {
+            if model.statusRequiresRecoverySave {
+                statusAllowUnfinishedAfterLegacySave = true
+                statusRecoverySheet = true
+            } else {
+                Task { await performStatusSignOut(allowUnfinishedRecovery: true) }
+            }
+        })
         .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
                isPresented: $statusSignOutError) {
             Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
@@ -347,6 +377,16 @@ struct AppRoot: View {
             statusRecoverySheet = true
         } else {
             confirmsStatusSignOut = true
+        }
+    }
+
+    private func performStatusSignOut(confirmedRecoverySaved: Bool = false, allowUnfinishedRecovery: Bool = false) async {
+        switch await model.signOutFromStatus(confirmedRecoverySaved: confirmedRecoverySaved,
+                                            allowUnfinishedRecovery: allowUnfinishedRecovery) {
+        case .signedOut: break
+        case .interrupted(.pendingSave(let id)): statusPendingRecoverySave = PendingRecoverySave(id: id)
+        case .interrupted(.operationTimedOut): statusRecoverySignOutTimedOut = true
+        case .failed: statusSignOutError = true
         }
     }
 
@@ -719,7 +759,7 @@ struct AppRoot: View {
             },
             markRecoveryKeySaved: { model.markRecoveryKeySaved() },
             restoreMessages: { await model.restoreMessages(using: $0) },
-            signOut: { await model.signOut(confirmedRecoverySaved: $0) },
+            signOut: { await model.signOut(confirmedRecoverySaved: $0, allowUnfinishedRecovery: $1) },
             openWebPage: openLegal,
             saveProfileName: { await model.saveProfileName($0) },
             saveProfilePhoto: { await model.saveProfilePhoto($0) },
@@ -1107,13 +1147,13 @@ struct AppRoot: View {
                     guard model.liveMatrix === matrix else { return CompanySearchBatch() }
                     return await model.homeCompanySearch(term, tab: tab)
                 },
-                open: { result, isCurrent in
+                open: { result, navigation, isCurrent in
                     let eligible: HomeSearchSources.IsCurrent = {
                         isCurrent() && model.liveMatrix === matrix && model.homeSearchEligibility().allows(result)
                     }
                     // ML3: placed at the exact event, as Team Space search does.
                     return await HomeSearchRoute.open(
-                        result, workspace: model.companyWorkspace,
+                        result, workspace: model.companyWorkspace, router: router, navigation: navigation,
                         isCurrent: eligible,
                         confirm: { await model.openHomeSearchResult(result) },
                         route: { roomID, company in
@@ -1127,7 +1167,7 @@ struct AppRoot: View {
         }
         // ML3 S1/S2 hook (`HomeSearchLive.swift`): personal and device-only
         // message search, routed to the exact event.
-        actions.messageSearch = model.homeMessageSearchActions { target, company, isCurrent in
+        actions.messageSearch = model.homeMessageSearchActions(router: router) { target, company, isCurrent in
             await routeRoom(target.roomID, requiringCompany: company, message: target, isCurrent: isCurrent) == .opened
         }
         // S9 Private at creation (ML5): hidden until this phone is ready.
@@ -1236,7 +1276,11 @@ struct AppRoot: View {
     }
 
     private func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil) {
-        Task { _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany) }
+        let request = router.claimNavigation()
+        Task {
+            guard request == router.navigationGeneration else { return }
+            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany)
+        }
     }
 
     private func openTeamSpaceChannel(_ roomID: String, companyID: String) async -> RoomOpenResult {
@@ -1247,10 +1291,10 @@ struct AppRoot: View {
     }
 
     private func openTeamSpaceSearchResult(_ result: CompanySearchResult) async -> RoomOpenResult {
-        let generation = openRequestGeneration
         guard let matrix = model.liveMatrix else { return .failed }
+        let generation = router.claimNavigation()
         let confirmed = await model.openHomeSearchResult(result)
-        guard !Task.isCancelled, generation == openRequestGeneration, router.selectedTab == .teamSpace,
+        guard !Task.isCancelled, generation == router.navigationGeneration, router.selectedTab == .teamSpace,
               model.companyWorkspace.activeCompanyID == result.companyID else { return .superseded }
         guard confirmed else { return .failed }
         return await routeRoom(result.roomID, requiringCompany: result.companyID,
@@ -1303,10 +1347,9 @@ struct AppRoot: View {
         groupThreads.clearPendingSearchReply()
         if requestedDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: roomID) }
         prepareRoot(requestedDestination, roomID: roomID, stagedCold: stagedCold)
-        openRequestGeneration &+= 1
-        let request = openRequestGeneration
+        let request = router.navigationGeneration
         func ownsRoute() -> Bool {
-            request == openRequestGeneration && router.selectedTab == requestedDestination.tab
+            request == router.navigationGeneration && router.selectedTab == requestedDestination.tab
         }
         func stillCurrent() -> Bool {
             !Task.isCancelled && ownsRoute() && fenceHolds()
@@ -1408,7 +1451,6 @@ struct AppRoot: View {
         }
         router.onOpenApp = { slug in requestAppOpen(slug) }
         router.onUserSelectedTab = { tab in
-            openRequestGeneration &+= 1
             // A tab return keeps that tab's stack: its open chat reopens, a
             // root stays the root. It never restores the last chat; only
             // the account scope's launch intent does.
@@ -1433,13 +1475,13 @@ struct AppRoot: View {
     }
 
     private func requestAppOpen(_ slug: String) {
+        let request = router.claimNavigation()
         Task {
-            openRequestGeneration &+= 1
-            let request = openRequestGeneration
+            guard request == router.navigationGeneration, router.selectedTab == .home else { return }
             let openedRoomID = await model.openExistingAppBot(slug) {
-                request == openRequestGeneration && router.selectedTab == .home
+                request == router.navigationGeneration && router.selectedTab == .home
             }
-            guard request == openRequestGeneration, router.selectedTab == .home else { return }
+            guard request == router.navigationGeneration, router.selectedTab == .home else { return }
             if let openedRoomID {
                 router.open(roomId: openedRoomID)
             } else if !model.beginRoomlessAppOnboarding(slug),

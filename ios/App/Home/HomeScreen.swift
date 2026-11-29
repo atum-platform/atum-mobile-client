@@ -1282,14 +1282,15 @@ struct HomeScreen: View {
     private func openHit(_ hit: HomeMessageHit) {
         guard let search, openingHitID == nil else { return }
         let generation = search.generation
+        let navigation = router.claimNavigation()
         let scope = search.scope
         openingHitID = hit.id
         Task { @MainActor in
             let opened: Bool
             if let messages = actions.messageSearch {
-                opened = await messages.open(hit, scope) { search.isCurrent(generation) }
+                opened = await messages.open(hit, scope, navigation) { search.isCurrent(generation) }
             } else if case let .company(result) = hit.origin, let global = actions.globalSearch {
-                opened = await global.open(result) { search.isCurrent(generation) }
+                opened = await global.open(result, navigation) { search.isCurrent(generation) }
             } else {
                 opened = false
             }
@@ -1322,9 +1323,10 @@ struct HomeScreen: View {
     private func openResult(_ result: CompanySearchResult) {
         guard let global = actions.globalSearch, let search, openingResultID == nil else { return }
         let generation = search.generation
+        let navigation = router.claimNavigation()
         openingResultID = result.id
         Task { @MainActor in
-            let opened = await global.open(result) { search.isCurrent(generation) }
+            let opened = await global.open(result, navigation) { search.isCurrent(generation) }
             openingResultID = nil
             if !opened, search.isCurrent(generation) {
                 actionFailure &+= 1

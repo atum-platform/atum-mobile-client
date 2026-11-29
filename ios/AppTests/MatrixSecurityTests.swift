@@ -1,10 +1,11 @@
-import AtumNativeAPI
 import CryptoKit
 import Foundation
 import MatrixRustSDK
 import Network
+import Security
 import XCTest
 @testable import AtumMobile
+@testable import AtumNativeAPI
 
 @MainActor
 final class MatrixSecurityTests: XCTestCase {
@@ -347,38 +348,60 @@ final class MatrixSecurityTests: XCTestCase {
         try await phone.pause()
     }
 
-    func testExplicitSetupPreservesBackupCreatedAfterAbsenceCheck() async throws {
+    func testLiveSetupProvisionsWhenServerConfirmsNoBackup() async throws {
         let server = try SecurityFixtureHomeserver()
         defer { server.stop() }
-        let endpoint = try await server.start()
-        let phone = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: true, oauth: true)
-        let sdk = phone.encryption()
-        await sdk.waitForE2eeInitializationTasks()
-        let backupExists = try await sdk.backupExistsOnServer()
-        XCTAssertFalse(backupExists)
-        do {
-            try await MatrixLiveRuntime.requireSafeRecoveryCreation { try await sdk.backupExistsOnServer() }
-        } catch {
-            XCTAssertEqual(error as? MatrixSecurityFailure, .recoveryNotReady)
-        }
+        let runtime = try await provisionableRuntime(server)
+        defer { clearFixtureReceipt(runtime) }
         XCTAssertTrue(server.recoveryWrites.isEmpty)
 
-        let other = try await fixtureClient(endpoint, device: "OTHER", autoCrossSigning: false, oauth: true)
-        await other.encryption().waitForE2eeInitializationTasks()
-        _ = try await other.encryption().enableRecovery(
-            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
-        )
-        let established = try server.recoveryFingerprint()
-        do {
-            try await MatrixLiveRuntime.requireSafeRecoveryCreation { try await sdk.backupExistsOnServer() }
-        } catch {
-            XCTAssertEqual(error as? MatrixSecurityFailure, .existingRecovery)
-        }
-        XCTAssertEqual(try server.recoveryFingerprint(), established)
+        let id = try await runtime.setupRecovery()
+        XCTAssertTrue(try runtime.withRecoveryKey(id) { !$0.isEmpty })
+        let pending = try await runtime.recoverySignOutInterruption()
+        XCTAssertEqual(pending, .pendingSave(id))
         XCTAssertEqual(server.activeBackupVersion, "1")
+        XCTAssertTrue(server.hasDefaultStorageKey)
         XCTAssertEqual(server.recoveryWrites.filter { $0.contains("backup") }, ["create backup"])
-        try await other.pause()
-        try await phone.pause()
+        XCTAssertGreaterThanOrEqual(server.backupChecksBeforeFirstWrite, 2)
+        await runtime.pause()
+    }
+
+    func testLiveSetupRefusesExistingBackupAndRechecksBeforeWriting() async throws {
+        for absentFirst in [false, true] {
+            let server = try SecurityFixtureHomeserver()
+            defer { server.stop() }
+            let runtime = try await provisionableRuntime(server)
+            defer { clearFixtureReceipt(runtime) }
+            server.seedExistingBackup(absentFirst: absentFirst)
+            let established = try server.recoveryFingerprint()
+            await assertSetupRefused(runtime, as: .existingRecovery)
+            XCTAssertEqual(try server.recoveryFingerprint(), established)
+            XCTAssertEqual(server.activeBackupVersion, "1")
+            XCTAssertTrue(server.recoveryWrites.isEmpty)
+            await runtime.pause()
+        }
+    }
+
+    func testLiveSetupRefusesFailedServerBackupCheck() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let runtime = try await provisionableRuntime(server)
+        defer { clearFixtureReceipt(runtime) }
+        server.failBackupChecks()
+        await assertSetupRefused(runtime, as: .recoveryNotReady)
+        XCTAssertTrue(server.recoveryWrites.isEmpty)
+        XCTAssertFalse(server.hasServerBackup)
+        await runtime.pause()
+    }
+
+    private func assertSetupRefused(_ runtime: MatrixLiveRuntime, as expected: MatrixSecurityFailure,
+                                    file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await runtime.setupRecovery()
+            XCTFail("Setup proceeded without confirmed absence", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? MatrixSecurityFailure, expected, file: file, line: line)
+        }
     }
 
     func testSignOutWaitsForSuspendedSetupAndRequiresItsNewReceiptToBeSaved() async throws {
@@ -413,7 +436,7 @@ final class MatrixSecurityTests: XCTestCase {
             try await signOut.value
             XCTFail("sign-out authorized a newly generated unsaved key")
         } catch {
-            XCTAssertEqual(error as? LocalSignOutFailure, .confirmationRequired)
+            XCTAssertEqual(error as? RecoverySignOutInterruption, .pendingSave(id))
         }
         XCTAssertFalse(reachedDestructiveBoundary)
         XCTAssertEqual(receipt?.pendingSaveID, id)
@@ -422,6 +445,70 @@ final class MatrixSecurityTests: XCTestCase {
         try await gate.beginSignOut()
         defer { gate.endSignOut() }
         XCTAssertTrue(try gate.requireSignOutReceipt { receipt }, "the saved receipt is included in cleanup")
+    }
+
+    func testLiveSignOutRecoveryWaitTimesOutAndCanProceedWithExplicitChoice() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let gate = MatrixRecoveryOperationGate(waitLimit: .milliseconds(50))
+        let runtime = try await provisionableRuntime(server, gate: gate)
+        defer { clearFixtureReceipt(runtime) }
+        try gate.beginOperation()
+        defer { gate.endOperation() }
+
+        let started = ContinuousClock.now
+        var finished = false
+        let waiting = Task { @MainActor in
+            defer { finished = true }
+            let preflight = try await runtime.recoverySignOutInterruption()
+            XCTAssertEqual(preflight, .operationTimedOut)
+            do {
+                try await runtime.beginRecoverySignOut(allowUnfinishedRecovery: false)
+                XCTFail("An unfinished operation requires an explicit choice")
+            } catch {
+                XCTAssertEqual(error as? RecoverySignOutInterruption, .operationTimedOut)
+            }
+        }
+        await waitFor { finished }
+        guard finished else { return }
+        try await waiting.value
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
+        XCTAssertTrue(gate.operationInFlight)
+
+        try await runtime.beginRecoverySignOut(allowUnfinishedRecovery: true)
+        XCTAssertFalse(try runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: true))
+        let id = UUID()
+        try MatrixRecoverySaveStore(ticket: runtime.ticket).write(id: id, storageKeyID: nil, pendingKey: "fixture")
+        XCTAssertThrowsError(try runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: true)) {
+            XCTAssertEqual($0 as? RecoverySignOutInterruption, .pendingSave(id))
+        }
+        runtime.endRecoverySignOut()
+        let pending = try await runtime.recoverySignOutInterruption()
+        XCTAssertEqual(pending, .pendingSave(id))
+        await runtime.pause()
+    }
+
+    func testCancellingSignOutWaitReleasesRecoveryGate() async throws {
+        let gate = MatrixRecoveryOperationGate()
+        try gate.beginOperation()
+        defer { gate.endOperation() }
+        var started = false
+        let waiting = Task { @MainActor in
+            started = true
+            try await gate.beginSignOut()
+        }
+        await waitFor { started }
+        let cancelledAt = ContinuousClock.now
+        waiting.cancel()
+        do {
+            try await waiting.value
+            XCTFail("A cancelled sign-out wait must throw")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertLessThan(cancelledAt.duration(to: .now), .seconds(2))
+        try await gate.beginSignOut(allowUnfinishedRecovery: true)
+        gate.endSignOut()
     }
 
     func testPinnedBinaryResetDeletesRecoveryBeforeOAuthApproval() async throws {
@@ -471,6 +558,57 @@ final class MatrixSecurityTests: XCTestCase {
         return client
     }
 
+    private func provisionableRuntime(_ server: SecurityFixtureHomeserver,
+                                      gate: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate()) async throws
+        -> MatrixLiveRuntime {
+        let endpoint = try await server.start()
+        let client = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: true, oauth: true)
+        let encryption = client.encryption()
+        await encryption.waitForE2eeInitializationTasks()
+        XCTAssertEqual(encryption.verificationState(), .verified)
+        XCTAssertEqual(encryption.recoveryState(), .disabled)
+
+        // Use the real SDK client and session guards while keeping the
+        // fixture custody record away from the app's active Keychain slot.
+        let clients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z")
+        let url = try XCTUnwrap(URL(string: "https://login.example.org"))
+        let metadata = MASMetadata(issuer: url.absoluteString, authorizationEndpoint: url,
+                                   tokenEndpoint: url, jwksURI: url, revocationEndpoint: url,
+                                   signingAlgorithms: ["ES256"])
+        let session = try client.session()
+        let stored = MatrixStoredSession(userID: session.userId, deviceID: session.deviceId,
+                                         homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
+                                         accessToken: session.accessToken, refreshToken: "fixture-refresh",
+                                         expiresAt: Date().addingTimeInterval(600))
+        let curveKey = await encryption.curve25519Key()
+        let signingKey = await encryption.ed25519Key()
+        let envelope = MatrixCustodyRecord.Envelope(
+            version: 1, installationID: UUID(), generation: UUID(), issuer: metadata.issuer,
+            subject: "fixture", session: stored, passphrase: Data(repeating: 42, count: 32).base64EncodedString(),
+            phase: .ready, deviceKeys: .init(curve: try XCTUnwrap(curveKey), ed: try XCTUnwrap(signingKey))
+        )
+        let reader = MatrixSessionReader(clients: clients, metadata: metadata,
+                                         operations: try FixtureCustodyReader(envelope))
+        let ticket = try reader.loadCurrent()
+        return try MatrixLiveRuntime(
+            loopbackClient: client, ticket: ticket, reader: reader,
+            sessionStore: MatrixSessionKeychain(generation: ticket.generation, clients: clients, metadata: metadata),
+            recoveryOperations: gate
+        )
+    }
+
+    private func clearFixtureReceipt(_ runtime: MatrixLiveRuntime) {
+        if (try? MatrixRecoverySaveStore(ticket: runtime.ticket).read()) != nil {
+            XCTAssertEqual(SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: LocalSignOutCoordinator.recoverySaveService,
+                kSecAttrAccount as String: runtime.ticket.generation.uuidString,
+                kSecAttrAccessGroup as String: MatrixRecoveryKeychain.accessGroup,
+                kSecUseDataProtectionKeychain as String: true
+            ] as CFDictionary), errSecSuccess)
+        }
+    }
+
     private func makeController(_ native: NativeSAS, timeout: Duration = .seconds(30)) -> MatrixSASVerification {
         MatrixSASVerification(userID: "@me:example.org", deviceID: "PHONE", timeout: timeout,
                               requireCurrent: { try Task.checkCancellation() }, load: { native })
@@ -515,6 +653,25 @@ final class MatrixSecurityTests: XCTestCase {
             "state": "assigned", "handle": "person", "principal": "00000000-0000-4000-8000-175097128f22",
             "kind": kind, "generation": 1, "matrixUser": user
         ]))
+    }
+}
+
+private struct FixtureCustodyReader: MatrixKeychainReading {
+    let encoded: Data
+
+    init(_ envelope: MatrixCustodyRecord.Envelope) throws {
+        encoded = try JSONEncoder().encode(envelope)
+    }
+
+    func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
+        let attributes = MatrixCustodyRecord.match.merging([
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]) { _, new in new }
+        if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
+            return (errSecSuccess, [attributes] as CFArray)
+        }
+        let item = attributes.merging([kSecValueData as String: encoded]) { _, new in new }
+        return (errSecSuccess, item as CFDictionary)
     }
 }
 
@@ -570,6 +727,9 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private var signingStatuses: [Int] = []
     private var messages: [String] = []
     private var writes: [String] = []
+    private var backupCheckCount = 0
+    private var initialAbsence = false
+    private var deniesBackupChecks = false
 
     init(requireSigningApproval: Bool = false) throws {
         self.requireSigningApproval = requireSigningApproval
@@ -586,6 +746,19 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     var hasServerIdentity: Bool { queue.sync { !identity.isEmpty } }
     var hasDefaultStorageKey: Bool { queue.sync { accountData["m.secret_storage.default_key"]?["key"] != nil } }
     var plainMessages: [String] { queue.sync { messages } }
+    var backupChecksBeforeFirstWrite: Int { queue.sync { backupCheckCount } }
+
+    func seedExistingBackup(absentFirst: Bool) {
+        queue.sync {
+            initialAbsence = absentFirst
+            backup = ["version": "1", "count": 0, "etag": "fixture",
+                      "algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
+                      "auth_data": ["public_key": String(Data(repeating: 42, count: 32).base64EncodedString().dropLast()),
+                                    "signatures": [:]]]
+        }
+    }
+
+    func failBackupChecks() { queue.sync { deniesBackupChecks = true } }
 
     func allowSigningUpload() { queue.sync { requireSigningApproval = false } }
 
@@ -723,6 +896,12 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
                 writes.append("delete backup")
                 backup = nil
                 return (ok, [:])
+            }
+            if writes.isEmpty { backupCheckCount += 1 }
+            if deniesBackupChecks { return ("403 Forbidden", ["errcode": "M_FORBIDDEN"]) }
+            if initialAbsence {
+                initialAbsence = false
+                return notFound
             }
             return backup.map { (ok, $0) } ?? notFound
         }

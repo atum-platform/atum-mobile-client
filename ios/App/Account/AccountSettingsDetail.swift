@@ -36,6 +36,7 @@ struct AccountSettingsDetail: View {
     let presentation: AccountPresentation
     let actions: AccountActions
     let store: LiveProductStoreRead
+    let checkingSignOut: Bool
     let notificationState: AccountNotificationState
     let shareActivity: Bool
     let setShareActivity: @MainActor (Bool) async -> Bool
@@ -753,7 +754,7 @@ struct AccountSettingsDetail: View {
                     .font(.body)
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
                 Spacer()
-                if presentation.signOutInProgress {
+                if checkingSignOut || presentation.signOutInProgress {
                     AtomWait().frame(width: 20, height: 20)
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
                         .accessibilityHidden(true)
@@ -763,7 +764,7 @@ struct AccountSettingsDetail: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(presentation.signOutInProgress)
+        .disabled(checkingSignOut || presentation.signOutInProgress)
         .accessibilityIdentifier("account.sign-out")
     }
 

@@ -45,7 +45,10 @@ struct AccountScreen: View {
     @State private var recoverySheet: RecoverySheet?
     @State private var securityPresented = false
     @State private var unsavedKeyBeforeSignOut: PendingRecoverySave?
-    @State private var checkLegacyKeyAfterSave = false
+    @State private var savedKeyForSignOut: SavedKeyForSignOut?
+    @State private var allowUnfinishedAfterLegacySave = false
+    @State private var signOutPreflight: Task<Void, Never>?
+    @State private var recoverySignOutTimedOut = false
     @State private var founderDraftPresented = false
     @State private var confirmsSignOut = false
     @State private var signOutError = false
@@ -151,6 +154,7 @@ struct AccountScreen: View {
                 presentation: presentation,
                 actions: actions,
                 store: store,
+                checkingSignOut: signOutPreflight != nil,
                 notificationState: notificationState,
                 shareActivity: shareActivity,
                 setShareActivity: setShareActivity,
@@ -179,17 +183,13 @@ struct AccountScreen: View {
             .alert(copy("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
                    isPresented: $confirmsSignOut) {
                 Button(copy("desktop.dm.signOut"), role: .destructive) {
-                    Task {
-                        let result = await actions.signOut(false)
-                        if result {
-                            AccessibilityNotification.Announcement(copy("desktop.dm.signOut")).post()
-                        } else { signOutError = true }
-                    }
+                    Task { await performSignOut() }
                 }
                 Button(copy("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
             } message: {
                 Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.signOutBody"))
             }
+            .onDisappear { signOutPreflight?.cancel() }
         }
         .navigationDestination(isPresented: $showsLegal) {
             LegalScreen(design: design, openWebPage: actions.openWebPage)
@@ -212,7 +212,7 @@ struct AccountScreen: View {
                 Color.clear.onAppear { founderDraftPresented = false }
             }
         }
-        .sheet(item: $recoverySheet) { sheet in
+        .sheet(item: $recoverySheet, onDismiss: continueSignOutAfterKeySave) { sheet in
             switch sheet {
             case .show:
                 RecoveryKeySheet(design: design, mode: .show,
@@ -224,9 +224,8 @@ struct AccountScreen: View {
                 RecoveryKeySheet(design: design, mode: .saveBeforeSignOut,
                                  load: actions.loadRecoveryKey) {
                     actions.markRecoveryKeySaved()
-                    let result = await actions.signOut(true)
-                    if !result { signOutError = true }
-                    return result
+                    savedKeyForSignOut = .legacy
+                    return true
                 }
             case .restore:
                 RestoreMessagesSheet(design: design,
@@ -239,23 +238,14 @@ struct AccountScreen: View {
                 SecuritySheet(design: design, actions: security)
             }
         }
-        .sheet(item: $unsavedKeyBeforeSignOut, onDismiss: {
-            guard checkLegacyKeyAfterSave else { return }
-            checkLegacyKeyAfterSave = false
-            beginExistingSignOut()
-        }) { pending in
+        .sheet(item: $unsavedKeyBeforeSignOut, onDismiss: continueSignOutAfterKeySave) { pending in
             if let security = actions.security {
                 NavigationStack {
                     RecoveryKeySaveView(
                         design: design, id: pending.id, actions: security,
                         mode: .beforeSignOut(signOut: {
-                            if presentation.holdsRecoveryKey && !presentation.recoveryKeySavedOnThisPhone {
-                                checkLegacyKeyAfterSave = true
-                                return true
-                            }
-                            let result = await actions.signOut(false)
-                            if !result { signOutError = true }
-                            return result
+                            savedKeyForSignOut = .pending
+                            return true
                         }),
                         onSaved: {},
                         close: { unsavedKeyBeforeSignOut = nil }
@@ -264,6 +254,17 @@ struct AccountScreen: View {
                 .atumDesign(design)
             }
         }
+        .recoverySignOutTimeoutAlert(design: design, isPresented: $recoverySignOutTimedOut,
+                                    wait: beginSignOut, signOut: {
+            // Both the timeout escape and ordinary sign-out still honor the
+            // legacy recovery key's separate save requirement.
+            if requiresLegacyKeySave {
+                allowUnfinishedAfterLegacySave = true
+                recoverySheet = .saveBeforeSignOut
+            } else {
+                Task { await performSignOut(allowUnfinishedRecovery: true) }
+            }
+        })
         .alert(copy("src.matrix.chat-copy.copies.errorGeneric"), isPresented: $signOutError) {
             Button(copy("src.matrix.chat-copy.copies.retry")) { beginSignOut() }
             Button(copy("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
@@ -333,24 +334,65 @@ struct AccountScreen: View {
     }
 
     private func beginSignOut() {
+        guard signOutPreflight == nil, !presentation.signOutInProgress else { return }
         guard let security = actions.security else { return beginExistingSignOut() }
-        // The live path waits for key setup and reads the local receipt.
-        Task {
+        signOutPreflight = Task {
+            defer { signOutPreflight = nil }
             do {
-                let id: UUID?
-                if let pending = security.pendingSaveForSignOut {
-                    id = try await pending()
+                let interruption: RecoverySignOutInterruption?
+                if let check = security.signOutInterruption {
+                    interruption = try await check()
+                } else if let id = await security.snapshot()?.pendingSaveID {
+                    interruption = .pendingSave(id)
                 } else {
-                    id = await security.snapshot()?.pendingSaveID
+                    interruption = nil
                 }
-                if let id {
-                    unsavedKeyBeforeSignOut = PendingRecoverySave(id: id)
+                try Task.checkCancellation()
+                if let interruption {
+                    showSignOutInterruption(interruption)
                 } else {
                     beginExistingSignOut()
                 }
+            } catch is CancellationError {
             } catch {
                 signOutError = true
             }
+        }
+    }
+
+    private var requiresLegacyKeySave: Bool {
+        presentation.holdsRecoveryKey && !presentation.recoveryKeySavedOnThisPhone
+    }
+
+    private func continueSignOutAfterKeySave() {
+        let allowUnfinished = allowUnfinishedAfterLegacySave
+        allowUnfinishedAfterLegacySave = false
+        guard let savedKeyForSignOut else { return }
+        self.savedKeyForSignOut = nil
+        let savedLegacyKey = savedKeyForSignOut == .legacy
+        if !savedLegacyKey && requiresLegacyKeySave { beginExistingSignOut() }
+        else {
+            Task {
+                await performSignOut(confirmedRecoverySaved: savedLegacyKey, allowUnfinishedRecovery: allowUnfinished)
+            }
+        }
+    }
+
+    private func performSignOut(confirmedRecoverySaved: Bool = false, allowUnfinishedRecovery: Bool = false) async {
+        switch await actions.signOut(confirmedRecoverySaved, allowUnfinishedRecovery) {
+        case .signedOut:
+            AccessibilityNotification.Announcement(copy("desktop.dm.signOut")).post()
+        case .interrupted(let interruption):
+            showSignOutInterruption(interruption)
+        case .failed:
+            signOutError = true
+        }
+    }
+
+    private func showSignOutInterruption(_ interruption: RecoverySignOutInterruption) {
+        switch interruption {
+        case .pendingSave(let id): unsavedKeyBeforeSignOut = PendingRecoverySave(id: id)
+        case .operationTimedOut: recoverySignOutTimedOut = true
         }
     }
 
@@ -381,14 +423,14 @@ struct AccountScreen: View {
         design.text(key, arguments: arguments)
     }
 
-    private struct PendingRecoverySave: Identifiable {
-        let id: UUID
-    }
-
     private enum RecoverySheet: String, Identifiable {
         case show
         case saveBeforeSignOut
         case restore
         var id: String { rawValue }
+    }
+
+    private enum SavedKeyForSignOut {
+        case legacy, pending
     }
 }

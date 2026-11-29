@@ -95,7 +95,7 @@ struct SecurityActions {
     let confirmSaved: @MainActor (UUID) async -> Result<Void, PhoneTrustFailure>
     /// The existing restore path (`LiveAppModel.restoreMessages`), unchanged.
     let restore: @MainActor @Sendable (String) async -> RecoveryRestoreResult
-    var pendingSaveForSignOut: (@MainActor () async throws -> UUID?)? = nil
+    var signOutInterruption: (@MainActor () async throws -> RecoverySignOutInterruption?)? = nil
 }
 
 extension SecurityActions {
@@ -134,9 +134,9 @@ extension SecurityActions {
                 catch { return .failure(PhoneTrustFailure(error)) }
             },
             restore: restore,
-            pendingSaveForSignOut: { [weak runtime] in
+            signOutInterruption: { [weak runtime] in
                 guard let runtime else { throw MatrixSecurityFailure.sessionUnavailable }
-                return try await runtime.pendingRecoverySaveID()
+                return try await runtime.recoverySignOutInterruption()
             }
         )
     }

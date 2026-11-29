@@ -28,7 +28,8 @@ struct HomeGlobalSearchActions {
     /// Desktop `openGlobalEvent`: the message is checked again and its room
     /// opened. False when the check or the navigation fails; Home then posts
     /// the generic error.
-    var open: @MainActor (CompanySearchResult, @escaping HomeSearchSources.IsCurrent) async -> Bool
+    var open: @MainActor (CompanySearchResult, _ navigation: UInt64,
+                          @escaping HomeSearchSources.IsCurrent) async -> Bool
 }
 
 /// Desktop `openGlobalEvent`, end to end: the result is confirmed (message
@@ -39,10 +40,13 @@ struct HomeGlobalSearchActions {
 enum HomeSearchRoute {
     @MainActor
     static func open(_ result: CompanySearchResult, workspace: CompanyWorkspaceModel,
+                     router: Router, navigation: UInt64,
                      isCurrent: HomeSearchSources.IsCurrent = { true },
                      confirm: () async -> Bool,
                      route: (_ roomID: String, _ requiringCompany: String) async -> Bool) async -> Bool {
-        guard !Task.isCancelled, isCurrent(), await confirm(), !Task.isCancelled, isCurrent(),
+        guard !Task.isCancelled, navigation == router.navigationGeneration, isCurrent(),
+              await confirm(),
+              !Task.isCancelled, navigation == router.navigationGeneration, isCurrent(),
               workspace.activateCompany(result.companyID, owning: result.roomID) else { return false }
         return await route(result.roomID, result.companyID)
     }

@@ -314,7 +314,7 @@ struct ScriptedHomeHost: View {
                         loadRecoveryKey: { .unavailable },
                         markRecoveryKeySaved: {},
                         restoreMessages: { _ in .failed },
-                        signOut: { _ in false },
+                        signOut: { _, _ in .failed },
                         openWebPage: { _ in }
                     ),
                     store: scriptedStore,
@@ -655,8 +655,8 @@ struct ScriptedHomeHost: View {
                 return CompanySearchBatch(results: matches,
                                           searchedRoomsByCompany: ["11111111-1111-4111-8111-111111111111": rooms])
             },
-            open: { result, isCurrent in
-                guard isCurrent() else { return false }
+            open: { result, navigation, isCurrent in
+                guard navigation == router.navigationGeneration, isCurrent() else { return false }
                 UITestProbe.append("openResult \(result.eventID)", to: "home-actions.txt")
                 // "$launch-draft" stands for a room the phone can no longer
                 // open (left, or the router refused): Home says so.
@@ -731,7 +731,8 @@ struct ScriptedHomeHost: View {
                     observeRedactions: { _, _ in },
                     stopObservingRedactions: {})
             },
-            open: { hit, scope, _ in
+            open: { hit, scope, navigation, isCurrent in
+                guard navigation == router.navigationGeneration, isCurrent() else { return false }
                 UITestProbe.append("openHit \(hit.target.eventID) \(scope)", to: "home-actions.txt")
                 router.open(roomId: hit.target.roomID)
                 return true

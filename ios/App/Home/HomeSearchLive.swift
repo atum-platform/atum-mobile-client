@@ -29,12 +29,14 @@ struct HomeMessageSearchActions {
     /// Revalidates the hit (room, event, sender, thread) against the
     /// current scope, then routes to the exact event. False when the check or
     /// the route fails; the caller compares its generation before reporting.
-    var open: @MainActor (HomeMessageHit, GlobalChatSearchScope, @escaping HomeSearchSources.IsCurrent) async -> Bool
+    var open: @MainActor (HomeMessageHit, GlobalChatSearchScope, _ navigation: UInt64,
+                          @escaping HomeSearchSources.IsCurrent) async -> Bool
 }
 
 extension LiveAppModel {
     /// `route` is AppRoot's room route with exact event placement.
     func homeMessageSearchActions(
+        router: Router,
         route: @escaping @MainActor (ChatSearchEventTarget, _ requiringCompany: String?,
                                      @escaping HomeSearchSources.IsCurrent) async -> Bool
     ) -> HomeMessageSearchActions? {
@@ -85,7 +87,7 @@ extension LiveAppModel {
                     observeRedactions: { source.observeRedactions(for: $0, onChange: $1) },
                     stopObservingRedactions: { source.stopObservingRedactions() })
             },
-            open: { [weak self] hit, scope, isCurrent in
+            open: { [weak self] hit, scope, navigation, isCurrent in
                 guard let self, let live = current() else { return false }
                 switch hit.origin {
                 case let .company(result):
@@ -95,7 +97,7 @@ extension LiveAppModel {
                     // Desktop `openGlobalEvent`: the existing company check,
                     // then the company's own route, placed at the event.
                     return await HomeSearchRoute.open(
-                        result, workspace: companyWorkspace,
+                        result, workspace: companyWorkspace, router: router, navigation: navigation,
                         isCurrent: eligible,
                         confirm: { await self.openHomeSearchResult(result) },
                         route: { roomID, company in
@@ -104,9 +106,12 @@ extension LiveAppModel {
                         })
                 case let .personal(found), let .device(found):
                     let visible = scope == .plain ? homePersonalSearchRoomIDs() : homeDeviceSearchRoomIDs()
+                    let canConfirm: HomeSearchSources.IsCurrent = {
+                        navigation == router.navigationGeneration && isCurrent()
+                    }
                     guard let target = await live.confirmSearchTarget(
-                        found, scope: scope, isVisible: { visible.contains($0) }, isCurrent: isCurrent),
-                        isCurrent() else { return false }
+                        found, scope: scope, isVisible: { visible.contains($0) }, isCurrent: canConfirm),
+                        canConfirm() else { return false }
                     return await route(target, nil) { isCurrent() && current() != nil }
                 }
             })

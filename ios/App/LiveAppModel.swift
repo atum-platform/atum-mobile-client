@@ -789,33 +789,39 @@ final class LiveAppModel {
     /// save confirmation. Remote token revocation is deliberately not part of
     /// this local data-loss boundary.
     @discardableResult
-    func signOut(confirmedRecoverySaved: Bool) async -> Bool {
+    func signOut(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false) async -> AccountSignOutResult {
         guard !signOutInProgress, let current = context, let localSignOut else {
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         if holdsRecoveryKey && !(confirmedRecoverySaved || recoveryKeySavedOnThisPhone) {
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         signOutInProgress = true
         do {
-            try await current.runtime.beginRecoverySignOut()
+            try await current.runtime.beginRecoverySignOut(allowUnfinishedRecovery: allowUnfinishedRecovery)
+        } catch let interruption as RecoverySignOutInterruption {
+            signOutInProgress = false
+            return .interrupted(interruption)
         } catch {
             signOutInProgress = false
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         defer { current.runtime.endRecoverySignOut() }
         do {
             guard !Task.isCancelled, context?.runtime === current.runtime else {
                 throw LocalSignOutFailure.identityChanged
             }
-            _ = try current.runtime.requireRecoverySignOutReceipt()
+            _ = try current.runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery)
+        } catch let interruption as RecoverySignOutInterruption {
+            signOutInProgress = false
+            return .interrupted(interruption)
         } catch {
             signOutInProgress = false
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         personalChatRestoreSession.beginSignOut()
         liveMatrix?.clearPersonalChatClaimChecks()
@@ -830,7 +836,7 @@ final class LiveAppModel {
             personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
             signOutInProgress = false
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
@@ -853,12 +859,17 @@ final class LiveAppModel {
         // logged without the token and sign-out proceeds.
         await removePushForSignOut(using: current.runtime)
         if let liveMatrix { await liveMatrix.stop() }
-        liveMatrix = nil
-        await current.runtime.pause()
-
         do {
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
-            let recoverySavePresent = try current.runtime.requireRecoverySignOutReceipt()
+            // Check again before pausing the runtime so a receipt that arrived
+            // while sign-out awaited other work can still be presented for save.
+            _ = try current.runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery)
+            liveMatrix = nil
+            await current.runtime.pause()
+            guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
+            let recoverySavePresent = try current.runtime.requireRecoverySignOutReceipt(
+                allowUnfinishedRecovery: allowUnfinishedRecovery
+            )
             _ = try localSignOut.signOut(
                 installation: current.installation,
                 session: current.runtime.ticket,
@@ -887,7 +898,7 @@ final class LiveAppModel {
             await clearAccountCaches()
             signOutInProgress = false
             stage = .signedOut(nil)
-            return true
+            return .signedOut
         } catch let failure as LocalSignOutFailure where failure == .rollbackIncomplete {
             // Active and quarantined records may be split. Never reopen a
             // runtime against that uncertain namespace; bootstrap resumes the
@@ -903,7 +914,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             launchFailureOutcome = .retryLaunch
             stage = .unavailable
-            return false
+            return .failed
         } catch {
             // A staging failure rolls the active namespace back. Recompose the
             // current product instead of pretending sign-out succeeded.
@@ -911,9 +922,10 @@ final class LiveAppModel {
             context = remaining
             personalChatRestoreSession.abortSignOut(installationID: remaining.installation.id)
             signOutInProgress = false
-            signOutFailureToken &+= 1
             publishSignedIn(remaining)
-            return false
+            if let interruption = error as? RecoverySignOutInterruption { return .interrupted(interruption) }
+            signOutFailureToken &+= 1
+            return .failed
         }
     }
 
@@ -924,14 +936,15 @@ final class LiveAppModel {
     /// Matrix store and a surviving recovery key are deliberately retained;
     /// the person reaches Welcome without an unsafe broad delete.
     @discardableResult
-    func signOutFromStatus(confirmedRecoverySaved: Bool) async -> Bool {
+    func signOutFromStatus(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false) async -> AccountSignOutResult {
         if context != nil {
-            return await signOut(confirmedRecoverySaved: confirmedRecoverySaved)
+            return await signOut(confirmedRecoverySaved: confirmedRecoverySaved,
+                                 allowUnfinishedRecovery: allowUnfinishedRecovery)
         }
         guard !signOutInProgress,
               stage == .recoveryRequired || stage == .unavailable else {
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         signOutInProgress = true
         do {
@@ -958,11 +971,11 @@ final class LiveAppModel {
             await clearAccountCaches()
             signOutInProgress = false
             stage = .signedOut(nil)
-            return true
+            return .signedOut
         } catch {
             signOutInProgress = false
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
     }
 

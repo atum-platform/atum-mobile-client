@@ -19,13 +19,23 @@ enum MatrixSecurityFailure: Error, Equatable {
     case roomUnavailable
 }
 
+enum RecoverySignOutInterruption: Error, Equatable {
+    case pendingSave(UUID)
+    case operationTimedOut
+}
+
 /// Sign-out takes the recovery lane before checking Keychain. An operation
-/// that already started gets to finish persisting its receipt first.
+/// that already started gets a bounded chance to persist its receipt first.
 @MainActor
 final class MatrixRecoveryOperationGate {
     private(set) var operationInFlight = false
     private var signingOut = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let waitLimit: Duration
+    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+
+    init(waitLimit: Duration = .seconds(10)) {
+        self.waitLimit = waitLimit
+    }
 
     func beginOperation() throws {
         guard !signingOut, !operationInFlight else { throw MatrixSecurityFailure.busy }
@@ -36,27 +46,54 @@ final class MatrixRecoveryOperationGate {
         operationInFlight = false
         let finished = waiters
         waiters.removeAll()
-        finished.forEach { $0.resume() }
+        for waiter in finished.values { waiter.resume(returning: true) }
     }
 
-    func waitForOperation() async {
-        while operationInFlight {
-            await withCheckedContinuation { waiters.append($0) }
+    func waitForOperation() async throws {
+        try Task.checkCancellation()
+        guard operationInFlight else { return }
+        let id = UUID()
+        let timeout = Task { [weak self, waitLimit] in
+            do { try await Task.sleep(for: waitLimit) }
+            catch { return }
+            self?.waiters.removeValue(forKey: id)?.resume(returning: false)
         }
+        defer { timeout.cancel() }
+        let finished = await withTaskCancellationHandler {
+            await withCheckedContinuation { waiters[id] = $0 }
+        } onCancel: {
+            Task { @MainActor in self.waiters.removeValue(forKey: id)?.resume(returning: false) }
+        }
+        try Task.checkCancellation()
+        if !finished && operationInFlight { throw RecoverySignOutInterruption.operationTimedOut }
     }
 
-    func beginSignOut() async throws {
+    func beginSignOut(allowUnfinishedRecovery: Bool = false) async throws {
+        try Task.checkCancellation()
         guard !signingOut else { throw MatrixSecurityFailure.busy }
         signingOut = true
-        await waitForOperation()
+        do {
+            if !allowUnfinishedRecovery { try await waitForOperation() }
+        } catch {
+            signingOut = false
+            throw error
+        }
     }
 
     func endSignOut() { signingOut = false }
 
-    func requireSignOutReceipt(_ read: () throws -> MatrixRecoverySaveStore.Record?) throws -> Bool {
-        guard signingOut, !operationInFlight else { throw MatrixSecurityFailure.busy }
+    func requireProvisioningAllowed() throws {
+        guard !signingOut else { throw MatrixSecurityFailure.busy }
+    }
+
+    func requireSignOutReceipt(allowUnfinishedRecovery: Bool = false,
+                               _ read: () throws -> MatrixRecoverySaveStore.Record?) throws -> Bool {
+        guard signingOut else { throw MatrixSecurityFailure.busy }
         let record = try read()
-        guard record?.pendingSaveID == nil else { throw LocalSignOutFailure.confirmationRequired }
+        if let id = record?.pendingSaveID { throw RecoverySignOutInterruption.pendingSave(id) }
+        guard !operationInFlight || allowUnfinishedRecovery else {
+            throw RecoverySignOutInterruption.operationTimedOut
+        }
         return record != nil
     }
 }

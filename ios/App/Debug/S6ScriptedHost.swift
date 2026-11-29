@@ -241,7 +241,7 @@ struct S6ScriptedHost: View {
                 recoveryRestored = true
                 return .restored
             },
-            signOut: { _ in signedOut = true; return true },
+            signOut: { _, _ in signedOut = true; return .signedOut },
             openWebPage: { legalLinks.open($0.absoluteString) },
             saveProfileName: { _ in .saved }
         )

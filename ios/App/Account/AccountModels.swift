@@ -185,6 +185,12 @@ enum PeopleNameWords {
     }
 }
 
+enum AccountSignOutResult {
+    case signedOut
+    case interrupted(RecoverySignOutInterruption)
+    case failed
+}
+
 struct AccountActions {
     var readNotificationState: @MainActor @Sendable () async -> AccountNotificationState
     var requestNotifications: @MainActor @Sendable () async -> AccountNotificationState
@@ -193,7 +199,8 @@ struct AccountActions {
     var loadRecoveryKey: @MainActor @Sendable () async -> RecoveryKeyLoadResult
     var markRecoveryKeySaved: @MainActor () -> Void
     var restoreMessages: @MainActor @Sendable (String) async -> RecoveryRestoreResult
-    var signOut: @MainActor @Sendable (_ confirmedRecoverySaved: Bool) async -> Bool
+    var signOut: @MainActor @Sendable (_ confirmedRecoverySaved: Bool, _ allowUnfinishedRecovery: Bool)
+        async -> AccountSignOutResult
     var openWebPage: @MainActor (URL) -> Void
     /// The person's own Matrix profile (display name and avatar), written with
     /// the SDK's account calls exactly as the desktop's profile editor does.
