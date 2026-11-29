@@ -98,7 +98,7 @@ struct S6SystemGallery: View {
                 ProviderMark(design: design, art: .atum, size: 16)
                 ProviderMark(design: design, art: .atum, size: 20)
                 ProviderMark(design: design, provider: "openai", label: "OpenAI", size: 20)
-                Text(verbatim: "Nguyệt Thực 1.3")
+                Text(verbatim: "GPT-6 Luna")
             }
             .accessibilityIdentifier("system.gallery.picker-marks")
         }

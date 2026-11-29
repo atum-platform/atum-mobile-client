@@ -83,6 +83,8 @@ struct AssistantCard: View {
     let onRetired: (() -> Void)?
     /// Opened from a "Rename…" entry: the name field takes focus at once.
     let startsRenaming: Bool
+    /// W4-AH2: the chat's own options (its Background row) in the chat's info.
+    let chatOptions: AnyView?
 
     @State private var snapshot: AgentDefinitionSnapshot?
     @State private var persona: AssistantPersona?
@@ -111,6 +113,11 @@ struct AssistantCard: View {
     @State private var modelDestination: ManagedModelDestinationSnapshot?
     @State private var modelWork: PhoneModelPickerWorkSelection?
     @State private var modelAccount = PhoneModelPickerAccount()
+    /// The first load's reads have all answered; before that the row shows
+    /// only a real face it remembers (`PhoneModelPickerProjection.shownChip`).
+    @State private var modelFaceSettled = false
+    @State private var modelDestinationReadState = PhoneModelPickerReadState.unavailable
+    @State private var modelFaceReadLifetime = ModelPickerLifetime()
     @State private var modelPresented = false
     @State private var destinationsPresented = false
     @State private var routinesPresented = false
@@ -123,7 +130,8 @@ struct AssistantCard: View {
     @State private var routineTaskGeneration: UInt64 = 0
     @State private var routinePhase: AgentRoutinesProbe.Phase = .idle
     @State private var routineProbed = false
-    @State private var petName: String?
+    /// The name's own width, so the place icon sits right after it.
+    @State private var nameWidth: CGFloat?
     @State private var confirmsRetire = false
     @State private var retiring = false
     @State private var retireFailed = false
@@ -132,6 +140,10 @@ struct AssistantCard: View {
     /// The session is offline or in error: desktop's card caption
     /// "You're offline. You can edit once you're connected."
     @Environment(\.showsConnectionGlyph) private var offline
+    @Environment(\.assistantPlaces) private var places
+    @Environment(\.assistantCompanions) private var companions
+    /// Desktop #145: without beta features "Find more skills" is greyed.
+    @Environment(\.atumBetaFeatures) private var betaFeatures
 
     private enum Field: Hashable {
         case name, what, who, instructions
@@ -171,7 +183,7 @@ struct AssistantCard: View {
          loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil,
          onMessage: (() -> Void)? = nil, onOpenStore: ((StoreSectionKind) -> Void)? = nil,
          handles: AssistantHandleActions? = nil, retire: AssistantRetireActions? = nil,
-         onRetired: (() -> Void)? = nil, startsRenaming: Bool = false) {
+         onRetired: (() -> Void)? = nil, startsRenaming: Bool = false, chatOptions: AnyView? = nil) {
         self.design = design
         self.identity = identity
         self.entry = entry
@@ -188,6 +200,7 @@ struct AssistantCard: View {
         self.retire = identity.isPrimary ? nil : retire
         self.onRetired = onRetired
         self.startsRenaming = startsRenaming
+        self.chatOptions = chatOptions
         _nameEdit = State(initialValue: AssistantCardEdit(saved: identity.name,
                                                           requirement: .nonEmpty))
     }
@@ -246,6 +259,7 @@ struct AssistantCard: View {
                 handleSection
                 personaSection
                 rowsSection
+                if let chatOptions { chatOptions }
                 retireSection
             }
             .listStyle(.insetGrouped)
@@ -264,9 +278,8 @@ struct AssistantCard: View {
         }
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(entry == .settingsRoster
+        .phoneScreenName(entry == .settingsRoster
                          ? copy.text(.sheetLabel, [.text(identity.name)]) : "")
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // Only for the card's own fields. The handle editor's field has
             // its own focus, Cancel and Save, and return; this Done could not
@@ -306,6 +319,7 @@ struct AssistantCard: View {
             enqueue(old)
         }
         .onDisappear {
+            modelFaceReadLifetime.retire()
             modelWork?.retire()
             modelWork = nil
             routineTask?.cancel()
@@ -318,6 +332,11 @@ struct AssistantCard: View {
         .onChange(of: modelPresented || destinationsPresented) { _, open in
             if !open { Task { await loadModelFace() } }
         }
+        .onChange(of: modelShown) { _, shown in
+            if let shown, modelDestinations?.isCurrent() ?? models?.isCurrent() ?? false {
+                ModelNameMemory.remember(shown, for: modelFaceKey)
+            }
+        }
         .sheet(isPresented: $modelPresented) {
             NavigationStack {
                 if let models {
@@ -327,7 +346,10 @@ struct AssistantCard: View {
                         destinations: modelDestinations,
                         initialSnapshot: modelSnapshot,
                         initialDestination: modelDestination,
-                        onSnapshot: { value in modelSnapshot = value },
+                        onSnapshot: { value in
+                            ModelNameMemory.remember(value, for: modelFaceKey)
+                            modelSnapshot = value
+                        },
                         onDestination: { value in modelDestination = value }
                     )
                     .toolbar {
@@ -461,7 +483,7 @@ struct AssistantCard: View {
 
     private var nameField: some View {
         VStack(spacing: 4) {
-            nameInput
+            nameRow
             if let nameRefusal {
                 Text(verbatim: nameRefusal)
                     .font(.footnote)
@@ -471,6 +493,35 @@ struct AssistantCard: View {
                     .accessibilityIdentifier("assistant.card.name-refused")
             }
         }
+    }
+
+    /// Desktop's card name with the place beside it (`assistant-card.tsx:404,467`).
+    /// Without a settled place the name field keeps its full width.
+    private var nameRow: some View {
+        let place = places.place(identity.roomID)
+        // The field's own horizontal padding on both sides, and a caret's room.
+        let fieldWidth: CGFloat = if place != nil, let nameWidth {
+            nameWidth + kit.space(.s3) * 2 + 4
+        } else {
+            .infinity
+        }
+        return HStack(spacing: kit.space(.s1)) {
+            nameInput
+                .frame(maxWidth: fieldWidth)
+            if let place {
+                AgentPlaceGlyph(place: place, design: design, spoken: true, identifier: "assistant.card.place")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background {
+            Text(verbatim: nameEdit.draft.isEmpty ? displayName : nameEdit.draft)
+                .font(.title2.weight(.semibold))
+                .fixedSize()
+                .hidden()
+                .accessibilityHidden(true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nameWidth = $0 }
+        }
+        .agentPlaceRead(roomID: identity.roomID)
     }
 
     private var nameInput: some View {
@@ -774,33 +825,43 @@ struct AssistantCard: View {
         }
     }
 
-    private var modelValue: String? {
+    /// The same face as the composer chip (`PhoneModelPickerProjection.shownChip`):
+    /// never a default or a guess while the reads are in flight.
+    private var modelShown: PhoneModelPickerProjection.ChipShown? {
         let work = modelWork?.value
-        if let face = PhoneModelPickerProjection.workFace(PhoneModelPickerProjection.answeringWork(work),
-                                                         reported: modelAccount.value?.workPlanHandoffs ?? [],
-                                                         state: work) {
-            return face.name
-        }
-        if let face = PhoneModelPickerProjection.chip(pick: nil, destination: modelDestination,
-                                                      offer: modelSnapshot, account: modelAccount.value) {
-            return face.name
-        }
-        guard let snapshot = modelSnapshot else { return nil }
-        let choice = snapshot.choice
-        return snapshot.models.first(where: { $0.alias == choice.model })?.displayName
-            ?? choice.model
+        let answeringWork = PhoneModelPickerProjection.answeringWork(work)
+        let workFace = PhoneModelPickerProjection.workFace(answeringWork,
+                                                           reported: modelAccount.value?.workPlanHandoffs ?? [],
+                                                           state: work)
+        let cloud = PhoneModelPickerProjection.chip(pick: nil, destination: modelDestination,
+                                                    offer: modelSnapshot, account: modelAccount.value,
+                                                    names: ModelNameMemory.names(for: modelFaceKey))
+        let settled = modelFaceSettled && modelDestinationReadState != .loading && modelDestinationReadState != .failed
+            && PhoneModelPickerProjection.cloudSelectionConfirmed(work: work,
+                                                                  expectsWork: modelDestinations?.makeWorkSelection != nil)
+        return PhoneModelPickerProjection.shownChip(settled: settled, picked: false, work: workFace,
+                                                    cloud: cloud, remembered: ModelNameMemory.face(for: modelFaceKey),
+                                                    destinationIsRemembered: modelDestination != nil
+                                                        && modelDestinationReadState == .unavailable)
     }
+
+    private var modelValue: String? { modelShown?.name }
+
+    private var modelFaceKey: ModelNameMemory.Scope? { modelDestinations?.faceKey ?? models?.faceKey }
 
     /// Desktop's Pet row: "Pet · {name}", or "Choose" when this assistant
     /// has no pet to show; it opens the Store's Pets shelf.
     private var petRow: some View {
-        Button {
+        let reader = companions.reader(identity.roomID)
+        let petName = reader?.value?.companion?.name
+        return Button {
             onOpenStore?(.pets)
         } label: {
             cardRow(label: copy.text(.pet), value: petName ?? copy.text(.petChoose))
         }
         .disabled(onOpenStore == nil)
         .accessibilityIdentifier("assistant.card.pet")
+        .observeAgentPet(reader)
     }
 
     private var skills: [PortableSkillReference] {
@@ -833,13 +894,21 @@ struct AssistantCard: View {
                     .padding(.horizontal, kit.space(.s4))
             }
             if let onOpenStore {
+                // Desktop #145 (`skills-popover.tsx`): the assistant's skills
+                // stay listed; without beta features "Find more skills" is
+                // greyed, disabled and ends in "Coming soon".
                 Button { onOpenStore(.skills) } label: {
                     HStack(spacing: kit.space(.s2)) {
                         Text(copy.text(.findSkills))
                         Spacer(minLength: kit.space(.s2))
-                        Image(atum.symbol(.arrowUpRight))
-                            .foregroundStyle(atum.color(.muted, scheme: scheme))
-                            .accessibilityHidden(true)
+                        if betaFeatures {
+                            Image(atum.symbol(.arrowUpRight))
+                                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                                .accessibilityHidden(true)
+                        } else {
+                            Text(design.text("desktop.surfaces.comingSoon"))
+                                .font(.footnote)
+                        }
                     }
                     .frame(minHeight: 44)
                     .padding(.horizontal, kit.space(.s4))
@@ -847,7 +916,13 @@ struct AssistantCard: View {
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .accessibilityIdentifier("assistant.card.skills.find")
+                // Desktop `disabled:opacity-50`, read as "Find more skills: Coming soon".
+                .opacity(betaFeatures ? 1 : 0.5)
+                .disabled(!betaFeatures)
+                .accessibilityLabel(betaFeatures ? copy.text(.findSkills)
+                    : copy.text(.findSkills) + ": " + design.text("desktop.surfaces.comingSoon"))
+                .accessibilityIdentifier(betaFeatures ? "assistant.card.skills.find"
+                                                      : "assistant.card.skills.find.soon")
             }
         }
     }
@@ -906,16 +981,7 @@ struct AssistantCard: View {
         loading = true
         await loadDefinition(force: false)
         loading = false
-        async let model: Void = loadModel()
-        async let pet: Void = loadPet()
-        _ = await (model, pet)
-    }
-
-    /// Desktop reads the pet only where the row is drawn (with a Store) and
-    /// keeps "Choose" when the read fails.
-    @MainActor private func loadPet() async {
-        guard onOpenStore != nil, let pet = definition?.pet else { return }
-        petName = await pet.read()
+        await loadModel()
     }
 
     @MainActor private func loadDefinition(force: Bool) async {
@@ -939,22 +1005,34 @@ struct AssistantCard: View {
 
     @MainActor private func loadModel() async {
         async let work: Void = loadModelFace()
-        if let models, modelSnapshot == nil, case let .value(value) = await models.read() {
+        if let models, modelSnapshot == nil, case let .value(value) = await models.read(),
+           !Task.isCancelled, value.revision >= modelSnapshot?.revision ?? .min {
+            ModelNameMemory.remember(value, for: modelFaceKey)
             modelSnapshot = value
         }
         await work
+        if !Task.isCancelled { modelFaceSettled = true }
     }
 
     /// The destination, Work selection and (when either names a plan's
     /// model) the account catalog, so the row names what answers. Reads only.
     @MainActor private func loadModelFace() async {
-        guard let modelDestinations else { return }
-        if case let .value(value) = await modelDestinations.read() { modelDestination = value }
+        guard let modelDestinations, !Task.isCancelled, let token = modelFaceReadLifetime.beginLoad() else { return }
+        defer { modelFaceReadLifetime.endLoad(token) }
+        modelDestinationReadState = .loading
+        let result = await modelDestinations.read()
+        guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        if case let .value(value) = result, value.revision >= modelDestination?.revision ?? .min {
+            modelDestination = value
+        }
         if modelWork?.value == nil { modelWork = modelDestinations.makeWorkSelection?() }
         await modelWork?.reload()
+        guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
         let plan = PhoneModelPickerProjection.answeringWork(modelWork?.value) != nil
             || modelDestination?.choice(for: try! ManagedModelDestinationID("cloud"))?.source.isSubscription == true
         if plan, let read = modelDestinations.subscriptions?.read { await modelAccount.reload(read) }
+        guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        modelDestinationReadState = result.state
     }
 
     @MainActor private func apply(_ value: AgentDefinitionSnapshot) {
@@ -1502,12 +1580,6 @@ struct AssistantRetireCopy {
         }
         return AssistantShellPendingCopy.text(key, locale: design.locale, name: name)
     }
-}
-
-/// The card's pet read: the name of the pet this assistant has, or nil for
-/// "Choose" (none saved, hidden, not nameable, or the read failed).
-struct AssistantPetActions {
-    let read: () async -> String?
 }
 
 /// The few card words that live outside the assistant-card export group, plus

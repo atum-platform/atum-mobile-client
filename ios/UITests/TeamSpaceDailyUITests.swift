@@ -29,13 +29,43 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
         return target.exists && target.isHittable
     }
 
+    /// W4-Z3, desktop #132: an account without beta features keeps the tab,
+    /// subdued and named "Team space · Coming soon" with no mark, and its page
+    /// is Coming soon with "This place is not ready yet.", never the workspace.
+    @MainActor
+    func testWithoutBetaFeaturesTeamSpaceIsComingSoon() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AtumDebugTeamSpace", "-AtumScriptedBetaFeatures", "NO"] + probeArguments + Self.vietnamese
+        app.launch()
+        XCTAssertTrue(element(app, "teamSpace.comingSoon").waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Sắp có"].exists, boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Chỗ này chưa sẵn sàng."].exists, boundedHierarchy(app))
+        XCTAssertFalse(element(app, "teamSpace.screen").exists)
+        XCTAssertFalse(element(app, "company.channels").exists)
+
+        let tab = app.buttons.matching(identifier: "phone.tab.team_space").firstMatch
+        XCTAssertTrue(tab.exists)
+        XCTAssertEqual(tab.label, "Không gian nhóm · Sắp có")
+        XCTAssertFalse((tab.value as? String ?? "").contains("Nhắc đến bạn"), "a gated tab has no mark")
+
+        // Chats and back: the tab still opens only the Coming soon page.
+        let chats = app.buttons.matching(identifier: "phone.tab.chats").firstMatch
+        chats.tap()
+        XCTAssertTrue(waitFor(5) { chats.isSelected })
+        tab.tap()
+        XCTAssertTrue(waitFor(5) { tab.isSelected })
+        XCTAssertTrue(element(app, "teamSpace.comingSoon").waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "teamSpace.screen").exists)
+    }
+
     @MainActor
     func testWorkplaceRootIsTheChannelListAndAChannelPushesAndPopsBack() {
         let app = launchWorkplace()
         XCTAssertTrue(element(app, "company.section").waitForExistence(timeout: 3))
         let general = app.buttons.matching(identifier: "company.channel.general").firstMatch
         XCTAssertTrue(general.waitForExistence(timeout: 3), boundedHierarchy(app))
-        XCTAssertTrue(element(app, "company.header").exists, "the company header carries the switcher")
+        XCTAssertTrue(companyTitle(app, "Anka").exists, "the company logo carries the switcher")
         XCTAssertFalse(element(app, "company.channels.sheet").exists)
 
         general.tap()
@@ -110,10 +140,11 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
     @MainActor
     func testSwitcherChangesTheChannelList() {
         let app = launchWorkplace()
-        let header = app.buttons.matching(identifier: "company.header").firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 3))
-        header.tap()
-        app.buttons.matching(identifier: "company.switch.studio").firstMatch.tap()
+        // P6: the company title's menu lists the companies.
+        XCTAssertTrue(openCompanyTitleMenu(app, "Anka"), boundedHierarchy(app))
+        let studio = app.buttons.matching(identifier: "company.title.switch.studio").firstMatch
+        (studio.exists ? studio : app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch)
+            .tap()
         XCTAssertTrue(waitFor(3) { self.element(app, "company.channel.studio-general").exists })
         XCTAssertFalse(element(app, "company.channel.random").exists)
     }
@@ -121,23 +152,26 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
     @MainActor
     func testTheHeaderOpensTheSwitcherSheetWithTheCurrentCompanyCheckedAndCreateOffered() {
         let app = launchWorkplace()
-        let header = app.buttons.matching(identifier: "company.header").firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 3))
-        header.tap()
-        XCTAssertTrue(element(app, "company.switcher").waitForExistence(timeout: 3), boundedHierarchy(app))
+        // The company logo's Companies menu item opens the switcher sheet.
+        XCTAssertTrue(openCompanyTitleMenu(app, "Anka"), boundedHierarchy(app))
+        companiesMenuItem(app).tap()
+        let sheet = element(app, "company.switcher.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(element(app, "company.switch.current.anka").exists, "a check on the current company")
         XCTAssertFalse(element(app, "company.switch.current.studio").exists)
         XCTAssertTrue(app.buttons.matching(identifier: "company.switch.studio").firstMatch.exists)
         XCTAssertTrue(element(app, "company.switcher.invitations").exists, "invitations sit in the sheet too")
         XCTAssertTrue(element(app, "company.create.open").exists, "Create company is one tap from the header")
         app.buttons.matching(identifier: "company.switcher.close").firstMatch.tap()
-        XCTAssertTrue(waitFor(3) { !self.element(app, "company.switcher").exists })
+        XCTAssertTrue(waitFor(3) { !sheet.exists }, boundedHierarchy(app))
+        XCTAssertTrue(companyTitle(app, "Anka").exists, "the company logo remains in the workspace")
     }
 
     @MainActor
     func testCreateCompanyFromTheSwitcherSendsTheNameAndShowsTheNewCompany() {
         let app = launchWorkplace()
-        app.buttons.matching(identifier: "company.header").firstMatch.tap()
+        XCTAssertTrue(openCompanyTitleMenu(app, "Anka"), boundedHierarchy(app))
+        companiesMenuItem(app).tap()
         XCTAssertTrue(element(app, "company.create.open").waitForExistence(timeout: 3))
         element(app, "company.create.open").tap()
         let field = app.textFields.matching(identifier: "company.create.name").firstMatch
@@ -156,7 +190,9 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
     @MainActor
     func testAClosedCreateIsSaidUnderTheNameAndTheNameStays() {
         let app = launchWorkplace()
-        app.buttons.matching(identifier: "company.header").firstMatch.tap()
+        XCTAssertTrue(openCompanyTitleMenu(app, "Anka"), boundedHierarchy(app))
+        companiesMenuItem(app).tap()
+        XCTAssertTrue(element(app, "company.create.open").waitForExistence(timeout: 3))
         element(app, "company.create.open").tap()
         let field = app.textFields.matching(identifier: "company.create.name").firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 3))

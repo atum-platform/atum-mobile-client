@@ -36,8 +36,7 @@ struct LegalScreen: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(copy("src.matrix.legal-copy.copy.legal"))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy("src.matrix.legal-copy.copy.legal"))
         .accessibilityIdentifier("account.legal.screen")
     }
 
@@ -83,8 +82,7 @@ struct LicencesScreen: View {
                 .padding(kit.space(.s4))
         }
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(design.text("src.matrix.legal-copy.copy.openSourceLicences"))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(design.text("src.matrix.legal-copy.copy.openSourceLicences"))
         .accessibilityIdentifier("account.licences.screen")
     }
 

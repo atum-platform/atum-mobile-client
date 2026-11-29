@@ -49,6 +49,32 @@ final class ScriptedTests: XCTestCase {
 
     // MARK: Registry
 
+    func testChatOpenBlipFixtureKeepsEventIDsThroughPagingAndReceipt() throws {
+        let fixture = try script(ScriptedScenario.chatOpenBlip.rawValue)
+        var source = player(fixture)
+        var mirror = Mirror()
+        mirror.take(source.open())
+        let openingIDs = mirror.buffer.items.filter(\.kind.isEventContent).map(\.id)
+        XCTAssertEqual(openingIDs, [fixture.name + ".question", fixture.name + ".answer"])
+        XCTAssertTrue(mirror.buffer.items.contains { $0.kind == .readMarker })
+
+        mirror.take(source.beginPagination())
+        mirror.take(source.advance(to: 0.2))
+        XCTAssertEqual(mirror.typing, [Cast.atum])
+        mirror.take(source.advance(to: 0.4))
+        XCTAssertTrue(mirror.typing.isEmpty)
+        mirror.take(source.servePage().outputs)
+        let pagedIDs = mirror.buffer.items.map(\.id)
+        XCTAssertEqual(mirror.buffer.items.filter(\.kind.isEventContent).map(\.id), [fixture.name + ".older"] + openingIDs)
+
+        mirror.take(source.advance(to: 30))
+        XCTAssertEqual(mirror.changes.last, .inPlace)
+        XCTAssertEqual(mirror.buffer.items.map(\.id), pagedIDs)
+        let rows = Projection.rows(mirror.buffer.items, context: fixture.context, options: .s1)
+        XCTAssertEqual(rows.first { $0.id == openingIDs[0] }?.delivery, .seen(readerCount: 1))
+        XCTAssertEqual(source.advance(to: 40), [.typing([])])
+    }
+
     func testEveryNamedScenarioBuildsAndUnknownNamesDoNot() {
         for name in ScriptedScenarios.allNames {
             let selection = ScriptedScenarios.selection(named: name, environment: env)

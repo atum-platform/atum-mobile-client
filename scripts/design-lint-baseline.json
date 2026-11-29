@@ -56,8 +56,8 @@
       "spacing": 2
     },
     "ios/App/Chat/Views/AssistantNewSheet.swift": {
-      "padding": 3,
-      "spacing": 7
+      "padding": 2,
+      "spacing": 6
     },
     "ios/App/Chat/Views/AssistantRoutinesView.swift": {
       "padding": 1,
@@ -157,14 +157,14 @@
       "radius": 2
     },
     "ios/App/Company/CompanyInviteViews.swift": {
-      "padding": 3,
-      "spacing": 13
+      "padding": 2,
+      "spacing": 12
     },
     "ios/App/Company/CompanyLogo.swift": {
       "padding": 1
     },
     "ios/App/Company/CompanySpaceViews.swift": {
-      "padding": 7,
+      "padding": 6,
       "spacing": 13
     },
     "ios/App/Company/CompanyThreadsViews.swift": {
@@ -173,7 +173,7 @@
     },
     "ios/App/Company/CompanyWorkspaceViews.swift": {
       "padding": 40,
-      "spacing": 16,
+      "spacing": 15,
       "radius": 1
     },
     "ios/App/Company/ConversationViews.swift": {
@@ -183,7 +183,7 @@
       "animation": 1
     },
     "ios/App/Company/TeamSpaceRevampViews.swift": {
-      "padding": 2,
+      "padding": 1,
       "spacing": 3
     },
     "ios/App/Home/HomeScreen.swift": {

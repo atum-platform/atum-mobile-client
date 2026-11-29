@@ -48,24 +48,43 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         return app
     }
 
+    /// P6: Chat · Board, Board · List and Mine are the bar's view menu. The
+    /// menu's rows follow Dynamic Type and keep 44 pt targets at AX sizes.
     @MainActor
     func testBoardControlsHave44PointTargetsAtAccessibilityTextSize() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPhone list")
         let app = launch(language: "vi", dark: false, contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
-        let page = app.buttons.matching(identifier: "company.page.board").firstMatch
+        let expected = try XCTUnwrap(words["vi"])
+        let page = companyViewMenuItem(app, id: "company.page.board", name: expected.board)
         XCTAssertTrue(page.waitForExistence(timeout: 5), boundedHierarchy(app))
         page.tap()
-        let board = app.buttons.matching(identifier: "company.board.view.board").firstMatch
-        let list = app.buttons.matching(identifier: "company.board.view.list").firstMatch
-        let mine = app.switches[words["vi"]!.mine]
+        XCTAssertTrue(waitFor(3) { (self.companyViewMenu(app).value as? String)?.hasPrefix(expected.board) == true },
+                      boundedHierarchy(app))
+        let list = companyViewMenuItem(app, id: "company.board.view.list", name: expected.list)
+        XCTAssertTrue(list.waitForExistence(timeout: 5), boundedHierarchy(app))
+        let mine = app.switches[expected.mine].exists ? app.switches[expected.mine] : app.buttons[expected.mine]
         XCTAssertTrue(mine.waitForExistence(timeout: 5), boundedHierarchy(app))
-        for control in [board, list, mine] {
-            XCTAssertTrue(control.isHittable, boundedHierarchy(app))
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44, control.label)
-            XCTAssertTrue(app.frame.contains(control.frame), control.label)
+        // At AX XXXL the menu is taller than the screen and scrolls; Mine,
+        // its last row, starts below the fold (the P6 locked run's recording).
+        checkMenuTarget(list, app)
+        // The menu's own list: the last (topmost) one under the List row.
+        let menuList = app.collectionViews.allElementsBoundByIndex.last {
+            $0.frame.contains(CGPoint(x: list.frame.midX, y: list.frame.midY))
         }
+        for _ in 0..<4 where !mine.isHittable { menuList?.swipeUp(velocity: .slow) }
+        checkMenuTarget(mine, app)
+        keepScreenshot("p6-team-space-view-menu-ax", of: app)
         mine.tap()
-        XCTAssertTrue(waitFor(3) { self.isOn(mine) })
+        XCTAssertTrue(waitFor(3) { (self.companyViewMenu(app).value as? String)?.hasSuffix(expected.mine) == true },
+                      "Mine did not turn on: \(boundedHierarchy(app))")
+    }
+
+    /// A view-menu row at AX XXXL: on screen, hittable, at least 44 pt tall.
+    @MainActor
+    private func checkMenuTarget(_ control: XCUIElement, _ app: XCUIApplication) {
+        XCTAssertTrue(control.isHittable, "\(control.label): \(boundedHierarchy(app))")
+        XCTAssertGreaterThanOrEqual(control.frame.height, 44, control.label)
+        XCTAssertTrue(app.frame.contains(control.frame), control.label)
     }
 
     @MainActor
@@ -98,7 +117,7 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         // List makes its row only once it scrolls near: scroll until it exists.
         XCTAssertTrue(app.buttons.matching(identifier: "company.channel.general").firstMatch
             .waitForExistence(timeout: 5), boundedHierarchy(app))
-        for _ in 0..<6 where !(channel.exists && channel.isHittable) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<6 where !clearOfTabBar(app, channel) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(channel.waitForExistence(timeout: 2), boundedHierarchy(app))
         channel.tap()
         XCTAssertTrue(waitFor(3) { designOpens() - before == 1 }, "the tap did not ask to open #design")
@@ -106,7 +125,7 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         // #design is the last row on a 6.1" screen; the line under it is made once the List
         // scrolls it on screen.
         let retry = app.buttons.matching(identifier: "company.channel.retry").firstMatch
-        for _ in 0..<4 where !(retry.exists && retry.isHittable) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<4 where !clearOfTabBar(app, retry) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(retry.waitForExistence(timeout: 3), "no failed line: \(boundedHierarchy(app))")
         XCTAssertTrue(element(app, "company.channel.failed").exists, boundedHierarchy(app))
         XCTAssertTrue(app.staticTexts[expected.channelFailed].exists, boundedHierarchy(app))
@@ -123,51 +142,44 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         app.swipeDown(velocity: .fast)
     }
 
-    /// A button-style toggle reads as selected, or as a toggle whose value is 1.
-    @MainActor
-    private func isOn(_ toggle: XCUIElement) -> Bool {
-        toggle.isSelected || (toggle.value as? String) == "1"
-    }
-
-    /// Board · List and Mine over the board's unavailable state.
+    /// Board · List and Mine over the board's unavailable state, chosen in the
+    /// bar's view menu (P6). The menu button's value says the choice.
     @MainActor
     private func checkBoardViews(_ app: XCUIApplication, expected: Words, tag: String) {
-        let chatPage = app.buttons.matching(identifier: "company.page.chat").firstMatch
-        let boardPage = app.buttons.matching(identifier: "company.page.board").firstMatch
+        let menu = companyViewMenu(app)
+        let value = { menu.value as? String ?? "" }
+        XCTAssertTrue(menu.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertEqual(value(), expected.chat)
+        XCTAssertEqual(menu.frame.midY, app.navigationBars.firstMatch.frame.midY,
+                       accuracy: app.navigationBars.firstMatch.frame.height / 2, "the view menu is on the bar")
+        let boardPage = companyViewMenuItem(app, id: "company.page.board", name: expected.board)
         XCTAssertTrue(boardPage.waitForExistence(timeout: 3), boundedHierarchy(app))
-        XCTAssertEqual(boardPage.label, expected.board)
+        keepScreenshot("p6-view-menu-chat-\(tag)", of: app)
         boardPage.tap()
-        let board = app.buttons.matching(identifier: "company.board.view.board").firstMatch
-        let list = app.buttons.matching(identifier: "company.board.view.list").firstMatch
-        XCTAssertTrue(list.waitForExistence(timeout: 3), boundedHierarchy(app))
-        XCTAssertEqual(board.label, expected.board)
-        XCTAssertEqual(list.label, expected.list)
-        XCTAssertTrue(board.isSelected)
-        // The controls sit over the board's own unavailable state (the phone has no board read).
-        XCTAssertTrue(app.staticTexts[expected.boardUnavailable].exists, boundedHierarchy(app))
+        XCTAssertTrue(waitFor(3) { value() == expected.board }, "Board not chosen: \(value())")
+        // The board's own unavailable state (the phone has no board read).
+        XCTAssertTrue(app.staticTexts[expected.boardUnavailable].waitForExistence(timeout: 3), boundedHierarchy(app))
 
+        let list = companyViewMenuItem(app, id: "company.board.view.list", name: expected.list)
+        XCTAssertTrue(list.waitForExistence(timeout: 3), boundedHierarchy(app))
+        keepScreenshot("p6-view-menu-board-\(tag)", of: app)
         list.tap()
-        XCTAssertTrue(waitFor(3) { list.isSelected }, "List not chosen")
-        // A button-style Toggle is a switch named by its label; its identifier has lost to the
-        // screen's before, so it is found the way a person names it.
-        let mine = app.switches[expected.mine]
+        XCTAssertTrue(waitFor(3) { value() == expected.board + ", " + expected.list }, "List not chosen: \(value())")
+        let mine = companyViewMenuItem(app, id: "company.board.mine", name: expected.mine)
         XCTAssertTrue(mine.waitForExistence(timeout: 3), boundedHierarchy(app))
-        for control in [board, list, mine] {
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44, control.label)
-        }
-        XCTAssertFalse(isOn(mine))
         mine.tap()
-        XCTAssertTrue(waitFor(3) { self.isOn(mine) }, "Mine did not turn on: \(self.boundedHierarchy(app))")
-        XCTAssertTrue(list.isSelected, "Mine changed the view")
+        XCTAssertTrue(waitFor(3) { value() == [expected.board, expected.list, expected.mine].joined(separator: ", ") },
+                      "Mine did not turn on: \(value())")
         keepScreenshot("w4-e7-board-list-mine-\(tag)", of: app)
 
-        XCTAssertEqual(chatPage.label, expected.chat)
-        chatPage.tap()
+        companyViewMenuItem(app, id: "company.page.chat", name: expected.chat).tap()
         XCTAssertTrue(element(app, "company.channel.general").waitForExistence(timeout: 3))
         // The page keeps its choices for the session.
-        boardPage.tap()
-        XCTAssertTrue(waitFor(3) { list.isSelected && self.isOn(mine) }, "Board · List and Mine were not kept")
-        chatPage.tap()
+        companyViewMenuItem(app, id: "company.page.board", name: expected.board).tap()
+        XCTAssertTrue(waitFor(3) { value() == [expected.board, expected.list, expected.mine].joined(separator: ", ") },
+                      "Board · List and Mine were not kept: \(value())")
+        companyViewMenuItem(app, id: "company.page.chat", name: expected.chat).tap()
+        XCTAssertTrue(element(app, "company.channel.general").waitForExistence(timeout: 3))
     }
 
     /// The header box: nothing matched says so; "Search “launch”" opens the results
@@ -190,7 +202,11 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         keepScreenshot("w4-e7-search-row-\(tag)", of: app)
         row.tap()
 
-        XCTAssertTrue(app.navigationBars[expected.search].waitForExistence(timeout: 5), boundedHierarchy(app))
+        // The results sheet draws no "Search" title (owner, 29 Nov 2026): it
+        // is found by its close button.
+        XCTAssertTrue(app.buttons.matching(identifier: "company.search.close").firstMatch
+            .waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertFalse(app.navigationBars.staticTexts[expected.search].exists, boundedHierarchy(app))
         let result = app.buttons.matching(identifier: "company.search.result.$scripted-launch-date").firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(probeLines("team-actions.txt").contains { $0.text == "search anka launch" })

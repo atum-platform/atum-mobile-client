@@ -24,6 +24,7 @@
     "ChevronUpDown": "caret-up-down",
     "Circle": "circle",
     "Clock": "clock",
+    "Cloud": "cloud",
     "CloudOff": "cloud-slash",
     "Compass": "compass",
     "CompassFilled": {
@@ -50,6 +51,11 @@
       "weight": "fill"
     },
     "Forward": "share-network",
+    "Funnel": "funnel-simple",
+    "FunnelFilled": {
+      "name": "funnel-simple",
+      "weight": "fill"
+    },
     "Globe": "globe",
     "Hash": "hash",
     "HelpCircle": "question",
@@ -61,6 +67,7 @@
     },
     "Info": "info",
     "KeyRound": "key",
+    "Keyboard": "keyboard",
     "Laptop": "desktop",
     "LayoutGallery": "image",
     "LayoutGroups": "files",
@@ -76,6 +83,7 @@
     },
     "Messages": "chats-circle",
     "Mic": "microphone",
+    "Monitor": "monitor",
     "MoreHorizontal": "dots-three",
     "Movie": "film-strip",
     "PawPrint": "paw-print",
@@ -90,6 +98,7 @@
     "PinOff": "push-pin-slash",
     "Plus": "plus",
     "Refresh": "arrow-clockwise",
+    "RefreshCw": "arrows-clockwise",
     "RosetteCheck": "seal-check",
     "RosetteCheckFilled": {
       "name": "seal-check",

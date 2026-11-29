@@ -18,14 +18,22 @@ final class HomeSearchM1CaptureUITests: TranscriptUITestCase {
                 + probeArguments
             app.launch()
 
-            // S16: the filters under the field; Unread keeps only unread rows.
-            let unread = element(app, "home.filter.unread")
-            XCTAssertTrue(unread.waitForExistence(timeout: 15), boundedHierarchy(app))
+            // S16 in desktop #190's funnel: Unread keeps only unread rows, and
+            // the funnel says so.
+            let funnel = element(app, "home.filter")
+            XCTAssertTrue(funnel.waitForExistence(timeout: 15), boundedHierarchy(app))
+            XCTAssertEqual(funnel.label, "Filter")
+            XCTAssertTrue((funnel.value as? String ?? "").isEmpty, "a quiet funnel has no value")
+            funnel.tap()
+            let unread = menuItem(app, "Unread")
+            XCTAssertTrue(unread.waitForExistence(timeout: 5), boundedHierarchy(app))
             keepScreenshot("s16-filters-\(suffix)", of: app)
             unread.tap()
-            XCTAssertTrue(waitFor(5) { unread.isSelected }, "Unread did not select")
+            XCTAssertTrue(waitFor(5) { (funnel.value as? String) == "Unread" }, "Unread did not select")
             keepScreenshot("s16-unread-\(suffix)", of: app)
-            element(app, "home.filter.all").tap()
+            funnel.tap()
+            menuItem(app, "All").tap()
+            XCTAssertTrue(waitFor(5) { (funnel.value as? String ?? "").isEmpty }, "All did not restore")
 
             // S1: plain results grouped by chat, company-only label, coverage.
             let search = element(app, "home.search")
@@ -35,7 +43,8 @@ final class HomeSearchM1CaptureUITests: TranscriptUITestCase {
                 focused = waitFor(8) { (search.value(forKey: "hasKeyboardFocus") as? Bool) == true }
             }
             XCTAssertTrue(focused, "the Home search did not take focus")
-            XCTAssertTrue(element(app, "home.search.scope.device").waitForExistence(timeout: 5), boundedHierarchy(app))
+            XCTAssertTrue(funnel.waitForExistence(timeout: 5), "the funnel stays beside the field while searching")
+            XCTAssertFalse(element(app, "home.search.scope").exists, "no raw scope row on the roster")
             keepScreenshot("m1-open-\(suffix)", of: app)
             search.typeText("launch\n")
             let list = element(app, "home.list")
@@ -58,9 +67,11 @@ final class HomeSearchM1CaptureUITests: TranscriptUITestCase {
             // term reaches only the device index, never a remote source.
             let remoteBefore = remoteSearches()
             let privateProbeStart = probeLines("home-actions.txt").count
-            let deviceScope = element(app, "home.search.scope.device")
-            deviceScope.tap()
-            XCTAssertTrue(waitFor(5) { deviceScope.isSelected && (search.value as? String) != "launch" })
+            funnel.tap()
+            menuItem(app, "Private · This device").tap()
+            XCTAssertTrue(waitFor(5) {
+                (funnel.value as? String) == "Private · This device" && (search.value as? String) != "launch"
+            })
             search.tap()
             search.typeText("launch\n")
             let privateHit = element(app, "home.messages.$lan-photos")
@@ -83,6 +94,88 @@ final class HomeSearchM1CaptureUITests: TranscriptUITestCase {
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
         }
+    }
+
+    /// Desktop #190: "Search in" is the funnel menu's second group, offered
+    /// before any search is open, and choosing the private scope opens the
+    /// search in it (field cleared and focused, Cancel shown) with the funnel
+    /// active. Plain chats goes back; Cancel leaves the funnel quiet.
+    @MainActor
+    func testSearchInLivesInTheRosterFilterMenu() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AtumScriptedMessageSearch", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+            + probeArguments
+        app.launch()
+        let funnel = element(app, "home.filter")
+        let search = element(app, "home.search")
+        XCTAssertTrue(funnel.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(funnel.isEnabled)
+        XCTAssertLessThan(search.frame.maxX, funnel.frame.minX + 1, "the funnel follows the field")
+        XCTAssertLessThan(funnel.frame.maxX, element(app, "home.create").frame.minX + 1, "and precedes the plus")
+        XCTAssertFalse(element(app, "home.filters").exists, "no raw filter row on the roster")
+
+        let plain = menuItem(app, "Plain chats")
+        let privateScope = menuItem(app, "Private · This device")
+        XCTAssertFalse(plain.exists)
+        XCTAssertFalse(privateScope.exists)
+        funnel.tap()
+        // The native menu doesn't consistently expose Section titles as
+        // static text. Verify the choices in the menu, including their order
+        // after the category filter. The AppTests cover the title's copy.
+        XCTAssertTrue(privateScope.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        XCTAssertTrue(plain.isHittable)
+        let unread = menuItem(app, "Unread")
+        XCTAssertTrue(unread.isHittable)
+        XCTAssertLessThan(unread.frame.midY, plain.frame.midY)
+        XCTAssertLessThan(plain.frame.midY, privateScope.frame.midY)
+        keepScreenshot("w4-aj2-funnel-menu", of: app)
+        privateScope.tap()
+        let cancel = element(app, "home.search.cancel")
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "choosing the private scope opens the search")
+        XCTAssertTrue(waitFor(5) { (funnel.value as? String) == "Private · This device" }, funnel.debugDescription)
+        XCTAssertEqual(search.placeholderValue, "Search private messages on this device")
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        XCTAssertTrue(waitFor(5) { focused.evaluate(with: search) }, "the private scope did not focus the field")
+        keepScreenshot("w4-aj2-funnel-private", of: app)
+
+        // Review r1: a submitted private search (field unfocused), then Plain
+        // chats keeps the search open: field cleared, focused, Cancel shown.
+        search.typeText("photos\n")
+        XCTAssertTrue(waitFor(5) { !focused.evaluate(with: search) }, "Return did not submit the search")
+        XCTAssertTrue(cancel.exists, "a submitted private search is still a search")
+        funnel.tap()
+        XCTAssertTrue(plain.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        XCTAssertFalse(unread.exists, "category filters do not apply to search")
+        plain.tap()
+        XCTAssertTrue(waitFor(5) { (funnel.value as? String ?? "").isEmpty }, funnel.debugDescription)
+        XCTAssertTrue(waitFor(5) { focused.evaluate(with: search) }, "Plain chats did not focus the field")
+        XCTAssertTrue(cancel.exists, "Plain chats ended the search session")
+        XCTAssertNotEqual(search.value as? String, "photos", "the private query stayed in the plain scope")
+
+        // And back to the private scope: open, focused, the private prompt.
+        funnel.tap()
+        XCTAssertTrue(privateScope.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        privateScope.tap()
+        XCTAssertTrue(waitFor(5) { (funnel.value as? String) == "Private · This device" }, funnel.debugDescription)
+        XCTAssertTrue(waitFor(5) { focused.evaluate(with: search) }, "the private scope did not focus the field")
+        XCTAssertEqual(search.placeholderValue, "Search private messages on this device")
+        XCTAssertTrue(cancel.exists)
+
+        funnel.tap()
+        XCTAssertTrue(plain.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        plain.tap()
+        XCTAssertTrue(waitFor(5) { (funnel.value as? String ?? "").isEmpty }, funnel.debugDescription)
+        cancel.tap()
+        XCTAssertTrue(element(app, "home.create").waitForExistence(timeout: 5))
+        XCTAssertTrue((funnel.value as? String ?? "").isEmpty)
+    }
+
+    /// A menu row, by its exported words (menu rows carry no identifiers).
+    @MainActor
+    private func menuItem(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
     @MainActor

@@ -1,5 +1,6 @@
 import AtumChat
 import AtumDesign
+import AtumNativeAPI
 import SwiftUI
 import UIKit
 
@@ -25,6 +26,8 @@ struct ChatPanelHost: View {
     /// The Shared section's scope, owned here so its See all pages share it
     /// and it closes with the panel (`SharedCollectionsController`).
     @State private var shared = SharedCollectionsController()
+    /// The window's scheme, before an app panel's ground takes its own tone.
+    @Environment(\.colorScheme) private var windowScheme
 
     init(design: LiveDesign, info: ChatInfoPresentation, actions: ChatInfoActions,
          loadMatrixThumbnail: ((String, Int) async -> Data?)?, deskChat: AgentDeskChat? = nil,
@@ -78,10 +81,29 @@ struct ChatPanelHost: View {
                                           setMuted: actions.setMuted,
                                           allSettings: { path.removeAll() }, close: close)
                         }
+                    case .background:
+                        if let look = actions.look {
+                            ChatLookPickerPage(design: design, look: look, windowScheme: windowScheme)
+                        }
                     }
                 }
         }
+        // Pushed pages show only the system Back (P6: X on the sheet's root
+        // only), so Escape on an iPad keyboard still closes the panel from
+        // them (the desktop's Esc rule). The root's X carries it there.
+        .background {
+            if !path.isEmpty {
+                Button(action: close) { EmptyView() }
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .atumDesign(visual: atum)
+        // W4-AH2: an app chat's panel stands on the app's declared panel
+        // ground (desktop `app-bots/panel.tsx`, `panel-look.ts`).
+        .modifier(AppPanelLookScope(look: appPanelLook, materialize: actions.look?.actions.materialize))
         .presentationDetents([.medium, .large], selection: $height)
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("info.sheet")
@@ -95,6 +117,11 @@ struct ChatPanelHost: View {
             guard !Task.isCancelled else { return }
             if let loaded { details = loaded }
         }
+    }
+
+    private var appPanelLook: ResolvedAppPanelLook? {
+        guard case .app = info.kind else { return nil }
+        return actions.look?.actions.panel?(LookAppearance(windowScheme))
     }
 
     private struct DetailsRequest: Hashable {
@@ -111,8 +138,10 @@ struct ChatPanelHost: View {
     }
 }
 
-/// The panel's close control: the bar's X, and Escape on an iPad keyboard (the
-/// desktop's Esc rule).
+/// The panel's close control: the bar's X on the panel's root page only, and
+/// Escape on an iPad keyboard (the desktop's Esc rule). Pages pushed inside
+/// the panel show the system Back instead (P6 Back-vs-X rule); the host keeps
+/// Escape for them.
 struct ChatPanelCloseButton: View {
     let design: LiveDesign
     let close: () -> Void
@@ -221,13 +250,8 @@ struct ChatMembersPage: View {
             .accessibilityIdentifier("info.members")
         }
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))
-        .navigationTitle(design.text("src.matrix.chat-copy.copies.members"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                ChatPanelCloseButton(design: design, close: close)
-            }
-        }
+        .phoneScreenName(design.text("src.matrix.chat-copy.copies.members"))
+        // A page pushed inside the panel: the system Back only (P6 rule).
         .confirmationDialog(confirmationTitle, isPresented: Binding(
             get: { confirming != nil }, set: { if !$0 { confirming = nil } }
         ), titleVisibility: .visible, presenting: confirming) { confirmation in

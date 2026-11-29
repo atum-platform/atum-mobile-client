@@ -73,6 +73,10 @@ struct TeamSpacePresentation: Equatable {
     /// The room pushed over the list (the router's Team Space room), so a held channel
     /// failure clears when another room comes on screen (W4-E7).
     var activeRoomID: String?
+    /// Settings › Team Space asked for the company sheet on a tab of one
+    /// company (`Router.openTeamSpaceSettings`), armed once Settings has
+    /// dismissed; shown once that company is open.
+    var settingsRequest: Router.TeamSpaceSettingsIntent?
 }
 
 struct TeamSpaceActions {
@@ -113,6 +117,8 @@ struct TeamSpaceActions {
     /// A channel tap with its answer: true opened, false failed, nil replaced by
     /// another open. Nil falls back to `openRoom`, with no failure line (W4-E7).
     var openChannel: ((_ roomID: String, _ companyID: String) async -> RoomOpenResult)?
+    /// The Settings request with this serial was shown or dropped; the router clears it.
+    var settingsRequestShown: ((UInt64) -> Void)?
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -154,6 +160,8 @@ struct TeamSpaceScreen: View {
     @State private var boardPreferences = [String: CompanyBoardPreference]()
     /// Company settings opens on Workspace, the overview on People (desktop `openSettings`).
     @State private var overviewFromSettings = false
+    /// The tab Settings asked the company sheet to open on, else nil.
+    @State private var overviewSection: CompanySettingsSection?
     /// Activity for one company: rows read for another company are never shown.
     @State private var activityRead: (companyID: String, rows: [CompanyActivityRow]?)?
     @State private var activityLoading = false
@@ -230,6 +238,24 @@ struct TeamSpaceScreen: View {
         actions.clearBoardLink?(request)
     }
 
+    /// Opens the company sheet on the tab Settings asked for (desktop
+    /// `requestTeamSpaceSettings`), then clears the request. The router arms
+    /// it only after the Settings sheet has dismissed, so it presents at once.
+    /// It waits while no company is open yet; it is dropped when another
+    /// company is open, or when this member can no longer open that tab.
+    private func applySettingsRequest() {
+        guard let request = presentation.settingsRequest,
+              let workspace = presentation.workspace else { return }
+        defer { actions.settingsRequestShown?(request.serial) }
+        let menu = presentation.menu
+        let tabs = CompanySettingsSections.available(people: menu.members, workspace: false, billing: false)
+        guard workspace.id == request.companyID, menu.overview || menu.settings,
+              tabs.contains(request.tab), !showsOverview else { return }
+        overviewFromSettings = true
+        overviewSection = request.tab
+        showsOverview = true
+    }
+
     private var threadRows: [CompanyThreadListRow]? {
         guard let threadsRead, threadsRead.companyID == presentation.workspace?.id else { return nil }
         return threadsRead.rows
@@ -265,28 +291,36 @@ struct TeamSpaceScreen: View {
                 emptyState
             } else if presentation.workspace != nil, page.wrappedValue == .board {
                 CompanyBoardPage(design: design, companyID: presentation.workspace?.id ?? "",
-                                 selectedCardID: boardCard, viewer: viewerMemberRef,
-                                 preference: boardPreference)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        CompanyPagesBar(design: design, tabs: pageTabs, selection: page)
-                    }
+                                 selectedCardID: boardCard)
             } else {
                 list
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        // FlowPhone › Team: a large title under the switcher. The board's short
-        // "Team" has no exported key (gap F12); "Team space" is the current name.
-        .navigationTitle(design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceTitle"))
-        .navigationBarTitleDisplayMode(.large)
+        // P6 (UX audit issue 7, owner decision 4): one header row. The open
+        // company's logo leads the bar and opens the company switcher menu;
+        // the page, Board · List and Mine sit in one bar menu. It replaces the
+        // company capsule, the large title and the segmented rows.
+        // No drawn title (owner, 29 Nov 2026: "no i don't want the screen
+        // titles on any screen on mobile"): the company's name, or "Team
+        // space" with no company, is spoken only. With nothing in the bar (no
+        // company and no invitation) the bar is hidden and its height goes to
+        // the page.
+        .phoneScreenName(presentation.workspace?.title
+                         ?? design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceTitle"))
         .toolbar { toolbar }
+        .toolbarVisibility(presentation.workspace == nil && presentation.invitations.isEmpty
+                           ? .hidden : .automatic, for: .navigationBar)
+        .sensoryFeedback(.selection, trigger: page.wrappedValue)
+        .sensoryFeedback(.selection, trigger: boardPreference.wrappedValue.view)
         .sheet(isPresented: $showsOverview) {
             if let workspace = presentation.workspace {
                 CompanyOverviewSheet(design: design, workspace: workspace,
                                      logoURI: presentation.logos[workspace.id],
                                      viewerRole: presentation.viewerRole, menu: presentation.menu,
                                      fromSettings: overviewFromSettings,
+                                     initialSection: overviewSection,
                                      marketplaceAvailable: presentation.marketplaceAvailable,
                                      loadMatrixThumbnail: actions.loadMatrixThumbnail,
                                      leave: { confirmsLeave = true })
@@ -329,7 +363,13 @@ struct TeamSpaceScreen: View {
                 .atumDesign(visual: atum)
         }
         .onChange(of: presentation.boardLinkRequest?.serial, initial: true) { _, _ in applyBoardLink() }
-        .onChange(of: presentation.workspace?.id) { _, _ in applyBoardLink() }
+        // Settings closes first: the router arms the request from the Settings
+        // sheet's onDismiss, so it never races that dismissal (review r1).
+        .onChange(of: presentation.settingsRequest, initial: true) { _, _ in applySettingsRequest() }
+        .onChange(of: presentation.workspace?.id) { _, _ in
+            applyBoardLink()
+            applySettingsRequest()
+        }
         .onChange(of: presentation.switcher.map(\.id)) { _, _ in applyBoardLink() }
         .task(id: presentation.workspace?.id) {
             query = ""
@@ -619,11 +659,6 @@ struct TeamSpaceScreen: View {
                     prompt: Text(verbatim: team.sidebarSearch(company: presentation.workspace?.title ?? "")))
         // The box filters as you type; the keyboard's Search runs company message search.
         .onSubmit(of: .search) { openMessageSearch() }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if presentation.workspace != nil {
-                CompanyPagesBar(design: design, tabs: pageTabs, selection: page)
-            }
-        }
         .accessibilityIdentifier("company.channels")
     }
 
@@ -733,8 +768,15 @@ struct TeamSpaceScreen: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if let workspace = presentation.workspace {
-            // FlowPhone: the company switcher is a leading glass capsule.
-            ToolbarItem(placement: .topBarLeading) { header(workspace) }
+            // The company switcher, where the title menu was before titles
+            // left the phone (owner, 29 Nov 2026). Drawn without the bar's
+            // shared glass, like Home's account face, so it reads as the logo.
+            ToolbarItem(placement: .topBarLeading) { switcherMenu(workspace) }
+                .sharedBackgroundVisibility(.hidden)
+            // P6 root header rule: the page's view menu, then the company's
+            // Activity and "…" as their own group.
+            ToolbarItem(placement: .topBarTrailing) { viewMenu }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
             // Desktop: Activity is an icon at the end of the switcher's row, always there
             // while a company is open (`activity-button.tsx`).
             ToolbarItem(placement: .topBarTrailing) {
@@ -768,7 +810,7 @@ struct TeamSpaceScreen: View {
         return Menu {
             Section {
                 if allowed.overview {
-                    Button { overviewFromSettings = false; showsOverview = true } label: {
+                    Button { overviewFromSettings = false; overviewSection = nil; showsOverview = true } label: {
                         Label { Text(verbatim: team.companyOverview) } icon: { Image(atum.symbol(.briefcase)) }
                     }
                     .accessibilityIdentifier("company.overview.open")
@@ -780,7 +822,7 @@ struct TeamSpaceScreen: View {
                     .accessibilityIdentifier("company.invite")
                 }
                 if allowed.settings {
-                    Button { overviewFromSettings = true; showsOverview = true } label: {
+                    Button { overviewFromSettings = true; overviewSection = nil; showsOverview = true } label: {
                         Label { Text(verbatim: team.companySettings) } icon: { Image(atum.symbol(.settings)) }
                     }
                     .accessibilityIdentifier("company.settings")
@@ -806,36 +848,128 @@ struct TeamSpaceScreen: View {
         .accessibilityIdentifier("company.menu")
     }
 
-    /// The current company: its logo (or initial) in a circle, its name and a
-    /// chevron. It is always the switcher (one company or many), and a mark
-    /// beside it says another company has something waiting.
-    /// The tile in the bar's 44 pt glass capsule (FlowPhone › Team draws it at
-    /// about 26 pt). A capsule drawn by the view itself lost its name and caret
-    /// to the bar's vibrancy on iOS 26, so the bar's own glass is kept.
-    static let headerLogo: CGFloat = 28
-
-    private func header(_ workspace: CompanyWorkspacePresentation) -> some View {
-        let others = TeamSpaceBadges.tab(
-            companies: presentation.switcher.filter { !$0.isActive }.map(\.badge),
-            pendingInvitations: 0)
-        return Button { showsSwitcher = true } label: {
-            // Its own view type: iOS 26 bars lift plain Text and Image out of a
-            // button's label (they drew the tile and the badge, not the name or
-            // the caret); a custom view is hosted whole, as the chat title is.
-            CompanyHeaderLabel(design: design, title: workspace.title,
-                               logoURI: presentation.logos[workspace.id],
-                               logoSize: Self.headerLogo, others: others,
-                               loadMatrixThumbnail: actions.loadMatrixThumbnail)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+    /// The open company's logo in the bar's leading slot. It opens the
+    /// company menu below (owner decision 4's switcher, formerly the title
+    /// menu). VoiceOver reads the company's name.
+    private func switcherMenu(_ workspace: CompanyWorkspacePresentation) -> some View {
+        Menu { titleMenu } label: {
+            CompanyLogo(name: workspace.title, logoURI: presentation.logos[workspace.id],
+                        size: HomeAccountFace.size, loadMatrixThumbnail: actions.loadMatrixThumbnail)
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: workspace.title))
-        .accessibilityValue(Text(verbatim: copy.markDescription(others).joined(separator: ", ")))
-        .accessibilityHint(Text(verbatim: copy.companiesTitle))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("company.header")
+        .accessibilityIdentifier("company.switcher")
+    }
+
+    /// The switcher menu (owner decision 4): every company, the open one
+    /// checked and each with its mark in words, then Companies, the switcher
+    /// sheet with invitations and Create.
+    @ViewBuilder private var titleMenu: some View {
+        if presentation.workspace != nil {
+            Section {
+                ForEach(presentation.switcher) { entry in
+                    Button {
+                        actions.selectCompany(entry.id)
+                    } label: {
+                        let mark = copy.markDescription(entry.badge).joined(separator: ", ")
+                        if entry.isActive {
+                            Label {
+                                Text(verbatim: entry.title)
+                                if !mark.isEmpty { Text(verbatim: mark) }
+                            } icon: {
+                                atum.barIcon(.check)
+                            }
+                        } else {
+                            Text(verbatim: entry.title)
+                            if !mark.isEmpty { Text(verbatim: mark) }
+                        }
+                    }
+                    .accessibilityAddTraits(entry.isActive ? .isSelected : [])
+                    .accessibilityIdentifier("company.title.switch." + entry.id)
+                }
+            }
+            Button { showsSwitcher = true } label: {
+                Label { Text(verbatim: copy.companiesTitle) } icon: { atum.barIcon(.briefcase) }
+            }
+            .accessibilityIdentifier("company.header")
+        }
+    }
+
+    /// Chat · Board (then Marketplace), and on the Board its Board · List and
+    /// Mine (desktop `company-space-tabs.tsx`, `company-board.tsx` header), in
+    /// one bar menu: Drive's "…" pattern (UX audit issue 7). The bar shows the
+    /// page by name; the system menu's rows follow Dynamic Type, and the bar
+    /// item gets the system large-content view at accessibility sizes.
+    private var viewMenu: some View {
+        Menu {
+            // Titled sections (the exported "Company pages" and "Board views"):
+            // the page's Board and the board view's Board share one word, and
+            // untitled they read as two checked "Board" rows (P6 fix 1).
+            Section {
+                Picker(selection: page) {
+                    ForEach(pageTabs, id: \.self) { tab in
+                        Text(verbatim: team.page(tab)).tag(tab)
+                            .accessibilityIdentifier("company.page." + tab.rawValue)
+                    }
+                } label: {
+                    Text(verbatim: team.pagesLabel)
+                }
+                .pickerStyle(.inline)
+            } header: {
+                Text(verbatim: team.pagesLabel)
+            }
+            if page.wrappedValue == .board {
+                Section {
+                    Picker(selection: boardViewSelection) {
+                        ForEach(CompanyBoardView.allCases, id: \.self) { view in
+                            Text(verbatim: team.boardView(view)).tag(view)
+                                .accessibilityIdentifier("company.board.view." + view.rawValue)
+                        }
+                    } label: {
+                        Text(verbatim: team.boardViews)
+                    }
+                    .pickerStyle(.inline)
+                    if viewerMemberRef != nil {
+                        Toggle(isOn: mineSelection) {
+                            Text(verbatim: team.mine)
+                        }
+                        .accessibilityIdentifier("company.board.mine")
+                    }
+                } header: {
+                    Text(verbatim: team.boardViews)
+                }
+            }
+        } label: {
+            Text(verbatim: team.page(page.wrappedValue))
+        }
+        .accessibilityLabel(Text(verbatim: team.pagesLabel))
+        .accessibilityValue(Text(verbatim: viewValue))
+        .accessibilityIdentifier("company.pages")
+    }
+
+    /// The board's Board · List choice, kept in the board preference.
+    private var boardViewSelection: Binding<CompanyBoardView> {
+        Binding(get: { boardPreference.wrappedValue.view },
+                set: { boardPreference.wrappedValue = boardPreference.wrappedValue.selecting($0) })
+    }
+
+    /// Mine on the board, for the signed-in member.
+    private var mineSelection: Binding<Bool> {
+        Binding(get: { boardPreference.wrappedValue.mineOn(viewer: viewerMemberRef) },
+                set: { _ in boardPreference.wrappedValue = boardPreference.wrappedValue
+                    .togglingMine(viewer: viewerMemberRef) })
+    }
+
+    /// What the view menu has chosen, in words: the page, then on the Board
+    /// List when chosen (Board is the page's own name) and Mine when on.
+    private var viewValue: String {
+        var parts = [team.page(page.wrappedValue)]
+        if page.wrappedValue == .board {
+            if boardPreference.wrappedValue.view != .board {
+                parts.append(team.boardView(boardPreference.wrappedValue.view))
+            }
+            if boardPreference.wrappedValue.mineOn(viewer: viewerMemberRef) { parts.append(team.mine) }
+        }
+        return parts.joined(separator: ", ")
     }
 
     // MARK: Channel sections (TS-13)
@@ -1194,10 +1328,8 @@ struct CompanySwitcherSheet: View {
                     EmptyView()
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationTitle(copy.companiesTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            // P6: a sheet keeps the system sheet background, not a custom fill.
+            .phoneScreenName(copy.companiesTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }
@@ -1208,7 +1340,7 @@ struct CompanySwitcherSheet: View {
         }
         .presentationDetents(detents)
         .presentationDragIndicator(.visible)
-        .accessibilityIdentifier("company.switcher")
+        .accessibilityIdentifier("company.switcher.sheet")
     }
 
     private var footer: CompanySwitcherFooter {
@@ -1349,8 +1481,7 @@ struct CompanyCreateForm: View {
                 .atumDesign(visual: AtumVisualSystem(design: design))
             }
         }
-        .navigationTitle(copy.newCompanyTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.newCompanyTitle)
         .sensoryFeedback(.error, trigger: failure)
         .task { nameFocused = true }
         .accessibilityIdentifier("company.create")
@@ -1431,8 +1562,7 @@ struct CompanyMembersView: View {
                 }
             }
         }
-        .navigationTitle(copy.membersTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.membersTitle)
         .accessibilityIdentifier("company.members.list")
     }
 }
@@ -1456,41 +1586,5 @@ struct CompanyRolePill: View {
             .overlay(Capsule().strokeBorder(atum.color(.frame, scheme: scheme), lineWidth: 0.5))
             .lineLimit(1)
             .fixedSize()
-    }
-}
-
-/// FlowPhone › Team: the company's logo circle, its name in subheadline semibold
-/// and the up/down caret, plus a mark when another company has something
-/// waiting; drawn inside the bar's glass capsule.
-private struct CompanyHeaderLabel: View {
-    let design: LiveDesign
-    let title: String
-    let logoURI: String?
-    let logoSize: CGFloat
-    let others: Badge
-    let loadMatrixThumbnail: ((String, Int) async -> Data?)?
-
-    @Environment(\.colorScheme) private var scheme
-    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            CompanyLogo(name: title, logoURI: logoURI, size: logoSize,
-                        loadMatrixThumbnail: loadMatrixThumbnail)
-            Text(verbatim: title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .lineLimit(1)
-            // A bar draws no custom symbol, even inside a custom view.
-            AtumBarIcon.image(atum.symbol(.chevronUpDown), pointSize: 14)
-                .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
-                .accessibilityHidden(true)
-            if others != .none {
-                HomeBadgeView(design: design, badge: others, pinned: false)
-                    .accessibilityHidden(true)
-                    .accessibilityIdentifier("company.header.badge")
-            }
-        }
-        .fixedSize()
     }
 }

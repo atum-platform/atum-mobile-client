@@ -23,6 +23,80 @@ private struct ModelPickerRefreshModifier: ViewModifier {
     }
 }
 
+/// Local presentation memory for plain offer names and the last resolved
+/// choice. The composer and card can read it synchronously on their first frame.
+@MainActor
+enum ModelNameMemory {
+    typealias Scope = ModelPickerPreferencesStore.AgentScope
+    private static let aliasKey = "atum.model-picker.model-names.v3"
+    private static let legacyFaceKey = "atum.model-picker.assistant-model-labels.v1"
+    private static var store: UserDefaults { .standard }
+    private static var aliases = store.dictionary(forKey: aliasKey) as? [String: [String: String]] ?? [:]
+    private static let preferences = ModelPickerPreferencesStore()
+
+    static func names(accountID: String, principal: String) -> ManagedModelNames {
+        ManagedModelNames(cached: aliases[accountID + "\u{0}" + principal] ?? [:])
+    }
+
+    static func names(for scope: Scope?) -> ManagedModelNames {
+        guard let scope else { return .init() }
+        return names(accountID: scope.accountID, principal: scope.principal)
+    }
+
+    static func remember(_ offer: ManagedModelSnapshot, for scope: Scope?) {
+        guard let scope, offer.agentPrincipal.rawValue == scope.principal else { return }
+        let key = scope.accountID + "\u{0}" + scope.principal
+        let cached = aliases[key] ?? [:]
+        let next = ManagedModelNames(offer: offer, cached: cached).all
+        guard next != cached else { return }
+        aliases[key] = next
+        store.set(aliases, forKey: aliasKey)
+    }
+
+    /// The last confirmed name is drawn without a mark until a read answers.
+    static func face(for scope: Scope?) -> PhoneModelPickerProjection.ChipShown? {
+        guard let scope, let model = preferences.resolvedModel(for: scope),
+              PhoneModelPickerProjection.isKnownChipName(model.name) else { return nil }
+        return .remembered(model.name)
+    }
+
+    static func remember(_ face: PhoneModelPickerProjection.ChipShown, for scope: Scope?) {
+        guard let scope, let model = face.model, PhoneModelPickerProjection.isKnownChipName(face.name) else { return }
+        preferences.remember(.init(model: model, name: face.name), for: scope)
+    }
+
+    static func rememberCloudChoice(destination: ManagedModelDestinationSnapshot?, offer: ManagedModelSnapshot?,
+                                    account: PhoneSubscriptionAccount?, for scope: Scope?) {
+        guard let scope, destination == nil || destination?.choices.contains(where: { $0.destination.isCloud }) == true
+        else { return }
+        if let face = PhoneModelPickerProjection.chip(pick: nil, destination: destination, offer: offer,
+                                                       account: account, names: names(for: scope)) {
+            remember(.cloud(face), for: scope)
+        }
+    }
+
+    static func rememberWorkChoice(_ state: PhoneModelPickerWorkSelectionState?,
+                                   account: PhoneSubscriptionAccount?, for scope: Scope?) {
+        if let face = PhoneModelPickerProjection.workFace(state?.readySnapshot?.selection,
+                                                         reported: account?.workPlanHandoffs ?? [], state: state) {
+            remember(.work(face), for: scope)
+        }
+    }
+
+    static func clear(accountID: String?) {
+        preferences.clearResolvedModels(accountID: accountID)
+        if let accountID {
+            let prefix = accountID + "\u{0}"
+            aliases = aliases.filter { !$0.key.hasPrefix(prefix) }
+        } else {
+            aliases.removeAll()
+        }
+        store.set(aliases, forKey: aliasKey)
+        // Legacy labels lacked room and model identity.
+        store.removeObject(forKey: legacyFaceKey)
+    }
+}
+
 /// The cloud's subscription models: the account status the desktop reads for a
 /// cloud assistant (relay and provider connections) and the 1.4 / 1.5 write
 /// it sends (`chooseRoute`, `model-picker.tsx`). No credential, device name or
@@ -69,9 +143,10 @@ struct PhoneConversationModelPicker: View {
     var onDestination: (ManagedModelDestinationSnapshot) -> Void = { _ in }
     /// The row a successful write made current. Nil clears the chip's
     /// cached pick so it follows the returned destination.
-    var onPick: (PhoneModelPickerProjection.Row?, Int64) -> Void = { _, _ in }
+    var onPick: (PhoneModelPickerProjection.Row?) -> Void = { _ in }
+    var onClose: (() -> Void)?
+    var onWorkSelection: (WorkModelSelectionSnapshot) -> Void
     /// A Work pick the server saved (W4-Y2): the chip names it at once.
-    var onWorkPick: (WorkModelSelectionSnapshot) -> Void = { _ in }
 
     @State private var snapshot: ManagedModelSnapshot?
     @State private var destinationRead: PhoneModelPickerDestinationRead
@@ -82,7 +157,8 @@ struct PhoneConversationModelPicker: View {
     @State private var lifetime = ModelPickerLifetime()
     @State private var unavailable = false
     @State private var loadFailed = false
-    @State private var savingRowID: String?
+    @State private var savingRow: PhoneModelPickerProjection.Row?
+    private var savingRowID: String? { savingRow?.stableID }
     /// The Atum row a successful 1.1 pick wrote, so the check follows the
     /// write even before a new 1.3 read returns.
     @State private var pickedAtum: PhoneModelPickerProjection.ChipPick?
@@ -115,6 +191,7 @@ struct PhoneConversationModelPicker: View {
     /// A pick made when only the 1.3/1.4 destination read is available.
     private struct ConversationDestinationWrite: Hashable, Sendable {
         let model: String
+        let effort: ManagedModelEffort?
         let revision: Int64
     }
 
@@ -126,8 +203,9 @@ struct PhoneConversationModelPicker: View {
          onSnapshot: @escaping (ManagedModelSnapshot) -> Void = { _ in },
          onDestination: @escaping (ManagedModelDestinationSnapshot) -> Void = { _ in },
          accountState: PhoneModelPickerAccount? = nil,
-         onPick: @escaping (PhoneModelPickerProjection.Row?, Int64) -> Void = { _, _ in },
-         onWorkPick: @escaping (WorkModelSelectionSnapshot) -> Void = { _ in }) {
+         onPick: @escaping (PhoneModelPickerProjection.Row?) -> Void = { _ in },
+         onWorkSelection: @escaping (WorkModelSelectionSnapshot) -> Void = { _ in },
+         onClose: (() -> Void)? = nil) {
         self.design = design
         self.actions = actions
         self.destinations = destinations
@@ -136,7 +214,8 @@ struct PhoneConversationModelPicker: View {
         self.onSnapshot = onSnapshot
         self.onDestination = onDestination
         self.onPick = onPick
-        self.onWorkPick = onWorkPick
+        self.onWorkSelection = onWorkSelection
+        self.onClose = onClose
         _snapshot = State(initialValue: initialSnapshot)
         _destinationRead = State(initialValue: PhoneModelPickerDestinationRead(
             cached: initialDestination, canRead: destinations != nil
@@ -149,23 +228,37 @@ struct PhoneConversationModelPicker: View {
     /// loads or after it fails, neither the 1.1 offer nor a cached 1.3
     /// snapshot stands in, so the line-up is drawn read-only and unchecked and
     /// `choose` writes nothing. A destination read the server does not offer
-    /// (`unavailable`) leaves the 1.1 offer as the authority, as before W4-X2.
+    /// (`unavailable`) leaves the 1.1 offer as the authority when there is
+    /// no retained destination choice.
     private var atumWritable: Bool {
         guard destinations != nil else { return true }
-        return destinationReadState == .ready || destinationReadState == .unavailable
+        return destinationReadState == .ready || (destinationReadState == .unavailable && destination == nil)
     }
 
     private var rows: [PhoneModelPickerProjection.Row] {
         let atum = PhoneModelPickerProjection.conversation(
             offer: snapshot, destination: destination, destinationID: cloudDestination,
-            selectedAtumModel: pickedAtumModel, destinationReady: atumWritable
+            selectedAtumModel: pickedAtumModel, destinationReady: atumWritable,
+            names: ModelNameMemory.names(for: modelFaceKey)
         )
         let subscriptions = PhoneModelPickerProjection.subscriptions(
             destination, destination: cloudDestination, account: account,
-            destinationReady: destinationReadState == .ready
-        ).map { pickedAtumModel == nil ? $0 : $0.selecting(false) }
-        return PhoneModelPickerProjection.yieldingToWork(atum + subscriptions, answering: answeringWork)
+            destinationReady: destinationReadState == .ready,
+            cloudSelectionConfirmed: subscriptionSelectionConfirmed
+        )
+        let rows = atum + subscriptions
+        return cloudSelectionConfirmed ? rows : rows.map { $0.selected ? $0.selecting(false) : $0 }
     }
+
+    private var modelFaceKey: ModelNameMemory.Scope? { destinations?.faceKey ?? actions?.faceKey }
+
+    private var cloudSelectionConfirmed: Bool {
+        PhoneModelPickerProjection.cloudSelectionConfirmed(
+            work: work?.value, expectsWork: destinations?.makeWorkSelection != nil
+        )
+    }
+
+    private var subscriptionSelectionConfirmed: Bool { pickedAtumModel == nil && cloudSelectionConfirmed }
 
     /// The Work model that answers now, unless a cloud pick replaced it.
     private var answeringWork: WorkModelSelection? {
@@ -184,7 +277,7 @@ struct PhoneConversationModelPicker: View {
 
     private var workRows: PhoneModelPickerList.WorkRows? {
         guard let work else { return nil }
-        return .init(rows: work.rows, saving: workSaving, select: chooseWork)
+        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork)
     }
 
     private var workForThinking: WorkModelSelectionSnapshot? {
@@ -195,8 +288,11 @@ struct PhoneConversationModelPicker: View {
     }
 
     private func thinking(in rows: [PhoneModelPickerProjection.Row]) -> PhoneModelPickerProjection.Thinking? {
-        snapshot.flatMap { PhoneModelPickerProjection.conversationThinking(offer: $0, rows: rows, work: workForThinking) }
+        PhoneModelPickerProjection.workThinking(work?.value)
+            ?? snapshot.flatMap { PhoneModelPickerProjection.conversationThinking(offer: $0, rows: rows, work: workForThinking) }
     }
+
+    private var saving: Bool { savingRowID != nil || savingEffort != nil || workSaving != nil }
 
     var body: some View {
         // One stable container: its disappearance is the picker closing, not
@@ -216,7 +312,7 @@ struct PhoneConversationModelPicker: View {
                                            isSelectionCurrent: { lifetime.isCurrent(confirming.selection) },
                                            onConfirmed: { confirmed(confirming, status: $0) },
                                            onKeep: { self.confirming = nil })
-            } else if !rows.isEmpty || !handoffs.isEmpty || work?.rows.isEmpty == false {
+            } else if !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false {
                 PhoneModelPickerList(
                     design: design,
                     matrixAccountID: actions?.matrixAccountID ?? destinations?.matrixAccountID ?? "",
@@ -224,9 +320,11 @@ struct PhoneConversationModelPicker: View {
                     rows: rows,
                     context: .conversation,
                     savingRowID: savingRowID,
+                    savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     thinking: thinking,
-                    savingEffort: savingEffort,
+                    savingEffort: savingEffort ?? workSaving?.effort,
+                    showsEffortCost: answeringWork == nil,
                     selectEffort: { level in
                         if let model = thinking?.model { chooseEffort(level, shownModel: model) }
                     },
@@ -256,8 +354,18 @@ struct PhoneConversationModelPicker: View {
                 ProgressView().accessibilityIdentifier("assistant.model.loading")
             }
         }
-        .navigationTitle(phoneCopy(.title))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(phoneCopy(.title))
+        .interactiveDismissDisabled(saving)
+        .toolbar {
+            if let onClose {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onClose) { AtumVisualSystem(design: design).barIcon(.close) }
+                        .disabled(saving)
+                        .accessibilityLabel(ChatCopy.text(design, .dismiss))
+                        .accessibilityIdentifier("composer.model.close")
+                }
+            }
+        }
     }
 
     @MainActor private func load() async {
@@ -290,6 +398,7 @@ struct PhoneConversationModelPicker: View {
     /// A read only: opening the picker never writes a Work or cloud choice.
     private func loadWork(within budget: PhoneModelPickerRead = PhoneModelPickerRead()) async {
         await work?.reload(within: budget)
+        if let confirmed = work?.value?.readySnapshot { onWorkSelection(confirmed) }
     }
 
     /// A Work row's tap: `work_selection_set` for that plan and model, and
@@ -301,9 +410,13 @@ struct PhoneConversationModelPicker: View {
         saveFailed = false
         Task { @MainActor in
             await work.save(choice)
-            guard let saved = work.value?.readySnapshot, saved.selection == choice else { return }
+            guard let saved = work.value?.readySnapshot, saved.selection == choice else {
+                await loadWork()
+                return
+            }
+            ModelNameMemory.rememberWorkChoice(work.value, account: account, for: modelFaceKey)
             pickedAtum = nil
-            onWorkPick(saved)
+            onWorkSelection(saved)
         }
     }
 
@@ -340,23 +453,40 @@ struct PhoneConversationModelPicker: View {
         guard workSaving == nil else { return }
         if row.isSubscription { return chooseSubscription(row) }
         let model = row.model
-        guard savingRowID == nil, savingEffort == nil, atumWritable, row.source == .atum,
-              row.selectable, !row.selected else { return }
+        guard savingRowID == nil, savingEffort == nil, atumWritable, !row.namePending, row.source == .atum,
+              rows.contains(where: { $0.stableID == row.stableID && $0.selectable && !$0.selected }) else { return }
+        // The destination write replaces an explicitly saved cloud subscription.
+        if let destination = destinationRead.readySnapshot,
+           destination.choice(for: cloudDestination)?.source.isSubscription == true {
+            let effort = snapshot?.models.first(where: { $0.alias == model })?.selectionEffort
+            savingRow = row
+            saveDestination(destination, model: model, effort: effort)
+            return
+        }
         if let snapshot, let offer = snapshot.models.first(where: { $0.alias == model }) {
             guard offer.eligibility == .ready, let effort = offer.selectionEffort else { return }
-            savingRowID = row.stableID
+            savingRow = row
             save(snapshot, model: model, effort: effort)
             return
         }
         guard let destination = destinationRead.readySnapshot else { return }
-        savingRowID = row.stableID
+        savingRow = row
         saveDestination(destination, model: model)
     }
 
     /// A thinking-level change writes the model that answers now with the new
     /// level: the same fenced save a model pick makes.
     private func chooseEffort(_ level: ManagedModelEffort, shownModel: String) {
-        guard savingRowID == nil, savingEffort == nil, atumWritable, let snapshot, let work = workForThinking,
+        guard !saving else { return }
+        if let work, let thinking = PhoneModelPickerProjection.workThinking(work.value),
+           thinking.model == shownModel, thinking.canChange(to: level) {
+            Task { @MainActor in
+                await work.changeEffort(to: level)
+                if let confirmed = work.value?.readySnapshot { onWorkSelection(confirmed) }
+            }
+            return
+        }
+        guard atumWritable, let snapshot, let work = workForThinking,
               let thinking = thinking(in: rows), thinking.model == shownModel,
               thinking.canChange(to: level) else { return }
         savingEffort = level
@@ -375,12 +505,17 @@ struct PhoneConversationModelPicker: View {
                 workFence == nil || workFence == workForThinking
             }
             guard !Task.isCancelled, work?.value != nil || workFence == nil else { return }
-            savingRowID = nil
-            savingEffort = nil
+            defer {
+                savingRow = nil
+                savingEffort = nil
+            }
             switch result {
             case let .saved(value):
                 apply(value)
                 work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
+                if actions.isCurrent() {
+                    ModelNameMemory.rememberCloudChoice(destination: nil, offer: value, account: nil, for: modelFaceKey)
+                }
                 reportAtumPick(value.choice.model, revision: value.revision)
                 writes.settled()
                 await loadWork()
@@ -398,25 +533,24 @@ struct PhoneConversationModelPicker: View {
         }
     }
 
-    /// The 1.3/1.4 fallback write, used only when no 1.1 offer could be read.
-    /// The destination write uses a route-compatible effort from the snapshot.
-    private func saveDestination(_ snapshot: ManagedModelDestinationSnapshot, model: String) {
+    private func saveDestination(_ snapshot: ManagedModelDestinationSnapshot, model: String,
+                                 effort: ManagedModelEffort? = nil) {
         guard let destinations else { return }
         let selection = lifetime.beginSelection()
         saveFailed = false
         let operation = destinationWrites.begin(ConversationDestinationWrite(
-            model: model, revision: snapshot.revision
+            model: model, effort: effort, revision: snapshot.revision
         ))
         Task { @MainActor in
-            let result = await destinations.save(snapshot, cloudDestination, model, operation)
+            let result = await destinations.save(snapshot, cloudDestination, model, effort, operation)
             guard !Task.isCancelled, lifetime.isCurrent(selection) else { return }
-            savingRowID = nil
+            defer { savingRow = nil }
             switch result {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
-                work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
-                onPick(nil, value.revision)
+                work?.invalidateSelectionRead()
+                onPick(nil)
                 destinationWrites.settled()
                 // The initial offer may have been read before this write.
                 // Read again to recover thinking levels for the saved model.
@@ -424,6 +558,7 @@ struct PhoneConversationModelPicker: View {
                 async let workLoad: Void = loadWork(within: budget)
                 _ = await loadOffer(within: budget, isCurrent: { lifetime.isCurrent(selection) })
                 await workLoad
+                if cloudSelectionConfirmed { rememberCloudChoice(value) }
             case .cancelled: break
             case let .refused(latest), let .consentRequired(_, latest):
                 if let latest { applyDestination(latest) }
@@ -440,12 +575,13 @@ struct PhoneConversationModelPicker: View {
         guard savingRowID == nil, savingEffort == nil, let destination = destinationRead.readySnapshot,
               destinations?.subscriptions?.save != nil,
               PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: destination, account: account) != nil else { return }
+                  row, snapshot: destination, account: account,
+                  cloudSelectionConfirmed: subscriptionSelectionConfirmed) != nil else { return }
         let selection = lifetime.beginSelection()
         guard row.source == .chatGPTPlan else {
             return writeSubscription(row, consent: nil, selection: selection)
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         Task { @MainActor in
             let decision = await ChatGPTTrainingGate.decide(source: row.source,
@@ -456,10 +592,10 @@ struct PhoneConversationModelPicker: View {
             case let .write(consent):
                 writeSubscription(row, consent: consent, selection: selection)
             case let .ask(status):
-                savingRowID = nil
+                savingRow = nil
                 confirming = PendingChatGPTTraining(row: row, status: status, selection: selection)
             case .failed:
-                savingRowID = nil
+                savingRow = nil
                 saveFailed = true
             }
         }
@@ -486,7 +622,7 @@ struct PhoneConversationModelPicker: View {
         if destinationReadState == .loading { destinationRead.settle(.unavailable) }
         accountState.retire(keepingSettled: true)
         confirming = nil
-        savingRowID = nil
+        savingRow = nil
         savingEffort = nil
     }
 
@@ -498,12 +634,13 @@ struct PhoneConversationModelPicker: View {
               let save = destinations?.subscriptions?.save,
               row.source != .chatGPTPlan || consent != nil,
               let effort = PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: destination, account: account) else {
-            savingRowID = nil
+                  row, snapshot: destination, account: account,
+                  cloudSelectionConfirmed: subscriptionSelectionConfirmed) else {
+            savingRow = nil
             saveFailed = true
             return
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         let operation = subscriptionWrites.begin(SubscriptionWrite(
             connection: row.connectionID, model: row.model, revision: destination.revision))
@@ -512,15 +649,16 @@ struct PhoneConversationModelPicker: View {
                 lifetime.isCurrent(selection)
             }
             guard !Task.isCancelled, lifetime.isCurrent(selection) else { return }
-            savingRowID = nil
+            defer { savingRow = nil }
             switch result {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
-                work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
-                onPick(PhoneModelPickerProjection.settledDestinationPick(row, destination: value), value.revision)
+                work?.invalidateSelectionRead()
+                onPick(PhoneModelPickerProjection.settledDestinationPick(row, destination: value))
                 subscriptionWrites.settled()
                 await loadWork()
+                if cloudSelectionConfirmed { rememberCloudChoice(value) }
             case .cancelled: break
             case let .consentRequired(status, latest):
                 // The consent changed under the write: nothing was retried.
@@ -545,10 +683,16 @@ struct PhoneConversationModelPicker: View {
         let selected = rows.first { $0.source == .atum && $0.model == model }?.selecting(true)
         pickedAtum = selected.map { .init(row: $0, destinationRevision: destination?.revision,
                                          offerRevision: revision) }
-        onPick(selected, revision)
+        onPick(selected)
+    }
+
+    private func rememberCloudChoice(_ value: ManagedModelDestinationSnapshot) {
+        guard destinations?.isCurrent() == true else { return }
+        ModelNameMemory.rememberCloudChoice(destination: value, offer: snapshot, account: account, for: modelFaceKey)
     }
 
     private func apply(_ value: ManagedModelSnapshot) {
+        ModelNameMemory.remember(value, for: modelFaceKey)
         snapshot = value
         pickedAtum = PhoneModelPickerProjection.reconciled(pickedAtum, destination: destination, offer: value)
         unavailable = false
@@ -592,7 +736,8 @@ struct PhoneModelDestinationsPicker: View {
     }
     @State private var destinationReadState: PhoneModelPickerReadState = .loading
     @State private var offer: AssistantModelLoadResult?
-    @State private var savingRowID: String?
+    @State private var savingRow: PhoneModelPickerProjection.Row?
+    private var savingRowID: String? { savingRow?.stableID }
     @State private var saveFailed = false
     @State private var writes = ModelWriteRequests<DestinationModelWrite>()
     @State private var accountState = PhoneModelPickerAccount()
@@ -617,8 +762,7 @@ struct PhoneModelDestinationsPicker: View {
         // the list giving way to the training card.
         ZStack { content }
             .onDisappear(perform: retire)
-            .navigationTitle(design.text("desktop.atum.settings.model"))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(design.text("desktop.atum.settings.model"))
             .task { await load() }
             .onModelPickerRefresh { await loadWork() }
     }
@@ -630,7 +774,7 @@ struct PhoneModelDestinationsPicker: View {
                                            isSelectionCurrent: { lifetime.isCurrent(confirming.selection) },
                                            onConfirmed: { confirmed(confirming, status: $0) },
                                            onKeep: { self.confirming = nil })
-            } else if !rows.isEmpty || !handoffs.isEmpty || work?.rows.isEmpty == false {
+            } else if !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false {
                 PhoneModelPickerList(
                     design: design,
                     matrixAccountID: actions.matrixAccountID,
@@ -638,6 +782,7 @@ struct PhoneModelDestinationsPicker: View {
                     rows: rows,
                     context: .cloudAssistant,
                     savingRowID: savingRowID,
+                    savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     planConnects: PhoneModelPickerList.planConnects(account),
                     makeConnectionsPoll: actions.subscriptions?.makeConnectionsPoll,
@@ -708,7 +853,7 @@ struct PhoneModelDestinationsPicker: View {
 
     private var workRows: PhoneModelPickerList.WorkRows? {
         guard let work else { return nil }
-        return .init(rows: work.rows, saving: workSaving, select: chooseWork)
+        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork)
     }
 
     private func chooseWork(_ choice: WorkModelSelection) {
@@ -718,17 +863,34 @@ struct PhoneModelDestinationsPicker: View {
         saveFailed = false
         Task { @MainActor in
             await work.save(choice)
+            if work.value?.readySnapshot?.selection == choice {
+                ModelNameMemory.rememberWorkChoice(work.value, account: account, for: actions.faceKey)
+            }
         }
     }
 
-    private func cloudPickLanded(revision: Int64) {
-        work?.recordSavedSelection(.init(revision: revision, selection: nil))
-        Task { @MainActor in await loadWork() }
+    private func cloudPickLanded() {
+        guard destination.isCloud else { return }
+        work?.invalidateSelectionRead()
+        Task { @MainActor in
+            await loadWork()
+            guard actions.isCurrent(), cloudSelectionConfirmed, let snapshot else { return }
+            let offer: ManagedModelSnapshot? = if case let .value(value)? = self.offer { value } else { nil }
+            ModelNameMemory.rememberCloudChoice(destination: snapshot, offer: offer, account: account, for: actions.faceKey)
+        }
+    }
+
+    private var cloudSelectionConfirmed: Bool {
+        PhoneModelPickerProjection.cloudSelectionConfirmed(
+            work: work?.value, expectsWork: actions.makeWorkSelection != nil
+        )
     }
 
     private func loadOffer(within budget: PhoneModelPickerRead, token: ModelPickerLifetime.Token) async {
         let result = await budget.scoped(isCurrent: actions.isCurrent) { await actions.readOffer() }
-        if lifetime.isCurrentLoad(token) { offer = result }
+        guard lifetime.isCurrentLoad(token) else { return }
+        if case let .value(value) = result { ModelNameMemory.remember(value, for: actions.faceKey) }
+        offer = result
     }
 
     private func loadAccount(within budget: PhoneModelPickerRead) async {
@@ -741,12 +903,25 @@ struct PhoneModelDestinationsPicker: View {
         let atum = snapshot.map {
             PhoneModelPickerProjection.destination($0, destination: destination,
                                                    cloudEligibleAliases: cloudEligibleAliases,
-                                                   destinationReady: destinationReadState == .ready)
+                                                   destinationReady: destinationReadState == .ready,
+                                                   names: names)
         } ?? []
-        return PhoneModelPickerProjection.yieldingToWork(atum + PhoneModelPickerProjection.subscriptions(
+        let rows = atum + PhoneModelPickerProjection.subscriptions(
             snapshot, destination: destination, account: account,
-            destinationReady: destinationReadState == .ready
-        ), answering: answeringWork)
+            destinationReady: destinationReadState == .ready,
+            cloudSelectionConfirmed: cloudSelectionConfirmed
+        )
+        if destination.isCloud, !cloudSelectionConfirmed {
+            return rows.map { $0.selected ? $0.selecting(false) : $0 }
+        }
+        return PhoneModelPickerProjection.yieldingToWork(rows, answering: answeringWork)
+    }
+
+    /// The offer's names over the ones an earlier read left (never built-in ones).
+    private var names: ManagedModelNames {
+        let cached = ModelNameMemory.names(for: actions.faceKey)
+        guard case let .value(value)? = offer else { return cached }
+        return ManagedModelNames(offer: value, cached: cached.all)
     }
 
     private var cloudEligibleAliases: Set<String> {
@@ -758,26 +933,22 @@ struct PhoneModelDestinationsPicker: View {
         guard workSaving == nil else { return }
         if row.isSubscription { return chooseSubscription(row) }
         guard savingRowID == nil, destinationReadState == .ready, let snapshot,
-              PhoneModelPickerProjection.canSelectAtumModel(
-                  row.model,
-                  snapshot: snapshot,
-                  destination: destination,
-                  cloudEligibleAliases: cloudEligibleAliases
-              ) else { return }
-        savingRowID = row.stableID
+              !row.namePending, row.source == .atum,
+              rows.contains(where: { $0.stableID == row.stableID && $0.selectable && !$0.selected }) else { return }
+        savingRow = row
         saveFailed = false
         let operation = writes.begin(DestinationModelWrite(destination: destination.rawValue,
                                                            model: row.model))
         Task { @MainActor in
-            let result = await actions.save(snapshot, destination, row.model, operation)
+            let result = await actions.save(snapshot, destination, row.model, nil, operation)
             guard !Task.isCancelled else { return }
-            savingRowID = nil
+            savingRow = nil
             switch result {
             case let .saved(snapshot):
                 self.snapshot = snapshot
                 saveFailed = false
                 writes.settled()
-                cloudPickLanded(revision: snapshot.revision)
+                cloudPickLanded()
             case .cancelled: break
             case let .refused(latest), let .consentRequired(_, latest):
                 if let latest {
@@ -796,12 +967,13 @@ struct PhoneModelDestinationsPicker: View {
     private func chooseSubscription(_ row: PhoneModelPickerProjection.Row) {
         guard savingRowID == nil, destinationReadState == .ready, let snapshot, actions.subscriptions?.save != nil,
               PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: snapshot, account: account) != nil else { return }
+                  row, snapshot: snapshot, account: account,
+                  cloudSelectionConfirmed: cloudSelectionConfirmed) != nil else { return }
         let selection = lifetime.beginSelection()
         guard row.source == .chatGPTPlan else {
             return writeSubscription(row, consent: nil, selection: selection)
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         Task { @MainActor in
             let decision = await ChatGPTTrainingGate.decide(source: row.source,
@@ -812,10 +984,10 @@ struct PhoneModelDestinationsPicker: View {
             case let .write(consent):
                 writeSubscription(row, consent: consent, selection: selection)
             case let .ask(status):
-                savingRowID = nil
+                savingRow = nil
                 confirming = PendingChatGPTTraining(row: row, status: status, selection: selection)
             case .failed:
-                savingRowID = nil
+                savingRow = nil
                 saveFailed = true
             }
         }
@@ -838,7 +1010,7 @@ struct PhoneModelDestinationsPicker: View {
         if destinationReadState == .loading { destinationReadState = .unavailable }
         accountState.retire()
         confirming = nil
-        savingRowID = nil
+        savingRow = nil
     }
 
     private func writeSubscription(_ row: PhoneModelPickerProjection.Row, consent: ChatGPTTrainingConsent?,
@@ -847,12 +1019,13 @@ struct PhoneModelDestinationsPicker: View {
               let snapshot, let save = actions.subscriptions?.save,
               row.source != .chatGPTPlan || consent != nil,
               let effort = PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: snapshot, account: account) else {
-            savingRowID = nil
+                  row, snapshot: snapshot, account: account,
+                  cloudSelectionConfirmed: cloudSelectionConfirmed) else {
+            savingRow = nil
             saveFailed = true
             return
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         let operation = subscriptionWrites.begin(SubscriptionWrite(
             connection: row.connectionID, model: row.model, revision: snapshot.revision))
@@ -861,13 +1034,13 @@ struct PhoneModelDestinationsPicker: View {
                 lifetime.isCurrent(selection)
             }
             guard !Task.isCancelled, lifetime.isCurrent(selection) else { return }
-            savingRowID = nil
+            savingRow = nil
             switch result {
             case let .saved(snapshot):
                 self.snapshot = snapshot
                 saveFailed = false
                 subscriptionWrites.settled()
-                cloudPickLanded(revision: snapshot.revision)
+                cloudPickLanded()
             case .cancelled: break
             case let .consentRequired(status, latest):
                 // The consent changed under the write: nothing was retried.

@@ -65,14 +65,21 @@ enum RoomPushDecision {
 /// The inputs a pending last-chat restore reads; a change retries it.
 private struct ChatRestoreSignals: Equatable {
     let intentID: UUID?
-    /// Matrix readiness (initial sync included) and each room publication:
+    /// Local Matrix readiness and each room publication:
     /// a remembered room can become eligible without the roster changing.
     let matrixReady: Bool
     let roomPublication: UInt64
     let claimRevision: UInt64
     let hasAgentRoster: Bool
     let classificationRevision: UInt64
+    let preparedTimeline: InitialChatTimelineState?
     let waiting: Bool
+}
+
+private struct HomeSnapshotPublication: Equatable {
+    let scope: ChatListSnapshotSession.Scope?
+    let authoritative: Bool
+    let rows: [HomeRow]
 }
 
 struct AppRoot: View {
@@ -175,6 +182,8 @@ struct AppRoot: View {
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
         .atumDesign(design)
+        // The account's beta features for every Store under the shell (W4-Z2).
+        .environment(\.atumBetaFeatures, model.betaFeatures)
         .focusEffectDisabled()
         .task {
             configureRouter()
@@ -406,15 +415,18 @@ struct AppRoot: View {
         }
         let home = homePresentation(from: presentation, extraRoom: founderDraft,
                                     snapshot: rosterSnapshot, companySignals: companySignals)
+        let snapshotScope = model.chatListSnapshotScope
         // Settings > Assistants lists the assistants Home lists, in Home's order.
         let accountPresentation = accountPresentation(
             account,
             assistants: AccountAssistantRoster.summaries(
                 readyRoomIDs: home.rows.filter(\.kind.isAssistant).map(\.roomID),
                 rooms: presentation.rooms.rooms,
-                titles: model.assistantTitles
+                titles: model.assistantTitles,
+                cached: model.assistantDisplayRoster.entry?.value ?? []
             )
         )
+        let teamSpaceGate = self.teamSpaceGate
         return RootTabs(
             router: router,
             design: design,
@@ -423,7 +435,8 @@ struct AppRoot: View {
                 teamSpace: model.companyWorkspace.isVisible
             ),
             badges: PhoneTabBadges(
-                teamSpace: model.companyWorkspace.tabBadge(signals: companySignals))
+                teamSpace: model.companyWorkspace.tabBadge(signals: companySignals)),
+            teamSpaceGate: teamSpaceGate
         ) {
             HomeScreen(design: design, router: router,
                        accountName: accountPresentation.name(unnamed: PeopleNameWords.unnamed),
@@ -436,13 +449,10 @@ struct AppRoot: View {
                                router.presentationChanged(active)
                            }
                        })
-                .onAppear {
-                    model.recordChatListSnapshot(accountID: account.matrixUserID,
-                                                 rows: home.rows)
-                }
-                .onChange(of: home) { _, value in
-                    model.recordChatListSnapshot(accountID: account.matrixUserID,
-                                                 rows: value.rows)
+                .onChange(of: HomeSnapshotPublication(scope: snapshotScope,
+                                                      authoritative: model.chatListIsAuthoritative,
+                                                      rows: home.rows), initial: true) { _, publication in
+                    model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows)
                 }
                 .task(id: HomeAssistantActivityKey(
                     session: model.liveMatrix.map { ObjectIdentifier($0) },
@@ -505,7 +515,8 @@ struct AppRoot: View {
                         companyID: model.companyWorkspace.activeCompanyID),
                     sectionsChannels: model.companyWorkspace.teamSpaceProfile.channels,
                     boardLinkRequest: model.companyWorkspace.boardLinkRequest,
-                    activeRoomID: router.teamSpaceRoomID
+                    activeRoomID: router.teamSpaceRoomID,
+                    settingsRequest: router.teamSpaceSettingsRequest
                 ),
                 actions: TeamSpaceActions(
                     refresh: { await model.refreshCompanyWorkspace() },
@@ -561,13 +572,17 @@ struct AppRoot: View {
                         observeMembership: { rooms, onChange in
                             model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
                         }),
-                    openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) }
+                    openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) },
+                    settingsRequestShown: { router.teamSpaceSettingsShown($0) }
                 )
             )
             .navigationDestination(for: String.self) { roomID in
                 chatHost(account, roomID: roomID)
                     .toolbarVisibility(.hidden, for: .tabBar)
             }
+            // Desktop #132: without beta features the tab's whole page is
+            // Coming soon; routes into company rooms land there (`routeRoom`).
+            .teamSpaceComingSoon(teamSpaceGate, design: design)
         } account: {
             AccountScreen(design: design,
                           presentation: accountPresentation,
@@ -635,10 +650,34 @@ struct AppRoot: View {
                                   retire: model.assistantRetireActions(roomID: assistant.roomID),
                                   onRetired: { router.dismissAccount() }
                               ))
-                          })
+                          },
+                          route: router.settingsRoute,
+                          routeGeneration: router.settingsRouteGeneration,
+                          // Settings › Chat: Home's own muted rows, opened by
+                          // normal room routing once Settings closes.
+                          mutedChats: AccountMutedChat.from(home.rows),
+                          openRoom: { roomID in
+                              router.dismissAccount()
+                              requestRoomOpen(roomID)
+                          },
+                          teamSpace: AccountTeamSpaceSummary.make(
+                              companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
+                                  .first(where: \.isActive)?.title,
+                              menu: model.companyWorkspace.menuAllowed(
+                                  companyID: model.companyWorkspace.activeCompanyID))
+                              .gated(by: teamSpaceGate),
+                          // The hand-off is bound to the company the section shows.
+                          openTeamSpace: { tab in
+                              router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
+                          },
+                          openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
+                              ? { router.openStorePurchasedFromSettings() } : nil)
         }
         .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
         .environment(\.protonTopUp, model.protonTopUp)
+        // W4-AK2: the place icon beside each assistant's name and its chat companion.
+        .environment(\.assistantPlaces, model.assistantPlaceReads)
+        .environment(\.assistantCompanions, model.assistantCompanionReads)
         .task(id: rosterSnapshot) {
             rosterStore.apply(rosterSnapshot)
             validatePendingPush()
@@ -653,6 +692,7 @@ struct AppRoot: View {
             claimRevision: model.personalChatRestoreRevision,
             hasAgentRoster: model.hasPersonalChatAgentRoster,
             classificationRevision: model.companyWorkspace.classificationRevision,
+            preparedTimeline: model.preparedChatRestoreTimeline,
             waiting: model.personalChatRestoreIsWaiting
         ), initial: true) { _, _ in attemptChatRestore() }
         // The hold is bounded: past it the roster shows and the intent ends.
@@ -660,6 +700,14 @@ struct AppRoot: View {
             guard let intent = router.chatRestoreIntent else { return }
             do { try await Task.sleep(for: Router.chatRestoreHold(for: intent.entry)) } catch { return }
             router.endChatRestore(intent.id)
+            model.discardPreparedChatRestore(keeping: router.chatRestoreIntent?.id)
+        }
+        .onChange(of: [router.homeRoomID, router.teamSpaceRoomID].compactMap { $0 }
+            .filter { model.roomRouteIsUnavailable($0) }) { _, removed in
+            for roomID in removed { router.removeUnavailableRoom(roomID) }
+        }
+        .onChange(of: model.shareIntakeInput(rooms: presentation.rooms.rooms), initial: true) { _, input in
+            model.updateShareIntake(input)
         }
         // Communication notifications: what only the app knows about a room
         // (assistant/app faces, Team Space names and logos) for the extension.
@@ -689,6 +737,17 @@ struct AppRoot: View {
             if roomID == nil, router.selectedTab == .teamSpace {
                 if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
                 model.closeConversation()
+            }
+        }
+        // Desktop #132: beta features turned off (another account, a /me
+        // answer) take an open company room off the screen; turned on, the
+        // workspace returns on the next render.
+        .onChange(of: model.betaFeatures) { _, _ in
+            if teamSpaceGate.closesOpenRoom(teamSpaceRoomID: router.teamSpaceRoomID) {
+                if let roomID = router.teamSpaceRoomID, model.conversation?.roomID == roomID {
+                    model.closeConversation()
+                }
+                router.popTeamSpaceToRoot()
             }
         }
         .onChange(of: model.companyLeftToken) { _, _ in
@@ -827,7 +886,8 @@ struct AppRoot: View {
             }
         let locale = Locale(identifier: design.locale)
         let liveRows = ordered.map { HomeRow(product: $0, locale: locale) }
-        let cached = model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) }
+        let exits = model.exitedPersonalChatRoomIDs
+        let cached = model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
             // All three sources settled: the live projection is the truth,
@@ -845,7 +905,9 @@ struct AppRoot: View {
                                            live: liveRows.map(\.snapshotRow),
                                            liveIsAuthoritative: false)
                 .map { HomeRow(snapshot: $0) }
-        } else if !liveRows.isEmpty, !model.chatListHoldExpired {
+            if rows.isEmpty, state == .loading { state = .empty }
+        } else if !liveRows.isEmpty, !model.chatListHoldExpired,
+                  model.liveMatrix?.roomRosterProvenance != .sdkCache {
             // First ever launch only: wait for the bounded hold instead of
             // painting a wall of initials before /agents and /apps answer.
             rows = []
@@ -880,6 +942,8 @@ struct AppRoot: View {
             actionFailureToken: model.roomActionFailure.token,
             pinnedRoomCount: model.joinedPinnedRoomCount,
             companyAppIconRows: model.companyWorkspace.appIconRows(signals: companySignals))
+        home.rowsProvenance = model.chatListIsAuthoritative
+            || (!model.hasCachedChatList && model.liveMatrix?.roomRosterProvenance != .sdkCache) ? .live : .cached
         // S15 (desktop #160): after the access checks above, so a listed
         // predecessor never disappears behind a successor this list hides.
         home.hiddenUpgradePredecessors = model.liveMatrix?.hiddenUpgradePredecessors(
@@ -997,7 +1061,13 @@ struct AppRoot: View {
                 // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
                 // Team space → that company → Board, and the card.
                 onOpenCompanyBoard: { target in
-                    if model.companyWorkspace.requestBoardLink(target) { router.showTeamSpaceRoot() }
+                    // Desktop #132: a gated account's board link lands on Coming soon,
+                    // and no board request waits for a later account.
+                    if teamSpaceGate.isComingSoon {
+                        router.showTeamSpaceRoot()
+                    } else if model.companyWorkspace.requestBoardLink(target) {
+                        router.showTeamSpaceRoot()
+                    }
                 },
                 onBeginAppBotSetup: model.beginAppOnboarding,
                 onOpenAppBotRoute: model.openAppRoute,
@@ -1039,7 +1109,11 @@ struct AppRoot: View {
                         groupThreads.open(rootID.map { .thread(roomID: roomID, rootID: $0, focusEventID: nil) }
                             ?? .list(roomID: roomID))
                     },
-                threadPanelPresented: companyThreads.panel?.roomID == roomID
+                threadPanelPresented: companyThreads.panel?.roomID == roomID,
+                lookActions: model.chatLookActions(roomID: roomID),
+                agentScreen: model.agentScreenEntry(roomID: roomID),
+                headerSeed: model.chatHeaderSeed(roomID: roomID),
+                transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
@@ -1342,6 +1416,9 @@ struct AppRoot: View {
             return .failed
         }
         guard let requestedDestination = roomDestination(for: roomID) else { return .failed }
+        if teamSpaceGate.landing(routesToTeamSpace: requestedDestination == .teamSpace) == .comingSoon {
+            return landOnTeamSpaceComingSoon()
+        }
         if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
         groupThreads.clearPendingSearchReply()
         if requestedDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: roomID) }
@@ -1373,6 +1450,12 @@ struct AppRoot: View {
             popRoot(requestedDestination)
             return .failed
         }
+        // The gate may have closed during the open (another account's scope, a /me answer).
+        if teamSpaceGate.landing(routesToTeamSpace: authoritativeDestination == .teamSpace) == .comingSoon {
+            if model.conversation?.roomID == openedRoomID { model.closeConversation() }
+            if stagedCold, requestedDestination != .teamSpace { popRoot(requestedDestination) }
+            return landOnTeamSpaceComingSoon()
+        }
         if router.selectedTab != authoritativeDestination.tab {
             prepareRoot(authoritativeDestination, roomID: openedRoomID, stagedCold: false)
         }
@@ -1390,10 +1473,27 @@ struct AppRoot: View {
             }
         }
         let alreadyStaged = openRoomID(for: authoritativeDestination) == openedRoomID
+        if model.conversation?.roomID == openedRoomID { model.conversation?.openTrace?.markNavigation() }
         open(openedRoomID, in: authoritativeDestination)
         if !alreadyStaged {
             await LivePushRouting.removeDeliveredNotifications(for: openedRoomID)
         }
+        return .opened
+    }
+
+    /// Desktop #132's gate for the signed-in account.
+    private var teamSpaceGate: TeamSpaceBetaGate {
+        TeamSpaceBetaGate(betaFeatures: model.betaFeatures)
+    }
+
+    /// A route into a company room without beta features (desktop #132): a
+    /// notification, a room link or a selected company room lands on Team
+    /// Space's Coming soon page; no room opens, so no transcript or composer.
+    /// The route has landed where desktop lands, so callers report no error.
+    private func landOnTeamSpaceComingSoon() -> RoomOpenResult {
+        // showTeamSpaceRoot claims navigation, which supersedes in-flight opens.
+        if companyThreads.pending != nil { companyThreads.pending = nil }
+        router.showTeamSpaceRoot()
         return .opened
     }
 
@@ -1494,6 +1594,7 @@ struct AppRoot: View {
     /// Router publishes it to Chats' path in the same turn. When nothing can
     /// apply any more, the intent ends and the roster shows.
     private func attemptChatRestore() {
+        model.discardPreparedChatRestore(keeping: router.chatRestoreIntent?.id)
         let roomID = router.attemptChatRestore(
             hasExplicitRoute: model.appOnboardingReadyRoomID != nil
         ) { entry, intentID, hasExplicitRoute, stillCurrent in
@@ -1505,6 +1606,7 @@ struct AppRoot: View {
         } else if let intent = router.chatRestoreIntent, router.chatRestoreIsCurrent(intent),
                   case .signedIn = model.stage, !model.personalChatRestoreIsWaiting {
             router.endChatRestore(intent.id)
+            model.discardPreparedChatRestore(keeping: nil)
         }
     }
 

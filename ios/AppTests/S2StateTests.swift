@@ -142,6 +142,35 @@ final class S2StateTests: XCTestCase {
                                           companyClaim: checks.claim), roomID)
     }
 
+    @MainActor
+    func testAgentScreenStopsAtSignOutPreflightAndCannotBeReinstalled() async throws {
+        let model = LiveAppModel()
+        let principal = try NativeID("11111111-1111-4111-8111-111111111111")
+        let scope = AgentScreenScope(ownerPrincipal: principal, ownerUserID: "@owner:example.test",
+                                     deviceID: "PHONE", roomID: "!room:example.test", agentPrincipal: principal)
+        func makeScreen() -> AgentScreen {
+            AgentScreen(scope: scope, isCurrent: { true },
+                        accessToken: { throw AgentScreenFailure.unavailable },
+                        askEventID: { nil }, supportsContinuation: { false }, continuationText: { "" },
+                        sendContinuation: { _, _, _ in XCTFail("Unexpected continuation") })
+        }
+        let screen = makeScreen()
+        model.installAgentScreen(screen)
+        XCTAssertTrue(model.activeAgentScreen === screen)
+
+        model.beginSignOutPreflight()
+
+        XCTAssertTrue(model.signOutInProgress)
+        XCTAssertTrue(screen.isStopped)
+        XCTAssertFalse(screen.inputEnabled)
+        XCTAssertNil(model.activeAgentScreen)
+        let lateScreen = makeScreen()
+        XCTAssertNil(model.installAgentScreen(lateScreen))
+        XCTAssertTrue(lateScreen.isStopped)
+        let reopened = await model.agentScreen(roomID: scope.roomID)
+        XCTAssertNil(reopened)
+    }
+
     func testPersonalChatRestoreResumesAfterAbortedSignOut() {
         var session = PersonalChatRestoreSession()
         let installation = UUID()
@@ -3043,6 +3072,21 @@ extension S2StateTests {
             return "!last:atum.test"
         })
         XCTAssertEqual(router.pushScreen, .homeRoot)
+    }
+
+    @MainActor
+    func testRemovingAnInactiveRoomKeepsTheSelectedTabsPresentation() {
+        let router = Router()
+        router.open(roomId: "!removed:atum.test")
+        router.openTeamSpace(roomId: "!channel:atum.test")
+        router.presentationChanged(true)
+
+        router.removeUnavailableRoom("!removed:atum.test")
+        router.didPopHomeRoom()
+
+        XCTAssertNil(router.retainedRoomID(for: .home))
+        XCTAssertEqual(router.retainedRoomID(for: .teamSpace), "!channel:atum.test")
+        XCTAssertTrue(router.hasActivePresentation)
     }
 
     @MainActor

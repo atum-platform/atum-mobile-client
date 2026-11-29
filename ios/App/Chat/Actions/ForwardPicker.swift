@@ -140,8 +140,7 @@ struct ForwardPickerSheet: View {
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle(copy.forwardTitle)
-                .navigationBarTitleDisplayMode(.inline)
+                .phoneScreenName(copy.forwardTitle)
                 .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always),
                             prompt: Text(verbatim: copy.forwardSearch))
         }

@@ -253,7 +253,7 @@ final class AccountConnectionsTests: XCTestCase {
     func testRelayTurnLinesSayTheDesktopsWords() throws {
         let copy = try AtumCopy()
         let line = { (chrome: RelayTurnChrome) -> String? in
-            try RelayTurnLine.phrase(chrome, plan: "ChatGPT", model: "Nguyệt Thực").map { try self.resolve(copy, $0, "en") }
+            try RelayTurnLine.phrase(chrome, plan: "ChatGPT", model: "GPT-6 Luna").map { try self.resolve(copy, $0, "en") }
         }
         XCTAssertNil(try line(.none))
         XCTAssertEqual(try line(.waiting()), "Waiting for your Mac")
@@ -262,8 +262,8 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(try line(.needsOK), "Needs your OK on your Mac")
         XCTAssertEqual(try line(.limit(resetsAt: "14:00")), "ChatGPT limit reached · continues at 14:00")
         XCTAssertEqual(try line(.limit(resetsAt: nil)), "ChatGPT limit reached · continues when it resets")
-        XCTAssertEqual(try line(.fallback(.macOff)), "Nguyệt Thực answered · your Mac was off")
-        XCTAssertEqual(try line(.fallback(.limit)), "Nguyệt Thực answered · ChatGPT limit reached")
+        XCTAssertEqual(try line(.fallback(.macOff)), "GPT-6 Luna answered · your Mac was off")
+        XCTAssertEqual(try line(.fallback(.limit)), "GPT-6 Luna answered · ChatGPT limit reached")
         XCTAssertEqual(try line(.late(finishedAt: "09:12")), "Finished on your Mac at 09:12")
         XCTAssertEqual(try line(.queued), "Waiting for the reply above")
         XCTAssertTrue(RelayTurnChrome.waiting(waitingForAnswer: true).isLive)
@@ -280,7 +280,7 @@ final class AccountConnectionsTests: XCTestCase {
             .map(RelayTurnChrome.fallback)
         for locale in copy.locales {
             for chrome in chromes {
-                let phrase = try XCTUnwrap(RelayTurnLine.phrase(chrome, plan: "Claude", model: "Nguyệt Thực"))
+                let phrase = try XCTUnwrap(RelayTurnLine.phrase(chrome, plan: "Claude", model: "GPT-6 Luna"))
                 XCTAssertFalse(try resolve(copy, phrase, locale).isEmpty, "\(locale) \(chrome)")
             }
         }

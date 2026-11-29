@@ -28,7 +28,7 @@ struct ManagedModelFenceConflictResponse: Decodable {
 /// The selection sent by a picker, independent of its current revision and policy fence.
 public enum ManagedModelPickerChoice: Equatable, Sendable {
     case offer(model: String, effort: ManagedModelEffort)
-    case destination(ManagedModelDestinationID, model: String)
+    case destination(ManagedModelDestinationID, model: String, effort: ManagedModelEffort? = nil)
     case subscription(ManagedModelDestinationSource, model: String, effort: ManagedModelEffort)
 }
 
@@ -175,65 +175,85 @@ public enum ManagedModelEffort: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// The two live Atum aliases and the announced third row are product names,
-/// not provider labels. They stay untranslated and match the desktop lineup
-/// (`apps/desktop/shared/matrix-models.ts`, release/0.20.21).
+/// Atum's two served aliases. They are wire identifiers only, never drawn:
+/// the retired product monikers are gone (owner, 2026-11-29), and a model is
+/// named only by the server's offer (`ManagedModelOffer.name`), the plain model
+/// name the platform's display table gives it (`managed-model-display.ts`).
 public enum ManagedModelLineup {
     public static let defaultAlias = "nguyet-thuc"
     public static let hardAlias = "nhat-thuc"
-    public static let announcedAlias = "thai-cuc"
+    /// The aliases the picker always lists, in the server's display order.
     public static let servedAliases = [defaultAlias, hardAlias]
+    /// A presentation-only row ID. The announcement never supplies a write route.
+    public static let announcedID = "announced-sonnet-5.5"
 
-    /// The one-line line-up row the desktop draws under the model's name. It
+    public static func displayAlias(for alias: String) -> String {
+        switch alias {
+        case "binh-minh": defaultAlias
+        default: alias
+        }
+    }
+
+    /// The one-line description the desktop draws under the model's name. It
     /// says what the model is for; it never names a provider or a price.
     public enum Tagline: String, Equatable, Sendable {
         case everyday, hard, flagship
     }
 
-    public struct Row: Equatable, Sendable {
-        /// Nil for the announced row, which has no server alias to write.
-        public let alias: String?
-        public let name: String
-        public let version: String?
-        public let tagline: Tagline
-
-        public init(alias: String?, name: String, version: String?, tagline: Tagline) {
-            self.alias = alias
-            self.name = name
-            self.version = version
-            self.tagline = tagline
-        }
-
-        /// "Nguyệt Thực 1.3": the product's own name, never the provider's.
-        public var displayName: String {
-            version.map { name + " " + $0 } ?? name
-        }
-    }
-
-    /// The picker's rows, in the owner's order. The announced row is last and
-    /// is never selectable.
-    public static let lineup: [Row] = [
-        Row(alias: defaultAlias, name: "Nguyệt Thực", version: "1.3", tagline: .everyday),
-        Row(alias: hardAlias, name: "Nhật Thực", version: "1.1", tagline: .hard),
-        Row(alias: nil, name: "Thái Cực", version: nil, tagline: .flagship),
-    ]
-
-    public static func displayName(for alias: String) -> String? {
-        lineup.first { $0.alias == alias }?.displayName
-            ?? (alias == announcedAlias ? "Thái Cực" : nil)
-    }
-
-    /// The compact chip uses the product name without a version. Versioned
-    /// names remain available to detailed compatibility surfaces through
-    /// `displayName(for:)`.
-    public static func productName(for alias: String) -> String? {
-        lineup.first { $0.alias == alias }?.name
-            ?? (alias == announcedAlias ? "Thái Cực" : nil)
-    }
-
     public static func tagline(for alias: String) -> Tagline? {
-        lineup.first { $0.alias == alias }?.tagline
+        switch alias {
+        case defaultAlias: .everyday
+        case hardAlias: .hard
+        default: nil
+        }
     }
+}
+
+/// The plain name of one alias, from its offer. A served alias is named by the
+/// model the server runs for it, `providerModel` ("openai/gpt-6-luna" → "GPT-6
+/// Luna"), as desktop does (`matrixPlainModelName`, atum-desktop #186).
+public enum ManagedModelName {
+    public static func name(alias: String, displayName: String, providerModel: String) -> String? {
+        let offeredName = ModelDisplayName.showable(displayName)
+        if !ManagedModelLineup.servedAliases.contains(alias), let offeredName {
+            return offeredName
+        }
+        let reference = providerModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let segments = reference.split(separator: "/", omittingEmptySubsequences: false)
+        guard reference.utf16.count <= 200, segments.count <= 4,
+              !ModelDisplayName.isRetiredMoniker(reference),
+              segments.allSatisfy({ $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$"#,
+                                              options: .regularExpression) != nil }),
+              let model = segments.last else { return offeredName }
+        return ModelDisplayName.resolved(model: String(model)) ?? offeredName
+    }
+}
+
+/// Atum's model names as this picker session knows them: the offer it read
+/// (the authority) over the names a previous read left (`cached`). An alias
+/// with neither has no name yet, and nothing stands in for it.
+public struct ManagedModelNames: Equatable, Sendable {
+    private var names: [String: String]
+    private let offeredAliases: Set<String>
+
+    public init(offer: ManagedModelSnapshot? = nil, cached: [String: String] = [:]) {
+        names = cached.compactMapValues(ModelDisplayName.showable)
+        offeredAliases = Set(offer?.models.map(\.alias) ?? [])
+        for model in offer?.models ?? [] {
+            names[model.alias] = model.name
+        }
+    }
+
+    /// Prefer the selected alias's own offer or remembered name. Only a
+    /// documented runtime equivalent can fall back to a served alias.
+    func pickerAlias(for alias: String) -> String {
+        if offeredAliases.contains(alias) || names[alias] != nil { return alias }
+        return ManagedModelLineup.displayAlias(for: alias)
+    }
+
+    public subscript(alias: String) -> String? { names[pickerAlias(for: alias)] }
+
+    public var all: [String: String] { names }
 }
 
 public enum ManagedModelEligibilityReason: String, Decodable, Sendable {
@@ -266,6 +286,12 @@ public enum ManagedModelEligibility: Decodable, Equatable, Sendable {
 
 public struct ManagedModelOffer: Decodable, Equatable, Identifiable, Sendable {
     public let alias, displayName: String
+    /// The provider model the alias runs now (`openai/gpt-6-luna`).
+    public let providerModel: String
+    /// The plain model name a person sees (`ManagedModelName`).
+    public var name: String? {
+        ManagedModelName.name(alias: alias, displayName: displayName, providerModel: providerModel)
+    }
     private let effortIDs: [ManagedModelEffort: String]
     fileprivate let defaultEffortID: String
     public let efforts: [ManagedModelEffort]
@@ -281,8 +307,8 @@ public struct ManagedModelOffer: Decodable, Equatable, Identifiable, Sendable {
                       "supportsTools"])
         alias = try c.string("alias", minimum: 1, maximum: 40, pattern: "[a-z0-9][a-z0-9-]*")
         displayName = try c.string("displayName", minimum: 1, maximum: 120)
-        _ = try c.string("providerModel", minimum: 1, maximum: 200,
-                         pattern: "[A-Za-z0-9][A-Za-z0-9._/-]*")
+        providerModel = try c.string("providerModel", minimum: 1, maximum: 200,
+                                     pattern: "[A-Za-z0-9][A-Za-z0-9._/-]*")
         _ = try c.integer("contextBudget", minimum: 1)
         _ = try c.integer("outputBudget", minimum: 1)
         let ids: LossyDecodableArray<String> = try c.value("efforts")
@@ -774,7 +800,7 @@ public struct ManagedModelDestinationSnapshot: Decodable, Equatable, Sendable {
 
     public func effectiveModel(for destination: ManagedModelDestinationID) -> String {
         guard let choice = choice(for: destination), choice.source == .atum,
-              ManagedModelLineup.displayName(for: choice.model) != nil else {
+              ManagedModelLineup.servedAliases.contains(choice.model) else {
             return recommended.model
         }
         return choice.model
@@ -790,8 +816,10 @@ public struct ManagedModelDestinationWrite: Encodable, Equatable, Sendable {
     public init(requestId: NativeID,
                 snapshot: ManagedModelDestinationSnapshot,
                 destination: ManagedModelDestinationID,
-                model: String) throws {
-        guard let effort = snapshot.atumWriteEffort(for: destination, model: model) else {
+                model: String,
+                effort requestedEffort: ManagedModelEffort? = nil) throws {
+        guard let effort = requestedEffort ?? snapshot.atumWriteEffort(for: destination, model: model),
+              effort.isDestinationWriteEffort else {
             throw ContractViolation.invalidValue
         }
         self.requestId = requestId

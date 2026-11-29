@@ -201,4 +201,15 @@ public enum ChatCopyKey: String, CaseIterable, Sendable {
     case blockPersonBody = "src.matrix.chat-copy.copies.blockPersonBody"
     case unblockPerson = "src.matrix.chat-copy.copies.unblockPerson"
     case addMembers = "src.matrix.group-picker-copy.copies.addMembers"
+
+    // Look packs (W4-AH2): desktop `look/look-picker.tsx` and the
+    // conversation menu's "Background" (`conversation-menu.tsx`).
+    case conversationOptions = "src.matrix.chat-copy.copies.conversationOptions"
+    case background = "src.matrix.chat-copy.copies.background"
+    case backgroundDefault = "src.matrix.chat-copy.copies.backgroundDefault"
+    case backgroundAtum = "src.matrix.chat-copy.copies.backgroundAtum"
+    case backgroundApps = "src.matrix.chat-copy.copies.backgroundApps"
+    case backgroundPrivate = "src.matrix.chat-copy.copies.backgroundPrivate"
+    case backgroundSaveFailed = "src.matrix.chat-copy.copies.backgroundSaveFailed"
+    case close = "desktop.common.close"
 }

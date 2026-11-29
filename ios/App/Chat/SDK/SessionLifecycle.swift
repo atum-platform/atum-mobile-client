@@ -54,6 +54,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private let syncService: SyncService
     @ObservationIgnored private let sessionIsCurrent: @MainActor () -> Bool
     @ObservationIgnored private let refreshDomainReads: @MainActor () -> Void
+    @ObservationIgnored private let transportChanged: @MainActor (SessionLifecyclePolicy.SyncState) -> Void
     @ObservationIgnored private var policy = SessionLifecyclePolicy()
     @ObservationIgnored private var stateObserver: SessionSyncStateObserver?
     @ObservationIgnored private var stateHandle: TaskHandle?
@@ -75,11 +76,13 @@ final class SessionLifecycle: SessionLifecycleControlling {
     ///   to the foreground (B30).
     init(client: Client, syncService: SyncService,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
-         refreshDomainReads: @escaping @MainActor () -> Void) {
+         refreshDomainReads: @escaping @MainActor () -> Void,
+         transportChanged: @escaping @MainActor (SessionLifecyclePolicy.SyncState) -> Void) {
         self.client = client
         self.syncService = syncService
         self.sessionIsCurrent = sessionIsCurrent
         self.refreshDomainReads = refreshDomainReads
+        self.transportChanged = transportChanged
     }
 
     /// Observes the sync state, logs each room whose send queue the SDK
@@ -148,9 +151,11 @@ final class SessionLifecycle: SessionLifecycleControlling {
         case .error: value = .error
         case .offline: value = .offline
         }
+        guard value != syncState else { return }
         run(policy.handle(.syncState(value, sessionIsCurrent: sessionIsCurrent())))
         syncState = policy.syncState
-        showsConnectionGlyph = policy.showsConnectionGlyph
+        if showsConnectionGlyph != policy.showsConnectionGlyph { showsConnectionGlyph = policy.showsConnectionGlyph }
+        transportChanged(value)
     }
 
     private func endBackgroundTask(trip: UInt64) {

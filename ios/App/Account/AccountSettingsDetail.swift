@@ -1,11 +1,28 @@
 import AtumChat
 import AtumDesign
+import AtumDrive
 import AtumNativeAPI
 import SwiftUI
 import UIKit
 
 struct AccountSettingsDetailCallbacks {
     var openSection: (AccountSettingsSectionID) -> Void
+    /// The row a route named (desktop `SETTINGS_ROW_ROUTES`); the page scrolls
+    /// to it once, then `rowShown` clears it.
+    var focusRow: AccountSettingsRow? = nil
+    var rowShown: () -> Void = {}
+    /// Settings › Chat: Home's eligible muted chats; a row closes Settings and
+    /// opens its chat.
+    var mutedChats: [AccountMutedChat] = []
+    var openRoom: (String) -> Void = { _ in }
+    /// Settings › Team Space: the open company and its phone tabs.
+    var teamSpace: AccountTeamSpaceSummary = .empty
+    /// Closes Settings and shows Team Space, its company sheet on the tab.
+    var openTeamSpace: ((CompanySettingsSection?) -> Void)? = nil
+    /// Settings › Discover › Purchased items. Nil draws no row.
+    var openStorePurchased: (() -> Void)? = nil
+    /// Billing & Protons › Purchased items, pushed in Settings. Nil draws no row.
+    var openPurchaseHistory: (() -> Void)? = nil
     var openStore: () -> Void
     var openLegal: () -> Void
     var openRecoveryKey: () -> Void
@@ -65,34 +82,24 @@ struct AccountSettingsDetail: View {
     private static let glyphColumn: CGFloat = 28
 
     @AppStorage(AtumAppearance.storageKey) private var appearance = AtumAppearance.system.rawValue
+    /// Settings › Drive: the very keys the Drive toolbar's view menu writes
+    /// (`DriveScreen.swift` `storedLayout`/`storedGroupBy`), so either place
+    /// changes both.
+    @AppStorage(DriveLayout.storageKey) private var driveLayout = DriveLayout.icons.rawValue
+    @AppStorage(DriveGroupBy.storageKey) private var driveGroupBy = DriveGroupBy.none.rawValue
 
     var body: some View {
-        List {
-            // A folded destination draws its page, as the desktop's `settingsPageOf`.
-            switch section.page {
-            case .account:
-                accountContent
-                ForEach(AccountPageSection.order(restoresFirst: restoresFirst), id: \.self) { part in
-                    accountSection(part)
-                }
-                // Desktop: Sign out, then Delete account… beside it, both neutral,
-                // below every section folded into Account.
-                Section {
-                    signOutButton
-                    deleteAccountButton
-                }
-            case .assistants: assistantsContent
-            case .general: generalContent
-            case .connections: connectionsContent
-            case .help: helpContent
-            case .protons, .devices, .privacy, .advanced: EmptyView()
-            }
+        ScrollViewReader { proxy in
+            page.task(id: callbacks.focusRow) { await scrollToFocusRow(proxy) }
         }
+    }
+
+    private var page: some View {
+        List { pageContent }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(AccountSettingsCopy.sectionTitle(section.page, design: design))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(AccountSettingsCopy.sectionTitle(section, design: design))
         .navigationDestination(item: $openedAssistant) { assistant in
             if let card = callbacks.assistantCard {
                 card(assistant)
@@ -108,17 +115,17 @@ struct AccountSettingsDetail: View {
                 deletesAccount = false
             }
         }
-        .task(id: section.page) {
-            if section.page == .account { await reloadDevices() }
+        .task(id: section) {
+            if readsDevices { await reloadDevices() }
         }
-        .task(id: section.page == .connections ? actions.accountConnections?.scope : nil) {
-            if section.page == .connections { await reloadConnections() }
+        .task(id: section == .connections ? actions.accountConnections?.scope : nil) {
+            if section == .connections { await reloadConnections() }
         }
         .onChange(of: scenePhase) { _, phase in
             // Back from the browser page that signed a device out.
-            if phase == .active, section.page == .account { Task { await reloadDevices() } }
+            if phase == .active, readsDevices { Task { await reloadDevices() } }
             // Back from the Mac, as the desktop re-reads on focus.
-            if phase == .active, section.page == .connections { Task { await reloadConnections() } }
+            if phase == .active, section == .connections { Task { await reloadConnections() } }
         }
         .sheet(item: $connectionsModel.connecting) { request in
             if let connections = actions.accountConnections {
@@ -128,7 +135,50 @@ struct AccountSettingsDetail: View {
                 }
             }
         }
-        .accessibilityIdentifier("account.settings." + section.page.rawValue)
+        .accessibilityIdentifier("account.settings." + section.rawValue)
+    }
+
+    /// One page per section (desktop `SettingsRevampPane`).
+    @ViewBuilder private var pageContent: some View {
+        switch section {
+        case .general: generalContent
+        case .account:
+            accountContent
+            // Desktop: Sign out, then Delete account… beside it, both neutral,
+            // the last thing on the Account page.
+            Section {
+                signOutButton
+                deleteAccountButton
+            }
+        case .appearance: appearanceContent
+        case .notifications: notificationsContent
+        case .connections: connectionsContent
+        case .devices: devicesContent
+        case .privacy:
+            ForEach(PrivacyPageSection.order(restoresFirst: restoresFirst), id: \.self) { part in
+                privacySection(part)
+            }
+        case .billing: billingContent
+        case .help: helpContent
+        case .advanced: advancedContent
+        case .chat: chatContent
+        case .teamSpace: teamSpaceContent
+        case .drive: driveContent
+        case .discover: discoverContent
+        }
+    }
+
+    /// Privacy lists the signed-in devices; Devices & Macs holds this phone
+    /// and its approvals, which the same read refreshes.
+    private var readsDevices: Bool { section == .privacy || section == .devices }
+
+    /// A row-precise route lands on its row once the page has drawn.
+    private func scrollToFocusRow(_ proxy: ScrollViewProxy) async {
+        guard let row = callbacks.focusRow else { return }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        withMotion(.standard) { proxy.scrollTo(row, anchor: .top) }
+        callbacks.rowShown()
     }
 
     // MARK: Account
@@ -163,28 +213,45 @@ struct AccountSettingsDetail: View {
         ) == .restoreMessages
     }
 
-    @ViewBuilder private func accountSection(_ part: AccountPageSection) -> some View {
+    @ViewBuilder private func privacySection(_ part: PrivacyPageSection) -> some View {
         switch part {
-        case .howAtumAnswers: howAtumAnswersContent
         case .recovery:
             Section {
-                recoveryRows
+                Group { recoveryRows }.id(AccountSettingsRow.recoveryKey)
                 securityRow
             } header: {
                 Text(copy("src.matrix.settings-copy.copy.encryptedMessages"))
             }
-        case .devices: devicesContent
+        case .devices: signedInDevicesContent
         case .chats: chatsContent
         case .memory: memoryContent
         case .activity: activityContent
+        case .reporting: reportingContent
         case .ignored: ignoredContent
         }
     }
 
-    /// Desktop's "How Atum answers": one Protons row with the whole-Proton
-    /// balance and what it pays for (never a paid/bonus split or a rate), and
-    /// Top up when the Store stream provides it.
-    @ViewBuilder private var howAtumAnswersContent: some View {
+    // MARK: Billing & Protons
+
+    /// Desktop's Billing & Protons (`ProtonsPane`): the personal wallet. One
+    /// Protons row with the whole-Proton balance and what it pays for (never
+    /// a paid/bonus split or a rate), Top up when the Store stream provides
+    /// it, then what was bought.
+    @ViewBuilder private var billingContent: some View {
+        walletContent
+        if let openPurchaseHistory = callbacks.openPurchaseHistory {
+            Section {
+                settingsRow(glyph: .history,
+                            title: copy(SettingsIndexCopyKey.purchased),
+                            indicator: .push,
+                            identifier: "account.settings.billing.purchased",
+                            action: openPurchaseHistory)
+                    .id(AccountSettingsRow.purchased)
+            }
+        }
+    }
+
+    @ViewBuilder private var walletContent: some View {
         Section {
             HStack(spacing: kit.space(.s3)) {
                 ProtonMark(.regular)
@@ -217,8 +284,6 @@ struct AccountSettingsDetail: View {
                         indicator: .push,
                         identifier: "account.settings.protons.store",
                         action: callbacks.openStore)
-        } header: {
-            header(.howAtumAnswers)
         }
     }
 
@@ -232,8 +297,11 @@ struct AccountSettingsDetail: View {
     }
 
     private var protonsHelp: String {
+        // The whole-Proton total in desktop's own balance words
+        // (`protons.balance`): the old "left · … and the Store" line named
+        // Store beside the Discover row (review r1).
         if let value = store.walletText(locale: design.locale) {
-            return AccountSettingsCopy.text(.protonsLeft, argument: value, design: design)
+            return copy(AccountSettingsCopy.balanceKey, [.text(value)])
         }
         // Desktop's Protons wording while the wallet is read (`protons.checking`),
         // then its wallet-unavailable line. Totals only: never a paid, earned or
@@ -242,19 +310,35 @@ struct AccountSettingsDetail: View {
         return text(.walletUnavailableHelp)
     }
 
-    /// Your devices come first under how Atum answers (desktop `PrivacyPane`).
+    /// Devices & Macs (desktop `DevicesPane`): this phone, how it is
+    /// connected, and its own approvals. Your Macs and macOS permissions are
+    /// the Mac's own; signed-in sessions are under Privacy & security.
     @ViewBuilder private var devicesContent: some View {
         Section {
             statusRow(glyph: .deviceMobile,
                       title: UIDevice.current.name,
-                      value: AccountSettingsCopy.sectionTitle(.devices, design: design)
-                          + " · " + connectionText,
-                      identifier: "account.settings.privacy.devices.current")
+                      value: thisDeviceTitle + " · " + connectionText,
+                      identifier: "account.settings.devices.current")
             // Approve on this iPhone sits with This iPhone: it is this
             // phone's own security setting (UX §4.7).
             if let approvals = actions.phoneApprovals, approvals.showsRow {
                 PhoneApprovalSettingsRow(design: design, model: approvals) { showsPhoneApprovals = true }
             }
+        } header: {
+            Text(thisDeviceTitle)
+        }
+    }
+
+    private var thisDeviceTitle: String {
+        text(UIDevice.current.userInterfaceIdiom == .pad ? .thisIPad : .thisIPhone)
+    }
+
+    /// The account's signed-in devices come first on Privacy & security
+    /// (desktop `PrivacyPane`, row route `signedInDevices`).
+    @ViewBuilder private var signedInDevicesContent: some View {
+        Section {
+            // `signedInDevices` lands on this section's first row in every
+            // state, the unavailable reader's row included (review r1).
             if actions.loadDevices != nil {
                 otherDeviceRows
             } else {
@@ -262,14 +346,23 @@ struct AccountSettingsDetail: View {
                               glyph: .users,
                               title: text(.otherDevices),
                               identifier: "account.settings.privacy.devices.others")
+                    .id(AccountSettingsRow.signedInDevices)
             }
         } header: {
+            // With no rows (an empty device list) the header is the target.
             Text(copy("src.matrix.security-copy.copies.devicesTitle"))
+                .id(devicesHaveNoRow ? AnyHashable(AccountSettingsRow.signedInDevices)
+                                     : AnyHashable("account.settings.privacy.devices.header"))
         } footer: {
             if showsDeviceSignOutHelp {
                 footer(copy(SecurityCopyKey.manageHelp))
             }
         }
+    }
+
+    private var devicesHaveNoRow: Bool {
+        guard actions.loadDevices != nil, case let .loaded(devices) = deviceLoad else { return false }
+        return devices.isEmpty
     }
 
     private var offersDeviceSignOut: Bool { actions.deviceSignOutURL != nil }
@@ -299,6 +392,7 @@ struct AccountSettingsDetail: View {
             .frame(minHeight: 52)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("account.settings.privacy.devices.loading")
+            .id(AccountSettingsRow.signedInDevices)
         case .failed:
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s2)))
@@ -320,9 +414,11 @@ struct AccountSettingsDetail: View {
             .padding(.leading, Self.glyphColumn + kit.space(.s3))
             .padding(.vertical, kit.space(.s2))
             .frame(minHeight: 52)
+            .id(AccountSettingsRow.signedInDevices)
         case let .loaded(devices):
             ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
                 deviceRow(device, index: index)
+                    .id(index == 0 ? AnyHashable(AccountSettingsRow.signedInDevices) : AnyHashable(device.id))
             }
             if deviceSignOutFailed {
                 Text(copy(SecurityCopyKey.error))
@@ -483,6 +579,31 @@ struct AccountSettingsDetail: View {
         }
     }
 
+    /// Privacy & security › Reporting (desktop slice 2 moved diagnostic
+    /// consent here from Help): an opted-out install stays off until changed
+    /// here.
+    @ViewBuilder private var reportingContent: some View {
+        Section {
+            reportingToggle(glyph: .alertCircle,
+                            title: .shareCrashReports,
+                            detail: .shareCrashReportsHelp,
+                            isOn: crashReportsEnabled,
+                            identifier: "account.share-crash-reports",
+                            set: setCrashReportsEnabled)
+                .id(AccountSettingsRow.reporting)
+            reportingToggle(glyph: .globe,
+                            title: .shareUsageData,
+                            detail: .shareUsageDataHelp,
+                            isOn: usageDataEnabled,
+                            identifier: "account.share-usage-data",
+                            set: setUsageDataEnabled)
+        } header: {
+            Text(copy(SettingsIndexCopyKey.reporting))
+        } footer: {
+            footer(text(.reportingFooter))
+        }
+    }
+
     /// Always drawn, as on the desktop; the list explains how ignoring works
     /// when it is empty.
     @ViewBuilder private var ignoredContent: some View {
@@ -507,11 +628,78 @@ struct AccountSettingsDetail: View {
         }
     }
 
-    // MARK: Assistants
+    // MARK: Chat
 
-    /// The one index of assistants, as on the desktop: a lead line, then each
-    /// assistant with what it is for and whether it is ready. A ready assistant
-    /// opens its own card, where everything about it lives.
+    /// Desktop's Chat section (`ChatSettingsSection`, settings-screens.tsx:70):
+    /// the chats you muted (each opens its chat; mute itself stays in that
+    /// chat), the account's notification preferences, then the assistants.
+    @ViewBuilder private var chatContent: some View {
+        Section {
+            if callbacks.mutedChats.isEmpty {
+                HStack(spacing: kit.space(.s3)) {
+                    Image(atum.symbol(.bellOff))
+                        .font(.body)
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        .frame(width: Self.glyphColumn)
+                        .accessibilityHidden(true)
+                    Text(copy(SettingsIndexCopyKey.noMutedChats))
+                        .font(.body)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 52)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("account.settings.chat.muted.empty")
+                .id(AccountSettingsRow.mutedChats)
+            } else {
+                ForEach(callbacks.mutedChats) { chat in
+                    mutedChatRow(chat)
+                }
+            }
+        } header: {
+            Text(copy(SettingsIndexCopyKey.mutedChats))
+        }
+
+        Section {
+            settingsRow(glyph: .bell,
+                        title: copy(SettingsIndexCopyKey.notificationPreferences),
+                        indicator: .push,
+                        identifier: "account.settings.chat.notifications") {
+                callbacks.openSection(.notifications)
+            }
+        } header: {
+            Text(copy("desktop.atum.settings.notifications"))
+        }
+
+        assistantsContent
+    }
+
+    private func mutedChatRow(_ chat: AccountMutedChat) -> some View {
+        Button { callbacks.openRoom(chat.row.roomID) } label: {
+            HStack(spacing: kit.space(.s3)) {
+                HomeAvatar(row: chat.row, size: 36, loadMatrixThumbnail: thumbnailLoader)
+                Text(verbatim: chat.row.name)
+                    .font(.body)
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(atum.symbol(.chevronRight))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: chat.row.name))
+        .accessibilityIdentifier("account.settings.chat.muted." + chat.row.roomID)
+    }
+
+    /// The one index of assistants, as on the desktop: each assistant with
+    /// what it is for and whether it is ready, then the lead line. A ready
+    /// assistant opens its own card, where everything about it lives.
     @ViewBuilder private var assistantsContent: some View {
         Section {
             if presentation.assistants.isEmpty {
@@ -527,6 +715,8 @@ struct AccountSettingsDetail: View {
                 }
             }
         } header: {
+            Text(copy("desktop.atum.roster.assistants"))
+        } footer: {
             Text(text(.assistantsLead))
                 .font(.footnote)
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -536,33 +726,191 @@ struct AccountSettingsDetail: View {
         }
     }
 
+    // MARK: Team Space
+
+    /// Desktop's Team Space section (`TeamSpaceSettingsSection`,
+    /// settings-screens.tsx:209): the open company and the settings tabs this
+    /// member may open, each opening the company's own sheet on that tab. No
+    /// company: one state, and a way into Team Space.
+    @ViewBuilder private var teamSpaceContent: some View {
+        let summary = callbacks.teamSpace
+        if summary.comingSoon {
+            // Desktop #132: the greyed Team Space page's own two lines.
+            Section {
+                statusRow(glyph: .briefcase, title: copy("desktop.surfaces.comingSoon"), value: nil,
+                          identifier: "account.settings.teamSpace.comingSoon")
+            } footer: {
+                footer(copy("desktop.surfaces.comingSoonHelp"))
+            }
+        } else if let name = summary.companyName, !summary.tabs.isEmpty {
+            Section {
+                statusRow(glyph: .briefcase, title: name, value: nil,
+                          identifier: "account.settings.teamSpace.company")
+            }
+            Section {
+                ForEach(summary.tabs, id: \.self) { tab in
+                    settingsRow(glyph: companyTabGlyph(tab),
+                                title: companyTabTitle(tab),
+                                indicator: .push,
+                                identifier: "account.settings.teamSpace.tab." + tab.rawValue) {
+                        callbacks.openTeamSpace?(tab)
+                    }
+                }
+            } header: {
+                Text(copy("shared.matrix-team-space-copy.copy.companySettings"))
+            }
+        } else {
+            Section {
+                if let name = summary.companyName {
+                    statusRow(glyph: .briefcase, title: name, value: nil,
+                              identifier: "account.settings.teamSpace.company")
+                } else {
+                    statusRow(glyph: .briefcase, title: copy(SettingsIndexCopyKey.noTeamSpace), value: nil,
+                              identifier: "account.settings.teamSpace.none")
+                }
+                if let open = callbacks.openTeamSpace {
+                    settingsRow(glyph: .arrowUpRight,
+                                title: copy(SettingsIndexCopyKey.openTeamSpace),
+                                indicator: .push,
+                                identifier: "account.settings.teamSpace.open") { open(nil) }
+                }
+            }
+        }
+    }
+
+    private func companyTabTitle(_ tab: CompanySettingsSection) -> String {
+        switch tab {
+        case .people: copy("src.matrix.team-space.revamp-copy.copy.people")
+        case .workspace: copy(SettingsIndexCopyKey.companyWorkspace)
+        case .ai: copy("src.matrix.team-space.revamp-copy.copy.ai")
+        case .billing: copy("src.matrix.team-space.revamp-copy.copy.billing")
+        }
+    }
+
+    private func companyTabGlyph(_ tab: CompanySettingsSection) -> AtumGlyph {
+        switch tab {
+        case .people: .users
+        case .workspace: .briefcase
+        case .ai: .sparkles
+        case .billing: .history
+        }
+    }
+
+    // MARK: Drive
+
+    /// Desktop's Drive section (`DriveSettingsSection`, settings-screens.tsx:275):
+    /// the toolbar's own View and Group by, on the same keys. Sorting stays
+    /// in Drive. The phone has Grid and List only.
+    @ViewBuilder private var driveContent: some View {
+        let drive = DriveCopy(design: design)
+        Section {
+            Picker(selection: $driveLayout) {
+                Text(drive.gridView).tag(DriveLayout.icons.rawValue)
+                Text(drive.listView).tag(DriveLayout.list.rawValue)
+            } label: {
+                Text(drive.viewMode).foregroundStyle(atum.color(.ink, scheme: scheme))
+            }
+            .pickerStyle(.menu)
+            .tint(atum.color(.soft, scheme: scheme))
+            .frame(minHeight: 52)
+            .sensoryFeedback(.selection, trigger: driveLayout)
+            .accessibilityIdentifier("account.settings.drive.view")
+            Picker(selection: $driveGroupBy) {
+                ForEach(DriveGroupBy.allCases, id: \.self) { choice in
+                    Text(drive.groupChoice(choice)).tag(choice.rawValue)
+                }
+            } label: {
+                Text(drive.groupTitle).foregroundStyle(atum.color(.ink, scheme: scheme))
+            }
+            .pickerStyle(.menu)
+            .tint(atum.color(.soft, scheme: scheme))
+            .frame(minHeight: 52)
+            .sensoryFeedback(.selection, trigger: driveGroupBy)
+            .accessibilityIdentifier("account.settings.drive.group")
+        }
+    }
+
+    // MARK: Discover
+
+    /// Desktop's Store section (`StoreSettingsSection`, settings-screens.tsx:338),
+    /// named Discover: Purchased items opens Discover's own list; money is the
+    /// personal wallet in Billing & Protons.
+    @ViewBuilder private var discoverContent: some View {
+        Section {
+            if let openStorePurchased = callbacks.openStorePurchased {
+                settingsRow(glyph: .history,
+                            title: copy(SettingsIndexCopyKey.purchased),
+                            indicator: .push,
+                            identifier: "account.settings.discover.purchased",
+                            action: openStorePurchased)
+            }
+            settingsRow(glyph: .sparkles,
+                        title: AccountSettingsCopy.sectionTitle(.billing, design: design),
+                        indicator: .push,
+                        identifier: "account.settings.discover.billing") {
+                callbacks.openSection(.billing)
+            }
+        }
+    }
+
     // MARK: General
 
-    /// Desktop's General: Look (appearance, text size, language), then
-    /// Notifications. Startup is a macOS login item and stays on the Mac.
+    /// Desktop's General (`GeneralPane`, owner amendment): the version first
+    /// (the App Store delivers updates), then App language, which iOS owns
+    /// for each app. Open at login is a macOS login item and stays on the Mac.
     @ViewBuilder private var generalContent: some View {
+        Section {
+            statusRow(glyph: .fileText,
+                      title: copy("src.matrix.updates.copy.copy.currentVersion",
+                                  [.text(presentation.version)]),
+                      value: nil,
+                      identifier: "account.version")
+                .textSelection(.enabled)
+                .id(AccountSettingsRow.update)
+        } header: {
+            Text(copy("desktop.atum.settings.about"))
+        }
+
+        Section {
+            settingsRow(glyph: .globe,
+                        title: copy(SettingsIndexCopyKey.appLanguage),
+                        value: languageName,
+                        indicator: .external,
+                        identifier: "account.settings.general.language",
+                        action: actions.openAppSettings)
+                .id(AccountSettingsRow.language)
+        } header: {
+            Text(copy("desktop.atum.account.language"))
+        }
+    }
+
+    // MARK: Appearance
+
+    /// Desktop's Appearance: System, Light or Dark, and text size (iOS
+    /// Dynamic Type owns the size).
+    @ViewBuilder private var appearanceContent: some View {
         Section {
             appearanceRow
             disabledRow(glyph: .fileText,
                         title: copy("desktop.atum.settings.textSize"),
                         value: text(.usesIOSSettings),
-                        identifier: "account.settings.general.text-size")
-            settingsRow(glyph: .globe,
-                        title: copy("desktop.atum.account.language"),
-                        value: languageName,
-                        indicator: .external,
-                        identifier: "account.settings.general.language",
-                        action: actions.openAppSettings)
+                        identifier: "account.settings.appearance.text-size")
         } header: {
             Text(copy("src.matrix.settings-copy.copy.display"))
         }
+    }
 
+    // MARK: Notifications
+
+    /// Desktop's Notifications: delivery first. iOS owns the permission,
+    /// sound and banners, so the row opens iOS Settings once asked.
+    @ViewBuilder private var notificationsContent: some View {
         Section {
             settingsRow(glyph: .bell,
                         title: copy("src.matrix.settings-copy.copy.notifications"),
                         value: notificationValue,
                         indicator: .external,
-                        identifier: "account.settings.general.notifications",
+                        identifier: "account.settings.notifications.permission",
                         action: callbacks.notificationTapped)
         } header: {
             Text(copy("src.matrix.settings-copy.copy.notifications"))
@@ -593,6 +941,8 @@ struct AccountSettingsDetail: View {
                         help: text(.subscriptionHelp),
                         value: text(.notAvailableYet),
                         identifier: "account.settings.connections.subscription")
+                    // `aiPlans` lands here while the account read is not wired.
+                    .id(AccountSettingsRow.plans)
             } header: {
                 Text(copy("src.matrix.model-picker-copy.COPY.subscriptions"))
             }
@@ -620,39 +970,9 @@ struct AccountSettingsDetail: View {
 
     // MARK: Help
 
-    /// Desktop's Help: the version, Help improve Atum (the reports), reaching
-    /// a person, then the fine print. Software updates belong to the App Store.
+    /// Desktop's Help (`HelpPane`): reaching a person, then the fine print.
+    /// The version lives in General and the reports in Privacy › Reporting.
     @ViewBuilder private var helpContent: some View {
-        Section {
-            statusRow(glyph: .fileText,
-                      title: copy("src.matrix.updates.copy.copy.currentVersion",
-                                  [.text(presentation.version)]),
-                      value: nil,
-                      identifier: "account.version")
-                .textSelection(.enabled)
-        } header: {
-            Text(copy("desktop.atum.settings.about"))
-        }
-
-        Section {
-            reportingToggle(glyph: .alertCircle,
-                            title: .shareCrashReports,
-                            detail: .shareCrashReportsHelp,
-                            isOn: crashReportsEnabled,
-                            identifier: "account.share-crash-reports",
-                            set: setCrashReportsEnabled)
-            reportingToggle(glyph: .globe,
-                            title: .shareUsageData,
-                            detail: .shareUsageDataHelp,
-                            isOn: usageDataEnabled,
-                            identifier: "account.share-usage-data",
-                            set: setUsageDataEnabled)
-        } header: {
-            Text(copy("src.matrix.settings-copy.copy.improve"))
-        } footer: {
-            footer(text(.reportingFooter))
-        }
-
         Section {
             if callbacks.founderContactAvailable {
                 settingsRow(glyph: .mail,
@@ -695,6 +1015,22 @@ struct AccountSettingsDetail: View {
                         indicator: .push,
                         identifier: "account.settings.help.legal",
                         action: callbacks.openLegal)
+        }
+    }
+
+    // MARK: Advanced
+
+    /// Desktop's Advanced keeps the technical corner (model setup, repair,
+    /// identity checks), all about a local runtime the phone does not have.
+    /// The phone's own diagnostic is how it is connected right now.
+    @ViewBuilder private var advancedContent: some View {
+        Section {
+            statusRow(glyph: .deviceMobile,
+                      title: thisDeviceTitle,
+                      value: connectionText,
+                      identifier: "account.settings.advanced.connection")
+        } header: {
+            Text(copy("src.matrix.settings-copy.copy.troubleshooting"))
         }
     }
 
@@ -796,7 +1132,7 @@ struct AccountSettingsDetail: View {
 
     @ViewBuilder private func assistantRow(_ assistant: AccountAssistantSummary) -> some View {
         // Desktop: the role, then a state only while the assistant is not ready.
-        let state = assistant.isReady ? nil : text(.assistantPreparing)
+        let state = assistant.isReady || assistant.isCachedDisplay ? nil : text(.assistantPreparing)
         let detail = [assistant.title, state].compactMap { $0 }
             .filter { !$0.isEmpty }.joined(separator: " · ")
         let opens = assistant.isReady && callbacks.assistantCard != nil
@@ -902,11 +1238,11 @@ struct AccountSettingsDetail: View {
                 ForEach(AtumAppearance.allCases) { mode in
                     Text(copy(mode.copyKey))
                         .tag(mode.rawValue)
-                        .accessibilityIdentifier("account.settings.general.appearance." + mode.rawValue)
+                        .accessibilityIdentifier("account.settings.appearance.mode." + mode.rawValue)
                 }
             }
             .pickerStyle(.segmented)
-            .accessibilityIdentifier("account.settings.general.appearance")
+            .accessibilityIdentifier("account.settings.appearance.mode")
             .sensoryFeedback(.selection, trigger: appearance)
         }
         .padding(.vertical, kit.space(.s2))
@@ -1116,16 +1452,9 @@ enum AccountSettingsCopy {
         }
     }
 
-    /// A key whose words carry one value (`%1$@`), such as the balance line.
-    static func text(_ key: AccountSettingsText, argument: String,
-                     design: LiveDesign) -> String {
-        if !AccountSettingsText.staleInPinnedExport.contains(key),
-           design.copy.contains(key.exportKey) {
-            return design.text(key.exportKey, arguments: [.text(argument)])
-        }
-        return key.fallback(locale: design.locale)
-            .replacingOccurrences(of: "%1$@", with: argument)
-    }
+    /// Billing & Protons' balance line: desktop's whole-Proton balance words
+    /// (`%1$@` is the formatted total). Never a split and never a rate.
+    static let balanceKey = "desktop.atum.protons.balance"
 
     static func sectionTitle(_ section: AccountSettingsSectionID,
                              design: LiveDesign) -> String {

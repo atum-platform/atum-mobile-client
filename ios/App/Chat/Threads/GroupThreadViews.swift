@@ -385,13 +385,9 @@ struct GroupThreadListContent: View {
                     .accessibilityIdentifier("chat.threads.empty")
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                ChatThreadHeading(design: design, title: copy.threadsTitle, place: place)
-                    .accessibilityIdentifier("chat.threads.title")
-            }
-        }
+        // No drawn "Threads · place" heading (owner, 29 Nov 2026: no screen
+        // titles on the phone); the list's name is spoken only.
+        .phoneScreenName(copy.threadsTitle)
         .toolbarVisibility(.hidden, for: .tabBar)
         .task { await live?.refreshThreads() }
         .refreshable { await live?.refreshThreads() }

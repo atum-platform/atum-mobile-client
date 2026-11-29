@@ -48,7 +48,7 @@ final class TypingController: TypingControlling {
     private let ownUserID: String
     private let kind: RoomKind
     private let roomTitle: String?
-    private let label: Label
+    private var label: Label
     /// The owner's `io.atum.desktop.share_activity`: off sends no public
     /// typing notice at all (§9.1). It follows the setting while a chat is
     /// open; turning it off ends an outstanding notice.
@@ -106,6 +106,14 @@ final class TypingController: TypingControlling {
         perform(notice.left())
         pauseTimer?.cancel()
         pauseTimer = nil
+    }
+
+    func updateLabel(_ label: @escaping Label) {
+        self.label = label
+        publish()
+        for userID in typingUserIDs where name(for: userID) == nil && !lookedUp.contains(userID) {
+            lookUpProfileName(userID)
+        }
     }
 
     func close() {

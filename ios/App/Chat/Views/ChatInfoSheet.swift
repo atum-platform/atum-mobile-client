@@ -235,6 +235,9 @@ struct ChatInfoActions {
     /// Chat parity S5: a person or group chat's shared pinned messages; nil
     /// hides the row.
     var roomPins: RoomPinsPanelActions? = nil
+    /// W4-AH2: the chat's background picker (desktop conversation menu's
+    /// "Background"); nil hides the row.
+    var look: ChatLookContext?
 }
 
 /// S3 notification modes (`docs/ports/chat-parity-notifications.md`, UI contract).
@@ -295,8 +298,6 @@ struct AssistantDefinitionActions {
     /// The platform's own rename, fenced by the same revisions as the other
     /// definition writes. Nil where the host cannot rename.
     var rename: ((AgentDefinitionSnapshot, String) async -> AssistantRenameResult)?
-    /// The card's Pet row value (AS-2). Nil where the host has no pet read.
-    var pet: AssistantPetActions?
 }
 
 enum AssistantRenameResult {
@@ -320,6 +321,9 @@ struct AssistantModelActions {
     /// Effort-only changes supply the ready Work read whose revision must still match.
     let save: @MainActor (ManagedModelSnapshot, String, ManagedModelEffort, NativeID,
                           WorkModelSelectionSnapshot?, @escaping NativeDispatchGate) async -> AssistantModelSaveResult
+    /// This room and assistant in the same account session as the read.
+    var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
+    var isCurrent: @MainActor () -> Bool = { true }
 }
 
 typealias AssistantModelDestinationLoadResult = PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>
@@ -341,12 +345,14 @@ struct AssistantModelDestinationActions {
     let isCurrent: @MainActor () -> Bool
     let read: () async -> AssistantModelDestinationLoadResult
     let readOffer: () async -> AssistantModelLoadResult
-    let save: (ManagedModelDestinationSnapshot, ManagedModelDestinationID, String, NativeID) async
-        -> AssistantModelDestinationSaveResult
+    let save: @MainActor (ManagedModelDestinationSnapshot, ManagedModelDestinationID, String,
+                          ManagedModelEffort?, NativeID) async -> AssistantModelDestinationSaveResult
     /// The cloud's subscription models (`PhoneModelPicker.swift`). Nil where the host has none.
     var subscriptions: AssistantSubscriptionActions?
     /// Binds the assistant's Work reads and writes to this owner's picker scope.
     var makeWorkSelection: (@MainActor () -> PhoneModelPickerWorkSelection?)?
+    /// The same key as `AssistantModelActions.faceKey`.
+    var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
 }
 
 enum AssistantAvatarSaveResult { case saved, failed }
@@ -489,8 +495,7 @@ struct ChatInfoHome: View {
             }
         }
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))
-        .navigationTitle(panelTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(panelTitle)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 ChatPanelCloseButton(design: design, close: close)
@@ -608,6 +613,10 @@ struct ChatInfoHome: View {
             actionTiles
                 .panelEmbeddedRow(bleed: kit.space(.s4))
         }
+        if actions.look != nil {
+            Section { ChatLookOptionsRow(design: design) }
+                .listRowBackground(rowBackground)
+        }
         assistantAccessSection
         if let company = info.company {
             Section {
@@ -687,6 +696,9 @@ struct ChatInfoHome: View {
             }
             if let rename = actions.rename, !info.isFounder {
                 renameRow(rename)
+            }
+            if actions.look != nil {
+                ChatLookOptionsRow(design: design)
             }
         } header: {
             Text(verbatim: design.text(PersonInfoKey.conversation))
@@ -1084,7 +1096,9 @@ struct ChatInfoHome: View {
             onRetired: {
                 close()
                 actions.onAssistantRetired?()
-            }
+            },
+            chatOptions: actions.look == nil ? nil
+                : AnyView(Section { ChatLookOptionsRow(design: design) }.listRowBackground(rowBackground))
         )
     }
 

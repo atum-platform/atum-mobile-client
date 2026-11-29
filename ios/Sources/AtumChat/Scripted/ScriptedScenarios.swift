@@ -58,6 +58,7 @@ public enum ScriptedScenarios {
         guard let scenario = ScriptedScenario(rawValue: name) else { return nil }
         switch scenario {
         case .chatLong: return chat(ScriptedChats.chatLong(env))
+        case .chatOpenBlip: return chat(ScriptedChats.chatOpenBlip(env))
         case .chatLongAnswer: return chat(ScriptedChats.chatLongAnswer(env))
         case .chatReplyAtBottom: return chat(ScriptedChats.chatReplyAtBottom(env))
         case .chatReplyScrolledUp: return chat(ScriptedChats.chatReplyScrolledUp(env))

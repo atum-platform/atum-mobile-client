@@ -1,9 +1,12 @@
 import AtumChat
 import AtumDesign
+import AtumNativeAPI
 import SwiftUI
 
-/// The Account sheet remains the phone's top-left entry point. Its first screen
-/// is the stable Settings index; there is intentionally no Account tab.
+/// The one Settings sheet (desktop #190 slices 1–2, `settings-sheet.tsx`).
+/// The account face opens its index; a screen's entrance opens that screen's
+/// section directly (`route`), with Back to the index. There is
+/// intentionally no Account tab.
 struct AccountScreen: View {
     let design: LiveDesign
     let presentation: AccountPresentation
@@ -35,6 +38,19 @@ struct AccountScreen: View {
     var openFounderRoom: (String) -> Void
     /// The assistant's existing card, for Settings > Assistants.
     var assistantCard: ((AccountAssistantSummary) -> AnyView)?
+    /// Where the sheet opens, and the router's count of asks for it.
+    var route: AccountSettingsRoute
+    var routeGeneration: UInt64
+    /// Settings › Chat: Home's eligible muted chats; a row closes Settings and
+    /// opens its chat through normal room routing.
+    var mutedChats: [AccountMutedChat]
+    var openRoom: (String) -> Void
+    /// Settings › Team Space: the open company and the tabs this member may
+    /// open; a link closes Settings and opens the company sheet on its tab.
+    var teamSpace: AccountTeamSpaceSummary
+    var openTeamSpace: ((CompanySettingsSection?) -> Void)?
+    /// Settings › Discover › Purchased items (Discover's own list).
+    var openStorePurchased: (() -> Void)?
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -42,6 +58,10 @@ struct AccountScreen: View {
     @State private var notificationState = AccountNotificationState.unknown
     @State private var showsLegal = false
     @State private var showsStore = false
+    @State private var showsPurchaseHistory = false
+    /// The route generation this sheet already opened, so returning to the
+    /// index never re-pushes the section an entrance asked for.
+    @State private var appliedRouteGeneration: UInt64?
     @State private var recoverySheet: RecoverySheet?
     @State private var securityPresented = false
     @State private var unsavedKeyBeforeSignOut: PendingRecoverySave?
@@ -73,7 +93,14 @@ struct AccountScreen: View {
          founderDraft: FounderDraftActions? = nil,
          contactFounder: @escaping @MainActor () async -> String? = { nil },
          openFounderRoom: @escaping (String) -> Void = { _ in },
-         assistantCard: ((AccountAssistantSummary) -> AnyView)? = nil) {
+         assistantCard: ((AccountAssistantSummary) -> AnyView)? = nil,
+         route: AccountSettingsRoute = .index,
+         routeGeneration: UInt64 = 0,
+         mutedChats: [AccountMutedChat] = [],
+         openRoom: @escaping (String) -> Void = { _ in },
+         teamSpace: AccountTeamSpaceSummary = .empty,
+         openTeamSpace: ((CompanySettingsSection?) -> Void)? = nil,
+         openStorePurchased: (() -> Void)? = nil) {
         self.design = design
         self.presentation = presentation
         self.actions = actions
@@ -95,6 +122,13 @@ struct AccountScreen: View {
         self.contactFounder = contactFounder
         self.openFounderRoom = openFounderRoom
         self.assistantCard = assistantCard
+        self.route = route
+        self.routeGeneration = routeGeneration
+        self.mutedChats = mutedChats
+        self.openRoom = openRoom
+        self.teamSpace = teamSpace
+        self.openTeamSpace = openTeamSpace
+        self.openStorePurchased = openStorePurchased
         _settingsState = State(initialValue: AccountSettingsState(
             accountID: presentation.matrixUserID,
             capabilities: presentation.settingsCapabilities
@@ -107,7 +141,7 @@ struct AccountScreen: View {
     var body: some View {
         List {
             identityHeader
-            // Three quiet groups, separated only by space, as on the desktop.
+            // App, then Screens, each under its name (desktop `SETTINGS_INDEX`).
             ForEach(settingsState.groups) { group in
                 Section {
                     // Account is the profile card above (FlowPhone2).
@@ -135,6 +169,8 @@ struct AccountScreen: View {
             ToolbarItem(placement: .topBarTrailing) { ConnectionGlyph(design: design) }
         }
         .task { await refreshNotifications() }
+        // An entrance's section opens once per ask; Back returns to the index.
+        .task(id: routeGeneration) { applyRoute() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await refreshNotifications() } }
         }
@@ -164,6 +200,15 @@ struct AccountScreen: View {
                 setUsageDataEnabled: setUsageDataEnabled,
                 callbacks: AccountSettingsDetailCallbacks(
                     openSection: { settingsState.select($0) },
+                    focusRow: settingsState.selectedSection == section ? settingsState.pendingRow : nil,
+                    rowShown: { settingsState.rowShown() },
+                    mutedChats: mutedChats,
+                    openRoom: openRoom,
+                    teamSpace: teamSpace,
+                    openTeamSpace: openTeamSpace,
+                    openStorePurchased: openStorePurchased,
+                    openPurchaseHistory: StoreScreen.showsPurchasedEntry(storeCommerce)
+                        ? { showsPurchaseHistory = true } : nil,
                     openStore: { showsStore = true },
                     openLegal: { showsLegal = true },
                     openRecoveryKey: { recoverySheet = .show },
@@ -180,6 +225,15 @@ struct AccountScreen: View {
                     openSecurity: actions.security == nil ? nil : { securityPresented = true }
                 )
             )
+            .navigationDestination(isPresented: $showsStore) {
+                StoreScreen(design: design, store: store, onRefresh: refreshStore,
+                            onOpenRoom: { roomID in
+                                showsStore = false
+                                openStoreRoom(roomID)
+                            },
+                            setAppShortcutVisibility: setAppShortcutVisibility,
+                            commerce: storeCommerce)
+            }
             .alert(copy("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
                    isPresented: $confirmsSignOut) {
                 Button(copy("desktop.dm.signOut"), role: .destructive) {
@@ -194,14 +248,13 @@ struct AccountScreen: View {
         .navigationDestination(isPresented: $showsLegal) {
             LegalScreen(design: design, openWebPage: actions.openWebPage)
         }
-        .navigationDestination(isPresented: $showsStore) {
-            StoreScreen(design: design, store: store, onRefresh: refreshStore,
-                        onOpenRoom: { roomID in
-                            showsStore = false
-                            openStoreRoom(roomID)
-                        },
-                        setAppShortcutVisibility: setAppShortcutVisibility,
-                        commerce: storeCommerce)
+        .navigationDestination(isPresented: $showsPurchaseHistory) {
+            // Billing & Protons › Purchased items: Discover's own list.
+            if let storeCommerce {
+                StorePurchasedScreen(design: design, commerce: storeCommerce) { itemID in
+                    StoreScreen.itemTitle(itemID, store: store, commerce: storeCommerce, design: design)
+                }
+            }
         }
         .sheet(isPresented: $founderDraftPresented) {
             if let draft = founderDraft {
@@ -272,16 +325,20 @@ struct AccountScreen: View {
         .accessibilityIdentifier("account.screen")
     }
 
-    /// A group's name is for assistive technology only: a heading VoiceOver
-    /// reads and the rotor reaches, drawn at a size and colour the eye never
-    /// meets, because the groups are told apart by space alone.
+    /// A group's name, drawn as the list's section header (desktop
+    /// `atum-settings-nav-label`): App, then Screens.
     private func groupName(_ group: AccountSettingsGroupID) -> some View {
-        Color.clear
-            .frame(height: 0)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(AccountSettingsCopy.text(group.accessibilityName, design: design))
+        Text(copy(group.titleKey))
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("account.settings.group." + group.rawValue)
+    }
+
+    /// Opens what the entrance asked for, once per ask.
+    private func applyRoute() {
+        guard appliedRouteGeneration != routeGeneration else { return }
+        appliedRouteGeneration = routeGeneration
+        guard route.section != nil else { return }
+        settingsState.open(route)
     }
 
     private var selectedSection: Binding<AccountSettingsSectionID?> {
@@ -320,16 +377,21 @@ struct AccountScreen: View {
 
     private func sectionGlyph(_ section: AccountSettingsSectionID) -> AtumGlyph {
         switch section {
-        case .account: .userCircle
-        case .assistants: .sparkles
-        case .protons: .compass
         case .general: .settings
+        case .account: .userCircle
+        case .appearance: .sun
+        case .notifications: .bell
         // Connections: an eye, as on the desktop's Settings board.
         case .connections: .eye
         case .devices: .deviceMobile
         case .privacy: .shield
+        case .billing: .sparkles
         case .help: .helpCircle
         case .advanced: .slidersHorizontal
+        case .chat: .messageCircle
+        case .teamSpace: .briefcase
+        case .drive: .folder
+        case .discover: .compass
         }
     }
 

@@ -47,6 +47,8 @@ struct ChatComposer: View {
 
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
+    /// W4-AH2: a look's accent fills the send circle (desktop `--look-accent`).
+    @Environment(\.chatSendAccent) private var sendAccent
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatMediaPresenter) private var mediaPresenter
@@ -178,29 +180,30 @@ struct ChatComposer: View {
             AttachmentTray(state: store.mediaComposer, design: design)
             field
                 .padding(.horizontal, 8)
-            if showsBottomControls {
-                HStack(alignment: .center, spacing: 8) {
-                    if showsAddButton { addButton }
-                    Spacer(minLength: 0)
-                    if modelActions != nil || modelDestinations != nil {
-                        ComposerModelChoiceButton(
-                            design: design, actions: modelActions,
-                            destinations: modelDestinations,
-                            isVisible: modelVisible,
-                            presented: $modelPickerPresented
-                        )
-                    }
-                    if showsMicButton { micButton }
-                    if showsStopButton {
-                        stopButton
-                    } else if showsSendButton {
-                        sendButton
-                    }
+            HStack(alignment: .center, spacing: 8) {
+                if showsAddButton { addButton }
+                Spacer(minLength: 0)
+                if modelActions != nil || modelDestinations != nil {
+                    ComposerModelChoiceButton(
+                        design: design, actions: modelActions,
+                        destinations: modelDestinations,
+                        isVisible: modelVisible,
+                        presented: $modelPickerPresented
+                    )
                 }
-                // The circle appearing never changes this controls row's
-                // height; the text field grows independently above it.
-                .frame(minHeight: circle)
+                if showsMicButton { micButton }
+                // Desktop #190: the round ink button is always Send,
+                // disabled with nothing to send; Stop takes its place
+                // during a live turn. The mic is the quiet icon beside it.
+                if showsStopButton {
+                    stopButton
+                } else {
+                    sendButton
+                }
             }
+            // Send ↔ Stop never changes this controls row's height; the
+            // text field grows independently above it.
+            .frame(minHeight: circle)
         }
         .padding(.horizontal, design.kit.space(.s1))
         .padding(.vertical, design.kit.space(.s1))
@@ -235,7 +238,7 @@ struct ChatComposer: View {
     }
 
     private var pillState: PillState {
-        PillState(reply: store.replyTarget, editing: store.editTarget != nil, send: showsSendButton,
+        PillState(reply: store.replyTarget, editing: store.editTarget != nil, send: canSend,
                   stop: stopControl, recording: dictation.isRecording,
                   attachments: store.mediaComposer.items.count)
     }
@@ -285,6 +288,9 @@ struct ChatComposer: View {
 
     private var sendButton: some View {
         let editing = store.editTarget != nil
+        // A look accent brings the ink chosen with it (`LookAccentFill`,
+        // review r1); the idle Send keeps desktop's tint whatever the pack.
+        let accent = canSend ? sendAccent : nil
         return Button(action: send) {
             Image(design.symbol(editing ? "Check" : "ArrowUp"))
                 // Polish P3 (audit issue 9): the glyph follows the text (callout
@@ -293,14 +299,25 @@ struct ChatComposer: View {
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 // Send ↔ Save morphs as one glyph.
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(design.color("onInk", scheme: scheme))
+                // Desktop #190 keeps Send drawn with nothing to send: a 12 %
+                // ink tint with a muted glyph (`.atum-composer-send:disabled`)
+                // until there is a draft or a ready file.
+                .foregroundStyle(accent.map { Color(lookHex: $0.ink) }
+                                 ?? (canSend ? design.color("onInk", scheme: scheme)
+                                             : design.color("muted", scheme: scheme)))
                 .frame(width: circle, height: circle)
-                .background(Circle().fill(design.color("ink", scheme: scheme)))
+                // Look packs tint the live Send (its style draws the fill and
+                // the pressed fill); idle Send keeps desktop's 12 % ink tint.
+                .background {
+                    if accent == nil {
+                        Circle().fill(canSend ? design.color("ink", scheme: scheme)
+                                              : design.color("ink", scheme: scheme).opacity(0.12))
+                    }
+                }
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .lookSendButtonStyle(accent)
         .disabled(!canSend)
-        .opacity(canSend ? 1 : 0.4)
         .accessibilityLabel(ChatCopy.text(design, editing ? ChatCopy.Key.saveEdit : ChatCopy.Key.send))
         .accessibilityIdentifier(AccessibilityID.composerSend)
         .chatMotionTransition(ChatMotion.controlSwap)
@@ -450,14 +467,6 @@ struct ChatComposer: View {
         dictation.refusal.map { ComposerDictationCopy.refusal(design, $0) }
     }
 
-    private var showsSendButton: Bool {
-        ComposerRules.canSend(store.draft) || !store.mediaComposer.items.isEmpty
-    }
-
-    private var showsBottomControls: Bool {
-        showsAddButton || showsMicButton || modelActions != nil
-            || modelDestinations != nil || showsSendButton || showsStopButton
-    }
 
     private var canSend: Bool {
         if store.editTarget != nil { return ComposerRules.canSend(store.draft) }
@@ -515,8 +524,10 @@ struct ChatComposer: View {
                 // title3 (20 pt at the default size) stands in for the old 19.
                 .font(.title3.weight(.light))
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                // A quiet secondary icon at rest (desktop's ghost dictation
+                // button beside Send); ink-filled while listening.
                 .foregroundStyle(recording ? design.color("ground", scheme: scheme)
-                                           : design.color("ink", scheme: scheme))
+                                           : design.color("soft", scheme: scheme))
                 .frame(width: circle, height: circle)
                 .background(Circle().fill(recording ? design.color("ink", scheme: scheme) : .clear))
                 .contentShape(Circle())
@@ -596,10 +607,8 @@ struct ChatComposer: View {
     static let pillID = "composer.pill"
 }
 
-/// The always-visible assistant composer chip. Its name comes from the last
-/// decoded server snapshot; before capability is known it says only “Model”
-/// and opens the truthful loading/unavailable state instead of inventing a
-/// saved choice.
+/// The assistant composer chip shows the last resolved model until a live
+/// read answers. An empty history shows only the model picker's globe.
 private struct ComposerModelChoiceButton: View {
     let design: LiveDesign
     /// The 1.1 offer: eligibility and thinking levels. Nil when that read is
@@ -613,6 +622,7 @@ private struct ComposerModelChoiceButton: View {
 
     @State private var snapshot: ManagedModelSnapshot?
     @State private var destination: ManagedModelDestinationSnapshot?
+    @State private var destinationReadState = PhoneModelPickerReadState.unavailable
     /// The row a successful pick wrote, so the chip names it at once with
     /// that row's own name and mark. A newer readback that saves something
     /// else drops it (`PhoneModelPickerProjection.reconciled`).
@@ -623,13 +633,30 @@ private struct ComposerModelChoiceButton: View {
     /// The assistant's Work selection, including acknowledged picks from the sheet.
     @State private var work: PhoneModelPickerWorkSelection?
     @State private var readLifetime = ModelPickerLifetime()
+    /// Every read of the first load has answered (or given up). Before that a
+    /// cloud face is not drawn: the Work read after it may answer instead.
+    @State private var readsSettled = false
+    /// Desktop #190's Work startup hold (`WorkStartupHold`): this assistant's
+    /// first Work plan read has landed in this app session, or the 60 s grace
+    /// has run out. Until then a Work assistant's chip pulses, unnamed.
+    @State private var workReadLanded = false
+    @State private var workGraceOver = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
-        let warning = workFace == nil
-            ? face?.planUnavailable.map { PhoneModelPickerCopy(design: design).planWarning($0) } : nil
+        // Owner, 30 Nov: the chip never steps through placeholder names. A
+        // last-known model (L3) shows at once; desktop's startup hold only
+        // replaces the neutral face when nothing is known yet.
+        let known = self.shown
+        let held = holdsChip && known == nil
+        let shown = held ? nil : known
+        let label = shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelList)
+        let warning = held ? nil : Self.cloudFace(shown)?.planUnavailable.map {
+            PhoneModelPickerCopy(design: design).planWarning($0)
+        }
         // The desktop's chip (model-picker-spec.json `trigger`, #119): a plain
         // capsule, the answering model's mark before its name, weight 500,
         // no chevron. The name is `.subheadline` ink-2.
@@ -638,14 +665,22 @@ private struct ComposerModelChoiceButton: View {
                 if warning != nil {
                     ProviderMark(design: design, art: .template(asset: atum.symbol(.alertCircle),
                                                                 color: atum.color(.danger, scheme: scheme)))
-                } else if let workFace {
-                    AccountPlanMark(design: design, plan: workFace.plan, size: 16)
-                } else if let markArt {
-                    ProviderMark(design: design, art: markArt, size: 16)
+                } else if case let .work(face)? = shown {
+                    AccountPlanMark(design: design, plan: face.plan, size: 16)
+                } else if case let .cloud(face)? = shown {
+                    ProviderMark(design: design, art: ProviderMark.art(source: face.source,
+                                                                        connectionLabel: face.connectionLabel),
+                                 size: 16)
                 }
-                Text(verbatim: label)
-                    .lineLimit(1)
-                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
+                if held {
+                    startupBar
+                } else if let shown {
+                    Text(verbatim: shown.name)
+                        .lineLimit(1)
+                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
+                } else {
+                    Image(atum.symbol(.globe)).accessibilityHidden(true)
+                }
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -655,7 +690,21 @@ private struct ComposerModelChoiceButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(warning.map { "\(label) · \($0)" } ?? label)
+        // The hold has no words of its own: the label is the picker's name
+        // alone (desktop `aria-label={copy.modelPicker}`).
         .accessibilityIdentifier(AccessibilityID.composerModel)
+        #if DEBUG
+        .onChange(of: held, initial: true) { _, now in
+            UITestProbe.append("chip.startup \(now ? "held" : "released")", to: "model-chip.txt")
+        }
+        #endif
+        .task(id: workHoldKey) {
+            workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey)
+            workGraceOver = false
+            guard !workReadLanded else { return }
+            try? await Task.sleep(for: WorkStartupHold.grace)
+            if !Task.isCancelled { workGraceOver = true }
+        }
         .sheet(isPresented: $presented) {
             NavigationStack {
                 PhoneConversationModelPicker(
@@ -664,28 +713,16 @@ private struct ComposerModelChoiceButton: View {
                     onSnapshot: { adopt(offer: $0) },
                     onDestination: { adopt(destination: $0) },
                     accountState: accountState,
-                    onPick: { row, revision in
-                        adopt(workSelection: .init(revision: revision, selection: nil))
+                    onPick: { row in
+                        work?.invalidateSelectionRead()
                         picked = row.map {
                             .init(row: $0, destinationRevision: destination?.revision,
                                   offerRevision: snapshot?.revision)
                         }
                     },
-                    onWorkPick: { saved in
-                        picked = nil
-                        adopt(workSelection: saved)
-                    }
+                    onWorkSelection: { adopt(workSelection: $0) },
+                    onClose: { presented = false }
                 )
-                // KitPhone › Sheet: a trailing close circle, not a text button.
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { presented = false } label: {
-                            atum.barIcon(.close)
-                        }
-                        .accessibilityLabel(ChatCopy.text(design, .dismiss))
-                        .accessibilityIdentifier("composer.model.close")
-                    }
-                }
             }
             // FlowPhone2 › Model sheet: a native half sheet (glass on iOS 26)
             // with a grabber; it can grow for the subscription list.
@@ -693,27 +730,42 @@ private struct ComposerModelChoiceButton: View {
             .presentationDragIndicator(.visible)
             .atumDesign(visual: atum)
         }
+        .onChange(of: shown) { _, next in
+            if let next, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
+                ModelNameMemory.remember(next, for: modelFaceKey)
+            }
+        }
         .task { if isVisible { await read() } }
-        .onModelPickerRefresh(isVisible: isVisible) { await read() }
+        .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
         .onDisappear { readLifetime.retire() }
     }
 
     private func read() async {
         guard !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
         defer { readLifetime.endLoad(token) }
-        if let actions, case let .value(value) = await actions.read(), readLifetime.isCurrentLoad(token) {
+        readsSettled = false
+        if let actions, case let .value(value) = await actions.read(),
+           readLifetime.isCurrentLoad(token), !Task.isCancelled {
             adopt(offer: value)
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-        if let destinations, case let .value(value) = await destinations.read(), readLifetime.isCurrentLoad(token) {
-            adopt(destination: value)
+        if let destinations {
+            destinationReadState = .loading
+            let result = await destinations.read()
+            guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+            if case let .value(value) = result { adopt(destination: value) }
+            destinationReadState = result.state
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
         // The Work selection answers ahead of the cloud choice (desktop #143).
         // A read only: the chip never writes a Work or cloud choice.
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
         await work?.reload()
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        // Landed, read or failed: the hold ends either way (desktop: a failed
+        // read, `null`, falls back as before).
+        landWorkRead()
+        guard !presented else { return }
         if work?.value?.readySnapshot?.selection != nil { picked = nil }
         // A saved subscription or Work model is named by the account's
         // catalog, as the list names it (desktop `relayCurrentName`). An Atum
@@ -722,6 +774,8 @@ private struct ComposerModelChoiceButton: View {
            let readAccount = destinations?.subscriptions?.read {
             await accountState.reload(readAccount)
         }
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        readsSettled = destinationReadState != .failed
     }
 
     private var answeringWork: WorkModelSelection? {
@@ -735,6 +789,7 @@ private struct ComposerModelChoiceButton: View {
 
     private func adopt(offer: ManagedModelSnapshot) {
         guard offer.revision >= snapshot?.revision ?? .min else { return }
+        ModelNameMemory.remember(offer, for: modelFaceKey)
         snapshot = offer
         picked = PhoneModelPickerProjection.reconciled(picked, destination: destination, offer: offer)
     }
@@ -744,29 +799,78 @@ private struct ComposerModelChoiceButton: View {
     private func adopt(destination value: ManagedModelDestinationSnapshot) {
         guard value.revision >= destination?.revision ?? .min else { return }
         destination = value
+        destinationReadState = .ready
         picked = PhoneModelPickerProjection.reconciled(picked, destination: value, offer: snapshot)
     }
 
     private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
-        work?.recordSavedSelection(saved)
+        work?.recordConfirmedSelection(saved)
+        landWorkRead()
+        if work?.value?.readySnapshot?.selection != nil { picked = nil }
+    }
+
+    // MARK: Work startup hold (desktop #190)
+
+    /// This assistant's scope (account and agent), as `ModelNameMemory` keys it.
+    private var workHoldKey: String? {
+        modelFaceKey.map { $0.accountID + "\u{0}" + $0.principal }
+    }
+
+    private func landWorkRead() {
+        WorkStartupReads.shared.markLanded(workHoldKey)
+        workReadLanded = true
+    }
+
+    private var holdsChip: Bool {
+        WorkStartupHold.holdsChip(expectsWork: destinations?.makeWorkSelection != nil,
+                                  picked: picked != nil, firstReadLanded: workReadLanded,
+                                  graceOver: workGraceOver)
+    }
+
+    /// Desktop's `data-matrix-model-loading` bar: 64 × 10 pt, the Kit's
+    /// small radius, the chip's ink at 20 %, pulsing; still under Reduce Motion.
+    private var startupBar: some View {
+        RoundedRectangle(cornerRadius: design.kit.radius(.sm), style: .continuous)
+            .fill(atum.color(.soft, scheme: scheme).opacity(0.2))
+            .frame(width: 64, height: 10)
+            .phaseAnimator(reduceMotion ? [1.0] : [1.0, 0.5]) { bar, opacity in
+                bar.opacity(opacity)
+            } animation: { _ in
+                // Desktop Tailwind `animate-pulse`: a 2 s loop, half each way.
+                .timingCurve(0.4, 0, 0.6, 1, duration: 1) // design-lint: allow: a loop, no Motion token loops
+            }
+            .accessibilityHidden(true)
     }
 
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }
+    private var modelFaceKey: ModelNameMemory.Scope? { destinations?.faceKey ?? actions?.faceKey }
 
     /// The chip's name and mark facts (`PhoneModelPickerProjection.chip`):
     /// a pick still current, else the saved choice's, never a raw id.
     private var face: PhoneModelPickerProjection.ChipFace? {
         PhoneModelPickerProjection.chip(pick: picked, destination: destination,
-                                        offer: snapshot, account: accountState.value)
+                                        offer: snapshot, account: accountState.value,
+                                        names: ModelNameMemory.names(for: modelFaceKey))
     }
 
-    private var label: String { workFace?.name ?? face?.name ?? design.text("desktop.atum.settings.model") }
+    /// The face drawn now (`PhoneModelPickerProjection.shownChip`): never a
+    /// guess while the reads are in flight. Its mark is the one the picker
+    /// row draws, its connection label included.
+    private var shown: PhoneModelPickerProjection.ChipShown? {
+        let cloudConfirmed = PhoneModelPickerProjection.cloudSelectionConfirmed(
+            work: work?.value, expectsWork: destinations?.makeWorkSelection != nil
+        )
+        return PhoneModelPickerProjection.shownChip(
+            settled: readsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed, work: workFace, cloud: face,
+            remembered: ModelNameMemory.face(for: modelFaceKey),
+            destinationIsRemembered: destination != nil && destinationReadState == .unavailable)
+    }
 
-    /// The same mark the picker row draws, its connection label included.
-    /// Nil (no mark) only while nothing names the choice yet.
-    private var markArt: ProviderMark.Art? {
-        face.map { ProviderMark.art(source: $0.source, connectionLabel: $0.connectionLabel) }
+    private static func cloudFace(_ shown: PhoneModelPickerProjection.ChipShown?)
+        -> PhoneModelPickerProjection.ChipFace? {
+        if case let .cloud(face)? = shown { return face }
+        return nil
     }
 }
 
@@ -1029,6 +1133,30 @@ struct ComposerMentionPicker: View {
             .transition(.opacity)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("composer.mentions")
+        }
+    }
+}
+
+/// The live Send on a look accent: the accent fill, and pressed the fill the
+/// accent policy moved away from the ink, at full strength, so the glyph
+/// keeps its contrast while pressed (review r1). Without an accent, the plain
+/// style as before (`.plain` is a primitive style, so it is chosen at the
+/// call site rather than forwarded from `makeBody`).
+private struct LookSendButtonStyle: ButtonStyle {
+    let accent: LookAccentFill
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Circle().fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill)))
+    }
+}
+
+private extension View {
+    @ViewBuilder func lookSendButtonStyle(_ accent: LookAccentFill?) -> some View {
+        if let accent {
+            buttonStyle(LookSendButtonStyle(accent: accent))
+        } else {
+            buttonStyle(.plain)
         }
     }
 }

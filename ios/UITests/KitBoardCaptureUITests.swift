@@ -69,25 +69,24 @@ final class KitBoardSettingsCaptureUITests: TranscriptUITestCase {
         let tab = app.buttons.matching(identifier: "phone.tab.team_space").firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
         tab.tap()
-        let header = element(app, "company.header")
-        XCTAssertTrue(header.waitForExistence(timeout: 5), "no company header")
-        if header.label != "Studio" {
-            header.tap()
-            let studio = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio")).firstMatch
-            XCTAssertTrue(studio.waitForExistence(timeout: 3))
-            studio.tap()
-            XCTAssertTrue(element(app, "company.header").waitForExistence(timeout: 3))
+        // The open company's logo leads the bar; its menu switches.
+        XCTAssertTrue(openCompanyTitleMenu(app, "Anka") || companyTitle(app, "Studio").exists,
+                      "no company title")
+        if !companyTitle(app, "Studio").exists {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio")).firstMatch.tap()
+            XCTAssertTrue(companyTitle(app, "Studio").waitForExistence(timeout: 3))
         }
         Thread.sleep(forTimeInterval: 1.5)
         keepScreenshot("kit-team-header", of: app)
-        element(app, "company.header").tap()
-        XCTAssertTrue(element(app, "company.switcher").waitForExistence(timeout: 3))
+        XCTAssertTrue(openCompanyTitleMenu(app, "Studio"))
+        companiesMenuItem(app).tap()
+        XCTAssertTrue(element(app, "company.switcher.sheet").waitForExistence(timeout: 3))
         Thread.sleep(forTimeInterval: 1.5)
         keepScreenshot("kit-team-switcher", of: app)
     }
 
     /// Settings: the profile card index, the folded Account and Connections
-    /// pages, and General's appearance control forcing Dark, then Light,
+    /// pages, and Appearance's control forcing Dark, then Light,
     /// then back to the system.
     @MainActor
     func testSettingsPagesAndAppearanceSwitch() {
@@ -109,7 +108,8 @@ final class KitBoardSettingsCaptureUITests: TranscriptUITestCase {
         keepScreenshot("kit-settings-connections", of: app)
         closeSettingsPage(in: app)
 
-        openSettingsPage("general", in: app)
+        // Appearance has its own section (desktop #190).
+        openSettingsPage("appearance", in: app)
         let control = app.segmentedControls.firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 3), "no appearance control")
         for (word, name) in [("Tối", "dark"), ("Sáng", "light"), ("Theo hệ thống", "system")] {

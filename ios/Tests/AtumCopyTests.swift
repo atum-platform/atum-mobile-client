@@ -221,6 +221,13 @@ final class AtumCopyTests: XCTestCase {
             ("desktop.surfaces.comingSoonHelp",
              ["This place is not ready yet.", "Chỗ này chưa sẵn sàng.", "この場所はまだ利用できません。",
               "此处尚未就绪。", "此處尚未就緒。"]),
+            // r16: the gated Team Space tab's whole label, and the reason a
+            // dimmed Discover app row reads (desktop #191).
+            ("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceSoon",
+             ["Team space · Coming soon", "Không gian nhóm · Sắp có", "チームスペース・近日公開",
+              "团队空间 · 即将推出", "團隊空間 · 即將推出"]),
+            ("desktop.atum.discover.unavailable",
+             ["Unavailable", "Chưa bán", "利用できません", "暂不可用", "無法使用"]),
             ("src.matrix.google-write-card-copy.copies.approve",
              ["Approve", "Duyệt", "Approve", "Approve", "Approve"]),
             ("src.matrix.google-write-card-copy.copies.question.create_draft",

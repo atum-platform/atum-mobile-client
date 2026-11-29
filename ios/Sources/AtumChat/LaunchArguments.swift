@@ -22,6 +22,11 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     /// launch is recorded for the UI probe and answers "could not open"; no
     /// network. Without it a scripted app chat's panel shows no pages.
     public static let scriptedAppPanelFlag = "-AtumScriptedAppPanel"
+    /// `-AtumScriptedLook <moon|fails|atum>` gives a scripted chat a look pack
+    /// (W4-AH2): Moon's identity ground and bubbles with an Atum gallery
+    /// background in its picker, refused saves, or the Atum background in a
+    /// chat without identity bubbles. Saves are logged to `look.txt`; no network.
+    public static let scriptedLookFlag = "-AtumScriptedLook"
 
     public var disablesAnimations: Bool
     public var scriptedScenario: ScriptedScenario?
@@ -49,6 +54,7 @@ public struct AtumLaunchArguments: Equatable, Sendable {
 /// and `chat.kinds` joined in the S1 day-1 contract amendment.
 public enum ScriptedScenario: String, CaseIterable, Sendable {
     case chatLong = "chat.long"
+    case chatOpenBlip = "chat.open-blip"
     case chatLongAnswer = "chat.long-answer"
     case chatReplyAtBottom = "chat.reply-at-bottom"
     case chatReplyScrolledUp = "chat.reply-scrolled-up"

@@ -63,6 +63,9 @@ public struct ReadPolicy: Equatable, Sendable {
     /// The room was marked unread again while a request was in flight; that
     /// request does not clear it.
     private var markedUnreadDuringFlight = false
+    /// A successful local clear may precede the SDK's false echo. An
+    /// unchanged true observation in that window is still the same mark.
+    private var observedMarkedUnread = false
 
     public init() {}
 
@@ -95,9 +98,13 @@ public struct ReadPolicy: Equatable, Sendable {
     /// `RoomInfo.isMarkedUnread` changed (the person marked it unread on the
     /// Mac while reading here, or a receipt cleared it).
     public mutating func setMarkedUnread(_ marked: Bool, now: TimeInterval) {
-        guard marked != markedUnread else { return }
+        guard marked != observedMarkedUnread else { return }
+        observedMarkedUnread = marked
         markedUnread = marked
-        if marked, inFlight != nil { markedUnreadDuringFlight = true }
+        if marked {
+            failures = 0
+            if inFlight != nil { markedUnreadDuringFlight = true }
+        }
         if isDue { schedule(Self.settleSeconds, now: now) }
     }
 
@@ -112,19 +119,22 @@ public struct ReadPolicy: Equatable, Sendable {
         return .privateReceipt(eventID: latestEventID, clearsUnreadFlag: markedUnread)
     }
 
-    /// The receipt request finished. Only a request that cleared the
-    /// marked-unread flag forgets it, and only when the room was not marked
-    /// unread again meanwhile; otherwise a follow-up receipt clears it.
-    public mutating func finished(succeeded: Bool, now: TimeInterval) {
+    /// Recheck before clearing in case a newer mark arrived during the
+    /// receipt. A failed clear leaves the mark owed independently of the receipt.
+    public var shouldClearUnreadAfterReceipt: Bool {
+        inFlightClearsUnreadFlag && markedUnread && !markedUnreadDuringFlight
+    }
+
+    public mutating func finished(succeeded: Bool, clearedUnreadFlag: Bool = false, now: TimeInterval) {
         guard let target = inFlight else { return }
         inFlight = nil
-        let cleared = succeeded && inFlightClearsUnreadFlag && !markedUnreadDuringFlight
+        let owedClear = shouldClearUnreadAfterReceipt
         inFlightClearsUnreadFlag = false
         markedUnreadDuringFlight = false
-        if succeeded {
+        if succeeded { acknowledgedEventID = target }
+        if clearedUnreadFlag && owedClear { markedUnread = false }
+        if succeeded && (!owedClear || clearedUnreadFlag) {
             failures = 0
-            acknowledgedEventID = target
-            if cleared { markedUnread = false }
             if isDue { schedule(Self.settleSeconds, now: now) }
         } else {
             failures += 1

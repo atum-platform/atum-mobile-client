@@ -1,5 +1,6 @@
 import Accessibility
 import AtumChat
+import AtumNativeAPI
 import QuickLook
 import SwiftUI
 import UIKit
@@ -77,6 +78,22 @@ struct ChatScreen: View {
     var openThreads: ((String?) -> Void)? = nil
     /// The thread panel covers this chat, so nothing here is read meanwhile (B13).
     var threadPanelPresented = false
+    /// W4-AH2: the room's look (background, bubbles, app panel) and its
+    /// picker. Nil draws the plain phone chat.
+    var lookActions: ChatLookActions? = nil
+    /// W4-AG2: my private chat with a native agent offers its Screen.
+    var agentScreen: AgentScreenEntry? = nil
+    /// R16 lane C: the validated roster identity of the row that opened this
+    /// chat (its name and face sources), so the title capsule and the room's
+    /// face are on the first frame, before the room info resolves. The room
+    /// info replaces it in place. Personal chats only: nil for company
+    /// channels and conversations, which keep their own headers.
+    var headerSeed: ChatHeaderSeed? = nil
+    /// R16 lane C: lane A's word that this room has no local timeline to open
+    /// (the room is missing on this session, or the SDK refused it). The
+    /// transcript then shows no loading mark; `.automatic` derives the cold
+    /// state from the rows.
+    var transcriptAvailability: ChatTranscriptAvailability = .automatic
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -93,8 +110,11 @@ struct ChatScreen: View {
     @State private var infoPresented = false
     @State private var composerModelPresented = false
     @State private var addPeoplePresented = false
+    @State private var agentScreenPresented = false
     /// HC-6: the chat's own search (desktop header search).
     @State private var search = ChatSearchSession()
+    /// W4-AH2: the picker's preview, shared by the panel and the transcript.
+    @State private var lookModel = ChatLookModel()
     /// Today, for the day dividers (B14): updated at midnight and when the
     /// app comes back, so a chat left open overnight relabels its days.
     @State private var today = Calendar.current.startOfDay(for: Date())
@@ -107,23 +127,31 @@ struct ChatScreen: View {
         let covered = links.presented != nil || links.showsHeld || presenter.covers || infoPresented
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
-            || threadPanelPresented
+            || threadPanelPresented || agentScreenPresented
         let appBotProjection = AppBotNoticeProjectionInput(rows: store.snapshot.rows,
                                                            catalog: appBotCatalog,
                                                            roomID: store.roomID,
                                                            roomIsEncrypted: store.roomIsEncrypted)
         let members = Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { ($0.userID, $0) })
-        let roomFace = ChatFace.room(info == nil ? avatar : info?.avatar, matrixURI: info?.matrixAvatarURI,
-                                     sha256: info?.avatarSHA256,
-                                     candidates: info?.avatarCandidates ?? [],
-                                     name: info?.title ?? store.title,
+        let header = headerIdentity
+        let roomFace = ChatFace.room(header == nil ? avatar : header?.avatar,
+                                     matrixURI: header?.matrixAvatarURI,
+                                     sha256: header?.avatarSHA256,
+                                     candidates: header?.avatarCandidates ?? [],
+                                     name: header?.title ?? store.title,
                                      kind: Self.avatarKind(store.kind), roomID: store.roomID)
-        TranscriptView(store: store, chrome: chrome, covered: covered, search: search)
+        // W4-AH2: on a ground the chat column (not the bar) takes its tone.
+        let look = lookContext?.shown(LookAppearance(scheme))
+        let columnScheme = look?.ground.map { $0.tone.colorScheme } ?? scheme
+        TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
+                       availability: transcriptAvailability)
+            .modifier(ChatLookScope(look: look))
             // Polish P3: while the message menu is up, the finger that opened
             // it may slide on to an action (`MessageMenuModifier`); the
             // transcript under the dimmed chat must not scroll meanwhile.
             .scrollDisabled(presenter.actionsOverlay != nil)
             .overlay {
+                Group {
                 if Self.isEmptyChat(rows: store.snapshot.rows, pagination: store.pagination) {
                     if let founderIntro {
                         FounderIntroCard(presentation: founderIntro, design: design)
@@ -150,6 +178,8 @@ struct ChatScreen: View {
                         EmptyChatNote()
                     }
                 }
+                }
+                .modifier(ChatLookScope(look: look))
             }
             .safeAreaBar(edge: .bottom) {
                 GlassEffectContainer(spacing: 12) {
@@ -160,7 +190,7 @@ struct ChatScreen: View {
                             Text(verbatim: companyNotice)
                                 .font(.footnote)
                                 .multilineTextAlignment(.center)
-                                .foregroundStyle(theme.quiet(scheme))
+                                .foregroundStyle(theme.quiet(columnScheme))
                                 .frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16)
                                 .accessibilityIdentifier("chat.company.notice")
@@ -169,7 +199,7 @@ struct ChatScreen: View {
                             Text(verbatim: note)
                                 .font(.footnote)
                                 .multilineTextAlignment(.center)
-                                .foregroundStyle(theme.quiet(scheme))
+                                .foregroundStyle(theme.quiet(columnScheme))
                                 .frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16)
                                 .accessibilityIdentifier("chat.conversation.note")
@@ -190,14 +220,24 @@ struct ChatScreen: View {
                                     // Read-only is the platform's word: no composer, only the banner.
                                     ConversationReadOnlyBanner(text: banner, design: design)
                                 } else {
+                                    // Desktop keeps the companion off the first-run greeting,
+                                    // company channels and conversations (`app.tsx:6122`).
+                                    if store.kind == .assistant, info?.company == nil,
+                                       conversationChat == nil, firstRunContext == nil {
+                                        AgentPetStage(roomID: store.roomID, design: design)
+                                    }
                                     composer(modelVisible: !covered)
                                 }
                             }
                         }
                     }
                 }
+                .modifier(ChatLookScope(look: look))
             }
-            .background(design.color("ground", scheme: scheme).ignoresSafeArea())
+            .background {
+                ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize,
+                                 warm: lookActions?.warm)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -207,11 +247,13 @@ struct ChatScreen: View {
                         CompanyChannelTitle(design: design, title: company.channelName, topic: info.topic) {
                             openPanel()
                         }
-                    } else if let info {
-                        ChatTitleCapsule(info: info, design: design,
-                                         loadMatrixThumbnail: loadMatrixThumbnail) {
-                            openPanel()
-                        }
+                    } else if let header {
+                        // One branch for the seed and the room info, so the
+                        // face keeps its photo while the info replaces the
+                        // seed (no blip, R16 lane C).
+                        ChatTitleCapsule(header: header, design: design,
+                                         loadMatrixThumbnail: loadMatrixThumbnail,
+                                         onOpen: info == nil ? nil : { openPanel() })
                     } else {
                         Text(verbatim: store.title)
                             .font(.headline)
@@ -254,7 +296,9 @@ struct ChatScreen: View {
                         Button { openPanel() } label: {
                             AtumVisualSystem(design: design).barIcon(.moreHorizontal)
                         }
-                        .accessibilityLabel(ChatCopy.text(design, .infoOpen))
+                        // Desktop's "…" (`conversation-menu.tsx`): the chat's
+                        // options, Background among them (W4-AH2).
+                        .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
                         .accessibilityIdentifier("chat.more")
                     }
                 }
@@ -305,6 +349,10 @@ struct ChatScreen: View {
             .environment(\.chatReducesMotion, reduceMotion || ChatMotion.disabledForUITests)
             .environment(\.chatFlatRuns, info?.company != nil || conversationChat != nil || teamSpaceChat
                          || thread?.flatRuns == true)
+            // W4-AG2: Watch on the working line, and the agent's Screen.
+            .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
+                                      working: Self.agentWorking(store.snapshot.rows),
+                                      presented: $agentScreenPresented))
             .messageActionSheets(presenter, design: design, actions: actions)
             .sheet(isPresented: $addPeoplePresented) {
                 if let conversation = conversationChat {
@@ -383,6 +431,8 @@ struct ChatScreen: View {
             .onChange(of: dismissPresentationRequest) { _, _ in
                 dismissPresentations()
             }
+            .modifier(ChatLookSync(context: lookContext, model: lookModel,
+                                   scope: store.ownUserID + "\u{1F}" + store.roomID))
             .onDisappear { onPresentationChanged(false) }
             .onAppear { links.openCompanyBoard = onOpenCompanyBoard }
             // Desktop's `role="status"`: an accepted Stop transition is read
@@ -465,6 +515,7 @@ struct ChatScreen: View {
     /// gave its own.
     private var panelActions: ChatInfoActions {
         var actions = infoActions
+        actions.look = lookContext
         if actions.reportPerson == nil {
             let store = store
             actions.reportPerson = { userID, reason in await store.reportPerson(userID, reason: reason) }
@@ -490,6 +541,24 @@ struct ChatScreen: View {
         case .person: .person
         case .group: .group
         }
+    }
+
+    /// The room's identity for the title capsule and the room's face: the
+    /// room info once it resolves, else the roster seed for this very room
+    /// (never another room's, never in a company conversation or a thread,
+    /// which have their own headers). A company channel's title is drawn by
+    /// its own branch before the capsule's.
+    private var headerIdentity: ChatHeaderIdentity? {
+        if let info { return ChatHeaderIdentity(info: info) }
+        guard conversationChat == nil, thread == nil, let headerSeed, headerSeed.roomID == store.roomID else {
+            return nil
+        }
+        return ChatHeaderIdentity(seed: headerSeed, kind: store.kind)
+    }
+
+    /// W4-AH2: the room's look with the shared preview, when the chat has one.
+    private var lookContext: ChatLookContext? {
+        lookActions.map { ChatLookContext(actions: $0, model: lookModel) }
     }
 
     private var panelScope: ChatPanelPolicy.Scope? {
@@ -527,6 +596,7 @@ struct ChatScreen: View {
     private func dismissPresentations() {
         infoPresented = false
         composerModelPresented = false
+        agentScreenPresented = false
         links.presented = nil
         links.showsHeld = false
         presenter.selectText = nil
@@ -544,6 +614,15 @@ struct ChatScreen: View {
     static func isEmptyChat(rows: [ChatRow], pagination: PaginationState) -> Bool {
         guard !rows.contains(where: { $0.item.kind.isEventContent }) else { return false }
         return pagination == .idle(hitTimelineStart: true) || rows.contains { $0.item.kind == .timelineStart }
+    }
+
+    /// W4-AG2: the agent is typing or has a live working line (the synthetic
+    /// typing footer), so the Screen's discovery follows the run (desktop `screenBusy`).
+    static func agentWorking(_ rows: [ChatRow]) -> Bool {
+        rows.contains { row in
+            if case .typing = row.item.kind { return true }
+            return false
+        }
     }
 }
 
@@ -595,31 +674,151 @@ private struct JumpPillHost: View {
         JumpPillButton(pill: chrome.pill) { store.handle(.jumpTapped) }
     }
 }
+/// R16 lane C: what the title capsule draws: the room info's identity, or,
+/// before it resolves, the roster row's that opened the chat. Both carry the
+/// same face sources, so the photo another surface decoded is on the first
+/// frame and stays when the info arrives.
+struct ChatHeaderIdentity {
+    let roomID: String
+    let title: String
+    /// The one quiet line under the name, already normalized.
+    let subtitle: String?
+    let isAssistant: Bool
+    let avatarKind: AtumAvatarKind
+    let avatar: LiveProductAvatar?
+    let matrixAvatarURI: String?
+    let avatarSHA256: String?
+    let avatarCandidates: [LiveProductRemoteArt]
+    /// An app chat's seal; nil elsewhere.
+    let appSeal: AppVerificationTier?
+    let isApp: Bool
+    let isFounder: Bool
+
+    init(info: ChatInfoPresentation) {
+        roomID = info.roomID
+        title = info.title
+        subtitle = ChatTitleCapsule.subtitle(info)
+        isAssistant = info.kind == .assistant
+        avatarKind = info.avatarKind
+        avatar = info.avatar
+        matrixAvatarURI = info.matrixAvatarURI
+        avatarSHA256 = info.avatarSHA256
+        avatarCandidates = info.avatarCandidates
+        if case let .app(tier) = info.kind {
+            isApp = true
+            appSeal = tier
+        } else {
+            isApp = false
+            appSeal = nil
+        }
+        isFounder = info.isFounder
+    }
+
+    init(seed: ChatHeaderSeed, kind: RoomKind) {
+        roomID = seed.roomID
+        title = seed.title
+        subtitle = ChatTitleCapsule.oneLine(seed.subtitle)
+        isAssistant = kind == .assistant
+        avatarKind = seed.avatar == .eclipse ? .atum : ChatScreen.avatarKind(kind)
+        avatar = seed.avatar
+        matrixAvatarURI = seed.matrixAvatarURI
+        avatarSHA256 = seed.avatarSHA256
+        avatarCandidates = seed.avatarCandidates
+        isApp = kind == .appBot
+        appSeal = kind == .appBot ? seed.appVerification : nil
+        isFounder = seed.isFounder
+    }
+
+    @MainActor var avatarSource: AtumAvatarSource {
+        AtumAvatarSource(matrixURI: matrixAvatarURI, avatar: avatar, sha256: avatarSHA256,
+                         declared: avatarCandidates)
+    }
+}
+
+/// R16 lane C, lane B's input: the opened row's display identity, from the
+/// same validated product row Home drew (`LiveProductRoom`). Display only: it
+/// grants nothing, and the room info replaces it as soon as it resolves.
+struct ChatHeaderSeed: Equatable {
+    let roomID: String
+    let title: String
+    /// An assistant's title line or the Founder's line; nil for none.
+    let subtitle: String?
+    let avatar: LiveProductAvatar?
+    let matrixAvatarURI: String?
+    let avatarSHA256: String?
+    let avatarCandidates: [LiveProductRemoteArt]
+    let appVerification: AppVerificationTier?
+    let isFounder: Bool
+
+    init(roomID: String, title: String, subtitle: String? = nil, avatar: LiveProductAvatar? = nil,
+         matrixAvatarURI: String? = nil, avatarSHA256: String? = nil,
+         avatarCandidates: [LiveProductRemoteArt] = [], appVerification: AppVerificationTier? = nil,
+         isFounder: Bool = false) {
+        self.roomID = roomID
+        self.title = title
+        self.subtitle = subtitle
+        self.avatar = avatar
+        self.matrixAvatarURI = matrixAvatarURI
+        self.avatarSHA256 = avatarSHA256
+        self.avatarCandidates = avatarCandidates
+        self.appVerification = appVerification
+        self.isFounder = isFounder
+    }
+
+    /// The row the chat was opened from, with the same fields
+    /// `chatInfoPresentation` later reads from it, so nothing changes when
+    /// the info replaces the seed.
+    init(room: LiveProductRoom, subtitle: String? = nil) {
+        self.init(roomID: room.id, title: room.title, subtitle: subtitle, avatar: room.avatar,
+                  matrixAvatarURI: room.matrixAvatarURL, avatarSHA256: room.avatarSHA256,
+                  avatarCandidates: room.avatarCandidates,
+                  appVerification: ChatInfoAppTier.presentation(room.appVerification),
+                  isFounder: room.isFounder)
+    }
+}
+
+/// R16 lane C, lane A's input: whether the room has a local timeline to show.
+enum ChatTranscriptAvailability: Equatable, Sendable {
+    /// No rows and the start not reached reads as waiting for the first rows.
+    case automatic
+    /// The room cannot be opened on this session: no loading mark.
+    case unavailable
+}
+
 /// §3.3: the title capsule: avatar (32 pt) and name. From S2 it opens the
-/// chat info sheet.
+/// chat info sheet; while only the roster seed is known it draws the same
+/// capsule and opens nothing yet.
 struct ChatTitleCapsule: View {
-    let info: ChatInfoPresentation
+    let header: ChatHeaderIdentity
     let design: LiveDesign
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
-    let onOpen: () -> Void
+    let onOpen: (() -> Void)?
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.assistantPlaces) private var places
 
     var body: some View {
-        let subtitle = Self.subtitle(info)
-        Button(action: onOpen) {
+        let subtitle = header.subtitle
+        // Desktop `MatrixAgentTitlePlace` (`agent-home-control.tsx:970`): the
+        // place icon right after an assistant's name; unknown draws nothing.
+        let place = header.isAssistant ? places.place(header.roomID) : nil
+        let placeLabel = place.map { AgentPlaceCopy.label($0, design: design) }
+        Button(action: { onOpen?() }) {
             HStack(spacing: 8) {
-                ChatInfoAvatar(info: info, size: 32, loadMatrixThumbnail: loadMatrixThumbnail)
+                face
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 4) {
-                        Text(verbatim: info.title)
+                        Text(verbatim: header.title)
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        if case let .app(verification) = info.kind {
-                            AppSeal(tier: verification, placement: .chatTitle)
-                        } else if info.isFounder {
+                        if header.isApp {
+                            AppSeal(tier: header.appSeal, placement: .chatTitle)
+                        } else if header.isFounder {
                             AppSeal(tier: .official, placement: .chatTitle, label: .officialAccount)
+                        }
+                        if let place {
+                            AgentPlaceGlyph(place: place, design: design)
                         }
                     }
                     // HC-6 (desktop `data-matrix-agent-title`, the group
@@ -637,15 +836,29 @@ struct ChatTitleCapsule: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(info.title)
-        .accessibilityValue(subtitle ?? "")
-        .accessibilityHint(ChatCopy.text(design, .infoOpen))
+        .accessibilityLabel(header.title)
+        .accessibilityValue([subtitle, placeLabel].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint(onOpen == nil ? "" : ChatCopy.text(design, .infoOpen))
+        .accessibilityRemoveTraits(onOpen == nil ? .isButton : [])
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("chat.title")
+        .agentPlaceRead(roomID: header.isAssistant ? header.roomID : nil)
         // The navigation bar caps its text size; a long press shows the name
         // large instead, as system bar titles do.
         .accessibilityShowsLargeContentViewer {
-            Text(verbatim: [info.title, subtitle].compactMap { $0 }.joined(separator: "\n"))
+            Text(verbatim: [header.title, subtitle].compactMap { $0 }.joined(separator: "\n"))
+        }
+    }
+
+    /// `ChatInfoAvatar`'s face, from either identity, keyed by the room ID
+    /// so the seed's photo stays while the info replaces it.
+    @ViewBuilder private var face: some View {
+        if header.isFounder {
+            FounderRavenAvatar(size: 32, fallbackName: header.title)
+        } else {
+            AtumSourcedAvatar(kind: header.avatarKind, name: header.title, mark: header.avatar?.agentMark,
+                              size: 32, source: header.avatarSource, identity: header.roomID,
+                              loadMatrixThumbnail: loadMatrixThumbnail)
         }
     }
 
@@ -659,6 +872,10 @@ struct ChatTitleCapsule: View {
         case .person: info.isFounder ? info.subtitle : nil
         case .app: nil
         }
+        return oneLine(raw)
+    }
+
+    static func oneLine(_ raw: String?) -> String? {
         let line = raw?.components(separatedBy: .newlines).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return line?.isEmpty == false ? line : nil

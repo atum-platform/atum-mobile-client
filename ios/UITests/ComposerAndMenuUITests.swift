@@ -262,7 +262,8 @@ final class ComposerUITests: WS3UITestCase {
     }
 
     /// The owner's ChatGPT-style row: + leading, model chip, mic, then the
-    /// send circle once there is a draft; one row for every chat kind.
+    /// send circle, always drawn and disabled until there is a draft (desktop
+    /// #190); one row for every chat kind.
     @MainActor
     func testControlsRowOrderIsPlusModelMicSendInAnAgentChat() {
         let app = launchChat(.chatEmpty)
@@ -274,7 +275,11 @@ final class ComposerUITests: WS3UITestCase {
         XCTAssertTrue(mic.waitForExistence(timeout: Self.waitSeconds))
         XCTAssertLessThan(add.frame.maxX, model.frame.minX, "+ is left of the model chip")
         XCTAssertLessThan(model.frame.maxX, mic.frame.minX, "model chip is left of the mic")
-        XCTAssertFalse(element(app, AccessibilityID.composerSend).exists, "no send circle for an empty draft")
+        let send = element(app, AccessibilityID.composerSend)
+        XCTAssertTrue(send.waitForExistence(timeout: Self.waitSeconds), "Send is drawn for an empty draft")
+        XCTAssertFalse(send.isEnabled, "Send is disabled for an empty draft")
+        XCTAssertEqual(send.label, "Gửi")
+        XCTAssertLessThan(mic.frame.maxX, send.frame.minX, "the mic is left of the send circle")
         let rowHeight = mic.frame.height
         // Not listening: no value is spoken and the selected trait is off. The
         // recording state (ink fill, "stop" label, value) needs the microphone
@@ -285,10 +290,9 @@ final class ComposerUITests: WS3UITestCase {
         field(app).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: Self.waitSeconds))
         field(app).typeText("xin chào")
-        let send = element(app, AccessibilityID.composerSend)
-        XCTAssertTrue(send.waitForExistence(timeout: Self.waitSeconds))
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: Self.waitSeconds), "Send enables with a draft")
         XCTAssertLessThan(mic.frame.maxX, send.frame.minX, "the mic is left of the send circle")
-        XCTAssertEqual(mic.frame.height, rowHeight, accuracy: 0.5, "the row does not jump when send appears")
+        XCTAssertEqual(mic.frame.height, rowHeight, accuracy: 0.5, "the row does not jump when send enables")
     }
 
     @MainActor
@@ -316,14 +320,15 @@ final class ComposerUITests: WS3UITestCase {
         let app = launchChat(.chatSend, extra: receipt.arguments)
         let field = field(app)
         XCTAssertTrue(field.waitForExistence(timeout: Self.waitSeconds))
-        XCTAssertFalse(element(app, AccessibilityID.composerSend).exists, "no send circle for an empty draft")
+        let idleSend = element(app, AccessibilityID.composerSend)
+        XCTAssertTrue(idleSend.exists && !idleSend.isEnabled, "Send is drawn, disabled, for an empty draft")
         field.tap()
         // The system keyboard took 12 s to appear after the tap on a loaded simulator.
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15), "the keyboard did not open")
         let text = "*hi* 1. a_b_"
         field.typeText(text)
         let send = element(app, AccessibilityID.composerSend)
-        XCTAssertTrue(send.waitForExistence(timeout: Self.waitSeconds))
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: Self.waitSeconds))
         XCTAssertEqual(send.label, "Gửi")
         let tapped = Date()
         send.tap()
@@ -997,7 +1002,7 @@ final class TurnStopUITests: WS3UITestCase {
         }
         composer.typeText("Tóm tắt giúp mình")
         let send = element(app, AccessibilityID.composerSend)
-        XCTAssertTrue(send.waitForExistence(timeout: 5), "no send circle")
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 5), "Send did not enable for the draft")
         send.tap()
     }
 

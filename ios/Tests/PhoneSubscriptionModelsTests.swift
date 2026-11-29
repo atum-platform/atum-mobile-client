@@ -170,7 +170,9 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
     /// unavailable grant keeps the fixture to the contract's invariants).
     private func offer(choice: String, revision: Int) throws -> ManagedModelSnapshot {
         func row(_ alias: String) -> [String: Any] {
-            ["alias": alias, "displayName": alias, "providerModel": "provider/hidden",
+            let name = alias == "nguyet-thuc" ? "GPT-6 Luna" : "GPT-6.1 Terra"
+            return ["alias": alias, "displayName": name,
+                    "providerModel": alias == "nguyet-thuc" ? "openai/gpt-6-luna" : "openai/gpt-6.1-terra",
              "contextBudget": 120_000, "outputBudget": 16_384,
              "efforts": ["low", "medium", "high"], "defaultEffort": "medium",
              "cost": ["currency": "USD", "inputPerMtok": "1.00", "outputPerMtok": "2.00",
@@ -218,9 +220,9 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
             .first { $0.selected })
         let pick = PhoneModelPickerProjection.ChipPick(row: row, destinationRevision: plan.revision, offerRevision: nil)
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: plan, offer: nil, account: unavailable),
-                       .init(name: "GPT-6.1", source: .chatGPTPlan, planUnavailable: .noMac))
+                       .init(name: "GPT-6.1", source: .chatGPTPlan, model: "gpt-6.1", planUnavailable: .noMac))
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: go, offer: nil, account: unavailable),
-                       .init(name: "GLM 5.2", source: .opencodeGo, planUnavailable: .reconnect))
+                       .init(name: "GLM 5.2", source: .opencodeGo, model: "glm-5.2", planUnavailable: .reconnect))
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: pick, destination: plan, offer: nil, account: available)?
             .planUnavailable)
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: go, offer: nil)?.planUnavailable)
@@ -241,7 +243,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: nil)?.name,
                        "GPT-6.1 Mini", "no catalog yet: the desktop's words for the id, as the list's saved row")
         let cold = PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: nil, account: status)
-        XCTAssertEqual(cold, .init(name: listed.displayName, source: listed.source,
+        XCTAssertEqual(cold, .init(name: listed.displayName, source: listed.source, model: listed.model,
                                    connectionLabel: listed.connectionLabel))
 
         // A pick's row from an older catalog yields to the list's current row.
@@ -270,15 +272,16 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         let written = try snapshot(cloudChoice: chatGPT("gpt-6.1-mini"), revision: 8)
         XCTAssertEqual(PhoneModelPickerProjection.reconciled(pick, destination: written, offer: nil), pick)
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: written, offer: nil, account: status),
-                       .init(name: "GPT-6.1 mini", source: .chatGPTPlan))
+                       .init(name: "GPT-6.1 mini", source: .chatGPTPlan, model: "gpt-6.1-mini"))
         // A readback no newer than the pick never drops it.
         XCTAssertEqual(PhoneModelPickerProjection.reconciled(pick, destination: before, offer: nil), pick)
 
         // Assistant Info chose Atum: name and mark follow the newer readback.
         let info = try snapshot(revision: 9)
         XCTAssertNil(PhoneModelPickerProjection.reconciled(pick, destination: info, offer: nil))
-        XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: info, offer: nil, account: status),
-                       .init(name: "Nguyệt Thực", source: .atum))
+        XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: info, offer: nil, account: status,
+                                                       names: atumNames),
+                       .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias))
         // A newer readback with no saved cloud choice answers with the recommendation.
         let none = try decode(ManagedModelDestinationSnapshot.self, [
             "profile": "atum.model-choice/1.5", "agentPrincipal": "00000000-0000-4000-8000-bd7662a5eeb4",
@@ -301,7 +304,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         let written = try offer(choice: ManagedModelLineup.hardAlias, revision: 4)
 
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: stale, offer: written)?.name,
-                       "Nhật Thực", "the destination read has not caught up with the 1.1 write")
+                       "GPT-6.1 Terra", "the destination read has not caught up with the 1.1 write")
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: stale, offer: written)?.source, .atum)
         XCTAssertNil(PhoneModelPickerProjection.reconciled(pick, destination: stale,
                                                            offer: try offer(choice: "nguyet-thuc", revision: 5)))
@@ -318,23 +321,36 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
     func testTheChipsMarkFactsAreTheListedRowsOwn() throws {
         let saved = try snapshot()
         let status = try account(relay: relay(enabled: true), connections: connections(connected: true))
-        let rows = PhoneModelPickerProjection.conversation(offer: nil, destination: saved, destinationID: cloud)
-            .filter { !$0.announced }
+        let rows = PhoneModelPickerProjection.conversation(offer: nil, destination: saved, destinationID: cloud,
+                                                           names: atumNames)
             + PhoneModelPickerProjection.subscriptions(saved, destination: cloud, account: status)
         XCTAssertFalse(rows.contains { if case .ownKey = $0.source { true } else { false } })
         for row in rows {
-            let face = try XCTUnwrap(PhoneModelPickerProjection.chip(
+            let projected = PhoneModelPickerProjection.chip(
                 pick: .init(row: row, destinationRevision: 7, offerRevision: nil),
-                destination: saved, offer: nil, account: status))
+                destination: saved, offer: nil, account: status, names: atumNames)
+            if row.model == ManagedModelLineup.announcedID {
+                XCTAssertNil(projected, "the announcement has no chip face")
+                continue
+            }
+            let face = try XCTUnwrap(projected)
             XCTAssertEqual(face.source, row.source, row.model)
             XCTAssertEqual(face.connectionLabel, row.connectionLabel, row.model)
         }
     }
 
-    func testTheChipNamesAtumsLineUpAndNothingBeforeAnyRead() throws {
+    /// Owner, 2026-11-29: no built-in or default name, ever. Before any read
+    /// the chip names nothing; a destination read alone saves an alias, not a
+    /// name, so it waits for an offer (or a name an earlier offer left).
+    func testTheChipNamesAtumOnlyByAnOfferAndNothingBeforeAnyRead() throws {
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: nil))
-        let face = PhoneModelPickerProjection.chip(pick: nil, destination: try snapshot(), offer: nil)
-        XCTAssertEqual(face, .init(name: "Nguyệt Thực", source: .atum))
+        XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: try snapshot(), offer: nil))
+        let face = PhoneModelPickerProjection.chip(pick: nil, destination: try snapshot(), offer: nil, names: atumNames)
+        XCTAssertEqual(face, .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias))
+    }
+
+    private var atumNames: ManagedModelNames {
+        ManagedModelNames(cached: ["nguyet-thuc": "GPT-6 Luna", "nhat-thuc": "GPT-6.1 Terra"])
     }
 
     /// The desktop card's `external.modelLabel` for a saved model with no

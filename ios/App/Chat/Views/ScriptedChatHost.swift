@@ -42,6 +42,8 @@ struct ScriptedChatHost: View {
     @State private var scriptedRoutines: AgentRoutinesSnapshot
     @State private var scriptedOpeningPhase: AppBotRoomOpeningPhase?
     @State private var scriptedHandle: NativeHandle?
+    /// Until XCTest releases the room info, only the roster seed is known.
+    @State private var scriptedInfoResolved = UITestProbe.roomInfoRelease == nil
     @Environment(\.colorScheme) private var scheme
     private let design: LiveDesign
 
@@ -96,6 +98,15 @@ struct ScriptedChatHost: View {
     static func avatar(for script: ScriptedScript) -> LiveProductAvatar? {
         script.context.kind == .assistant ? .eclipse : nil
     }
+
+    /// `-AtumScriptedColdOpen <seconds>` holds the first rows back.
+    static let coldOpenFlag = "-AtumScriptedColdOpen"
+    private static func seconds(after flag: String) -> TimeInterval? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+        return TimeInterval(arguments[index + 1])
+    }
+    private static let coldOpenSeconds = seconds(after: coldOpenFlag)
 
     static let connectionGlyphFlag = "-AtumScriptedConnectionGlyph"
     /// Gives Atum's room face and the group's members a Matrix photo (a
@@ -201,7 +212,7 @@ struct ScriptedChatHost: View {
                     } else {
                         ChatScreen(
                             store: store, design: design, avatar: Self.avatar(for: script),
-                            info: chatInfo,
+                            info: scriptedInfoResolved ? chatInfo : nil,
                             teamSpaceChat: Self.isTeamChannel,
                             infoActions: ChatInfoActions(
                                 setPinned: { _, value in infoPinned = value },
@@ -245,7 +256,10 @@ struct ScriptedChatHost: View {
                                 assistantModels: script.context.kind == .assistant
                                     ? AssistantModelActions(
                                         matrixAccountID: script.context.ownUserID,
-                                        read: { .value(scriptedModels) },
+                                        read: {
+                                            await Self.slowOfferRead()
+                                            return .value(scriptedModels)
+                                        },
                                         save: { snapshot, model, effort, _, work, isCurrent in
                                             guard isCurrent() else { return .failed }
                                             if let work {
@@ -263,7 +277,8 @@ struct ScriptedChatHost: View {
                                             )
                                             Self.cloudWriteClearsWork(at: scriptedModels.revision)
                                             return .saved(scriptedModels)
-                                        }
+                                        },
+                                        faceKey: scriptedModelFaceKey
                                     ) : nil,
                                 assistantModelDestinations: script.context.kind == .assistant
                                     ? AssistantModelDestinationActions(
@@ -273,18 +288,31 @@ struct ScriptedChatHost: View {
                                             Self.pickerReads.contains("destination-failed")
                                                 ? .failed : .value(scriptedModelDestinations)
                                         },
-                                        readOffer: { .value(scriptedModels) },
-                                        save: { _, destination, model, _ in
+                                        readOffer: {
+                                            await Self.slowOfferRead()
+                                            return .value(scriptedModels)
+                                        },
+                                        save: { _, destination, model, effort, _ in
                                             scriptedModelDestinations = Self.modelDestinations(
                                                 destination: destination,
                                                 model: model,
-                                                revision: await Self.nextCloudRevision(after: scriptedModelDestinations.revision)
+                                                revision: Int(scriptedModelDestinations.revision) + 1,
+                                                effort: effort ?? .medium
                                             )
-                                            await Self.cloudWriteClearsWork(at: scriptedModelDestinations.revision)
+                                            if destination.isCloud {
+                                                scriptedModels = Self.models(
+                                                    model: model, effort: effort ?? .medium,
+                                                    revision: Self.nextCloudRevision(after: scriptedModels.revision)
+                                                )
+                                                UITestProbe.append("destination cloud \(model) \(scriptedModelDestinations.revision)",
+                                                                   to: "model-choice.txt")
+                                                Self.cloudWriteClearsWork(at: scriptedModels.revision)
+                                            }
                                             return .saved(scriptedModelDestinations)
                                         },
                                         subscriptions: scriptedSubscriptions,
-                                        makeWorkSelection: makeScriptedWork
+                                        makeWorkSelection: makeScriptedWork,
+                                        faceKey: scriptedModelFaceKey
                                     ) : nil,
                                 assistantPresentation: script.context.kind == .assistant
                                     ? AssistantPresentationActions(
@@ -392,7 +420,11 @@ struct ScriptedChatHost: View {
                             appBot: scriptedAppBot,
                             appBotCatalog: scriptedAppBotCatalog,
                             mediaAccess: ScriptedMediaAccess.access,
-                            loadMatrixThumbnail: Self.photoLoader
+                            loadMatrixThumbnail: Self.photoLoader,
+                            lookActions: ScriptedLook.actions(roomKind: script.context.kind),
+                            // W4-AG2 captures (`-AtumScriptedAgentScreen <mode>`).
+                            agentScreen: ScriptedAgentScreen.entry(scenario: script.name),
+                            headerSeed: headerSeed
                         )
                         // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
                         .modifier(ScriptedGroupThreadsCapture(store: store, design: design,
@@ -404,12 +436,36 @@ struct ScriptedChatHost: View {
         }
         .atumDesign(design)
         .environment(\.showsConnectionGlyph, Self.showsConnectionGlyph)
+        .environment(\.atumBetaFeatures, AtumDebugLaunch.scriptedBetaFeatures)
+        // W4-AK2 fixtures (`-AtumScriptedAgentPlace`, `-AtumScriptedAgentPet`); none by default.
+        .environment(\.assistantPlaces, ScriptedAssistantProjections.places ?? AssistantPlaces.none)
+        .environment(\.assistantCompanions, ScriptedAssistantProjections.companions ?? AssistantCompanions.none)
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
         .onChange(of: UITestProbe.moonAnswerRelease != nil && store.snapshot.rows.contains {
             $0.id == UITestProbe.moonAnswerID
         }) { _, arrived in
             if arrived { UITestProbe.append("moon-answer-projected", to: "clock.txt") }
+        }
+        .onChange(of: ChatBlipProbe.enabled ? store.snapshot : .empty, initial: true) { old, new in
+            guard ChatBlipProbe.enabled else { return }
+            let ids = new.rows.map(\.id)
+            let seen = new.rows.filter { if case .seen = $0.delivery { true } else { false } }.count
+            ChatBlipProbe.record("snapshot generation=\(new.generation) rows=\(ids.count) "
+                                 + "idsChanged=\(ids != old.rows.map(\.id)) "
+                                 + "marker=\(ids.contains(DisplayIdentityTable.readMarkerID)) "
+                                 + "loading=\(ids.contains(Projection.loadingEarlierRowID)) seen=\(seen)")
+        }
+        .onChange(of: ChatBlipProbe.enabled ? store.scrollRequest.sequence : 0) { _, sequence in
+            ChatBlipProbe.record("scroll sequence=\(sequence)")
+        }
+        .task {
+            guard let release = UITestProbe.roomInfoRelease else { return }
+            while !Task.isCancelled, !FileManager.default.fileExists(atPath: release.path) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled else { return }
+            scriptedInfoResolved = true
         }
         .task {
             if let startAt = Self.startAt, startAt > Date() {
@@ -427,6 +483,9 @@ struct ScriptedChatHost: View {
             let source: any ChatTimelineSource = UITestProbe.folder != nil || UITestProbe.lateDetails || UITestProbe.searchPageDelay > 0
                 ? ScriptedSourceProbe(inner: scripted, lateDetails: UITestProbe.lateDetails)
                 : scripted
+            if let cold = Self.coldOpenSeconds {
+                try? await Task.sleep(for: .seconds(cold))
+            }
             UITestProbe.append("source-start", to: "clock.txt")
             await store.attach(source: source)
         }
@@ -510,6 +569,17 @@ struct ScriptedChatHost: View {
         guard let app = scriptedAppBot else { return .empty }
         return AppBotCatalogPresentation(appsByBotUserID: [app.botUserID: app],
                                          roomIDBySlug: [app.slug: script.name])
+    }
+
+    /// What Home's row knew about the chat: the same name and face sources
+    /// the room info resolves to.
+    private var headerSeed: ChatHeaderSeed {
+        let info = chatInfo
+        return ChatHeaderSeed(roomID: info.roomID, title: info.title,
+                              subtitle: ChatTitleCapsule.subtitle(info), avatar: info.avatar,
+                              matrixAvatarURI: info.matrixAvatarURI, avatarSHA256: info.avatarSHA256,
+                              avatarCandidates: info.avatarCandidates,
+                              appVerification: script.context.kind == .appBot ? .official : nil)
     }
 
     private var chatInfo: ChatInfoPresentation {
@@ -626,10 +696,10 @@ struct ScriptedChatHost: View {
                                effort: ManagedModelEffort = .medium,
                                revision: Int = 1) -> ManagedModelSnapshot {
         let digest = String(repeating: "a", count: 64)
-        func offer(_ alias: String, _ name: String) -> [String: Any] {
+        func offer(_ alias: String, _ name: String, _ providerModel: String) -> [String: Any] {
             [
                 "alias": alias, "displayName": name,
-                "providerModel": "provider/\(alias)",
+                "providerModel": providerModel,
                 "contextBudget": 120_000, "outputBudget": 16_384,
                 "efforts": ["low", "medium", "high"], "defaultEffort": "medium",
                 "cost": ["currency": "USD", "inputPerMtok": "1.00",
@@ -645,8 +715,8 @@ struct ScriptedChatHost: View {
             "policyVersion": "2026-10-17.1", "policyDigest": digest,
             "choice": ["v": 2, "source": "atum", "model": model, "effort": effort.rawValue],
             "models": [
-                offer(ManagedModelLineup.defaultAlias, "Nguyệt Thực 1.3"),
-                offer(ManagedModelLineup.hardAlias, "Nhật Thực 1.1"),
+                offer(ManagedModelLineup.defaultAlias, "GPT-6 Luna", "openai/gpt-6-luna"),
+                offer(ManagedModelLineup.hardAlias, "GPT-6.1 Terra", "openai/gpt-6.1-terra"),
             ],
             "runtimes": [["runtime": "cloud"]],
             "grant": [
@@ -663,7 +733,8 @@ struct ScriptedChatHost: View {
     private static func modelDestinations(
         destination changed: ManagedModelDestinationID? = nil,
         model changedModel: String? = nil,
-        revision: Int = 3
+        revision: Int = 3,
+        effort: ManagedModelEffort = .medium
     ) -> ManagedModelDestinationSnapshot {
         var choices: [[String: Any]] = [
             ["destination": "cloud", "source": "atum",
@@ -677,10 +748,10 @@ struct ScriptedChatHost: View {
             if let index = choices.firstIndex(where: { ($0["destination"] as? String) == changed.rawValue }) {
                 choices[index]["source"] = "atum"
                 choices[index]["model"] = changedModel
-                choices[index]["effort"] = "medium"
+                choices[index]["effort"] = effort.rawValue
             } else {
                 choices.append(["destination": changed.rawValue, "source": "atum",
-                                "model": changedModel, "effort": "medium"])
+                                "model": changedModel, "effort": effort.rawValue])
             }
         }
         let value: [String: Any] = [
@@ -712,6 +783,14 @@ struct ScriptedChatHost: View {
         return arguments[index + 1]
     }()
 
+    /// An isolated room namespace can be reused across two test launches.
+    private var scriptedModelFaceKey: ModelPickerPreferencesStore.AgentScope? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-AtumScriptedModelMemory"), index + 1 < args.count else { return nil }
+        return .init(accountID: script.context.ownUserID, roomID: script.name + "/" + args[index + 1],
+                     principal: scriptedModels.agentPrincipal.rawValue)
+    }
+
     /// The scripted subscription actions, only with `-AtumScriptedSubscriptions`.
     private var scriptedSubscriptions: AssistantSubscriptionActions? {
         guard let demo = Self.subscriptionDemo else { return nil }
@@ -733,9 +812,8 @@ struct ScriptedChatHost: View {
                 let next = Self.subscriptionDestinations(
                     source: source == .opencodeGo ? "opencode_go" : "chatgpt_plan",
                     model: model, effort: effort.rawValue,
-                    revision: Self.nextCloudRevision(after: scriptedModelDestinations.revision))
+                    revision: Int(scriptedModelDestinations.revision) + 1)
                 scriptedModelDestinations = next
-                Self.cloudWriteClearsWork(at: next.revision)
                 return .saved(next)
             },
             training: ChatGPTTrainingActions(
@@ -788,8 +866,7 @@ struct ScriptedChatHost: View {
         Int(max(revision, workDemo == nil ? 0 : scriptedWork.revision) + 1)
     }
 
-    /// The platform's 0536 trigger: any cloud model write clears the Work
-    /// selection (work-route v1.3 §151-153). Only an owner's cloud pick gets here.
+    /// The platform's 0536 trigger runs when an Atum choice updates the managed row.
     @MainActor private static func cloudWriteClearsWork(at revision: Int64) {
         guard workDemo != nil else { return }
         let hadSelection = scriptedWork.selection != nil
@@ -806,6 +883,7 @@ struct ScriptedChatHost: View {
     @MainActor private var scriptedWorkCalls: WorkSelectionCalls {
         WorkSelectionCalls(
             read: { _, isCurrent in
+                await Self.slowWorkRead()
                 guard isCurrent() else { throw ScriptedReadFailure() }
                 return scriptedWorkSnapshot
             },
@@ -828,8 +906,17 @@ struct ScriptedChatHost: View {
         ["id": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5"],
         ["id": "claude-opus-5-5", "displayName": "Claude Opus 5.5"],
     ]
+    private static let scriptedCodexModels = [
+        ["id": "gpt-6.1", "displayName": "GPT-6.1"],
+        ["id": "gpt-6.1-900k", "displayName": "GPT-6.1 900K"],
+        ["id": "gpt-6.1-mini", "displayName": "GPT-6.1 mini"],
+        ["id": "gpt-6-sol", "displayName": "GPT-6 Sol"],
+        ["id": "gpt-5.6-codex", "displayName": "GPT-5.6 Codex"],
+    ]
     private static let scriptedWorkEligibility: WorkPlanEligibilitySnapshot = {
-        let plan: [String: Any] = ["plan": "claude", "status": "selectable", "models": scriptedClaudeModels]
+        let codex = subscriptionDemo == "overlap"
+        let plan: [String: Any] = ["plan": codex ? "codex" : "claude", "status": "selectable",
+                                   "models": codex ? scriptedCodexModels : scriptedClaudeModels]
         let value = ["plans": [plan]]
         return try! NativeAPI.decode(WorkPlanEligibilitySnapshot.self,
                                      from: JSONSerialization.data(withJSONObject: value))
@@ -845,6 +932,23 @@ struct ScriptedChatHost: View {
         return Set(arguments[index + 1].split(separator: ",").map(String.init))
     }()
     private struct ScriptedReadFailure: Error {}
+
+    /// `-AtumScriptedPickerReads slow-offer` (W4-AF): the 1.1 offer answers
+    /// after 20 s, so the chip's and the card's loading state can be seen and
+    /// captured. Nothing may name a model meanwhile.
+    private static func slowOfferRead() async {
+        guard pickerReads.contains("slow-offer") else { return }
+        try? await Task.sleep(for: .seconds(20))
+    }
+
+    /// `-AtumScriptedPickerReads slow-work` (R16 L7, desktop #190's Work
+    /// startup hold): the Work selection read answers after 3 s (inside the
+    /// picker read's 4 s source limit), so the
+    /// chip's pulsing hold can be seen and captured before it names the plan.
+    private static func slowWorkRead() async {
+        guard pickerReads.contains("slow-work") else { return }
+        try? await Task.sleep(for: .seconds(3))
+    }
 
     /// `-AtumScriptedTraining required`: the account has no current
     /// training-off confirmation, so a ChatGPT pick asks first (synthetic).
@@ -881,16 +985,26 @@ struct ScriptedChatHost: View {
             ["id": id, "displayName": name, "efforts": efforts, "defaultEffort": "medium",
              "contextBudget": 200_000, "outputBudget": 32_000]
         }
-        let relay: [String: Any] = demo == "ready"
+        let efforts = ["low", "medium", "high"]
+        // `overlap` also exposes these models through Work eligibility.
+        let relayModels = demo == "many" || demo == "overlap"
+            ? [model("gpt-6.1", "GPT-6.1", efforts), model("gpt-6.1-900k", "GPT-6.1 900K", efforts),
+               model("gpt-6.1-mini", "GPT-6.1 mini", efforts), model("gpt-6-luna", "GPT-6 Luna", efforts),
+               model("gpt-6-sol", "GPT-6 Sol", efforts), model("gpt-5.6-codex", "GPT-5.6 Codex", efforts)]
+            : [model("gpt-6.1", "GPT-6.1", efforts), model("gpt-6.1-mini", "GPT-6.1 mini", efforts)]
+        let goModels = demo == "many"
+            ? [model("glm-5.2", "GLM 5.2", ["medium", "high"]), model("kimi-k3", "Kimi K3", ["medium", "high"]),
+               model("qwen-3.8", "Qwen 3.8", ["medium", "high"]), model("deepseek-v4", "DeepSeek V4", ["medium", "high"])]
+            : [model("glm-5.2", "GLM 5.2", ["medium", "high"])]
+        let relay: [String: Any] = ["ready", "many", "overlap"].contains(demo)
             ? ["profile": "atum.chatgpt-relay/1", "revision": 2, "state": "enabled",
                "deviceServiceId": "14600000-0000-4000-8000-0000000000d1", "selectedAt": 1_760_000_000,
-               "models": [model("gpt-6.1", "GPT-6.1", ["low", "medium", "high"]),
-                          model("gpt-6.1-mini", "GPT-6.1 mini", ["low", "medium", "high"])]]
+               "models": relayModels]
             : ["profile": "atum.chatgpt-relay/1", "revision": 3, "state": "disabled", "models": []]
         let connections: [String: Any] = [
             "profile": "atum.provider-connections/1", "revision": 1,
             "connections": [["provider": "opencode_go", "state": "connected", "revision": 1,
-                             "models": [model("glm-5.2", "GLM 5.2", ["medium", "high"])],
+                             "models": goModels,
                              "modelPolicy": "subscription", "connectedAt": 1_760_000_000, "keyVersion": 1]],
         ]
         return PhoneSubscriptionAccount(
@@ -1068,6 +1182,12 @@ enum UITestProbe {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-AtumUITestProbeDir"), index + 1 < arguments.count else { return nil }
         return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+    }()
+
+    /// R16 lane C releases the room info after XCTest measures the seed or reading row.
+    static let roomInfoRelease: URL? = {
+        guard ProcessInfo.processInfo.arguments.contains("-AtumScriptedHoldRoomInfo") else { return nil }
+        return folder?.appendingPathComponent("release-room-info")
     }()
 
     /// B13 releases Moon's answer after XCTest observes the message menu.

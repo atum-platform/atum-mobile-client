@@ -169,8 +169,7 @@ struct CompanyThreadPanel: View {
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         .overlay { if threads == nil, !failed { ProgressView() } }
-        .navigationTitle(copy.threads)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.threads)
         // Every return to the list reads again: a thread just read or answered changes.
         .task { await reload() }
         .refreshable { await reload() }
@@ -258,22 +257,30 @@ struct CompanyThreadDetail: View {
     private var copy: CompanyThreadsCopy { CompanyThreadsCopy(design: design) }
     private var draftKey: String { roomID + "#" + rootID }
 
-    /// Reattach on session renewal. For channel threads, a membership or
-    /// directory change also invalidates the latest company-agent proof.
-    private struct SessionKey: Equatable {
+    private struct AttachmentKey: Equatable {
         let session: ObjectIdentifier?
-        let ready: Bool
-        let claim: CompanyRoomClaim?
-        let membership: CompanyTurnMembershipKey?
+        let epoch: UInt64?
+        let canAttach: Bool
+    }
+
+    private struct ProofKey: Equatable {
+        let claim: CompanyRoomClaim
+        let membership: CompanyTurnMembershipKey
     }
 
     @State private var turnLease = CompanyTurnProofLease()
 
-    private var sessionKey: SessionKey {
-        let claim = model.companyWorkspace.claim(roomID: roomID)
-        return SessionKey(session: model.liveMatrix.map { ObjectIdentifier($0) },
-                          ready: model.liveMatrix?.isReady == true, claim: claim,
-                          membership: claim == nil ? nil : model.companyTurnMembershipKey(roomID: roomID))
+    private var attachmentKey: AttachmentKey {
+        let session = model.liveMatrix
+        return AttachmentKey(session: session.map { ObjectIdentifier($0) }, epoch: session?.sessionEpoch,
+                             canAttach: session?.isReady == true && model.offersCompanyThreads(roomID: roomID)
+                                 && session?.roomMembership(roomID) == .joined)
+    }
+
+    private var proofKey: ProofKey? {
+        guard let claim = model.companyWorkspace.claim(roomID: roomID),
+              let membership = model.companyTurnMembershipKey(roomID: roomID) else { return nil }
+        return ProofKey(claim: claim, membership: membership)
     }
 
     var body: some View {
@@ -289,7 +296,9 @@ struct CompanyThreadDetail: View {
                 ProgressView()
             }
         }
-        .task(id: sessionKey) { await attach() }
+        .task(id: attachmentKey) { await attach() }
+        .onChange(of: proofKey) { _, _ in store?.updateChannelThreadBinding(nil) }
+        .task(id: proofKey) { await refreshTurnProof() }
         .task {
             guard available == nil else { return }
             available = await model.companyThreadRootAvailable(roomID: roomID, rootID: rootID)
@@ -343,54 +352,52 @@ struct CompanyThreadDetail: View {
             uploadLimit: { await model.maximumMediaUploadSize() })
     }
 
-    /// Builds the thread's store once, then (re)attaches it to each ready session.
-    private func attach() async {
-        guard !Task.isCancelled else { return }
-        let key = sessionKey
-        let generation = turnLease.reset()
+    private func prepareStore() -> LiveConversationStore? {
         if store == nil {
             store = model.companyThreadStore(roomID: roomID, rootID: rootID,
                                              draft: coordinator.drafts[draftKey] ?? "")
             store?.searchTargetEventID = focusEventID
         }
-        guard let store else { return }
-        _ = store.updateChannelThreadBinding(nil)
-        guard let session = model.liveMatrix, session.isReady, let room = try? session.room(id: roomID) else {
+        return store
+    }
+
+    /// The transport key alone owns the SDK timeline and listeners.
+    private func attach() async {
+        guard !Task.isCancelled, let store = prepareStore() else { return }
+        let key = attachmentKey
+        guard key.canAttach, let session = model.liveMatrix, let room = try? session.room(id: roomID) else {
             store.detach()
             return
         }
-        func attachCurrent() {
-            Task { @MainActor in
-                guard self.store === store, turnLease.isCurrent(generation), sessionKey == key else { return }
-                await store.attach(room: room)
-            }
+        await store.attach(room: room) {
+            attachmentKey == key && room.membership() == .joined
         }
-        func updateBinding(_ binding: CompanyTurnBinding?) {
-            guard self.store === store, turnLease.isCurrent(generation),
-                  store.updateChannelThreadBinding(binding) else { return }
-            attachCurrent()
-        }
+    }
 
-        attachCurrent()
-        guard let claim = key.claim, key.membership != nil else { return }
+    private func refreshTurnProof() async {
+        guard !Task.isCancelled, let store = prepareStore() else { return }
+        let generation = turnLease.reset()
+        store.updateChannelThreadBinding(nil)
+        guard let key = proofKey, let session = model.liveMatrix else { return }
         defer {
             if turnLease.isCurrent(generation) {
                 turnLease.clearDeadline()
-                updateBinding(nil)
+                store.updateChannelThreadBinding(nil)
             }
         }
-        while !Task.isCancelled, sessionKey == key {
+        while !Task.isCancelled, proofKey == key {
             let started = ContinuousClock.now
-            let binding = await model.readCompanyChannelTurnBinding(claim, session: session, ownUserID: store.ownUserID)
-            guard !Task.isCancelled, self.store === store, turnLease.isCurrent(generation), sessionKey == key
+            let binding = await model.readCompanyChannelTurnBinding(key.claim, session: session,
+                                                                    ownUserID: store.ownUserID)
+            guard !Task.isCancelled, self.store === store, turnLease.isCurrent(generation), proofKey == key
             else { return }
             let nextRefresh = started.advanced(by: CompanyTurnProofLease.refreshInterval)
             if let binding, ContinuousClock.now < nextRefresh,
-               turnLease.arm(from: started, onExpiry: { updateBinding(nil) }) {
-                updateBinding(binding)
+               turnLease.arm(from: started, onExpiry: { [weak store] in store?.updateChannelThreadBinding(nil) }) {
+                store.updateChannelThreadBinding(binding)
             } else {
                 turnLease.clearDeadline()
-                updateBinding(nil)
+                store.updateChannelThreadBinding(nil)
             }
             do { try await Task.sleep(until: nextRefresh, clock: .continuous) } catch { return }
         }
@@ -489,8 +496,7 @@ struct TeamSpaceThreadsSheet: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+            // P6: a sheet keeps the system sheet background, not a custom fill.
             .overlay { if rows == nil, isLoading { ProgressView() } }
             .refreshable { await reload() }
             .onChange(of: filter) { _, _ in visible = CompanyThreads.pageSize }
@@ -498,8 +504,7 @@ struct TeamSpaceThreadsSheet: View {
             .onChange(of: rows) { _, value in
                 overrides = CompanyThreadOverride.reconcile(overrides, with: (value ?? []).map(\.thread))
             }
-            .navigationTitle(copy.companyTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy.companyTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }

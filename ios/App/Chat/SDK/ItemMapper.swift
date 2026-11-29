@@ -100,10 +100,11 @@ final class ItemMapper {
         let sender = event.sender
         let sentEventID: String? = if case let .sent(eventId)? = event.localSendState { eventId } else { nil }
         let ref = ChatEventRef(event.eventOrTransactionId)
-        // Parse only this room's agents. The SDK's latest full event JSON
-        // is the original until edited. Only edits need the debug info,
-        // which also serializes the full timeline item.
-        let markers = room.context.transientAgentUserIDs.contains(sender) && (kind == .notice || kind == .message) &&
+        // A company proof can arrive after these events were cached. Keep
+        // the marker as a display fact and let the projector check the
+        // current binding, sender and audience before using it.
+        let mayCarryMarkers = room.context.companyTurnScope != nil || room.context.transientAgentUserIDs.contains(sender)
+        let markers = mayCarryMarkers && (kind == .notice || kind == .message) &&
             !hiddenPlaintext
             ? AtumTurnMarkers.parse(json: event.lazyProvider.latestJson(),
                                     originalJSON: content.isEdited ? event.lazyProvider.debugInfo().originalJson : nil)

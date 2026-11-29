@@ -331,6 +331,10 @@ struct HomePresentation: Equatable {
     /// is also listed. The list leaves them out; search still finds them,
     /// so the earlier history stays reachable (desktop #160).
     var hiddenUpgradePredecessors: Set<String> = []
+    /// R16 lane C: where `rows` came from. Lane B sets `.cached` while the
+    /// rows are the account's disk snapshot (or lane A's initial cached room
+    /// list), `.live` once a live publication replaced them.
+    var rowsProvenance: HomeRowsProvenance = .live
 
     init(state: HomeLoadState, rows: [HomeRow] = [],
          showsNotificationPrompt: Bool = false,
@@ -354,6 +358,25 @@ struct HomePresentation: Equatable {
             Badge.AppIconRow(input: row.badgeInput, isListed: true,
                              isJoined: !row.isInvitation, isHidden: false)
         } + companyAppIconRows)
+    }
+}
+
+/// R16 lane C: whether Home's rows are the cached first paint or a live
+/// publication. The cached rows are replaced in place, without animating the
+/// move, so the first live list never slides rows around (Element X swaps its
+/// cached list for the live one the same way: behaviour matched, not code).
+enum HomeRowsProvenance: Hashable, Sendable {
+    case cached
+    case live
+}
+
+/// R16 lane C: the row order the list animates. Nil until the list has been
+/// live for one update, so the cached → live swap (and any reorder that
+/// arrives with it) lands without motion; later live reorders animate as
+/// before.
+enum HomeRowMotion {
+    static func animatedOrder(ids: [String], liveSettled: Bool) -> [String]? {
+        liveSettled ? ids : nil
     }
 }
 
@@ -497,6 +520,8 @@ struct HomeScreen: View {
     @State private var startChatPresented = false
     @State private var founderDraftPresented = false
     @State private var showsDelayedLoadingMark = false
+    /// R16 lane C: the list has been live for at least one update.
+    @State private var liveRowsSettled = false
     @State private var markedFirstHomeFrame = false
     @State private var scrollRequest = 0
     @State private var joiningRoomID: String?
@@ -746,11 +771,14 @@ struct HomeScreen: View {
     private func exitText(_ action: ChatExitAction, delete: String, leave: String) -> String {
         design.text(action == .deleteChat ? delete : leave)
     }
-/** Preserve user-visible identity, state and recovery behavior across connection changes. */
-    /// the top centre): the account face (44 circle) leading, the Kit search
-    /// field in the middle, the glass plus (44) trailing. While searching,
-    /// Cancel replaces the face and the plus. At accessibility sizes the face
-    /// and plus sit on their own row above the field.
+    /// Home's one header row, in place of a navigation bar and its title (no
+    /// screen titles on the phone, owner 29 Nov 2026; no bell, desktop
+    /// 783600a7: the account face carries what waits). Left to right (desktop
+    /// keeps the search at the top centre): the account face (44 circle) leading, the Kit search
+    /// field in the middle, the roster filter's glass funnel (44) beside it,
+    /// the glass plus (44) trailing. While searching, Cancel replaces the face
+    /// and the plus; the funnel stays. At accessibility sizes the face and plus
+    /// sit on their own row above the field and the funnel.
     ///
     /// The field is one stable child of its row in every state: only the
     /// controls around it come and go. Rebuilding it on focus (an `if` that
@@ -763,13 +791,16 @@ struct HomeScreen: View {
                 HStack(spacing: 10) {
                     accountButton
                     Spacer(minLength: 0)
-                    attentionBell
                     createButton
                 }
             }
             HStack(spacing: 10) {
                 if !accessible && !searching { accountButton }
                 searchField
+                // Desktop #190: search, then the roster filter, then the
+                // plus. It stays beside the field while searching, so the
+                // private scope is chosen there before typing.
+                filterButton
                 if searching {
                     Button(copy(.cancel)) { endSearch() }
                         .buttonStyle(.plain)
@@ -778,19 +809,8 @@ struct HomeScreen: View {
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("home.search.cancel")
                 } else if !accessible {
-                    attentionBell
                     createButton
                 }
-            }
-            // S2: the device-only scope is chosen before typing; S16: the
-            // list filter while not searching. One slot, never both.
-            if searching, let search, search.offersDeviceScope {
-                HomeSearchScopeChips(design: design, scope: search.scope) { scope in
-                    search.select(scope)
-                }
-            } else if !searching, !presentation.rows.isEmpty {
-                HomeFilterChips(design: design, selection: filterSession.effective(in: availableFilters),
-                                available: availableFilters, select: selectFilter)
             }
         }
         .padding(.horizontal, atum.kit.space(.s4))
@@ -801,6 +821,33 @@ struct HomeScreen: View {
     }
 
     private var searching: Bool { searchFocused || !query.isEmpty || scope == .deviceOnly }
+
+    /// S2 and S16 in desktop #190's one funnel menu: the list filter while
+    /// not searching (search looks through every chat), and "Search in"
+    /// whenever this session offers private search, with or without rows.
+    private var filterMenu: ChatRoomListFilterMenu {
+        ChatRoomListFilterMenu(selection: filterSession.effective(in: availableFilters),
+                               available: availableFilters,
+                               offersListFilter: !searching && !presentation.rows.isEmpty,
+                               searchScope: search?.offersDeviceScope == true ? scope : nil)
+    }
+
+    private var filterButton: some View {
+        HomeRosterFilterButton(design: design, menu: filterMenu, selectFilter: selectFilter,
+                               selectScope: selectSearchScope)
+    }
+
+    /// The controller clears the field before anything is typed in the new
+    /// scope (#119's `select`, which also fences the old scope's input). The
+    /// new scope is then searched by typing, so the field takes focus after
+    /// either change. Without it, Plain chats after a submitted private
+    /// search (field unfocused, query cleared) would end the search session
+    /// (review r1).
+    private func selectSearchScope(_ next: GlobalChatSearchScope) {
+        guard let search else { return }
+        search.select(next)
+        searchFocused = true
+    }
 
     /// The field's text belongs to the search controller (its input token
     /// drops a keystroke from a replaced scope).
@@ -825,32 +872,24 @@ struct HomeScreen: View {
 
     private var searchWords: HomeSearchWords { HomeSearchWords(design: design) }
 
+    /// The account face: Settings, and what needs the person, as desktop's
+    /// rail account carries both since its bell went (desktop 783600a7,
+    /// `HomeAccountFace`). There is no separate bell on the phone.
     private var accountButton: some View {
-        Button { router.presentAccount() } label: {
-            AtumAvatar(kind: .person, name: accountName, art: accountArt, size: 44)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Circle())
-        }
-        .task(id: accountAvatarURL) {
-            accountArt = nil
-            guard let uri = accountAvatarURL, let load = actions.loadMatrixThumbnail else { return }
-            let side = AtumAvatar.thumbnailPixelSide(for: 44)
-            guard let data = await load(uri, side), !Task.isCancelled else { return }
-            accountArt = await AtumAvatarArt.load(data: data, pixelSide: side)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: copy(.settings)))
-        .accessibilityIdentifier("home.account")
-    }
-
-    /// Desktop #48's title-bar bell (W4-E3): what needs the person, from the
-    /// causes the phone itself knows (`AttentionBellPolicy`).
-    private var attentionBell: some View {
-        AttentionBell(design: design, items: attentionItems) { kind in
+        HomeAccountFace(design: design, name: accountName, art: accountArt, items: attentionItems,
+                        settingsOpen: router.isAccountPresented,
+                        openSettings: { router.presentAccount() }) { kind in
             switch kind {
             case .signIn: actions.reauthenticateDomain?()
             case .protons: protonTopUpPresented = true
             }
+        }
+        .task(id: accountAvatarURL) {
+            accountArt = nil
+            guard let uri = accountAvatarURL, let load = actions.loadMatrixThumbnail else { return }
+            let side = AtumAvatar.thumbnailPixelSide(for: HomeAccountFace.size)
+            guard let data = await load(uri, side), !Task.isCancelled else { return }
+            accountArt = await AtumAvatarArt.load(data: data, pixelSide: side)
         }
     }
 
@@ -975,7 +1014,12 @@ struct HomeScreen: View {
                 .scrollContentBackground(.hidden)
                 .background(atum.color(.ground, scheme: scheme))
                 .refreshable { await actions.refresh() }
-                .animation(reduceMotion ? nil : .default, value: filteredRows.map(\.id))
+                .animation(reduceMotion ? nil : .default,
+                           value: HomeRowMotion.animatedOrder(ids: filteredRows.map(\.id),
+                                                              liveSettled: liveRowsSettled))
+                .onChange(of: presentation.rowsProvenance, initial: true) { _, provenance in
+                    liveRowsSettled = provenance == .live
+                }
                 .accessibilityIdentifier("home.list")
                 .modifier(HomeDebugBadgeValue(value: appIconBadge))
                 .onChange(of: scrollRequest) { _, _ in
@@ -1018,7 +1062,9 @@ struct HomeScreen: View {
                 .padding(.bottom, 2)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("home.section.\(id)")
-                .id(isTop ? topID : "home.header.\(rows[0].id)")
+                // R16 lane C: the section's own ID, not its first row's: a
+                // row moving to the top must not remake (and flash) the label.
+                .id(isTop ? topID : "home.header.\(id)")
                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -1583,8 +1629,7 @@ private struct HomeStartChatSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(atum.color(.ground, scheme: scheme))
-            .navigationTitle(copy(.startTitle))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy(.startTitle))
             .searchable(text: $queryText, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: Text(verbatim: copy(.startSearch)))
             // Return picks the first row, else finds the typed @name (desktop).
@@ -1982,8 +2027,7 @@ private struct HomeAddFriendView: View {
         .privateChatReadiness(privateChat, shown: $privateShown, isOn: $makePrivate)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(copy(.addFriendTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.addFriendTitle))
         .task(id: query) {
             matches = []
             directoryFailed = false
@@ -2156,8 +2200,7 @@ struct FounderDraftSheet: View {
                 .padding(.bottom, 12)
             }
             .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationTitle(Text(verbatim: draft.name))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(Text(verbatim: draft.name))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
@@ -2300,8 +2343,7 @@ private struct HomeNewGroupView: View {
         .privateChatReadiness(privateChat, shown: $privateShown, isOn: $makePrivate)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(copy(.groupCreateTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.groupCreateTitle))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { create() } label: {
                 HStack(spacing: 8) {
@@ -2494,6 +2536,7 @@ private struct HomeRowView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.assistantPlaces) private var places
 
     var body: some View {
         Group {
@@ -2509,6 +2552,13 @@ private struct HomeRowView: View {
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(.isButton)
         .modifier(HomeJoiningDebugValue(isJoining: isJoining))
+        .agentPlaceRead(roomID: row.kind.isAssistant ? row.roomID : nil)
+    }
+
+    /// Desktop's roster adornment (`roster-conversations.tsx:1200`): where
+    /// an assistant is working, after its name. Unknown draws nothing.
+    private var place: AgentPlaceProjection? {
+        row.kind.isAssistant ? places.place(row.roomID) : nil
     }
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -2538,6 +2588,9 @@ private struct HomeRowView: View {
                         .font(nameFont)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(1)
+                    if let place {
+                        AgentPlaceGlyph(place: place, design: design)
+                    }
                     if row.verification != nil {
                         AppSeal(tier: row.verification)
                             .accessibilityHidden(true)
@@ -2581,6 +2634,9 @@ private struct HomeRowView: View {
                         .font(nameFont)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(2)
+                    if let place {
+                        AgentPlaceGlyph(place: place, design: design)
+                    }
                     if row.verification != nil {
                         AppSeal(tier: row.verification)
                             .accessibilityHidden(true)
@@ -2660,6 +2716,7 @@ private struct HomeRowView: View {
 
     private var accessibilityLabel: String {
         var parts = [row.name]
+        if let place { parts.append(AgentPlaceCopy.label(place, design: design)) }
         if row.kind == .app {
             parts.append(design.text(row.verification == .verified
                                      ? HomeCopyKey.partnerApp.rawValue

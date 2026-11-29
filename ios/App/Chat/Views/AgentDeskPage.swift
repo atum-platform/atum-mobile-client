@@ -119,13 +119,8 @@ struct AgentDeskPage: View {
         .accessibilityLabel(copy("desk", [.text(info.title)]))
         .accessibilityIdentifier("desk.page")
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))
-        .navigationTitle(info.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                ChatPanelCloseButton(design: design, close: close)
-            }
-        }
+        .phoneScreenName(info.title)
+        // A page pushed inside the panel: the system Back only (P6 rule).
         .onChange(of: info.isMuted) { _, value in muted = value }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }

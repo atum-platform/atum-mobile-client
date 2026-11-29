@@ -21,6 +21,21 @@ final class StoreCommercePresentationTests: XCTestCase {
         }
     }
 
+    /// r16, desktop #191 (`discover-view.tsx`): only an app that cannot open
+    /// has a reason; it is "Coming soon" for a coming-soon app and
+    /// "Unavailable" otherwise, from the pinned export.
+    func testOnlyAnUnavailableAppHasAReasonLine() {
+        func app(available: Bool, comingSoon: Bool) -> LiveProductStoreApp {
+            LiveProductStoreApp(id: "a", title: "A", subtitle: "sub", avatarCandidates: [], accent: nil,
+                                isAvailable: available, isVerified: false, verification: nil, roomID: nil,
+                                canManageShortcut: comingSoon, isComingSoon: comingSoon)
+        }
+        XCTAssertNil(app(available: true, comingSoon: false).unavailableReasonKey)
+        XCTAssertNil(app(available: true, comingSoon: true).unavailableReasonKey)
+        XCTAssertEqual(app(available: false, comingSoon: true).unavailableReasonKey, "desktop.atum.discover.comingSoon")
+        XCTAssertEqual(app(available: false, comingSoon: false).unavailableReasonKey, "desktop.atum.discover.unavailable")
+    }
+
     func testMonthlyPriceFormattingUsesDesktopKeysAndBothPreciseAmounts() throws {
         let json = #"{"id":"11111111-1111-4111-8111-111111111111","version":1,"priceMicroProtons":19000123456,"renewalPriceMicroProtons":39000654321,"scope":"account","billingInterval":"month","delivery":"cloud"}"#
         let offer = try StoreWire.decode(StoreCatalogOffer.self, from: Data(json.utf8))
@@ -251,9 +266,180 @@ final class StoreCommercePresentationTests: XCTestCase {
         XCTAssertEqual(folded.map(\.id), ["pet/hatch-first"]); XCTAssertNil(folded[0].regularOffer)
     }
 
+    /// W4-Z2 (desktop #132 `storeItemComingSoon`): without beta features a
+    /// hire or skill the account doesn't own is "Coming soon"; pets are
+    /// unchanged, owned items stay usable, and beta accounts see today's Store.
+    func testHiresAndSkillsWaitForBetaFeaturesAndPetsAndOwnedItemsDoNot() {
+        for kind in [LiveProductStoreItemKind.agent, .skill] {
+            XCTAssertTrue(StoreBetaGate.comingSoon(kind, betaFeatures: false, owned: false), "\(kind)")
+            XCTAssertFalse(StoreBetaGate.comingSoon(kind, betaFeatures: false, owned: true), "owned \(kind)")
+            XCTAssertFalse(StoreBetaGate.comingSoon(kind, betaFeatures: true, owned: false), "beta \(kind)")
+        }
+        XCTAssertFalse(StoreBetaGate.comingSoon(.pet, betaFeatures: false, owned: false))
+        XCTAssertFalse(StoreBetaGate.comingSoon(.pet, betaFeatures: true, owned: false))
+    }
+
+    /// The row: only a price gives way to "Coming soon". Open and a delivery
+    /// under way stay, and a skill owned on any assistant keeps its row.
+    func testOnlyAnUnownedRowsPriceBecomesComingSoon() {
+        XCTAssertEqual(StoreBetaGate.rowStatus(.price, kind: .agent, betaFeatures: false, owned: false), .comingSoon)
+        XCTAssertEqual(StoreBetaGate.rowStatus(.price, kind: .skill, betaFeatures: false, owned: false), .comingSoon)
+        XCTAssertEqual(StoreBetaGate.rowStatus(.price, kind: .skill, betaFeatures: false, owned: true), .price)
+        XCTAssertEqual(StoreBetaGate.rowStatus(.owned, kind: .agent, betaFeatures: false, owned: true), .owned)
+        XCTAssertEqual(StoreBetaGate.rowStatus(.pending, kind: .skill, betaFeatures: false, owned: false), .pending)
+        XCTAssertEqual(StoreBetaGate.rowStatus(.price, kind: .pet, betaFeatures: false, owned: false), .price)
+        XCTAssertEqual(StoreBetaGate.rowStatus(.price, kind: .agent, betaFeatures: true, owned: false), .price)
+    }
+
+    /// Without beta features a skill's picker keeps every owner and drops the
+    /// rest, so each owner's chat stays reachable; with beta it is every
+    /// eligible assistant, owned or not.
+    func testWithoutBetaTheRecipientsAreTheAssistantsThatOwnTheSkill() {
+        let all = ["mai", "lan", "minh", "an"]
+        let eligible = ["mai", "lan", "minh"]
+        let owners: Set<String> = ["mai", "minh", "an"]
+        XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: false) { owners.contains($0) },
+                       ["mai", "minh", "an"])
+        XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: true) { owners.contains($0) },
+                       eligible)
+        XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: false) { _ in false }, [])
+    }
+
+    #if DEBUG
+    @MainActor func testRevokingBetaAfterReviewPreventsAnIntentAndDispatch() async throws {
+        let journal = ScriptedStoreJournal()
+        let api = ScriptedStoreAPI(mode: .acquire)
+        let commerce = LiveStoreCommerce(journal: journal)
+        var beta = true
+        commerce.configure(account: ScriptedStoreAPI.account, client: api, targets: api.targets) { beta }
+        await commerce.refresh()
+        let quote = try commerce.review(itemID: "skill/nova", assistant: ScriptedStoreAPI.mai)
+
+        beta = false
+        await commerce.confirm(quote)
+        XCTAssertEqual(commerce.state, .idle)
+        XCTAssertTrue(try journal.attempts(account: ScriptedStoreAPI.account).isEmpty)
+        XCTAssertEqual(api.acquireCalls, 0)
+    }
+
+    @MainActor func testRevokingBetaAfterDispatchKeepsThePurchaseOutcome() async throws {
+        let api = ScriptedStoreAPI(mode: .acquire)
+        let commerce = LiveStoreCommerce(journal: ScriptedStoreJournal())
+        var beta = true
+        commerce.configure(account: ScriptedStoreAPI.account, client: api, targets: api.targets) { beta }
+        await commerce.refresh()
+        let quote = try commerce.review(itemID: "skill/nova", assistant: ScriptedStoreAPI.mai)
+
+        let purchase = Task { await commerce.confirm(quote) }
+        for _ in 0..<50 where api.acquireCalls == 0 { await Task.yield() }
+        XCTAssertEqual(api.acquireCalls, 1)
+        XCTAssertEqual(commerce.state, .working)
+        beta = false
+        await purchase.value
+
+        XCTAssertTrue(StoreOutcomePresentation.completedPurchase(for: commerce.state))
+        XCTAssertEqual(commerce.purchases.count, 1)
+        XCTAssertTrue(commerce.unresolvedAttempts.isEmpty)
+    }
+
+    @MainActor func testNonBetaSkillStatusKeepsAnIntentTheServerNeverReceived() async throws {
+        let journal = ScriptedStoreJournal()
+        let api = ScriptedStoreAPI(mode: .acquire)
+        let item = try await api.storeCatalog().items.first { $0.itemID == "skill/nova" }
+        let attempt = try StorePurchaseAttempt(item: XCTUnwrap(item), assistantID: ScriptedStoreAPI.mai,
+            idempotencyKey: NativeID("10000000-0000-4000-8000-000000000004"))
+        try journal.save(attempt, account: ScriptedStoreAPI.account)
+        let commerce = LiveStoreCommerce(journal: journal)
+        commerce.configure(account: ScriptedStoreAPI.account, client: api, targets: api.targets) { false }
+
+        await commerce.retry(attempt)
+        XCTAssertEqual(api.acquireCalls, 0)
+        XCTAssertTrue(commerce.purchases.isEmpty)
+        XCTAssertEqual(commerce.state, .uncertain)
+        XCTAssertEqual(commerce.unresolvedAttempts, [attempt])
+        XCTAssertEqual(try journal.attempts(account: ScriptedStoreAPI.account), [attempt])
+
+        api.seedPendingSkillDelivery(for: ScriptedStoreAPI.lanAgent)
+        await commerce.retry(attempt)
+        XCTAssertEqual(commerce.purchases.first?.state, .deliveryPending, "status should read purchase history")
+        XCTAssertEqual(commerce.unresolvedAttempts, [attempt], "another recipient cannot resolve this key")
+        XCTAssertEqual(api.acquireCalls, 0)
+    }
+
+    @MainActor func testNonBetaSkillStatusRetiresAReversedPurchaseKey() async throws {
+        let journal = ScriptedStoreJournal()
+        let api = ScriptedStoreAPI(mode: .acquire)
+        let item = try await api.storeCatalog().items.first { $0.itemID == "skill/nova" }
+        let attempt = try StorePurchaseAttempt(item: XCTUnwrap(item), assistantID: ScriptedStoreAPI.mai,
+            idempotencyKey: NativeID("10000000-0000-4000-8000-000000000005"))
+        try journal.save(attempt, account: ScriptedStoreAPI.account)
+        let commerce = LiveStoreCommerce(journal: journal)
+        var beta = false
+        commerce.configure(account: ScriptedStoreAPI.account, client: api, targets: api.targets) { beta }
+        await commerce.refresh()
+        XCTAssertEqual(commerce.unresolvedAttempts, [attempt])
+
+        api.seedReversedSkillPurchase(attempt)
+        await commerce.retry(attempt)
+
+        let purchase = try XCTUnwrap(commerce.purchases.first)
+        XCTAssertEqual(purchase.state, .reversed)
+        XCTAssertEqual(commerce.state, .result(.purchased(purchase, nil)))
+        XCTAssertTrue(commerce.savedAttempts.isEmpty)
+        XCTAssertTrue(try journal.attempts(account: ScriptedStoreAPI.account).isEmpty)
+        XCTAssertEqual(api.acquireCalls, 0)
+
+        beta = true
+        XCTAssertNoThrow(try commerce.review(itemID: attempt.itemID, assistant: attempt.assistantID))
+    }
+
+    @MainActor func testStoreRowOwnershipUsesEntitlementsOnlyWhenCatalogProjectionIsAbsent() async throws {
+        let api = ScriptedStoreAPI(mode: .owned)
+        let commerce = LiveStoreCommerce(journal: ScriptedStoreJournal())
+        commerce.configure(account: ScriptedStoreAPI.account, client: api, targets: api.targets) { false }
+        await commerce.refresh()
+        let available = try StoreWire.decode(StoreOwnership.self, from: Data(
+            #"{"state":"available","source":null,"assistantIds":[],"until":null}"#.utf8))
+
+        XCTAssertTrue(commerce.ownedAnywhere(itemID: "skill/nova"), "legacy active entitlement")
+        XCTAssertFalse(commerce.ownedAnywhere(itemID: "skill/nova", projection: available),
+                       "explicit available projection wins over the active entitlement")
+    }
+    #endif
+
+    /// The gate's only words are the pinned desktop "Coming soon", in every locale.
+    func testComingSoonIsThePinnedDiscoverKeyInEveryLocale() throws {
+        XCTAssertEqual(StoreCopyKey.comingSoon, "desktop.atum.discover.comingSoon")
+        let copy = try AtumCopy()
+        XCTAssertEqual(copy.locales.count, 5)
+        for locale in copy.locales {
+            XCTAssertFalse(try copy.text(StoreCopyKey.comingSoon, locale: locale).isEmpty, locale)
+        }
+        XCTAssertEqual(try copy.text(StoreCopyKey.comingSoon, locale: "en"), "Coming soon")
+    }
+
     func testRequirementsShowOnlyExportedTokensOnce() {
         XCTAssertEqual(StoreRequirementPresentation.keys(for: ["Atum", "internet", "runs-scripts", "internet"]),
                        ["desktop.atum.discover.needsInternet", "desktop.atum.discover.needsScripts"])
         XCTAssertTrue(StoreRequirementPresentation.keys(for: ["Atum"]).isEmpty)
     }
+
+    /// Desktop #190 renames Store to Discover. The tab, its spoken label and
+    /// the screen title read the exported Discover words (Khám phá, 見つける,
+    /// 发现, 探索), the same words as desktop's rail and launcher.
+    @MainActor
+    func testStoreTabAndScreenSayDiscoverFromTheExport() throws {
+        let design = try LiveDesign()
+        let tabKey = "src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore"
+        let expected = ["en": "Discover", "vi": "Khám phá", "ja": "見つける", "zh": "发现", "zh-Hant": "探索"]
+        XCTAssertEqual(Set(expected.keys), Set(design.copy.locales))
+        for (locale, word) in expected {
+            XCTAssertEqual(try design.copy.text(tabKey, locale: locale), word, locale)
+            XCTAssertEqual(try design.copy.text("desktop.matrixShell.discover", locale: locale), word, locale)
+            XCTAssertEqual(try design.copy.text("src.matrix.mobile-copy.mobileScreensCopy.store.title",
+                                                locale: locale), word, locale)
+        }
+        XCTAssertEqual(PhoneTabCopy.title(for: .store, design: design), design.text(tabKey))
+    }
 }
+

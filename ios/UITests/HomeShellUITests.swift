@@ -118,7 +118,9 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(2) { teamSpaceTab.isSelected })
         XCTAssertTrue(element(app, "teamSpace.screen").waitForExistence(timeout: 3))
         XCTAssertTrue(element(app, "company.section").exists)
-        XCTAssertTrue(element(app, "company.header").exists, boundedHierarchy(app))
+        // The open company's logo leads the bar and switches company (no
+        // drawn title, owner 29 Nov 2026).
+        XCTAssertTrue(companyTitle(app, "Anka").exists, boundedHierarchy(app))
         XCTAssertTrue(app.buttons.matching(identifier: "company.channel.general").firstMatch.exists,
                       boundedHierarchy(app))
         homeTab.tap()
@@ -145,14 +147,200 @@ final class HomeShellUITests: TranscriptUITestCase {
         account.tap()
         XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 3))
 
-        // The Store is on the Protons page, with the balance it is bought for.
+        // Billing & Protons links to the Discover catalog from its wallet section.
         openSettingsPage("protons", in: app)
         let store = element(app, "account.settings.protons.store")
         XCTAssertTrue(store.waitForExistence(timeout: 3), "Protons has no Store row")
         XCTAssertEqual(store.label, "Khám phá")
         store.tap()
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 3),
-                      "Store did not open from Settings")
+                      "Discover did not open from Settings. \(boundedHierarchy(app))")
+    }
+
+    /// Desktop #190's one index: the account face opens App then Screens;
+    /// Settings › Chat lists the chat muted on Home, and its row closes
+    /// Settings and opens that chat through normal room routing.
+    @MainActor
+    func testSettingsIndexChatSectionOpensAMutedChat() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+
+        let luna = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna'")).firstMatch
+        XCTAssertTrue(luna.waitForExistence(timeout: 15))
+        luna.swipeLeft()
+        app.buttons["Tắt thông báo"].tap()
+        XCTAssertTrue(waitFor(2) {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna' AND label CONTAINS 'Đã tắt thông báo'"))
+                .firstMatch.exists
+        })
+
+        element(app, "home.account").tap()
+        XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 3))
+        XCTAssertTrue(element(app, "account.settings.group.app").exists, "no App group name")
+        for page in Self.indexSections {
+            XCTAssertTrue(scrollSettingsList(to: element(app, "account.settings.index." + page), in: app),
+                          "the Settings index has no \(page) row")
+        }
+        XCTAssertTrue(element(app, "account.settings.group.screens").exists, "no Screens group name")
+
+        openSettingsPage("chat", in: app)
+        let muted = element(app, "account.settings.chat.muted.!luna-plain:atum.test")
+        XCTAssertTrue(muted.waitForExistence(timeout: 3), "the muted chat is not listed")
+        XCTAssertFalse(element(app, "account.settings.chat.muted.empty").exists)
+        XCTAssertTrue(element(app, "account.settings.chat.notifications").exists,
+                      "Chat has no link to the notification preferences")
+        muted.tap()
+        XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+        XCTAssertTrue(element(app, "home.scripted.destination").waitForExistence(timeout: 3),
+                      "the muted chat did not open")
+    }
+
+    /// A screen's entrance opens its own section directly, with Back to the
+    /// index; Team Space's tab link closes Settings and opens the company
+    /// sheet on that tab.
+    @MainActor
+    func testScreenEntranceOpensItsSectionAndTeamSpaceTabOpensTheCompanySheet() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+               "-AtumDebugSettings", "teamSpace", "-AtumScriptedRetainedChannel"]
+        app.launch()
+
+        XCTAssertTrue(element(app, "account.settings.teamSpace").waitForExistence(timeout: 15),
+                      "the Team Space entrance did not open its section")
+        XCTAssertTrue(element(app, "account.settings.teamSpace.company").exists)
+        XCTAssertFalse(element(app, "account.settings.teamSpace.tab.workspace").exists,
+                       "the phone draws no Workspace tab yet")
+        closeSettingsPage(in: app)
+        XCTAssertTrue(element(app, "account.settings.index.general").exists, "Back did not land on the index")
+
+        openSettingsPage("teamSpace", in: app)
+        XCTAssertTrue(element(app, "account.settings.teamSpace.tab.people").waitForExistence(timeout: 3),
+                      "the fixture offers People too")
+        let ai = element(app, "account.settings.teamSpace.tab.ai")
+        XCTAssertTrue(ai.waitForExistence(timeout: 3), "no AI tab link")
+        ai.tap()
+        XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+        assertCompanySheetOpened(on: "ai", in: app)
+    }
+
+    /// r16, desktop #132: without beta features Settings › Team Space is the
+    /// greyed page's own two lines, with no company, tab or way into a
+    /// workspace that would only land on Coming soon.
+    @MainActor
+    func testWithoutBetaFeaturesTeamSpaceSettingsIsComingSoon() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-AtumDebugSettings", "teamSpace", "-AtumScriptedBetaFeatures", "NO"]
+        app.launch()
+
+        XCTAssertTrue(element(app, "account.settings.teamSpace").waitForExistence(timeout: 15),
+                      "the Team Space entrance did not open its section")
+        XCTAssertTrue(element(app, "account.settings.teamSpace.comingSoon").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Sắp có"].exists)
+        XCTAssertTrue(app.staticTexts["Chỗ này chưa sẵn sàng."].exists)
+        for id in ["company", "open", "none", "tab.people", "tab.ai"] {
+            XCTAssertFalse(element(app, "account.settings.teamSpace." + id).exists, id)
+        }
+    }
+
+    /// Review r1: from Home, with a Team Space channel retained behind it (a
+    /// notification moved the person to Home) and the live-style tab callback,
+    /// Settings › Team Space › a tab lands on Team Space's root with the
+    /// company sheet on that tab, never on the retained channel. People, then
+    /// AI, each opens its own tab once Settings has dismissed.
+    @MainActor
+    func testTeamSpaceSettingsFromHomeLeavesTheRetainedChannelForTheCompanySheet() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+               "-AtumScriptedRetainedChannel"]
+        app.launch()
+
+        for tab in ["people", "ai"] {
+            let account = element(app, "home.account")
+            XCTAssertTrue(account.waitForExistence(timeout: 15), "Home is not showing")
+            account.tap()
+            XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 3))
+            openSettingsPage("teamSpace", in: app)
+            let link = element(app, "account.settings.teamSpace.tab." + tab)
+            XCTAssertTrue(link.waitForExistence(timeout: 3), "no \(tab) tab link")
+            link.tap()
+            XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+            assertCompanySheetOpened(on: tab, in: app)
+            XCTAssertFalse(element(app, "teamSpace.scripted.destination").exists,
+                           "the retained channel opened under the company sheet")
+            element(app, "company.overview.close").tap()
+            XCTAssertTrue(waitFor(3) { !element(app, "company.overview").exists }, "the company sheet stayed")
+            // A late reopen of the retained channel would land within a turn or two.
+            XCTAssertFalse(element(app, "teamSpace.scripted.destination").waitForExistence(timeout: 1.5),
+                           "Settings › Team Space landed on the retained channel")
+            XCTAssertTrue(element(app, "teamSpace.screen").exists, "Team Space's root is not showing")
+            app.buttons.matching(identifier: "phone.tab.chats").firstMatch.tap()
+        }
+    }
+
+    /// Review r1: a row route lands on a row in its fallback state too. The
+    /// scripted Home host wires neither the account's Connections read nor
+    /// the device reader, so `aiPlans` must land on the subscription row and
+    /// `signedInDevices` on the unavailable devices row, both on screen.
+    @MainActor
+    func testRowRoutesLandOnARowWithoutTheirReaders() {
+        let routes = [("aiPlans", "account.settings.connections", "account.settings.connections.subscription"),
+                      ("signedInDevices", "account.settings.privacy", "account.settings.privacy.devices.others")]
+        for (route, page, row) in routes {
+            let app = XCUIApplication()
+            app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+                + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+                   "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
+                   "-AtumDebugSettings", route]
+            app.launch()
+            XCTAssertTrue(element(app, page).waitForExistence(timeout: 15), "\(route) did not open \(page)")
+            let target = element(app, row)
+            XCTAssertTrue(target.waitForExistence(timeout: 3), "\(route) has no \(row)")
+            XCTAssertTrue(waitFor(3) { target.isHittable }, "\(route) did not bring \(row) on screen")
+            let window = app.windows.firstMatch.frame
+            XCTAssertTrue(window.contains(CGPoint(x: target.frame.midX, y: target.frame.midY)),
+                          "\(row) is outside the window")
+            app.terminate()
+        }
+    }
+
+    /// The company sheet is up, on `tab`: People draws the members row, AI
+    /// the hiring line, and neither draws the other's.
+    @MainActor
+    private func assertCompanySheetOpened(on tab: String, in app: XCUIApplication,
+                                          file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element(app, "company.overview").waitForExistence(timeout: 5),
+                      "the company sheet did not open", file: file, line: line)
+        let people = element(app, "company.overview.members")
+        let ai = element(app, "company.settings.hiringPreparing")
+        let (shown, hidden) = tab == "people" ? (people, ai) : (ai, people)
+        XCTAssertTrue(shown.waitForExistence(timeout: 3), "the sheet did not open on \(tab)",
+                      file: file, line: line)
+        XCTAssertFalse(hidden.exists, "the sheet opened on another tab than \(tab)", file: file, line: line)
+    }
+
+    /// Old destination ids still open their new home: Protons is Billing &
+    /// Protons, which shows the wallet.
+    @MainActor
+    func testOldDestinationOpensItsNewSection() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+               "-AtumDebugSettings", "protons"]
+        app.launch()
+
+        XCTAssertTrue(element(app, "account.settings.billing").waitForExistence(timeout: 15),
+                      "protons did not open Billing & Protons")
+        XCTAssertTrue(element(app, "account.settings.protons.balance").exists, "Billing has no wallet")
     }
 
     @MainActor
@@ -239,16 +427,24 @@ final class HomeShellUITests: TranscriptUITestCase {
         let create = app.buttons.matching(identifier: "home.create").firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 15), "Plus button did not appear beside search")
         create.tap()
-        XCTAssertTrue(app.staticTexts["Bắt đầu trò chuyện"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.addFriend").firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.addFriend").firstMatch
+            .waitForExistence(timeout: 3))
+        XCTAssertFalse(app.navigationBars.staticTexts["Bắt đầu trò chuyện"].exists,
+                       "Start chat draws no title (owner, 29 Nov 2026)")
         XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch.exists)
         // HC-5: New group is the People section's last row, as on desktop.
         XCTAssertTrue(revealStartChatNewGroup(app).exists, "no inline New group row")
 
-        // Any row still in view after the scroll opens its conversation.
+        // Any row still in view after the scroll opens its conversation: one
+        // wholly under the sheet's bar and search drawer, not a row the bar
+        // half covers (a tap there lands on the bar and scrolls to the top).
+        // The sheet's bar draws no title (owner, 29 Nov 2026), so it is found
+        // by its frame: the lowest navigation bar on screen is the sheet's.
+        let sheetBar = app.navigationBars.allElementsBoundByIndex.max { $0.frame.minY < $1.frame.minY }
+        let barBottom = sheetBar?.frame.maxY ?? 0
         let existing = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'home.startChat.row.'")
-        ).allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled }
+        ).allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled && $0.frame.minY >= barBottom }
         XCTAssertNotNil(existing, "Start chat has no existing conversation")
         existing?.tap()
         XCTAssertTrue(app.descendants(matching: .any)["home.scripted.destination"]

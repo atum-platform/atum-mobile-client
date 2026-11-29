@@ -11,7 +11,7 @@ let package = Package(
                .library(name: "AtumChat", targets: ["AtumChat"]),
                .library(name: "AtumTelemetry", targets: ["AtumTelemetry"])],
     targets: [
-        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "UITests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumDrive", "Sources/AtumChat", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
+        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumDrive", "Sources/AtumChat", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
                 sources: ["Sources/AtumDesign"], resources: [.copy("Vendor/AtumDesign")]),
         .target(name: "AtumPrototype", dependencies: ["AtumDesign", "AtumNativeAPI"], path: "Sources/AtumPrototype", resources: [.copy("Fixtures")]),
         .target(name: "AtumNativeAPI", dependencies: ["AtumChat"], path: "Sources/AtumNativeAPI"),
@@ -32,7 +32,8 @@ let package = Package(
                                 .copy("Fixtures/company-workspace-v1.3-capabilities"),
                                 .copy("Fixtures/mobile-drive-v1"),
                                 .copy("Fixtures/opencloud-drive-graph"),
-                                .copy("Fixtures/store-v1.1"), .copy("Fixtures/plan-readiness")]),
+                                .copy("Fixtures/store-v1.1"), .copy("Fixtures/plan-readiness"),
+                                .copy("Fixtures/look-pack-v1")]),
         .testTarget(name: "AtumChatTests", dependencies: ["AtumChat"], path: "Tests/AtumChat"),
         .testTarget(name: "AtumDriveTests", dependencies: ["AtumDrive", "AtumNativeAPI"],
                     path: "Tests/AtumDrive"),

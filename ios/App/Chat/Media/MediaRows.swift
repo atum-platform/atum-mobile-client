@@ -22,15 +22,23 @@ struct MediaImageContent: View {
     @Environment(\.chatMediaRetryGeneration) private var reconnectGeneration
     @Environment(\.chatMediaNamespace) private var namespace
     @Environment(\.chatReducesMotion) private var reduceMotion
+    @Environment(\.chatOwnUserID) private var ownUserID
     @Environment(\.colorScheme) private var scheme
     @State private var phase = MediaImagePhase.loading
     @State private var retryGeneration = 0
     @State private var activeLoadID: LoadID?
 
     private var loadID: LoadID {
-        LoadID(rowID: row.id, media: row.item.media, localFileURL: localMediaFiles[row.id],
-               width: Int(width * 3), height: Int(height * 3), retry: retryGeneration,
-               reconnect: reconnectGeneration)
+        var identity = LoadID(rowID: row.id, media: row.item.media, localFileURL: localMediaFiles[row.id],
+                              width: Int(width * 3), height: Int(height * 3), retry: retryGeneration,
+                              reconnect: reconnectGeneration, scope: AtumAvatarArtMemo.shared.scope)
+        // R16 L4-C (blip diagnosis, media): a reconnect retries what failed
+        // or is still loading. Art this load already shows keeps its load,
+        // so the bump never puts a loaded photo back to its placeholder.
+        if case .loaded = phase, let active = activeLoadID, active.isSameAsset(as: identity) {
+            identity.reconnect = active.reconnect
+        }
+        return identity
     }
 
     /// A row may be reused while its event/media changes. Until the task for the
@@ -39,22 +47,48 @@ struct MediaImageContent: View {
         activeLoadID == loadID ? phase : .loading
     }
 
+    /// R16 lane C: this photo's decoded thumbnail when this account already
+    /// showed it (a reopened chat, a row scrolled back): drawn on the first
+    /// frame, before the load task runs, and kept while it refreshes.
+    private var memoKey: String? {
+        guard localMediaFiles[row.id] == nil, let media = row.item.media else { return nil }
+        return ChatMediaDecodedMemo.key(account: ownUserID,
+                                        handle: media.thumbnailSourceHandle ?? media.sourceHandle,
+                                        width: Int(width * 3), height: Int(height * 3))
+    }
+
+    private var warmImage: UIImage? {
+        memoKey.flatMap { ChatMediaDecodedMemo.shared.image(for: $0) }
+    }
+
+    /// The one image the box shows, if any: the memo's, else this load's.
+    /// One branch for both, so a warm photo is never cross-faded into itself,
+    /// and a refresh that fails offline does not take a shown photo away.
+    private var shownImage: UIImage? {
+        if let warm = warmImage { return warm }
+        if case let .loaded(data) = presentationPhase { return Self.decode(data: data, width: width, height: height) }
+        return nil
+    }
+
+    /// Failed with nothing to show: the retry glyph, its hint and words.
+    private var showsFailure: Bool {
+        presentationPhase == .failed && warmImage == nil
+    }
+
     var body: some View {
+        let image = shownImage
         ZStack {
             shape.fill(fill)
-            switch presentationPhase {
-            case .loading:
+            // The box keeps the event's dimensions whatever is inside it, so
+            // a cache miss never moves the rows around it.
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .transition(.opacity)
+            } else if presentationPhase == .loading {
                 placeholder("Photo")
-            case let .loaded(data):
-                if let image = Self.image(data: data, width: width, height: height) {
-                    image.resizable().scaledToFill()
-                        .frame(width: width, height: height)
-                        .clipped()
-                        .transition(.opacity)
-                } else {
-                    placeholder("Refresh")
-                }
-            case .failed:
+            } else {
                 placeholder("Refresh")
             }
             if row.item.isOwn, case .sending = row.item.delivery {
@@ -77,10 +111,10 @@ struct MediaImageContent: View {
             phase = .loading
             await load(identity)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: presentationPhase.isLoaded)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: image != nil)
         .accessibilityElement()
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(presentationPhase == .failed ? "" : copy(.mediaOpenPhotoHint))
+        .accessibilityHint(showsFailure ? "" : copy(.mediaOpenPhotoHint))
         .accessibilityAddTraits([.isImage, .isButton])
         .accessibilityIdentifier(AccessibilityID.mediaImage(id: row.id))
         .modifier(MediaTransitionSource(id: row.id, namespace: namespace))
@@ -93,7 +127,7 @@ struct MediaImageContent: View {
     }
 
     private func tapped() {
-        if presentationPhase == .failed {
+        if showsFailure {
             phase = .loading
             retryGeneration &+= 1
             return
@@ -127,6 +161,7 @@ struct MediaImageContent: View {
                    String(identity.width), String(identity.height)].joined(separator: "|")
         if let cached = await ChatMediaMemoryCache.shared.value(for: key) {
             guard isCurrent(identity) else { return }
+            remember(cached, identity: identity)
             phase = .loaded(cached)
             return
         }
@@ -136,7 +171,19 @@ struct MediaImageContent: View {
         }
         await ChatMediaMemoryCache.shared.insert(data, for: key)
         guard isCurrent(identity) else { return }
+        remember(data, identity: identity)
         phase = .loaded(data)
+    }
+
+    /// Decodes once into the account's memo, fenced to the account scope the
+    /// load began under, so the next open of this chat paints it at once.
+    private func remember(_ data: Data, identity: LoadID) {
+        guard identity.localFileURL == nil, let media = identity.media,
+              let image = Self.decode(data: data, width: width, height: height) else { return }
+        let key = ChatMediaDecodedMemo.key(account: ownUserID,
+                                           handle: media.thumbnailSourceHandle ?? media.sourceHandle,
+                                           width: identity.width, height: identity.height)
+        ChatMediaDecodedMemo.shared.store(image, for: key, scope: identity.scope)
     }
 
     private func isCurrent(_ identity: LoadID) -> Bool {
@@ -149,7 +196,7 @@ struct MediaImageContent: View {
         var parts = [speech.sender, speech.time, speech.body].compactMap { $0 }
         if !row.item.body.isEmpty { parts.append(row.item.body) }
         parts += [speech.edited, speech.delivery, speech.noAnswer].compactMap { $0 }
-        if presentationPhase == .failed { parts.append(copy(.mediaLoadFailed)) }
+        if showsFailure { parts.append(copy(.mediaLoadFailed)) }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -158,7 +205,7 @@ struct MediaImageContent: View {
         return ChatCopy.text(theme.design, key)
     }
 
-    private static func image(data: Data, width: CGFloat, height: CGFloat) -> Image? {
+    private static func decode(data: Data, width: CGFloat, height: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -166,7 +213,7 @@ struct MediaImageContent: View {
                 kCGImageSourceThumbnailMaxPixelSize: Int(max(width, height)),
                 kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary) else { return nil }
-        return Image(uiImage: UIImage(cgImage: image))
+        return UIImage(cgImage: image)
     }
 
     private struct LoadID: Equatable {
@@ -176,7 +223,16 @@ struct MediaImageContent: View {
         let width: Int
         let height: Int
         let retry: Int
-        let reconnect: UInt64
+        var reconnect: UInt64
+        /// The account scope the load began under (`AtumAvatarArtMemo`).
+        let scope: AtumAvatarArtMemo.Scope
+
+        /// The same image request but for the reconnect generation.
+        func isSameAsset(as other: LoadID) -> Bool {
+            var other = other
+            other.reconnect = reconnect
+            return other == self
+        }
     }
 }
 
@@ -187,6 +243,77 @@ private struct MediaTransitionSource: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if let namespace { content.matchedTransitionSource(id: id, in: namespace) }
         else { content }
+    }
+}
+
+/// R16 lane C: decoded transcript thumbnails, read synchronously so a photo
+/// this account already showed is on a reopened chat's first frame (Element
+/// X keeps a decoded memory cache in front of its media loader; behaviour
+/// matched, not code). Bounded by count and decoded bytes. Entries belong to
+/// one account: keys carry the Matrix user ID, and the memo follows
+/// `AtumAvatarArtMemo`'s account scope, which `LiveAppModel` begins and ends
+/// on every sign-in and sign-out, so a change of scope empties it and a decode
+/// from an ended scope is dropped. Thumbnail bytes stay in the SDK store.
+@MainActor
+final class ChatMediaDecodedMemo {
+    static let shared = ChatMediaDecodedMemo(capacity: 40, maximumBytes: 48 * 1_024 * 1_024)
+
+    private let capacity: Int
+    private let maximumBytes: Int
+    private var images = [String: UIImage]()
+    /// Oldest first.
+    private var order = [String]()
+    private var bytes = 0
+    private var scope: AtumAvatarArtMemo.Scope?
+
+    init(capacity: Int, maximumBytes: Int) {
+        self.capacity = max(1, capacity)
+        self.maximumBytes = max(1, maximumBytes)
+    }
+
+    nonisolated static func key(account: String, handle: String, width: Int, height: Int) -> String {
+        [account, handle, String(width), String(height)].joined(separator: "\u{1F}")
+    }
+
+    var count: Int { images.count }
+
+    /// Reads without reordering: a view's body calls it on every update.
+    func image(for key: String) -> UIImage? {
+        followScope()
+        return images[key]
+    }
+
+    func store(_ image: UIImage, for key: String, scope loadScope: AtumAvatarArtMemo.Scope) {
+        followScope()
+        guard loadScope == scope else { return }
+        if let previous = images.updateValue(image, forKey: key) {
+            bytes -= Self.cost(previous)
+            order.removeAll { $0 == key }
+        }
+        order.append(key)
+        bytes += Self.cost(image)
+        while order.count > capacity || bytes > maximumBytes, let oldest = order.first {
+            order.removeFirst()
+            if let evicted = images.removeValue(forKey: oldest) { bytes -= Self.cost(evicted) }
+        }
+    }
+
+    func removeAll() {
+        images.removeAll()
+        order.removeAll()
+        bytes = 0
+    }
+
+    private func followScope() {
+        let current = AtumAvatarArtMemo.shared.scope
+        guard current != scope else { return }
+        removeAll()
+        scope = current
+    }
+
+    private static func cost(_ image: UIImage) -> Int {
+        guard let cg = image.cgImage else { return 1 }
+        return max(1, cg.bytesPerRow * cg.height)
     }
 }
 

@@ -110,10 +110,20 @@ final class LiveAppModel {
         }
     }()
     private(set) var stage: LiveAppStage = .booting
+    private let betaFeatureState = AccountBetaFeatures()
+    /// Account-scoped presentation flag from the native /me response.
+    var betaFeatures: Bool {
+        guard case .signedIn = stage, !signOutInProgress else { return false }
+        return betaFeatureState.isEnabled
+    }
     /// Settings › Your devices › Approve on this iPhone for the signed-in
     /// account (phone approvals slice 2b). Nil without a domain client.
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
-    private(set) var liveMatrix: LiveMatrixSession?
+    private(set) var liveMatrix: LiveMatrixSession? {
+        didSet {
+            if oldValue !== liveMatrix { oldValue?.stopObservingRoomLook() }
+        }
+    }
     /// True while the Matrix runtime is being replaced with a renewed token.
     /// The open chat keeps its transcript; the reconnect notice stays hidden.
     private(set) var isRenewingMatrixSession = false
@@ -230,10 +240,14 @@ final class LiveAppModel {
     /// A room this device created but could not record yet. It is retried on
     /// the next readiness callback; it is never invented after a restart.
     @ObservationIgnored private var founderUnrecordedRoomID: String?
-    private var appWorkspaces = [String: AppWorkspaceSnapshot]()
-    /// When each app's manifest was last read, so a panel opened again soon
-    /// reuses it instead of spending the platform's manifest rate limit.
-    @ObservationIgnored private var appWorkspaceReadAt = [String: Date]()
+    private let appWorkspaceReads = AppWorkspaceReads()
+    private let nativeDisplay = NativeDisplayRefresh()
+    private var lookGallery: [LookPack] { nativeDisplay.lookGallery.entry?.value ?? [] }
+    private var openRoomLook: RoomLookSelection = .default
+    @ObservationIgnored private var lookGalleryTask: Task<Void, Never>?
+    @ObservationIgnored private var roomLookWrites = [String: UUID]()
+    @ObservationIgnored private let lookAssets = LookAssetStore()
+    @ObservationIgnored private var appCatalogRefresh = AppCatalogRefresh()
     private struct AppOnboardingAttempt {
         let id: UUID
         let slug: String
@@ -263,6 +277,7 @@ final class LiveAppModel {
     /// Set on entering the background; the next activation is a return.
     @ObservationIgnored private var returningFromBackground = false
     @ObservationIgnored private var scenePhaseToken: LiveScenePhaseRelay.Token?
+    private(set) var activeAgentScreen: AgentScreen?
 
     private let marker = OIDCInstallationMarker()
     private let recovery = MatrixRecoveryKeychain()
@@ -275,8 +290,13 @@ final class LiveAppModel {
     private var metadata: MASMetadata?
     private var context: Context? {
         didSet {
-            if oldValue?.runtime.ticket.session.userID != context?.runtime.ticket.session.userID {
+            let accountChanged = oldValue?.runtime.ticket.session.userID != context?.runtime.ticket.session.userID
+            if accountChanged {
+                assistantProjections.retire()
                 applePurchases.bind(accountID: nil, api: nil)
+            }
+            if accountChanged || oldValue?.installation != context?.installation {
+                betaFeatureState.endAccountScope()
             }
         }
     }
@@ -314,7 +334,8 @@ final class LiveAppModel {
     /// `applePurchases`, with the fresh spendable balance.
     @ObservationIgnored lazy var protonTopUp = ProtonTopUpContext(
         purchases: applePurchases,
-        balance: { [weak self] in self?.freshWalletAvailable }
+        balance: { [weak self] in self?.freshWalletAvailable },
+        betaFeatures: { [weak self] in self?.betaFeatures == true }
     )
 
     /// The ledger balance for purchase authorization, from a fresh wallet read only.
@@ -373,7 +394,11 @@ final class LiveAppModel {
             default: replaced = true
             }
             guard replaced else { return }
+            nativeDisplay.cancelDomainReads()
+            appWorkspaceReads.cancelReads()
             retireWorkModelPickers()
+            assistantProjections.retire()
+            bindNativeDisplayReaders()
             configureHandleDirectory()
             rebindPhoneApprovals()
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
@@ -393,6 +418,7 @@ final class LiveAppModel {
     @ObservationIgnored private var modelOffers = [NativeID: ManagedModelPickerState<ManagedModelSnapshot>]()
     @ObservationIgnored private var modelDestinations = [NativeID: ManagedModelPickerState<ManagedModelDestinationSnapshot>]()
     @ObservationIgnored private let workModelPickers = NSHashTable<PhoneModelPickerWorkSelection>.weakObjects()
+    private let assistantProjections = LiveAssistantProjections()
 
     private func retireWorkModelPickers() {
         for picker in workModelPickers.allObjects { picker.retire() }
@@ -439,10 +465,16 @@ final class LiveAppModel {
     /// The last complete chat list from disk, painted before the room list
     /// and the catalog reads answer. Presentation only; it never opens a
     /// room or performs a room action on its own.
-    private(set) var cachedChatList = [ChatListSnapshot.Room]()
-    @ObservationIgnored private var cachedChatListAccountID: String?
-    @ObservationIgnored private let chatListSnapshots = ChatListSnapshotStore()
+    private var savedChatList: [ChatListSnapshot.Room]?
+    var cachedChatList: [ChatListSnapshot.Room] { savedChatList ?? [] }
+    private(set) var chatListSnapshotScope: ChatListSnapshotSession.Scope?
+    @ObservationIgnored private let chatListSnapshots = ChatListSnapshotSession()
     @ObservationIgnored private var personalChatRestoreSession = PersonalChatRestoreSession()
+    private var preparedChatRestore: UUID?
+    @ObservationIgnored private var conversationAttachTask: Task<Void, Never>?
+    @ObservationIgnored private weak var conversationAttachSession: LiveMatrixSession?
+    @ObservationIgnored private var conversationAttachEpoch: UInt64?
+    @ObservationIgnored private var retiredAssistantIDs = Set<NativeID>()
     private var hiddenRoomStore: LiveHiddenRoomStore?
     @ObservationIgnored private var loggedAgentRoomChoices = [String: String]()
     @ObservationIgnored private var attemptedInvites = Set<String>()
@@ -473,6 +505,7 @@ final class LiveAppModel {
     private let matrixRenewal = MobileSingleFlight()
     @ObservationIgnored private var lastRenewalAttemptAt: Date?
     @ObservationIgnored private var isSceneActive = false
+    @ObservationIgnored private let shareIntake = ShareIntake()
     @ObservationIgnored private var keepAliveTask: Task<Void, Never>?
     @ObservationIgnored private var keepAliveGeneration: UInt64 = 0
     private let pushPromptStore = LivePushPromptStore()
@@ -798,7 +831,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
-        signOutInProgress = true
+        beginSignOutPreflight()
         do {
             try await current.runtime.beginRecoverySignOut(allowUnfinishedRecovery: allowUnfinishedRecovery)
         } catch let interruption as RecoverySignOutInterruption {
@@ -845,8 +878,9 @@ final class LiveAppModel {
                 applePurchases.bind(accountID: accountID, api: domainClient)
             }
         }
+        retireDisplayScopes(clear: false, clearNative: true)
         await withdrawDrive(current, reason: .signOut)
-        invalidateAppAccount()
+        invalidateAppAccount(preserveChatList: true)
         closeConversation()
         productTask?.cancel(); productTask = nil
         assistantPlacementTask?.cancel(); assistantPlacementTask = nil
@@ -870,6 +904,7 @@ final class LiveAppModel {
             let recoverySavePresent = try current.runtime.requireRecoverySignOutReceipt(
                 allowUnfinishedRecovery: allowUnfinishedRecovery
             )
+            try shareIntake.suspendIntake()
             _ = try localSignOut.signOut(
                 installation: current.installation,
                 session: current.runtime.ticket,
@@ -895,7 +930,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
-            await clearAccountCaches()
+            await clearAccountCaches(accountID: current.runtime.ticket.session.userID)
             signOutInProgress = false
             stage = .signedOut(nil)
             return .signedOut
@@ -904,6 +939,8 @@ final class LiveAppModel {
             // runtime against that uncertain namespace; bootstrap resumes the
             // person's already-authorized transaction forward from its
             // non-secret journal.
+            ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
+            clearChatListSnapshot()
             context = nil
             storeCommerce.reset()
             domainClient = nil
@@ -946,7 +983,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
-        signOutInProgress = true
+        beginSignOutPreflight()
         do {
             let recoveryState = try contextlessRecoveryState()
             guard StatusRecoverySignOutPolicy.authorizesArchive(
@@ -956,7 +993,9 @@ final class LiveAppModel {
             ) else {
                 throw LocalSignOutFailure.confirmationRequired
             }
+            retireDisplayScopes(clear: true)
             await withdrawContextlessDrive(reason: .signOut)
+            try shareIntake.suspendIntake()
             _ = try StrandedSessionArchive(marker: marker).archive()
             if let installation = recoveryState.installation {
                 recoverySavedStore.clear(installationID: installation.id)
@@ -968,7 +1007,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
-            await clearAccountCaches()
+            await clearAccountCaches(accountID: nil)
             signOutInProgress = false
             stage = .signedOut(nil)
             return .signedOut
@@ -1219,9 +1258,9 @@ final class LiveAppModel {
     ///
     /// `account` is the account the hire was picked under: anything else
     /// signed in now is refused before any request is read or sent. A
-    /// confirmed request (confirmed now or stored with it) can spend, so it
-    /// goes out only while Apple checkout is open (REL-15), checked here and
-    /// again inside the transport right before each send.
+    /// hire requires beta access. A confirmed request (confirmed now or
+    /// stored with it) can spend, so it also requires open Apple checkout
+    /// (REL-15). The transport checks both right before each send.
     ///
     /// The request ledger follows the Store journal (`StoreFileJournal`): an
     /// unreadable ledger mints nothing and sends nothing, the request is
@@ -1253,6 +1292,7 @@ final class LiveAppModel {
             }
             earlier = nil
         }
+        guard betaFeatures else { return .refused(.retry) }
         let plan = ListingHireRequestPlan.make(
             earlier: earlier, name: name, hireConfirmed: hireConfirmed,
             checkoutOpen: applePurchases.checkoutOpen,
@@ -1286,14 +1326,14 @@ final class LiveAppModel {
             return .refused(.retry)
         }
         // Asked right before each send (the first and the resend after a 401
-        // refresh): the same client and account, and open checkout for a
-        // request that can spend. When it says no, nothing goes out and the
-        // request stays as stored.
+        // refresh): the same client and account with beta access, and open
+        // checkout for a request that can spend. A blocked request stays stored.
         let confirmed = pending.hireConfirmed
         let gate: NativeDispatchGate = { [weak self] in
             guard let self else { return false }
             return self.domainClient === client
                 && self.context?.runtime.ticket.session.userID == account
+                && self.betaFeatures
                 && ListingHireGate.allowsRequest(confirmed: confirmed,
                                                  checkoutOpen: self.applePurchases.checkoutOpen)
         }
@@ -1303,6 +1343,7 @@ final class LiveAppModel {
             created = try await client.createAgentPlaced(request, dispatchGate: gate)
         } catch is NativeDispatchBlocked {
             let sameAccount = domainClient === client && context?.runtime.ticket.session.userID == account
+            if sameAccount && !betaFeatures { return .refused(.retry) }
             LiveFlowLog.creation(.assistant, outcome: "hire_refused",
                                  code: sameAccount ? "checkout_closed" : "account_changed")
             return sameAccount ? .checkoutClosed : .refused(.retry)
@@ -1348,11 +1389,8 @@ final class LiveAppModel {
     /// claimed in the background. Any failure is left to the assistant's card.
     private func adoptHiredAssistant(_ agent: AgentsResponse.Agent, name: String,
                                      client: NativeDomainClient, session: LiveMatrixSession) async {
-        if let response = try? await client.agents(), domainClient === client, liveMatrix === session {
-            agentsRead.receive(response)
-            refreshConversationIdentity()
-        }
-        guard liveMatrix === session else { return }
+        _ = await refreshAgentRoster(using: client)
+        guard liveMatrix === session, domainClient === client, !signOutInProgress else { return }
         if let user = agent.matrixUser?.rawValue {
             attemptedInvites.subtract(session.invites.filter { $0.inviterID == user }.map(\.roomID))
         }
@@ -1383,16 +1421,17 @@ final class LiveAppModel {
                                               generation: generation),
                   !Task.isCancelled else { return .starting }
             if let assistant = snapshot.assistant {
-                if authoritativeAgent == nil, let response = try? await client.agents() {
+                if authoritativeAgent == nil {
+                    let response = await refreshAgentRoster(using: client)
                     guard assistantLifecycleIsCurrent(requestID: requestID, client: client,
                                                       session: session, store: store,
                                                       generation: generation),
                           !Task.isCancelled else { return .starting }
-                    agentsRead.receive(response)
-                    refreshConversationIdentity()
-                    authoritativeAgent = HomeAssistantLifecyclePolicy.authoritativeAgent(
-                        for: snapshot, in: response.agents
-                    )
+                    if let response {
+                        authoritativeAgent = HomeAssistantLifecyclePolicy.authoritativeAgent(
+                            for: snapshot, in: response.agents
+                        )
+                    }
                 }
                 if let roomID = snapshot.roomID,
                    let matrixUser = assistant.matrixUser?.rawValue {
@@ -2063,6 +2102,21 @@ final class LiveAppModel {
         firstRunMarker = owner.state
     }
 
+    func chatHeaderSeed(roomID: String) -> ChatHeaderSeed? {
+        guard let conversation, conversation.roomID == roomID,
+              let room = conversationOpenedRoom, room.id == roomID,
+              companyWorkspace.personalChatRestoreClassification(roomID) == .personal else { return nil }
+        let matrixRoom = liveMatrix?.rooms.first { $0.roomID == roomID }
+        if let matrixRoom, !PersonalChatRestorePolicy.isLocalPersonalCandidate(matrixRoom) { return nil }
+        let subtitle: String? = switch conversation.kind {
+        case .assistant: room.isFounder ? founderSubtitle : agentForRoom(roomID)?.title
+        case .group: matrixRoom?.topic
+        case .person: room.isFounder ? founderSubtitle : nil
+        case .appBot: nil
+        }
+        return ChatHeaderSeed(room: room, subtitle: subtitle)
+    }
+
     func chatInfoPresentation(roomID: String) -> ChatInfoPresentation? {
         // A company conversation has its own header and menu; its people are the platform's.
         guard !companyWorkspace.isConversationRoom(roomID) else { return nil }
@@ -2154,6 +2208,26 @@ final class LiveAppModel {
         }
     }
 
+    var assistantDisplayRoster: NativeDisplayRefresh.State<[NativeDisplayAssistant]> {
+        var roster = nativeDisplay.roster
+        if let entry = roster.entry {
+            let privatePrincipals = companyWorkspace.privateCosBindings.agentPrincipals
+            roster.entry = .init(value: entry.value.filter { !privatePrincipals.contains($0.identity.principal.rawValue) },
+                                 observedAt: entry.observedAt)
+        }
+        return roster
+    }
+
+    func cachedAssistantPlace(roomID: String) -> NativeDisplayValue<NativeDisplayPlace>? {
+        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
+        return assistantProjections.cachedPlace(for: NativeDisplayAssistantID(binding.agent))
+    }
+
+    func cachedAssistantPet(roomID: String) -> NativeDisplayValue<NativeDisplayPet>? {
+        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
+        return assistantProjections.cachedPet(for: NativeDisplayAssistantID(binding.agent))
+    }
+
     func assistantDefinitionActions(roomID: String) -> AssistantDefinitionActions? {
         guard domainClient != nil, agentForRoom(roomID) != nil else { return nil }
         return AssistantDefinitionActions(
@@ -2171,24 +2245,73 @@ final class LiveAppModel {
                 guard let self else { return .failed }
                 return await self.renameAssistantDefinition(roomID: roomID,
                                                             snapshot: snapshot, name: name)
-            },
-            pet: AssistantPetActions(read: { [weak self] in
-                await self?.readAssistantPetName(roomID: roomID)
-            })
+            }
         )
     }
 
-    /// The card's Pet row value (AS-2): the assistant's pet by name, read from
-    /// `agents/{id}/pet` (plus the shelf only when a personal pet or the
-    /// primary's stand-in needs it). Any failure is nil, so the row says
-    /// "Choose", as desktop's `useAgentPetName` does.
-    private func readAssistantPetName(roomID: String) async -> String? {
-        guard let client = domainClient, let agent = agentForRoom(roomID) else { return nil }
-        guard let selection = try? await client.agentPet(assistantID: agent.id) else { return nil }
-        let catalog = AgentPetName.needsCatalog(selection, isPrimary: agent.isDefault)
-            ? try? await client.agentPetCatalog(assistantID: agent.id) : nil
-        guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return nil }
-        return AgentPetName.resolve(selection, catalog: catalog, isPrimary: agent.isDefault)
+    /// One observable companion reader per assistant, shared by the card and chat.
+    func assistantPet(roomID: String) -> AgentPetReader? {
+        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
+        return assistantProjections.pet(for: binding.agent, client: binding.client, isCurrent: binding.isCurrent)
+    }
+
+    /// The loaded place for this assistant, suitable for the card, chat title and roster.
+    func assistantPlace(roomID: String) -> AgentPlaceProjection? {
+        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
+        return assistantProjections.place(for: binding.agent)
+    }
+
+    func loadAssistantPlace(roomID: String, refresh: Bool = false) async {
+        guard let binding = assistantProjectionBinding(roomID: roomID) else { return }
+        await assistantProjections.loadPlace(for: binding.agent, client: binding.client, accountID: binding.accountID,
+                                             isCurrent: binding.isCurrent, refresh: refresh)
+    }
+
+    func assistantPlaceBindingID(roomID: String) -> AssistantPlaceBindingID? {
+        assistantProjectionBinding(roomID: roomID)?.id
+    }
+
+    private typealias AssistantProjectionBinding = (
+        agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String,
+        id: AssistantPlaceBindingID, isCurrent: NativeDispatchGate
+    )
+
+    private func assistantProjectionBinding(roomID: String) -> AssistantProjectionBinding? {
+        guard let agent = agentForRoom(roomID) else { return nil }
+        return assistantProjectionBinding(for: agent)
+    }
+
+    private func assistantProjectionBinding(for agent: AgentsResponse.Agent) -> AssistantProjectionBinding? {
+        guard case .signedIn = stage, !signOutInProgress,
+              let accountID = context?.runtime.ticket.session.userID, let generation = nativeDisplay.generation,
+              let client = domainClient, agent.status == .active else { return nil }
+        let id = AssistantPlaceBindingID(accountID: accountID, generation: generation,
+                                        client: ObjectIdentifier(client), agentID: agent.id,
+                                        principal: agent.principal)
+        return (agent, client, accountID, id, { [weak self] in
+            guard let self, case .signedIn = self.stage, !self.signOutInProgress,
+                  self.context?.runtime.ticket.session.userID == accountID, self.nativeDisplay.generation == generation,
+                  self.domainClient === client else { return false }
+            return self.agentsRead.value?.agents.contains {
+                $0.id == agent.id && $0.principal == agent.principal && $0.status == .active
+            } == true
+        })
+    }
+
+    private func refreshAssistantPlaceAfterChange(roomID: String, client: NativeDomainClient, principal: NativeID,
+                                                 update: LiveAssistantProjections.PlaceUpdate? = nil) {
+        guard let binding = assistantProjectionBinding(roomID: roomID), binding.client === client,
+              binding.agent.principal == principal else { return }
+        refreshAssistantPlace(binding, update: update)
+    }
+
+    private func refreshAssistantPlace(_ binding: AssistantProjectionBinding,
+                                       update: LiveAssistantProjections.PlaceUpdate? = nil) {
+        Task { [assistantProjections] in
+            await assistantProjections.loadPlace(for: binding.agent, client: binding.client,
+                                                 accountID: binding.accountID, isCurrent: binding.isCurrent,
+                                                 refresh: true, update: update)
+        }
     }
 
     func assistantModelActions(roomID: String) -> AssistantModelActions? {
@@ -2206,7 +2329,9 @@ final class LiveAppModel {
                 return await self.saveAssistantModel(roomID: roomID, snapshot: snapshot,
                                                      model: model, effort: effort, requestID: requestID,
                                                      work: work, selectionIsCurrent: selectionIsCurrent)
-            }
+            },
+            faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue),
+            isCurrent: current
         )
     }
 
@@ -2225,11 +2350,11 @@ final class LiveAppModel {
                 guard let self, current() else { return .unavailable }
                 return await self.readAssistantModels(roomID: roomID)
             },
-            save: { [weak self] snapshot, destination, model, requestID in
+            save: { [weak self] snapshot, destination, model, effort, requestID in
                 guard let self, current() else { return .refused(nil) }
                 return await self.saveAssistantModelDestination(
                     roomID: roomID, snapshot: snapshot, destination: destination,
-                    model: model, requestID: requestID
+                    model: model, effort: effort, requestID: requestID
                 )
             },
             subscriptions: AssistantSubscriptionActions(
@@ -2267,11 +2392,16 @@ final class LiveAppModel {
             ),
             makeWorkSelection: { [weak self] in
                 guard let self, current() else { return nil }
-                let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent.principal, client: client,
+                let calls = WorkSelectionCalls(client: client, didSave: { [weak self] in
+                    guard current() else { return }
+                    self?.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
+                })
+                let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent.principal, calls: calls,
                                                            isCurrent: current)
                 self.workModelPickers.add(picker)
                 return picker
-            }
+            },
+            faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue)
         )
     }
 
@@ -2375,7 +2505,7 @@ final class LiveAppModel {
     }
 
     private func retireAssistant(roomID: String, assistantID: NativeID) async -> AssistantRetireResult {
-        guard let client = domainClient, let agent = agentForRoom(roomID),
+        guard let current = context, !signOutInProgress, let client = domainClient, let agent = agentForRoom(roomID),
               agent.id == assistantID, !agent.isDefault else { return .failed }
         let oneToOne: Bool = (liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.memberCount ?? 3) <= 2
         do {
@@ -2385,14 +2515,28 @@ final class LiveAppModel {
             return .failed
         }
         LiveFlowLog.creation(.assistant, outcome: "retired")
-        guard domainClient === client else { return .retired }
-        if let response = try? await client.agents(), domainClient === client {
-            agentsRead.receive(response)
+        guard context?.installation == current.installation, !signOutInProgress else { return .retired }
+        let identity = NativeDisplayAssistantID(agent)
+        nativeDisplay.removeAssistant(identity)
+        assistantProjections.removeAssistant(identity)
+        retiredAssistantIDs.insert(agent.id)
+        if let response = agentsRead.value {
+            let condition = agentsRead.condition
+            agentsRead.receive(response.retiring(retiredAssistantIDs))
+            if condition != .fresh { agentsRead.fail(condition) }
+        }
+        if let domainClient {
+            configureCommerceTargets(client: domainClient, accountID: current.runtime.ticket.session.userID)
+        }
+        if oneToOne {
+            LastPersonalChatStore(matrixUserID: current.runtime.ticket.session.userID).beginExit(roomID)
+        } else {
             refreshConversationIdentity()
         }
+        if let domainClient { _ = await refreshAgentRoster(using: domainClient) }
         // Only the owner's one-to-one chat with it leaves the list; a room
         // with anyone else in it stays, as on desktop.
-        if oneToOne, let matrix = liveMatrix {
+        if oneToOne, context?.installation == current.installation, !signOutInProgress, let matrix = liveMatrix {
             if await matrix.exit(roomID: roomID, forget: true) == false, liveMatrix === matrix {
                 _ = await matrix.exit(roomID: roomID, forget: true)
             }
@@ -2601,7 +2745,10 @@ final class LiveAppModel {
             return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write)
         }
         switch result {
-        case let .saved(value): return .saved(value)
+        case let .saved(value):
+            refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                             update: .work(.init(revision: value.revision, selection: nil)))
+            return .saved(value)
         case let .refused(latest), let .preconditionChanged(latest): return .conflict(latest)
         case .failed, .cancelled: return .failed
         }
@@ -2698,6 +2845,10 @@ final class LiveAppModel {
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
             }
+            if case let .progress(progress) = result, progress.baseStatus == .committed {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                 update: .moved(progress))
+            }
             return .success(result)
         } catch { return .failure(error) }
     }
@@ -2714,6 +2865,10 @@ final class LiveAppModel {
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
             }
+            if case let .progress(progress) = result, progress.baseStatus == .committed {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                 update: .moved(progress))
+            }
             return .success(result)
         } catch { return .failure(error) }
     }
@@ -2728,6 +2883,10 @@ final class LiveAppModel {
                                                                 moveID: moveID)
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
+            }
+            if result.baseStatus == .committed {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                 update: .moved(result))
             }
             return .success(result)
         } catch { return .failure(error) }
@@ -2760,14 +2919,15 @@ final class LiveAppModel {
                                                snapshot: ManagedModelDestinationSnapshot,
                                                destination: ManagedModelDestinationID,
                                                model: String,
+                                               effort: ManagedModelEffort?,
                                                requestID: NativeID) async
         -> AssistantModelDestinationSaveResult {
         let result = await saveAssistantDestinationChoice(roomID: roomID, snapshot: snapshot,
-                                                          choice: .destination(destination, model: model),
+                                                          choice: .destination(destination, model: model, effort: effort),
                                                           requestID: requestID) {
             client, principal, fence, id, _ in
             let write = try ManagedModelDestinationWrite(
-                requestId: id, snapshot: fence, destination: destination, model: model
+                requestId: id, snapshot: fence, destination: destination, model: model, effort: effort
             )
             return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write)
         }
@@ -2894,6 +3054,16 @@ final class LiveAppModel {
         ) { fence, id in
             try await write(client, agent.principal, fence, id) {
                 current() && isSelectionCurrent()
+            }
+        }
+        if case .saved = result {
+            let affectsCloudRoute: Bool = switch choice {
+            case .subscription: true
+            case let .destination(destination, _, _): destination.isCloud
+            case .offer: false
+            }
+            if affectsCloudRoute {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
             }
         }
         return result
@@ -3101,7 +3271,7 @@ final class LiveAppModel {
             onboardingCopy = nil
         }
         return AppBotPresentation(app: app, locale: appLanguage,
-                                  workspace: appWorkspaces[app.app],
+                                  workspace: appWorkspaceReads.workspace(for: app),
                                   onboardingCopy: onboardingCopy)
     }
 
@@ -3302,8 +3472,7 @@ final class LiveAppModel {
               let descriptor = appsRead.value?.apps.first(where: {
                   $0.appID.rawValue == requested.appID && $0.app == requested.slug
               }), descriptor.bot?.consent == .accepted, descriptor.link.state == .linked,
-              let workspace = appWorkspaces[descriptor.app],
-              workspace.appVersionID == descriptor.appVersionID, workspace.supportsLaunch,
+              let workspace = appWorkspaceReads.workspace(for: descriptor), workspace.supportsLaunch,
               workspace.routes.contains(where: {
                   $0.id == routeID && $0.session == .required
               }), routeID != descriptor.bot?.purchaseRouteID,
@@ -3329,6 +3498,82 @@ final class LiveAppModel {
     }
 
     // MARK: App side panel (AS-11; desktop `matrix/app-bots/panel.tsx`)
+
+    /// Engine seams for the transcript, picker and app side panel.
+    func chatLookChoices(atumTitle: String) -> [LookPickerChoice] {
+        guard case .signedIn = stage else { return [] }
+        return LookResolver.pickerChoices(gallery: lookGallery, appPacks: appLookPacks(),
+                                          locale: appLanguage, atumTitle: atumTitle)
+    }
+
+    func conversationLook(roomID: String, appearance: LookAppearance,
+                          selection: RoomLookSelection? = nil) -> ResolvedConversationLook? {
+        guard case .signedIn(let account) = stage, conversation?.roomID == roomID else { return nil }
+        let room = liveMatrix?.rooms.first { $0.roomID == roomID }
+        let app = room.flatMap { room -> AppDescriptor? in
+            guard room.memberCount == 2 else { return nil }
+            return LookResolver.identityApp(in: appsRead.value?.apps ?? [], direct: room.isDirect,
+                joined: true, ownUserID: account.matrixUserID,
+                activeMemberIDs: Set(room.memberProfiles.map(\.userID)))
+        }
+        return LookResolver.conversation(selection: selection ?? openRoomLook,
+                                         identity: app.flatMap { appWorkspaceReads.look(for: $0) },
+                                         available: lookGallery + appLookPacks().map(\.pack),
+                                         appearance: appearance)
+    }
+
+    func appPanelLook(roomID: String, appearance: LookAppearance) -> ResolvedAppPanelLook? {
+        guard case .signedIn = stage, let app = appDescriptor(roomID: roomID) else { return nil }
+        return LookResolver.appPanel(pack: appWorkspaceReads.look(for: app), appearance: appearance)
+    }
+
+    func materializeLookGround(_ ground: ResolvedLookGround, viewportPixels: CGSize) async -> MaterializedLookGround? {
+        guard case .signedIn = stage, !signOutInProgress, let account = appAccountInstallationID else { return nil }
+        let scope = lookAssets.beginAccountScope(account)
+        return await lookAssets.materialize(ground, viewportPixels: viewportPixels, scope: scope)
+    }
+
+    func warmLookGround(_ ground: ResolvedLookGround, roomID: String, reduceTransparency: Bool) async {
+        guard case .signedIn = stage, !signOutInProgress, conversation?.roomID == roomID,
+              let account = appAccountInstallationID, nativeDisplay.generation != nil else { return }
+        let scope = lookAssets.beginAccountScope(account)
+        await lookAssets.warm(ground, scope: scope, reduceTransparency: reduceTransparency)
+    }
+
+    private func appLookPacks() -> [(app: AppDescriptor, pack: LookPack)] {
+        (appsRead.value?.apps ?? []).compactMap { app in
+            appWorkspaceReads.look(for: app).map { (app, $0) }
+        }
+    }
+
+    func setConversationLook(roomID: String, selection: RoomLookSelection) async -> Bool {
+        guard case .signedIn = stage, conversation?.roomID == roomID, let liveMatrix,
+              roomLookWrites[roomID] == nil else { return false }
+        let operation = UUID()
+        roomLookWrites[roomID] = operation
+        defer {
+            if roomLookWrites[roomID] == operation { roomLookWrites[roomID] = nil }
+        }
+        do {
+            try await liveMatrix.setRoomLook(roomID: roomID, selection: selection)
+            // The sync echo is authoritative and also carries edits from desktop.
+            return roomLookWrites[roomID] == operation && self.liveMatrix === liveMatrix
+        } catch {
+            return false
+        }
+    }
+
+    /// After a successful save: the room's look as the homeserver holds it,
+    /// read once with a bound (review r1). It becomes the open chat's look at
+    /// once, so a desktop write that conflicted with ours wins over the
+    /// phone's preview. Nil when the read failed or the chat moved on.
+    func confirmConversationLook(roomID: String) async -> RoomLookSelection? {
+        guard case .signedIn = stage, conversation?.roomID == roomID, let liveMatrix else { return nil }
+        guard let value = try? await liveMatrix.readRoomLookFromServer(roomID: roomID),
+              self.liveMatrix === liveMatrix, conversation?.roomID == roomID else { return nil }
+        openRoomLook = value
+        return value
+    }
 
     /// The catalog app behind a chat, by the room's bot.
     private func appDescriptor(roomID: String) -> AppDescriptor? {
@@ -3358,36 +3603,21 @@ final class LiveAppModel {
                       let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else {
                     return .unavailable(retry: false)
                 }
-                return AppPanelPagesPolicy.state(app: app, workspace: self.appWorkspaces[slug],
+                return AppPanelPagesPolicy.state(app: app,
+                                                 workspace: self.appWorkspaceReads.workspace(for: app),
                                                  readFailed: failed)
             },
-            refresh: { [weak self] in await self?.refreshAppPanel(slug: slug) ?? false },
+            refresh: { [weak self] in await self?.refreshAppWorkspace(slug: slug) ?? false },
             launch: { [weak self] routeID in await self?.launchAppPage(slug: slug, routeID: routeID) }
         )
     }
 
-    /// Reads the app's manifest (with its declared pages) again. A read within
-    /// the last minute for the same version stands; a failed read keeps the
-    /// last good one on screen, as desktop's panel does.
-    private func refreshAppPanel(slug: String) async -> Bool {
+    /// Panel opens and onboarding can await this app's manifest. A failed
+    /// refresh leaves any matching last good workspace available.
+    private func refreshAppWorkspace(slug: String) async -> Bool {
         guard let client = domainClient, case .signedIn = stage,
-              let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
-              descriptor.hasSurface else { return false }
-        if let readAt = appWorkspaceReadAt[slug], Date().timeIntervalSince(readAt) < 60,
-           appWorkspaces[slug]?.appVersionID == descriptor.appVersionID {
-            return true
-        }
-        let generation = appAccountGeneration
-        do {
-            let workspace = try await client.appWorkspace(slug: slug)
-            guard domainClient === client, appAccountGeneration == generation,
-                  workspace.appVersionID == descriptor.appVersionID else { return false }
-            appWorkspaces[slug] = workspace
-            appWorkspaceReadAt[slug] = Date()
-            return true
-        } catch {
-            return false
-        }
+              let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }) else { return false }
+        return await appWorkspaceReads.refresh(descriptor, fetch: client.appWorkspace(slug:))
     }
 
     /// One panel page's signed launch URL, behind the same gate as the
@@ -3395,8 +3625,7 @@ final class LiveAppModel {
     private func launchAppPage(slug: String, routeID: String) async -> URL? {
         guard let client = domainClient, case .signedIn = stage,
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
-              let workspace = appWorkspaces[slug],
-              workspace.appVersionID == descriptor.appVersionID,
+              let workspace = appWorkspaceReads.workspace(for: descriptor),
               let route = workspace.routes.first(where: { $0.id == routeID }),
               route.placements.contains(.menu),
               AppPanelPagesPolicy.opens(route, workspace: workspace, app: descriptor),
@@ -3613,7 +3842,8 @@ final class LiveAppModel {
     /// the room list, and handed to the root to open.
     private func completeAppOnboarding(roomID: String, client: NativeDomainClient,
                                        attemptID: UUID) async throws {
-        await refreshDomainReads()
+        try requireCurrentAppAttempt(attemptID, client: client)
+        await refreshDomainReads(prioritizingWorkspace: appOnboardingAttempt?.slug)
         await refreshAppBotPointers()
         await refreshAppShortcuts()
         for _ in 0..<30 {
@@ -3811,6 +4041,7 @@ final class LiveAppModel {
                 self.pendingRoomMutations[key]?.settleAfterRoomRevision = self.roomPublicationRevision
                 self.reconcileRoomMutations(with: liveMatrix.rooms,
                                             revision: self.roomPublicationRevision)
+                liveMatrix.refreshRoomAfterMutation(roomID)
             }
         }
     }
@@ -3833,7 +4064,9 @@ final class LiveAppModel {
     func openRoom(_ roomID: String,
                   stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
         // Claiming the conversation type is not authority: such a room has no transcript here.
-        guard !companyWorkspace.isQuarantinedConversation(roomID) else { return nil }
+        guard !signOutInProgress, stillCurrent(),
+              !companyWorkspace.isQuarantinedConversation(roomID) else { return nil }
+        discardPreparedChatRestore(keeping: nil)
         let rows = productRooms()
         guard let row = rows.first(where: { $0.id == roomID && $0.canOpen }) else { return nil }
         if row.isInvitation {
@@ -3877,7 +4110,8 @@ final class LiveAppModel {
             LiveFlowLog.botRoom(.open, outcome: "reused", roomID: roomID)
         }
         guard stillCurrent() else { return nil }
-        openConversation(roomID: roomID, row: row)
+        let trace = cachedPersonalRoom(roomID) != nil ? ChatOpenTrace() : nil
+        openConversation(roomID: roomID, row: row, trace: trace)
         return conversation?.roomID
     }
 
@@ -3968,6 +4202,11 @@ final class LiveAppModel {
     /// goes out if the person reached the bottom, and the timeline is freed
     /// once sends already tapped reach the SDK (§2.3 rule 8).
     func closeConversation() {
+        preparedChatRestore = nil
+        stopConversationAttach()
+        liveMatrix?.stopObservingRoomLook()
+        openRoomLook = .default
+        stopAgentScreen()
         conversationMembersTask?.cancel()
         conversationMembersTask = nil
         conversationMembers = []
@@ -4008,7 +4247,8 @@ final class LiveAppModel {
         return controller
     }
 
-    private func openConversation(roomID: String, row: LiveProductRoom, isRestore: Bool = false) {
+    private func openConversation(roomID: String, row: LiveProductRoom, isRestore: Bool = false,
+                                  trace: ChatOpenTrace? = nil) {
         // A conversation is named for the other people, from the platform's record, never
         // from the Matrix room name. The person's own Chief of Staff is "Private Chief of
         // Staff" in its header and composer (desktop #114).
@@ -4020,7 +4260,9 @@ final class LiveAppModel {
             companyWorkspace.copy?.channelName(claim.displayName, isDefault: claim.isDefault)
                 ?? claim.displayName
         } ?? companyWorkspace.conversationClaim(roomID: roomID)?.title ?? row.title
-        guard let current = context, let info = conversationInfo(roomID: roomID, title: title,
+        guard !signOutInProgress, let current = context, let liveMatrix,
+              liveMatrix.roomMembership(roomID) == .joined,
+              let info = conversationInfo(roomID: roomID, title: title,
                                                                  ownUserID: current.runtime.ticket.session.userID)
         else { return }
         let lastChat = LastPersonalChatStore(matrixUserID: info.context.ownUserID)
@@ -4041,52 +4283,54 @@ final class LiveAppModel {
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: Self.typingFactory(for: info))
         store.onUnsentAfterClose = { [weak self] text in self?.keepUnsentText(text, roomID: roomID) }
-        store.onMessageSent = { LiveReporting.shared.messageSent() }
+        let outgoingShareAccount = shareAccount
+        store.onMessageSent = { [weak self] in
+            LiveReporting.shared.messageSent()
+            if let outgoingShareAccount { self?.shareIntake.sent(roomID: roomID, account: outgoingShareAccount) }
+        }
         store.accountOffersRecovery = offersHistoryRecovery
+        store.openTrace = trace
         conversation = store
         conversationAvatar = row.avatar
-        conversationOpenedRoom = row
+        conversationOpenedRoom = row.id == roomID ? row : productRooms().first { $0.id == roomID }
+        let cachedRoom = cachedPersonalRoom(roomID)
+        conversationMembers = cachedRoom?.memberProfiles ?? []
         attachConversation()
-        rememberOpenedPersonalChat(roomID, store: lastChat)
+        if !isRestore { rememberOpenedPersonalChat(roomID, store: lastChat) }
         if firstRunMarker == .unknown {
             Task { @MainActor [weak self] in await self?.refreshFirstRunMarker() }
         }
-        if let session = liveMatrix {
-            let ownUserID = info.context.ownUserID
-            let localeIdentifier = appLanguage
-            // The member list in chat info is for personal groups; a company
-            // channel's people come from the company roster. Both feed the
-            // composer's `@` picker.
-            let roster = companyWorkspace.mentionRoster(roomID: roomID)
-            conversationMembersTask = Task { @MainActor [weak self, weak session] in
-                guard let self, let session, let members = await session.members(roomID: roomID) else { return }
-                let ordered = await Task.detached(priority: .userInitiated) {
-                    let locale = Locale(identifier: localeIdentifier)
-                    return members.sorted { left, right in
-                        if (left.userID == ownUserID) != (right.userID == ownUserID) {
-                            return left.userID == ownUserID
-                        }
-                        let order = left.displayName.compare(
-                            right.displayName,
-                            options: [.caseInsensitive, .diacriticInsensitive],
-                            range: nil,
-                            locale: locale
-                        )
-                        if order != .orderedSame { return order == .orderedAscending }
-                        return left.userID < right.userID
+        let ownUserID = info.context.ownUserID
+        let sessionEpoch = liveMatrix.sessionEpoch
+        let localeIdentifier = appLanguage
+        let roster = companyWorkspace.mentionRoster(roomID: roomID)
+        conversationMembersTask = Task { @MainActor [weak self, weak liveMatrix, weak store] in
+            guard let self, let liveMatrix, let store,
+                  let members = await liveMatrix.members(roomID: roomID, enrichRoster: true) else { return }
+            let ordered = await Task.detached(priority: .userInitiated) {
+                let locale = Locale(identifier: localeIdentifier)
+                return members.sorted { left, right in
+                    if (left.userID == ownUserID) != (right.userID == ownUserID) {
+                        return left.userID == ownUserID
                     }
-                }.value
-                guard !Task.isCancelled,
-                      self.liveMatrix === session,
-                      self.conversation?.roomID == roomID else { return }
-                // Seen faces need the real member profile in assistant/app
-                // chats too, even though those chats have no Members panel.
-                self.conversationMembers = ordered
-                self.requestHandles(for: ordered.map(\.userID))
-                self.conversation?.setMentionCandidates(MentionRules.candidates(
-                    members: ordered.map { (userID: $0.userID, displayName: $0.displayName) },
-                    roster: roster, ownUserID: ownUserID))
-            }
+                    let order = left.displayName.compare(
+                        right.displayName,
+                        options: [.caseInsensitive, .diacriticInsensitive],
+                        range: nil,
+                        locale: locale
+                    )
+                    if order != .orderedSame { return order == .orderedAscending }
+                    return left.userID < right.userID
+                }
+            }.value
+            guard !Task.isCancelled, self.liveMatrix === liveMatrix, liveMatrix.sessionEpoch == sessionEpoch,
+                  self.conversation === store, liveMatrix.roomMembership(roomID) == .joined else { return }
+            // Seen faces and the mention picker also use these profiles in rooms without a Members panel.
+            self.conversationMembers = ordered
+            self.requestHandles(for: ordered.map(\.userID))
+            store.setMentionCandidates(MentionRules.candidates(
+                members: ordered.map { (userID: $0.userID, displayName: $0.displayName) },
+                roster: roster, ownUserID: ownUserID))
         }
     }
 
@@ -4111,15 +4355,67 @@ final class LiveAppModel {
     /// one. Called on open and each time a session is established (start,
     /// restart, renewal).
     private func attachConversation() {
-        guard let conversation, let liveMatrix, liveMatrix.isReady else { return }
-        do {
-            let room = try liveMatrix.room(id: conversation.roomID)
-            Task { await conversation.attach(room: room) }
-        } catch {
-            // The session is up but has no such room: sends held for it go
-            // back to the composer rather than wait forever.
-            conversation.attachFailed()
+        guard let conversation, let liveMatrix, !signOutInProgress,
+              conversationAttachSession !== liveMatrix || conversationAttachEpoch != liveMatrix.sessionEpoch else { return }
+        let roomID = conversation.roomID
+        let localJoin = cachedPersonalRoom(roomID) != nil
+        guard localJoin || liveMatrix.isReady else { return }
+        stopConversationAttach()
+        conversationAttachSession = liveMatrix
+        let epoch = liveMatrix.sessionEpoch
+        conversationAttachEpoch = epoch
+        conversationAttachTask = Task { @MainActor [weak self, weak liveMatrix, weak conversation] in
+            guard let self, let liveMatrix, let conversation, !Task.isCancelled,
+                  self.liveMatrix === liveMatrix, liveMatrix.sessionEpoch == epoch,
+                  self.conversation === conversation else { return }
+            if localJoin {
+                await liveMatrix.attachJoinedConversation(conversation)
+            } else if let room = try? liveMatrix.room(id: roomID) {
+                await conversation.attach(room: room) { [weak self, weak liveMatrix] in
+                    guard let self, let liveMatrix else { return false }
+                    return self.liveMatrix === liveMatrix && liveMatrix.sessionEpoch == epoch
+                        && room.membership() == .joined
+                }
+            } else {
+                conversation.attachFailed()
+            }
+            if !Task.isCancelled, self.conversation === conversation, self.liveMatrix === liveMatrix,
+               liveMatrix.sessionEpoch == epoch,
+               conversation.initialTimelineState == .unavailable {
+                self.conversationAttachSession = nil
+            }
         }
+        if liveMatrix.isReady { observeConversationLook(on: liveMatrix, roomID: roomID) }
+    }
+
+    private func observeConversationLook(on liveMatrix: LiveMatrixSession, roomID: String) {
+        liveMatrix.observeRoomLook(roomID: roomID) { [weak self, weak liveMatrix] value in
+            guard let self, let liveMatrix, self.liveMatrix === liveMatrix,
+                  self.conversation?.roomID == roomID else { return }
+            self.openRoomLook = value
+        }
+    }
+
+    private func stopConversationAttach() {
+        conversationAttachTask?.cancel()
+        conversationAttachTask = nil
+        conversationAttachSession = nil
+        conversationAttachEpoch = nil
+    }
+
+    private func detachConversationForReplacement() {
+        stopConversationAttach()
+        conversation?.detach()
+    }
+
+    private func cachedPersonalRoom(_ roomID: String) -> LiveMatrixRoomRow? {
+        guard case let .signedIn(account) = stage, !signOutInProgress, let context,
+              account.matrixUserID == context.runtime.ticket.session.userID,
+              context.installation.id == appAccountInstallationID,
+              companyWorkspace.personalChatRestoreClassification(roomID) == .personal,
+              let room = liveMatrix?.cachedJoinedRoomRow(roomID),
+              PersonalChatRestorePolicy.isLocalPersonalCandidate(room) else { return nil }
+        return room
     }
 
     /// A send refused after its chat was closed: its text joins the room's
@@ -4134,14 +4430,21 @@ final class LiveAppModel {
     }
 
     /// `/agents` and room membership can arrive after a deep link opened the
-    /// chat. Desktop reprojects when its agent key changes; rebuild our SDK
-    /// mapper as well because old items were mapped before that identity existed.
+    /// chat. Rebuild only when that identity changes what the SDK mapped.
     @discardableResult
     private func refreshConversationIdentity() -> Bool {
-        guard let conversation, let current = context,
-              let info = conversationInfo(roomID: conversation.roomID, title: conversation.title,
-                                          ownUserID: current.runtime.ticket.session.userID),
-              conversation.updateRoomInfo(info, makeTyping: Self.typingFactory(for: info)) else { return false }
+        guard let conversation, let current = context else { return false }
+        guard let info = conversationInfo(roomID: conversation.roomID, title: conversation.title,
+                                          ownUserID: current.runtime.ticket.session.userID) else {
+            if privateCosTurnProof != nil {
+                privateCosTurnProof = nil
+                privateCosTurnLease.reset()
+                conversation.withdrawPrivateCosTurnBinding()
+            }
+            return false
+        }
+        guard conversation.updateRoomInfo(info, makeTyping: Self.typingFactory(for: info)) else { return false }
+        stopConversationAttach()
         attachConversation()
         return true
     }
@@ -4157,9 +4460,7 @@ final class LiveAppModel {
         for agent in agentsRead.value?.agents ?? [] where agent.status == .active {
             if let user = agent.matrixUser?.rawValue { agentByUser[user] = agent }
         }
-        let candidates = MobileAgentRoomPolicy.candidateUserIDs(memberCount: room.memberCount,
-                                                                heroes: room.memberUserIDs,
-                                                                latestSenderID: room.latestSenderID)
+        let candidates = room.conversationCandidates(ownUserID: ownUserID)
         var context: RoomContext
         if let conversation = companyWorkspace.conversationClaim(roomID: roomID) {
             // A company DM is a conversation between people (a group DM a group), whatever the
@@ -4170,7 +4471,10 @@ final class LiveAppModel {
             context.companyTurnScope = .channel(threadRoot: nil, binding: nil)
         } else if let agent = candidates.first(where: { agentByUser[$0] != nil }) {
             context = RoomContext(kind: .assistant, ownUserID: ownUserID, agentUserIDs: [agent])
-        } else if let bot = botUserID(for: room) ?? candidates.first(where: { catalogBotUserIDs.contains($0) }) {
+        } else if let bot = MobileAppBotRoomPolicy.botUserID(
+            heroes: room.memberUserIDs, latestSenderID: room.provisionalPeer(ownUserID: ownUserID),
+            isDirect: room.isDirect, catalogBotUserIDs: catalogBotUserIDs
+        ) ?? candidates.first(where: { catalogBotUserIDs.contains($0) }) {
             context = RoomContext(kind: .appBot, ownUserID: ownUserID, agentUserIDs: [bot])
         } else {
             context = RoomContext(kind: room.memberCount > 2 ? .group : .person, ownUserID: ownUserID)
@@ -4185,15 +4489,15 @@ final class LiveAppModel {
             }
             context.companyTurnScope = .privateCos(binding: binding)
         }
-        context.showsGroupThreads = liveMatrix?.isReady == true
-            && peopleChatActions(in: room, kind: context.kind) == .peopleGroup
+        context.showsGroupThreads = peopleChatActions(in: room, kind: context.kind) == .peopleGroup
         var info = ConversationRoomInfo(roomID: roomID, title: title, context: context,
                                         knownNames: knownAgentAndBotNames,
                                         catalogBotUserIDs: catalogBotUserIDs,
                                         languageCode: appLanguage,
                                         roomIsEncrypted: room.isEncrypted,
                                         isMarkedUnread: room.isMarkedUnread,
-                                        shareActivity: shareActivity)
+                                        shareActivity: shareActivity,
+                                        confirmedMemberUserIDs: room.membersConfirmed ? Set(room.memberUserIDs) : nil)
         if case .channel = context.companyTurnScope {
             info.roomMentionAuthority = companyWorkspace.viewerMayMentionChannel(roomID: roomID)
         }
@@ -4261,13 +4565,14 @@ final class LiveAppModel {
 
     func readCompanyChannelTurnBinding(_ claim: CompanyRoomClaim, session: LiveMatrixSession,
                                        ownUserID: String) async -> CompanyTurnBinding? {
+        let epoch = session.sessionEpoch
         guard liveMatrix === session, let client = domainClient, let companyID = try? NativeID(claim.companyID),
               let agent = try? await client.companyChannelAgent(companyID: companyID),
               agent.userID != ownUserID,
               let members = await session.members(roomID: claim.roomID),
               members.contains(where: { $0.userID == ownUserID }),
               members.contains(where: { $0.userID == agent.userID }),
-              !Task.isCancelled, domainClient === client, liveMatrix === session,
+              !Task.isCancelled, domainClient === client, liveMatrix === session, session.sessionEpoch == epoch,
               companyWorkspace.claim(roomID: claim.roomID) == claim else { return nil }
         return CompanyTurnBinding(companyID: claim.companyID, agentPrincipal: agent.principal.rawValue,
                                   agentUserID: agent.userID, roomID: claim.roomID,
@@ -4354,6 +4659,8 @@ final class LiveAppModel {
     func sceneBecameActive() {
         Task { [weak self] in await self?.applePurchases.replayUnfinished() }
         isSceneActive = true
+        shareIntake.setForeground(true)
+        activeAgentScreen?.resume()
         startSessionKeepAlive()
         if returningFromBackground {
             returningFromBackground = false
@@ -4370,6 +4677,14 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
+        shareIntake.setForeground(false)
+        if let cleanup = activeAgentScreen?.suspend() {
+            let assertion = LiveBackgroundAssertion(name: "atum.screen-release")
+            Task {
+                await cleanup.value
+                assertion.end()
+            }
+        }
         returningFromBackground = true
         // B13: nothing is marked read in the background.
         conversation?.bottomVisible = false
@@ -4524,6 +4839,10 @@ final class LiveAppModel {
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
         await refreshDomainReads()
+        assistantProjections.refreshVisiblePets()
+        for agent in agentsRead.value?.agents ?? [] where assistantProjections.didRequestPlace(for: agent) {
+            if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
+        }
         if let phoneApprovals { Task { await phoneApprovals.refresh() } }
         await refreshCompanyWorkspace()
         if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
@@ -4929,15 +5248,22 @@ final class LiveAppModel {
         }
         matrix.onRoomsChanged = { [weak self, weak matrix] rooms in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
-            self.roomPublicationRevision &+= 1
-            if let accountID = self.context?.runtime.ticket.session.userID {
-                LastPersonalChatStore(matrixUserID: accountID).pruneExitedRooms(membership: matrix.roomMembership)
+            if matrix.roomRosterProvenance == .synced {
+                self.roomPublicationRevision &+= 1
+                if let accountID = self.context?.runtime.ticket.session.userID {
+                    LastPersonalChatStore(matrixUserID: accountID).pruneExitedRooms(membership: matrix.roomMembership)
+                }
+                self.reconcileRoomMutations(with: rooms, revision: self.roomPublicationRevision)
             }
             self.requestHandles(for: rooms.filter { $0.isDirect }.flatMap(\.memberUserIDs))
-            self.reconcileRoomMutations(with: rooms, revision: self.roomPublicationRevision)
             self.reconcileFounderBindingFromKnownMarker()
             self.notesSelfRoomsChanged(rooms)
             self.refreshConversationIdentity()
+        }
+        matrix.onRoomMutationAcknowledged = { [weak self, weak matrix] id in
+            guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.roomPublicationRevision &+= 1
+            self.reconcileRoomMutations(with: matrix.rooms, revision: self.roomPublicationRevision, acknowledgedRoomID: id)
         }
         matrix.onSessionInvalid = { [weak self, weak matrix] in
             guard let self, let matrix else { return }
@@ -4945,7 +5271,12 @@ final class LiveAppModel {
         }
         matrix.onSessionReady = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
-            if !self.refreshConversationIdentity() { self.attachConversation() }
+            if self.conversationAttachSession === matrix, self.conversationAttachEpoch == matrix.sessionEpoch,
+               let roomID = self.conversation?.roomID {
+                self.observeConversationLook(on: matrix, roomID: roomID)
+            } else {
+                self.attachConversation()
+            }
             Task { @MainActor [weak self] in
                 await self?.refreshShareActivity()
                 await self?.refreshAppBotPointers()
@@ -5126,7 +5457,9 @@ final class LiveAppModel {
         context = nil
         clearCompanyAccountScope()
         do {
+            try shareIntake.suspendIntake()
             let receipt = try StrandedSessionArchive(marker: marker).archive()
+            await shareIntake.clearAccount()
             LiveFlowLog.session(.continuity, outcome: "sign_in_again_archived", code: receipt.logCode)
         } catch {
             LiveAuthDiagnostics.record(phase: "sign_in_again_archive", error: error)
@@ -5163,6 +5496,7 @@ final class LiveAppModel {
         if let runtime = context?.runtime { await runtime.pause() }
         if let current = context { await withdrawDrive(current, reason: .forcedSessionEnd) }
         else { await withdrawContextlessDrive(reason: .forcedSessionEnd) }
+        try? shareIntake.suspendIntake()
         context = nil
         domainClient = nil
         clearCompanyAccountScope()
@@ -5262,7 +5596,7 @@ final class LiveAppModel {
                                        runtime: runtime,
                                        domainRefresh: domain.refresh)
                 context = signedIn
-                publishSignedIn(signedIn)
+                publishSignedIn(signedIn, betaFeatures: domain.betaFeatures)
                 LiveReporting.shared.signInCompleted()
                 LiveAuthDiagnostics.recordSuccess()
             } catch {
@@ -5308,7 +5642,7 @@ final class LiveAppModel {
                                    runtime: context.runtime,
                                    domainRefresh: domain.refresh)
             self.context = signedIn
-            publishSignedIn(signedIn)
+            publishSignedIn(signedIn, betaFeatures: domain.betaFeatures)
             LiveReporting.shared.signInCompleted()
             LiveAuthDiagnostics.recordSuccess()
         } catch {
@@ -5368,6 +5702,7 @@ final class LiveAppModel {
                                    domainRefresh: domain.refresh)
             context = repaired
             domainClient = makeDomainClient(refresh: domain.refresh, metadata: metadata)
+            betaFeatureState.record(domain.betaFeatures)
             domainRecoveryState = .available
             LiveAuthDiagnostics.recordSuccess()
             await refreshDomainReads()
@@ -5396,7 +5731,9 @@ final class LiveAppModel {
 
     private func performBootstrap() async {
         LiveAuthDiagnostics.clear()
-        do { _ = try localSignOut?.resumePending() }
+        do {
+            if try localSignOut?.resumePending() != nil { await shareIntake.clearAccount() }
+        }
         catch {
             LiveAuthDiagnostics.record(phase: "bootstrap_sign_out_resume", error: error)
             launchFailureOutcome = .retryLaunch
@@ -5424,6 +5761,7 @@ final class LiveAppModel {
         do {
             failurePhase = "bootstrap_installation"
             guard let installation = try marker.load() else {
+                await shareIntake.clearAccount()
                 failurePhase = "bootstrap_empty_inventory"
                 // Attributes only; throws when the Keychain cannot be read
                 // (the quiet retry state, below).
@@ -5475,11 +5813,13 @@ final class LiveAppModel {
                               domainRefresh: nil)
             var domainFailure: (any Error)?
             var restoredDomainRefresh: OIDCGrantRefresh?
+            var restoredDomainAccount: OIDCRestoredAccount?
             do {
                 failurePhase = "bootstrap_domain"
                 let domain = try domainStore.resume(installation: marker)
                 try domain.account.reconcile(matrix: runtime.ticket)
                 restoredDomainRefresh = try OIDCGrantRefresh(resuming: domain)
+                restoredDomainAccount = domain.account
                 domainRecoveryState = .available
             } catch {
                 domainFailure = error
@@ -5500,7 +5840,7 @@ final class LiveAppModel {
                                     code: LiveAuthDiagnostics.code(domainFailure))
                 publishSignedIn(resumed)
             } else {
-                publishSignedIn(resumed)
+                publishSignedIn(resumed, restoredAccount: restoredDomainAccount)
                 LiveAuthDiagnostics.recordSuccess()
             }
         } catch {
@@ -5562,28 +5902,42 @@ final class LiveAppModel {
             .signIn(clients: clients, metadata: metadata, transport: transport)
     }
 
-    private func publishSignedIn(_ current: Context) {
+    private func publishSignedIn(_ current: Context, betaFeatures: Bool? = nil,
+                                 restoredAccount: OIDCRestoredAccount? = nil) {
         personalChatRestoreSession.begin(installationID: current.installation.id)
         if appAccountInstallationID != current.installation.id {
             invalidateAppAccount(nextInstallationID: current.installation.id)
         }
+        activateDisplayScopes(current)
+        let profile = nativeDisplay.profile.entry?.value
         let fallback = LiveAccountSummary(matrixUserID: current.runtime.ticket.session.userID,
-                                          displayName: nil)
+                                          displayName: profile?.displayName, avatarURL: profile?.avatarURL)
         handleStore.bind(owner: fallback.matrixUserID)
         ownerTimeZone.begin(accountID: fallback.matrixUserID)
-        loadChatListSnapshot(accountID: fallback.matrixUserID)
+        betaFeatureState.beginAccountScope(fallback.matrixUserID)
+        if let betaFeatures { betaFeatureState.record(betaFeatures) }
         stage = .signedIn(fallback)
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
-        beginProduct(current)
+        beginProduct(current, restoredAccount: restoredAccount)
+        refreshDisplayProfile(current)
+    }
+
+    private func refreshDisplayProfile(_ current: Context) {
+        let request = nativeDisplay.begin(.profile)
         Task { @MainActor [weak self] in
-            guard let self,
-                  let profile = await current.runtime.currentProfile(),
-                  profile.displayName != nil || profile.avatarURL != nil,
+            let profile = await current.runtime.currentProfile().map {
+                NativeDisplayProfile(displayName: $0.displayName, avatarURL: $0.avatarURL)
+            }
+            guard let self, !self.signOutInProgress,
+                  self.context?.runtime === current.runtime,
                   self.context?.installation == current.installation,
                   case let .signedIn(existing) = self.stage,
-                  existing.matrixUserID == fallback.matrixUserID else { return }
-            self.stage = .signedIn(LiveAccountSummary(matrixUserID: fallback.matrixUserID,
+                  existing.matrixUserID == current.runtime.ticket.session.userID else { return }
+            let result: Result<NativeDisplayProfile, NativeDisplayRefresh.Condition> =
+                profile.map(Result.success) ?? .failure(.failed)
+            guard self.nativeDisplay.finishProfile(result, request: request), let profile else { return }
+            self.stage = .signedIn(LiveAccountSummary(matrixUserID: existing.matrixUserID,
                                                       displayName: profile.displayName,
                                                       avatarURL: profile.avatarURL))
         }
@@ -5603,12 +5957,14 @@ final class LiveAppModel {
         } catch {
             return .failed
         }
-        guard context?.installation == current.installation,
+        guard context?.runtime === current.runtime, !signOutInProgress,
+              context?.installation == current.installation,
               case let .signedIn(existing) = stage,
               existing.matrixUserID == before.matrixUserID else { return .failed }
         stage = .signedIn(LiveAccountSummary(matrixUserID: existing.matrixUserID,
                                              displayName: name,
                                              avatarURL: existing.avatarURL))
+        nativeDisplay.replaceProfile(.init(displayName: name, avatarURL: existing.avatarURL))
         return .saved
     }
 
@@ -5622,16 +5978,23 @@ final class LiveAppModel {
         } catch {
             return .failed
         }
-        guard context?.installation == current.installation,
+        guard context?.runtime === current.runtime, !signOutInProgress,
+              context?.installation == current.installation,
               case let .signedIn(existing) = stage,
               existing.matrixUserID == before.matrixUserID else { return .failed }
         stage = .signedIn(LiveAccountSummary(matrixUserID: existing.matrixUserID,
                                              displayName: existing.displayName,
                                              avatarURL: avatarURL))
+        nativeDisplay.replaceProfile(.init(displayName: existing.displayName, avatarURL: avatarURL))
         return .saved
     }
 
-    private func invalidateAppAccount(nextInstallationID: UUID? = nil) {
+    private func invalidateAppAccount(nextInstallationID: UUID? = nil, preserveChatList: Bool = false) {
+        if nextInstallationID == nil || appAccountInstallationID != nil || nativeDisplay.generation != nil {
+            retireDisplayScopes(clear: !preserveChatList, clearNative: true)
+        }
+        retiredAssistantIDs.removeAll()
+        stopAgentScreen()
         handleStore.bind(owner: nil)
         roomTurnStops.removeAll()
         cancelAppOnboarding()
@@ -5640,8 +6003,14 @@ final class LiveAppModel {
         appRouteFailed = false
         appAccountGeneration &+= 1
         appAccountInstallationID = nextInstallationID
-        appWorkspaces.removeAll()
-        appWorkspaceReadAt.removeAll()
+        lookGalleryTask?.cancel()
+        lookGalleryTask = nil
+        liveMatrix?.stopObservingRoomLook()
+        openRoomLook = .default
+        roomLookWrites.removeAll()
+        lookAssets.endAccountScope()
+        appCatalogRefresh.begin()
+        appWorkspaceReads.reset()
         appShortcuts.removeAll()
         appShortcutWriteOperations.removeAll()
         appShortcutMutationRevisions.removeAll()
@@ -5708,6 +6077,17 @@ final class LiveAppModel {
         )
     }
 
+    private func readBetaFeatures(using client: NativeDomainClient, account: OIDCRestoredAccount) {
+        Task { @MainActor [weak self] in
+            guard let self, self.domainClient === client, !self.signOutInProgress else { return }
+            await self.betaFeatureState.refresh {
+                let me = try await client.me(for: account)
+                guard self.domainClient === client, !self.signOutInProgress else { throw CancellationError() }
+                return me.betaFeatures
+            }
+        }
+    }
+
     /// Pull-to-refresh and foreground return may repair discovery, a locked
     /// Keychain, or another temporary local failure. A definitive interrupted
     /// spend is never retried silently; Home keeps the one sign-in action.
@@ -5728,7 +6108,9 @@ final class LiveAppModel {
             try resume.account.reconcile(matrix: current.runtime.ticket)
             let refresh = try OIDCGrantRefresh(resuming: resume)
             guard context?.installation == current.installation else { return }
-            domainClient = makeDomainClient(refresh: refresh, metadata: metadata)
+            let client = makeDomainClient(refresh: refresh, metadata: metadata)
+            domainClient = client
+            readBetaFeatures(using: client, account: resume.account)
             domainRecoveryState = .available
             LiveFlowLog.session(.continuity, outcome: "account_service_restored_silently")
         } catch {
@@ -5741,7 +6123,7 @@ final class LiveAppModel {
         }
     }
 
-    private func beginProduct(_ current: Context) {
+    private func beginProduct(_ current: Context, restoredAccount: OIDCRestoredAccount?) {
         beginCompanyAccountScope(current.runtime.ticket.session.userID)
         let avatarThumbnailScope = MatrixAvatarThumbnailCache.shared.beginAccountScope(
             sessionGeneration: current.runtime.ticket.generation
@@ -5769,8 +6151,7 @@ final class LiveAppModel {
         firstRunMarker = .unknown
         agentsRead.clear()
         appsRead.clear()
-        appWorkspaces.removeAll()
-        appWorkspaceReadAt.removeAll()
+        appWorkspaceReads.updateCatalog(nil)
         appShortcuts.removeAll()
         appShortcutWriteOperations.removeAll()
         appShortcutMutationRevisions.removeAll()
@@ -5820,14 +6201,19 @@ final class LiveAppModel {
                 throw OIDCFailure.invalidConfiguration
             }
             let refresh: OIDCGrantRefresh
+            let account: OIDCRestoredAccount?
             if let established = current.domainRefresh {
                 refresh = established
+                account = restoredAccount
             } else {
                 let resume = try current.domainStore.resume(installation: marker)
                 try resume.account.reconcile(matrix: current.runtime.ticket)
                 refresh = try OIDCGrantRefresh(resuming: resume)
+                account = resume.account
             }
-            domainClient = makeDomainClient(refresh: refresh, metadata: metadata)
+            let client = makeDomainClient(refresh: refresh, metadata: metadata)
+            domainClient = client
+            if let account { readBetaFeatures(using: client, account: account) }
             domainRecoveryState = .available
         } catch {
             storeCommerce.reset()
@@ -6879,7 +7265,7 @@ final class LiveAppModel {
             guard MobileMatrixSessionKeepAlivePolicy.isExpired(
                 expiresAt: current.runtime.ticket.session.expiresAt, now: Date()
             ) else { return RenewalAttempt(result: .unreachable, code: LiveAuthDiagnostics.code(error)) }
-            conversation?.detach()
+            detachConversationForReplacement()
             _ = await session.suspendForRuntimeReplacement(retaining: .offline)
             await current.runtime.pause()
             return RenewalAttempt(result: .unreachable, code: LiveAuthDiagnostics.code(error))
@@ -6889,7 +7275,14 @@ final class LiveAppModel {
 
         // The open chat keeps its rows and draft; sends tapped now wait in
         // its store and go out once it reattaches to the new session.
-        conversation?.detach()
+        retireDisplayScopes(clear: false)
+        defer {
+            if context?.runtime === current.runtime, !signOutInProgress, case .signedIn = stage {
+                activateDisplayScopes(current)
+                if let catalog = appsRead.value { appWorkspaceReads.updateCatalog(catalog) }
+            }
+        }
+        detachConversationForReplacement()
         _ = await session.suspendForRuntimeReplacement()
         await current.runtime.pause()
         guard self.liveMatrix === session,
@@ -6960,6 +7353,9 @@ final class LiveAppModel {
                                              domainRefresh: accountFailure == nil ? current.domainRefresh : nil)
             context = replacementContext
             liveMatrix = replacement
+            activateDisplayScopes(replacementContext)
+            if let catalog = appsRead.value { appWorkspaceReads.updateCatalog(catalog) }
+            refreshDisplayProfile(replacementContext)
             matrixRecoverySnapshot = nil
             beginRecoveryObservation(current: replacementContext, matrix: replacement)
             builtRuntime = nil
@@ -6997,7 +7393,9 @@ final class LiveAppModel {
         guard domainClient == nil, let metadata else { return }
         do {
             let refresh = try OIDCGrantRefresh(resuming: resume)
-            domainClient = makeDomainClient(refresh: refresh, metadata: metadata)
+            let client = makeDomainClient(refresh: refresh, metadata: metadata)
+            domainClient = client
+            readBetaFeatures(using: client, account: resume.account)
             domainRecoveryState = .available
             LiveFlowLog.session(.continuity, outcome: "account_service_restored")
             Task { @MainActor [weak self] in
@@ -7015,17 +7413,23 @@ final class LiveAppModel {
         }
     }
 
-    private func refreshDomainReads() async {
+    private func refreshDomainReads(prioritizingWorkspace slug: String? = nil) async {
+        let catalogRevision = appCatalogRefresh.begin()
         if domainClient == nil { await restoreDomainAccessSilently() }
+        guard let current = context, let displayGeneration = nativeDisplay.generation,
+              !signOutInProgress, !Task.isCancelled else { return }
         guard let domainClient else {
             agentsRead.fail(.unavailable)
-            appsRead.fail(.unavailable)
+            nativeDisplay.finishRoster(.failure(.unavailable), request: nativeDisplay.begin(.roster))
+            if appCatalogRefresh.canPublish(catalogRevision) { appsRead.fail(.unavailable) }
             officialAccountsRead.fail(.unavailable)
             storeCatalogRead.fail(.unavailable)
             walletRead.fail(.unavailable)
             assistantLifecycleCapability = nil
             return
         }
+        let appGeneration = appAccountGeneration
+        refreshLookGallery(using: domainClient)
         let officialScope = context.map {
             OfficialAccountsRetryCadence.Scope(
                 accountID: $0.runtime.ticket.session.userID,
@@ -7035,7 +7439,7 @@ final class LiveAppModel {
         let readOfficial = officialScope.map {
             officialAccountsCadence.begin(scope: $0, now: Date())
         } ?? false
-        async let agentsResponse = readAgents(using: domainClient)
+        async let rosterRefresh = refreshAgentRoster(using: domainClient)
         async let appsResponse = readApps(using: domainClient)
         async let officialAccountsResponse = readOfficialAccounts(if: readOfficial,
                                                                   using: domainClient)
@@ -7044,34 +7448,47 @@ final class LiveAppModel {
         async let walletResponse = readWallet(using: domainClient)
         let lifecycleGeneration = assistantLifecycleGeneration
         async let lifecycleCapability = readAssistantLifecycleCapability(using: domainClient)
-        let (agentsResult, appsResult, officialAccountsResult, storeCatalogResult,
+        let (_, appsResult, officialAccountsResult, storeCatalogResult,
              walletResult, lifecycleResult) = await (
-            agentsResponse, appsResponse, officialAccountsResponse, storeCatalogResponse,
+            rosterRefresh, appsResponse, officialAccountsResponse, storeCatalogResponse,
             walletResponse, lifecycleCapability
         )
-        if let currentClient = self.domainClient, currentClient !== domainClient {
+        guard self.domainClient === domainClient, context?.runtime === current.runtime,
+              nativeDisplay.generation == displayGeneration, !Task.isCancelled, !signOutInProgress else {
+            if let officialScope { officialAccountsCadence.abandon(scope: officialScope) }
             return
         }
-        apply(agentsResult, to: &agentsRead)
-        if case .success = agentsResult { assistantTurnStopUnavailable.removeAll() }
-        apply(appsResult, to: &appsRead)
-        refreshConversationIdentity()
+        let canPublishCatalog = !Task.isCancelled && self.domainClient === domainClient
+            && appAccountGeneration == appGeneration && appCatalogRefresh.canPublish(catalogRevision)
+        if canPublishCatalog {
+            switch appsResult {
+            case .success(let catalog):
+                appsRead.receive(catalog)
+                appWorkspaceReads.updateCatalog(catalog)
+            case .failure(.denied):
+                appsRead.clear()
+                appsRead.fail(.unavailable)
+                appWorkspaceReads.updateCatalog(nil, withdrawDisplay: true)
+            case .failure(.offline): appsRead.fail(.offline)
+            case .failure(.unavailable): appsRead.fail(.unavailable)
+            case .failure: appsRead.fail(.failed)
+            }
+            refreshConversationIdentity()
+        }
         apply(storeCatalogResult, to: &storeCatalogRead)
         applyWalletRefresh(walletResult, request: walletRequest, client: domainClient)
-        if self.domainClient === domainClient, let accountID = context?.runtime.ticket.session.userID {
-            let targets = (agentsRead.value?.agents ?? []).filter { $0.status == .active }.map { agent in
-                LiveStoreCommerce.Target(id: agent.id, principal: agent.principal, name: agent.displayName,
-                    roomID: liveMatrix?.rooms.first(where: { agentForRoom($0.roomID)?.id == agent.id })?.roomID)
-            }
-            storeCommerce.configure(account: accountID, client: domainClient, targets: targets)
-        }
-
+        configureCommerceTargets(client: domainClient, accountID: current.runtime.ticket.session.userID)
         if self.domainClient === domainClient,
            assistantLifecycleGeneration == lifecycleGeneration {
             assistantLifecycleCapability = lifecycleResult
         }
-        if case let .success(catalog) = appsResult {
-            await refreshAppWorkspaces(catalog: catalog, client: domainClient)
+        if let slug, self.domainClient === domainClient, appAccountGeneration == appGeneration {
+            _ = await refreshAppWorkspace(slug: slug)
+        }
+        if canPublishCatalog, case let .success(catalog) = appsResult,
+           !Task.isCancelled, self.domainClient === domainClient, appAccountGeneration == appGeneration,
+           appCatalogRefresh.canPublish(catalogRevision) {
+            appWorkspaceReads.prefetch(catalog, fetch: domainClient.appWorkspace(slug:))
         }
         if let officialAccountsResult, let officialScope {
             guard self.domainClient === domainClient else {
@@ -7104,35 +7521,83 @@ final class LiveAppModel {
         }
     }
 
-    private func refreshAppWorkspaces(catalog: AppCatalogResponse,
-                                      client: NativeDomainClient) async {
-        for descriptor in catalog.apps where descriptor.app == "moon" || descriptor.app == "andy" {
-            guard descriptor.hasSurface else { continue }
+    private func refreshLookGallery(using client: NativeDomainClient) {
+        lookGalleryTask?.cancel()
+        let generation = appAccountGeneration
+        let request = nativeDisplay.begin(.lookGallery)
+        lookGalleryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result: Result<[LookPack], NativeDisplayRefresh.Condition>
+            // A missing gallery (older platform, 404) is unavailable, not empty:
+            // the last good account-scoped gallery stays.
             do {
-                let workspace = try await client.appWorkspace(slug: descriptor.app)
-                guard domainClient === client,
-                      workspace.appVersionID == descriptor.appVersionID else { continue }
-                appWorkspaces[descriptor.app] = workspace
-            } catch {
-                // Preserve a last good current-account declaration. A failed
-                // read must not become an empty action list.
-                continue
+                if let gallery = try await client.lookGallery() { result = .success(gallery.items) }
+                else { result = .failure(.unavailable) }
             }
+            catch { result = .failure(self.displayCondition(for: error)) }
+            guard self.domainClient === client, self.appAccountGeneration == generation,
+                  !self.signOutInProgress else { return }
+            self.nativeDisplay.finishLookGallery(result, request: request)
         }
     }
 
-    private func readAgents(using client: NativeDomainClient) async -> ProductReadResult<AgentsResponse> {
+    @discardableResult
+    private func refreshAgentRoster(using client: NativeDomainClient) async -> AgentsResponse? {
+        guard let current = context, domainClient === client, !signOutInProgress,
+              let request = nativeDisplay.begin(.roster) else { return nil }
         let report = ownerTimeZone.report(deviceTimeZone: TimeZone.autoupdatingCurrent.identifier)
+        let result: Result<AgentsResponse, NativeDisplayRefresh.Condition>
         do {
             let read = try await client.agents(timeZone: report?.zone)
+            guard context?.runtime === current.runtime, domainClient === client,
+                  !signOutInProgress, !Task.isCancelled else { return nil }
             ownerTimeZone.record(report, acknowledgement: read.timeZoneAck)
-            return .success(read.response)
-        } catch { return .failure(domainCondition(for: error, value: AgentsResponse.self)) }
+            result = .success(read.response.retiring(retiredAssistantIDs))
+        } catch { result = .failure(displayCondition(for: error)) }
+        guard context?.runtime === current.runtime, context?.installation == current.installation,
+              domainClient === client, !signOutInProgress,
+              nativeDisplay.finishRoster(result, request: request) else { return nil }
+        switch result {
+        case .success(let response):
+            agentsRead.receive(response)
+            assistantTurnStopUnavailable.removeAll()
+        case .failure(.denied):
+            agentsRead.clear()
+            agentsRead.fail(.unavailable)
+        case .failure(.offline): agentsRead.fail(.offline); return nil
+        case .failure(.unavailable): agentsRead.fail(.unavailable); return nil
+        case .failure: agentsRead.fail(.failed); return nil
+        }
+        assistantProjections.reconcileAssistants(nativeDisplay.roster.entry?.value ?? [])
+        if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
+        refreshConversationIdentity()
+        configureCommerceTargets(client: client, accountID: current.runtime.ticket.session.userID)
+        return try? result.get()
     }
 
-    private func readApps(using client: NativeDomainClient) async -> ProductReadResult<AppCatalogResponse> {
+    private func configureCommerceTargets(client: NativeDomainClient, accountID: String) {
+        let targets = (agentsRead.value?.agents ?? []).filter { $0.status == .active }.map { agent in
+            LiveStoreCommerce.Target(id: agent.id, principal: agent.principal, name: agent.displayName,
+                roomID: liveMatrix?.rooms.first(where: { agentForRoom($0.roomID)?.id == agent.id })?.roomID)
+        }
+        storeCommerce.configure(account: accountID, client: client, targets: targets) { [weak self] in
+            guard let self, self.context?.runtime.ticket.session.userID == accountID else { return false }
+            return self.betaFeatures
+        }
+    }
+
+    private func displayCondition(for error: any Error) -> NativeDisplayRefresh.Condition {
+        if NativeDisplaySnapshots.wasWithdrawn(error) { return .denied }
+        switch domainCondition(for: error, value: AgentsResponse.self) {
+        case .offline: return .offline
+        case .unavailable: return .unavailable
+        default: return .failed
+        }
+    }
+
+    private func readApps(using client: NativeDomainClient) async -> Result<AppCatalogResponse, NativeDisplayRefresh.Condition> {
         do { return .success(try await client.apps()) }
-        catch { return .failure(domainCondition(for: error, value: AppCatalogResponse.self)) }
+        catch { return .failure(displayCondition(for: error)) }
     }
 
     private func readOfficialAccounts(if shouldRead: Bool, using client: NativeDomainClient)
@@ -7217,15 +7682,14 @@ final class LiveAppModel {
                                            bindings: companyWorkspace.privateCosBindings)
     }
 
-    var hasCachedChatList: Bool { !cachedChatList.isEmpty }
+    var hasCachedChatList: Bool { savedChatList != nil }
 
     /// True once the room list and both catalog reads are fresh. Until then
     /// the cached projection stays, so a failed or slow `/agents` or `/apps`
     /// can never turn known photos back into initials. A list with no cached
     /// rows still paints live rows after the bounded hold.
     var chatListIsAuthoritative: Bool {
-        guard let liveMatrix, liveMatrix.isReady, liveMatrix.hasCompletedInitialSync,
-              !liveMatrix.isLoadingRooms else { return false }
+        guard !signOutInProgress, liveMatrix?.roomRosterProvenance == .synced else { return false }
         return agentsRead.condition == .fresh && appsRead.condition == .fresh
     }
 
@@ -7233,17 +7697,44 @@ final class LiveAppModel {
     /// rows rather than keep the skeleton forever.
     var chatListHoldExpired: Bool { homeHoldExpired }
 
-    private func loadChatListSnapshot(accountID: String) {
-        guard cachedChatListAccountID != accountID else { return }
-        cachedChatListAccountID = accountID
-        cachedChatList = chatListSnapshots.load(accountID: accountID)?.rooms ?? []
+    private func activateDisplayScopes(_ current: Context) {
+        let accountID = current.runtime.ticket.session.userID
+        let scope = chatListSnapshots.begin(accountID: accountID, installationID: current.installation.id)
+        if chatListSnapshotScope != scope {
+            savedChatList = chatListSnapshots.load(scope)?.rooms
+            chatListSnapshotScope = scope
+        }
+        nativeDisplay.activate(.init(matrixUserID: accountID, installationID: current.installation.id))
+        for assistant in nativeDisplay.roster.entry?.value ?? [] where retiredAssistantIDs.contains(assistant.id) {
+            nativeDisplay.removeAssistant(assistant.identity)
+        }
+        bindNativeDisplayReaders()
+    }
+
+    private func bindNativeDisplayReaders() {
+        guard let generation = nativeDisplay.generation else { return }
+        assistantProjections.bindDisplayCache(nativeDisplay.snapshots, generation: generation)
+        appWorkspaceReads.bindDisplayCache(nativeDisplay.snapshots, generation: generation)
+    }
+
+    private func retireDisplayScopes(clear: Bool, clearNative: Bool? = nil) {
+        chatListSnapshots.retire(clear: clear)
+        chatListSnapshotScope = nil
+        if clear { savedChatList = nil }
+        let removesNativeDisplay = clearNative ?? clear
+        nativeDisplay.retire(clear: removesNativeDisplay)
+        if removesNativeDisplay { lookAssets.endAccountScope() }
+        assistantProjections.retire()
+        appWorkspaceReads.cancelReads()
     }
 
     /// Called after Home has rendered an authoritative live list. The row
     /// state saved here is exactly what the person saw, so the next launch
     /// paints photos and real previews instead of letters.
-    func recordChatListSnapshot(accountID: String, rows: [HomeRow]) {
-        guard chatListIsAuthoritative, !rows.isEmpty else { return }
+    func recordChatListSnapshot(scope: ChatListSnapshotSession.Scope?, rows: [HomeRow]) {
+        guard let scope, scope == chatListSnapshotScope, chatListIsAuthoritative,
+              context?.installation.id == scope.installationID,
+              context?.runtime.ticket.session.userID == scope.accountID else { return }
         let snapshot = rows.map { row in
             var snapshot = row.snapshotRow
             if let agent = agentsRead.value?.agents.first(where: { "agent:" + $0.id.rawValue == row.id }) {
@@ -7252,22 +7743,73 @@ final class LiveAppModel {
             }
             return snapshot
         }
-        guard snapshot != cachedChatList else { return }
-        cachedChatList = snapshot
-        try? chatListSnapshots.save(accountID: accountID, rooms: snapshot)
+        guard snapshot != savedChatList else { return }
+        do {
+            try chatListSnapshots.save(snapshot, for: scope)
+            savedChatList = snapshot
+        } catch { /* A later authoritative update can retry the write. */ }
     }
 
     private func clearChatListSnapshot() {
-        cachedChatList = []
-        cachedChatListAccountID = nil
-        chatListSnapshots.clear()
+        savedChatList = nil
+        chatListSnapshotScope = nil
+        chatListSnapshots.retire()
     }
 
-    /// Sign-out removes catalog avatar bytes, legacy thumbnail files and the
-    /// notification room directory. Matrix media lives in the SDK store.
-    private func clearAccountCaches() async {
+    /// Sign-out removes device-local model faces, catalog avatars, legacy
+    /// thumbnails, staged shares and the notification room directory.
+    private func clearAccountCaches(accountID: String?) async {
+        ModelNameMemory.clear(accountID: accountID)
+        await shareIntake.clearAccount()
         await AvatarDiskCache().removeAll()
         NotificationRoomPublisher.removeAll()
+    }
+
+    private var shareAccount: ShareAccount? {
+        guard case .signedIn = stage, !signOutInProgress, let ticket = context?.runtime.ticket else { return nil }
+        return ShareAccount(userID: ticket.session.userID, generation: ticket.generation)
+    }
+
+    func shareIntakeInput(rooms: [LiveProductRoom]) -> ShareIntake.Input? {
+        guard let account = shareAccount, let session = liveMatrix, session.isReady, session.hasPublishedRooms else { return nil }
+        let directory = ShareIntake.directory(account: account, products: rooms, rooms: session.rooms,
+                                             workspace: companyWorkspace, allows: allowsShareTarget)
+        return ShareIntake.Input(directory: directory, sessionID: ObjectIdentifier(session))
+    }
+
+    func updateShareIntake(_ input: ShareIntake.Input?) {
+        let session = liveMatrix
+        let account = input?.directory.account
+        shareIntake.update(input, session: session) { [weak self, weak session] roomID in
+            guard let self, let session, self.liveMatrix === session,
+                  self.shareAccount == account,
+                  let row = session.rooms.first(where: { $0.roomID == roomID }) else { return false }
+            return self.allowsShareTarget(row)
+        }
+    }
+
+    private func allowsShareTarget(_ row: LiveMatrixRoomRow) -> Bool {
+        let id = row.roomID
+        guard id.hasPrefix("!"), row.legacyAppBotMove == nil,
+              !(pendingRoomMutations[RoomMutationKey(roomID: id, kind: .lowPriority)]?.desired ?? row.isLowPriority),
+              !hiddenRooms.isHidden(roomID: id, latestTimestamp: row.latestTimestamp),
+              !MobileAppBotRoomAccountData.isHidden(hiddenAt: row.appBotHiddenAt, lastMessageAt: row.latestTimestamp ?? 0)
+        else { return false }
+        switch companyWorkspace.personalChatRestoreClassification(id) {
+        case let .company(claim):
+            return !companyWorkspace.isLeavePending(companyID: claim.companyID)
+                && companyWorkspace.channelsByCompany[claim.companyID]?.channels.contains {
+                    $0.room.roomId == id && $0.room.state == "ready" && $0.channel.state == .active
+                } == true
+        case let .conversation(claim):
+            return !companyWorkspace.isLeavePending(companyID: claim.companyID)
+                && claim.state == .active && companyWorkspace.conversations.isFresh(roomID: id)
+                && companyWorkspace.conversations.conversation(roomID: id)?.hidden == false
+        case .privateCos, .notesSelf, .quarantined, .unknown:
+            return false
+        case .personal:
+            return row.roomType == nil || row.roomType == "io.atum.assistant"
+        }
     }
 
     /// The signed-in Matrix account the notification room directory belongs to.
@@ -7276,14 +7818,15 @@ final class LiveAppModel {
     /// A pending restore can retry when its Matrix claim read settles.
     var personalChatRestoreRevision: UInt64 { liveMatrix?.personalChatClaimRevision ?? 0 }
     var hasPersonalChatAgentRoster: Bool { agentsRead.value != nil }
-    /// The Matrix readiness `restorePersonalChat` requires, initial sync
-    /// included. The shell retries on a change, even while `/agents` loads.
+    /// The SDK's first local room publication can admit a restore before sync.
     var personalChatRestoreMatrixReady: Bool {
-        guard let liveMatrix else { return false }
-        return liveMatrix.isReady && liveMatrix.hasCompletedInitialSync
-            && liveMatrix.hasPublishedRooms && !liveMatrix.isLoadingRooms
+        liveMatrix?.hasPublishedRooms == true
     }
     var personalChatRestoreRoomPublication: UInt64 { liveMatrix?.roomPublication ?? 0 }
+    var preparedChatRestoreTimeline: InitialChatTimelineState? {
+        guard preparedChatRestore != nil else { return nil }
+        return conversation?.initialTimelineState
+    }
 
     /// True while an input the restore policy reads is still arriving: the
     /// first room publication, the agent roster, workspace classification or
@@ -7292,6 +7835,7 @@ final class LiveAppModel {
     var personalChatRestoreIsWaiting: Bool {
         guard case .signedIn = stage, !signOutInProgress else { return false }
         guard let liveMatrix else { return true }
+        if let preparedChatRestoreTimeline { return preparedChatRestoreTimeline == .waiting }
         guard liveMatrix.error == nil else { return false }
         guard personalChatRestoreMatrixReady else { return true }
         if agentsRead.value == nil, agentsRead.condition == .loading { return true }
@@ -7305,7 +7849,8 @@ final class LiveAppModel {
 
     /// The shell calls this on launch (a tab return never restores). It owns the
     /// navigation generation and supplies a unique ID for each restore intent.
-    /// Opening and returning the canonical room ID happen without suspension.
+    /// Prepare the SDK timeline under the existing launch hold. The route
+    /// stays at the root until the first local batch resolves.
     @discardableResult
     func restorePersonalChat(for entry: PersonalChatRestoreEntry, intentID: UUID, hasExplicitRoute: Bool,
                              stillCurrent: @escaping @MainActor () -> Bool) -> String? {
@@ -7315,7 +7860,8 @@ final class LiveAppModel {
               personalChatRestoreSession.canRestore(installationID: context.installation.id,
                                                     signOutInProgress: signOutInProgress),
               personalChatRestoreMatrixReady, let liveMatrix,
-              entry != .launch || (conversation == nil && appBotRoomOpening == nil) else { return nil }
+              entry != .launch || ((conversation == nil || preparedChatRestore == intentID)
+                                   && appBotRoomOpening == nil) else { return nil }
         liveMatrix.beginPersonalChatClaimChecks(intentID: intentID)
         let store = LastPersonalChatStore(matrixUserID: account.matrixUserID)
         let decision = PersonalChatRestorePolicy.decision(
@@ -7328,18 +7874,43 @@ final class LiveAppModel {
         )
         switch decision {
         case let .checkCompanyClaim(roomID):
-            guard liveMatrix.roomMembership(roomID) == .joined else { return nil }
+            guard cachedPersonalRoom(roomID) != nil else { return nil }
             liveMatrix.checkPersonalChatCompanyClaim(roomID, stillCurrent: stillCurrent)
             return nil
         case let .open(row):
-            // A stale roster projection can outlive an SDK-confirmed exit.
-            guard liveMatrix.roomMembership(row.id) == .joined else { return nil }
-            openConversation(roomID: row.id, row: row, isRestore: true)
+            guard cachedPersonalRoom(row.id) != nil else { return nil }
+            if preparedChatRestore != intentID || conversation?.roomID != row.id {
+                openConversation(roomID: row.id, row: row, isRestore: true)
+                guard conversation?.roomID == row.id else { return nil }
+                preparedChatRestore = intentID
+            }
+            guard preparedChatRestoreTimeline == .cacheHit || preparedChatRestoreTimeline == .cacheMiss else { return nil }
+            preparedChatRestore = nil
+            rememberOpenedPersonalChat(row.id, store: store)
             liveMatrix.clearPersonalChatClaimChecks()
-            return conversation?.roomID == row.id ? row.id : nil
+            return row.id
         case nil:
             return nil
         }
+    }
+
+    func discardPreparedChatRestore(keeping intentID: UUID?) {
+        guard let preparedChatRestore, preparedChatRestore != intentID else { return }
+        closeConversation()
+        liveMatrix?.clearPersonalChatClaimChecks()
+    }
+
+    /// A retained tab can outlive the room it points to. Cached roster gaps
+    /// have no say here; an SDK exit or a complete current publication does.
+    func roomRouteIsUnavailable(_ roomID: String) -> Bool {
+        guard roomID.hasPrefix("!"), let liveMatrix, appBotRoomOpening?.roomID != roomID else { return false }
+        _ = liveMatrix.roomPublication
+        return liveMatrix.isRoomAuthoritativelyUnavailable(roomID)
+    }
+
+    var exitedPersonalChatRoomIDs: Set<String> {
+        guard let accountID = context?.runtime.ticket.session.userID else { return [] }
+        return LastPersonalChatStore(matrixUserID: accountID).exitedRoomIDs()
     }
 
     private var personalChatAgents: [AgentsResponse.Agent]? {
@@ -7413,7 +7984,9 @@ final class LiveAppModel {
             }
     }
 
-    private func reconcileRoomMutations(with rooms: [LiveMatrixRoomRow], revision: UInt64) {
+    private func reconcileRoomMutations(with rooms: [LiveMatrixRoomRow], revision: UInt64,
+                                        acknowledgedRoomID: String? = nil) {
+        guard acknowledgedRoomID != nil || liveMatrix?.roomRosterProvenance == .synced else { return }
         var byID = [String: LiveMatrixRoomRow]()
         for room in rooms where byID[room.roomID] == nil { byID[room.roomID] = room }
         var completed = [RoomMutationKey]()
@@ -7432,7 +8005,8 @@ final class LiveAppModel {
             case .lowPriority:
                 room.isLowPriority == mutation.desired
             }
-            if mutation.shouldRetire(actualMatches: matches, publicationRevision: revision) {
+            let confirmedRevision = key.roomID == acknowledgedRoomID ? revision : (mutation.settleAfterRoomRevision ?? revision)
+            if mutation.shouldRetire(actualMatches: matches, publicationRevision: confirmedRevision) {
                 completed.append(key)
             }
         }
@@ -7446,7 +8020,7 @@ final class LiveAppModel {
         let unread = pendingRoomMutations[
             RoomMutationKey(roomID: opened.id, kind: .unread)
         ]?.desired
-        conversationOpenedRoom = opened.withRosterState(
+        let updated = opened.withRosterState(
             unreadOverride: unread ?? live.isMarkedUnread,
             unreadCountOverride: unread == nil ? Self.boundedRoomCount(live.unreadCount) : nil,
             notificationCountOverride: unread == nil ? Self.boundedRoomCount(live.notificationCount) : nil,
@@ -7461,6 +8035,7 @@ final class LiveAppModel {
                 RoomMutationKey(roomID: opened.id, kind: .lowPriority)
             ]?.desired ?? live.isLowPriority
         )
+        if updated != opened { conversationOpenedRoom = updated }
         if conversation?.roomID == live.roomID {
             conversation?.markedUnreadChanged(live.isMarkedUnread)
         }
@@ -7616,7 +8191,8 @@ final class LiveAppModel {
                     shortcutVisible: shortcutVisible,
                     canManageShortcut: canManageShortcut,
                     canStartChat: canStartChat,
-                    slug: app.app
+                    slug: app.app,
+                    isComingSoon: app.effectiveRosterState == .comingSoon
                 )
             }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {
@@ -7885,5 +8461,104 @@ struct LiveAssistantLifecycleStore {
     func clear(_ requestID: NativeID) {
         guard pending() == requestID else { return }
         defaults.removeObject(forKey: key)
+    }
+}
+
+extension LiveAppModel {
+    /// Non-visual desk entry point. One viewer engine survives panel changes
+    /// within the same foreground conversation and Matrix device.
+    func agentScreen(roomID: String) async -> AgentScreen? {
+        guard !signOutInProgress, let activeChat = conversation, activeChat.roomID == roomID,
+              let matrix = liveMatrix, let current = context,
+              let desk = agentDeskContext(roomID: roomID), desk.agent.runsOnHermes,
+              let agentUserID = desk.agent.matrixUser?.rawValue else { return nil }
+        if let engine = activeAgentScreen, !engine.isStopped, engine.scope.roomID == roomID,
+           screenScopeIsCurrent(engine.scope, agentUserID: agentUserID, store: activeChat) {
+            return engine
+        }
+        guard let owner = try? current.domainStore.resume(installation: marker).account,
+              (try? owner.reconcile(matrix: matrix.runtime.ticket)) != nil else { return nil }
+        let session = matrix.runtime.ticket.session
+        let scope = AgentScreenScope(ownerPrincipal: owner.principal, ownerUserID: session.userID,
+                                     deviceID: session.deviceID, roomID: roomID, agentPrincipal: desk.agent.principal)
+        let accountGeneration = appAccountGeneration
+        let isCurrent: @MainActor () -> Bool = { [weak self, weak activeChat] in
+            guard let self, let activeChat, self.appAccountGeneration == accountGeneration else { return false }
+            return self.screenScopeIsCurrent(scope, agentUserID: agentUserID, store: activeChat)
+        }
+        guard isCurrent(), (try? await matrix.requireAgentScreenRoom(scope, agentUserID: agentUserID)) != nil,
+              !Task.isCancelled, isCurrent(), liveMatrix === matrix else { return nil }
+        if let engine = activeAgentScreen, !engine.isStopped, engine.scope == scope { return engine }
+        let engine = AgentScreen(
+            scope: scope, isCurrent: isCurrent,
+            accessToken: { [weak self] in
+                guard let self, isCurrent(), let runtime = self.liveMatrix?.runtime else {
+                    throw AgentScreenFailure.forbidden
+                }
+                try runtime.requireCurrent()
+                let session = try runtime.client.session()
+                guard session.userId == scope.ownerUserID, session.deviceId == scope.deviceID else {
+                    throw AgentScreenFailure.forbidden
+                }
+                return session.accessToken
+            },
+            askEventID: { [weak activeChat] in activeChat?.agentScreenAskEventID },
+            supportsContinuation: { [weak self] in
+                self?.liveMatrix?.rooms.first { $0.roomID == scope.roomID }?.isEncrypted == false
+            },
+            continuationText: { [weak self] in
+                let locale = self?.appLanguage ?? "en"
+                let key = AgentScreenPendingCopy.exportKey
+                let exported = try? self?.copyCatalog?.text(key, locale: locale)
+                return AgentScreenPendingCopy.continueMessage(locale: locale, exported: exported)
+            },
+            sendContinuation: { [weak self, weak activeChat] ask, body, transactionID in
+                guard let self, let matrix = self.liveMatrix, let activeChat, isCurrent(),
+                      activeChat.agentScreenAskEventID == ask else { throw AgentScreenFailure.forbidden }
+                try await matrix.sendAgentScreenContinuation(
+                    scope: scope, agentUserID: agentUserID, body: body, transactionID: transactionID,
+                    canSend: { [weak self, weak activeChat] in
+                        isCurrent() && self?.liveMatrix === matrix && activeChat?.agentScreenAskEventID == ask
+                    })
+            })
+        return installAgentScreen(engine)
+    }
+
+    private func screenScopeIsCurrent(_ scope: AgentScreenScope, agentUserID: String,
+                                      store: LiveConversationStore) -> Bool {
+        guard isSceneActive, !signOutInProgress, case .signedIn = stage, conversation === store,
+              store.roomID == scope.roomID, store.kind == .assistant,
+              let session = liveMatrix?.runtime.ticket.session,
+              session.userID == scope.ownerUserID, session.deviceID == scope.deviceID,
+              let room = liveMatrix?.rooms.first(where: { $0.roomID == scope.roomID }),
+              room.roomType == "io.atum.assistant", room.memberCount == 2, room.memberUserIDs == [agentUserID],
+              let desk = agentDeskContext(roomID: scope.roomID), desk.agent.runsOnHermes,
+              desk.agent.principal == scope.agentPrincipal, desk.agent.matrixUser?.rawValue == agentUserID
+        else { return false }
+        switch companyWorkspace.roomClassification(scope.roomID) {
+        case .personal, .unknown: return true
+        default: return false
+        }
+    }
+
+    func beginSignOutPreflight() {
+        signOutInProgress = true
+        stopAgentScreen()
+    }
+
+    @discardableResult
+    func installAgentScreen(_ engine: AgentScreen) -> AgentScreen? {
+        guard !signOutInProgress else {
+            engine.stop()
+            return nil
+        }
+        stopAgentScreen()
+        activeAgentScreen = engine
+        return engine
+    }
+
+    private func stopAgentScreen() {
+        activeAgentScreen?.stop()
+        activeAgentScreen = nil
     }
 }

@@ -42,8 +42,8 @@ final class ConversationCoreTests: XCTestCase {
         return core
     }
 
-    private func geometry(top: Double, bottom: Double = 0) -> FollowInput {
-        .geometry(distanceFromBottom: bottom, distanceFromTop: top, viewportHeight: 800, motion: .idle)
+    private func geometry(top: Double, bottom: Double = 0, motion: ScrollMotion = .idle) -> FollowInput {
+        .geometry(distanceFromBottom: bottom, distanceFromTop: top, viewportHeight: 800, motion: motion)
     }
 
     // MARK: Send (B6, B21, B20)
@@ -365,10 +365,24 @@ final class ConversationCoreTests: XCTestCase {
 
     // MARK: Pagination (B5, §2.3 rule 7)
 
+    func testCachedOpenDefersPassiveGeometryButUserScrollStartsHistoryImmediately() {
+        var core = self.core()
+        _ = core.attached(now: now)
+        XCTAssertEqual(core.handle(geometry(top: 0), now: now), [], "wait for the cache projection")
+        XCTAssertEqual(core.receive(projection([F.mine("q")]), now: now), [])
+        let deadline = now.addingTimeInterval(PaginationPolicy.cachedOpenSettleSeconds)
+        XCTAssertEqual(core.handle(geometry(top: 0), now: now), [.wakePagination(at: deadline)])
+        XCTAssertEqual(core.paginationWakeDue(now: deadline), [.paginateBackwards(events: 20)])
+
+        var interactive = attachedCore([F.mine("q")])
+        XCTAssertEqual(interactive.handle(geometry(top: 0, motion: .user), now: now),
+                       [.paginateBackwards(events: 20)])
+    }
+
     func testGeometryNearTheTopLoadsOnePageAtATimeThrottled() {
         var core = attachedCore([F.mine("q")])
         XCTAssertEqual(core.handle(geometry(top: 5000), now: now), [], "far from the top")
-        XCTAssertEqual(core.handle(geometry(top: 100), now: now), [.paginateBackwards(events: 20)])
+        XCTAssertEqual(core.handle(geometry(top: 100, motion: .user), now: now), [.paginateBackwards(events: 20)])
         XCTAssertEqual(core.handle(geometry(top: 50), now: now), [], "one request in flight")
         let throttled = now.addingTimeInterval(PaginationPolicy.throttleSeconds)
         XCTAssertEqual(core.paginationFinished(hitTimelineStart: false, now: now), [.wakePagination(at: throttled)],
@@ -390,13 +404,14 @@ final class ConversationCoreTests: XCTestCase {
         var core = attachedCore([F.mine("q")])
         XCTAssertEqual(core.paginationChanged(.paginating, now: now), [])
         XCTAssertEqual(core.handle(geometry(top: 0), now: now), [])
-        XCTAssertEqual(core.paginationChanged(.idle(hitTimelineStart: false), now: now),
+        let settled = now.addingTimeInterval(PaginationPolicy.cachedOpenSettleSeconds)
+        XCTAssertEqual(core.paginationChanged(.idle(hitTimelineStart: false), now: settled),
                        [.paginateBackwards(events: 20)], "idle re-checks the last geometry")
     }
 
     func testAFailedScrollPageBacksOffThenResumesOnReconnect() {
         var core = attachedCore([F.mine("q")])
-        XCTAssertEqual(core.handle(geometry(top: 0), now: now), [.paginateBackwards(events: 20)])
+        XCTAssertEqual(core.handle(geometry(top: 0, motion: .user), now: now), [.paginateBackwards(events: 20)])
         var clock = now
         for delay in PaginationPolicy.failureRetrySeconds {
             let retryAt = clock.addingTimeInterval(delay)
@@ -479,6 +494,21 @@ final class ConversationCoreTests: XCTestCase {
                          now: now)
         XCTAssertEqual(core.scrollRequest.command, .scrollToBottom(animated: false))
         XCTAssertGreaterThan(core.scrollRequest.sequence, before)
+    }
+
+    func testIdenticalInPlaceProjectionDoesNotScrollButChangedRowsDo() {
+        let answer = F.text("a", from: F.agent)
+        var core = attachedCore([answer])
+        let before = core.scrollRequest
+        _ = core.receive(projection([answer], change: .inPlace), now: now)
+        _ = core.receive(projection([answer], change: .mixed(appendedAtEnd: 0, localEcho: false)), now: now)
+        XCTAssertEqual(core.scrollRequest, before)
+
+        var edited = answer
+        edited.body = "Updated answer"
+        _ = core.receive(projection([edited], change: .inPlace), now: now)
+        XCTAssertEqual(core.scrollRequest.sequence, before.sequence + 1)
+        XCTAssertEqual(core.scrollRequest.command, .scrollToBottom(animated: false))
     }
 
     func testTypingAppearingKeepsAFollowingViewPinned() {
@@ -656,6 +686,47 @@ final class ConversationCoreHandoverTests: XCTestCase {
         XCTAssertEqual(F.ids(core.snapshot.rows), ["a", "b"], "never blank")
         _ = core.receive(projection([F.text("b", from: F.agent)]), now: now)
         XCTAssertEqual(F.ids(core.snapshot.rows), ["b"], "following: the new timeline as it is")
+    }
+
+    func testIdentityReplacementKeepsReadingRowsThroughAnEmptyInitialBatch() {
+        var core = readingCore()
+        var updated = F.assistantRoom()
+        updated.knownAgentUserIDs = [F.agent]
+        core.updateContext(updated)
+
+        XCTAssertTrue(core.receive(projection([]), now: now).contains(.paginateBackwards(events: 20)))
+        XCTAssertEqual(F.ids(core.snapshot.rows), ["a", "b", "c", "d"])
+        XCTAssertEqual(core.snapshot.change, .inPlace)
+        XCTAssertFalse(core.follow.isFollowing)
+
+        _ = core.receive(projection([F.mine("c"), F.text("d", from: F.agent)]), now: now)
+        XCTAssertEqual(F.ids(core.snapshot.rows), ["c", "d"])
+    }
+
+    func testIdentityReplacementUsesAnEventBackedWorkingFooterBeforePaginationEnds() throws {
+        let cold = F.personRoom()
+        let ready = F.assistantRoom()
+        var notice = ChatItem(id: "work", kind: .notice, sender: F.agent, body: "Working…")
+        var core = ConversationCore(context: cold)
+        _ = core.attached(now: now)
+        var oldTimeline = TimelineProjector(generation: 1, context: cold)
+        _ = try core.receive(oldTimeline.apply([.reset([notice])], now: now), now: now)
+        XCTAssertEqual(F.ids(core.snapshot.rows), [notice.id])
+
+        core.updateContext(ready, replacingMapping: true)
+        core.detached()
+        _ = core.attached(now: now)
+        var newTimeline = TimelineProjector(generation: 2, context: ready)
+        newTimeline.typingNames = ["Atum"]
+        _ = core.receive(newTimeline.project(now: now), now: now)
+        XCTAssertEqual(F.ids(core.snapshot.rows), [notice.id], "typing alone has not remapped the notice")
+
+        notice.progress = .init(phase: .working)
+        _ = try core.receive(newTimeline.apply([.reset([notice])], now: now), now: now)
+        XCTAssertFalse(core.reachedTimelineStart)
+        XCTAssertEqual(core.snapshot.generation, 2)
+        XCTAssertEqual(F.ids(core.snapshot.rows), [Projection.typingRowID])
+        XCTAssertEqual(core.snapshot.rows.last?.item.body, notice.body)
     }
 }
 

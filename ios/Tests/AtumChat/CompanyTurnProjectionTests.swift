@@ -117,6 +117,27 @@ final class CompanyTurnProjectionTests: XCTestCase {
         XCTAssertEqual(conversation.draft, "keep my draft")
     }
 
+    func testWithdrawingProofStripsInterimAndFencesAnAlreadyProjectedBatch() throws {
+        let bound = context(privateCos: true)
+        let interim = try item("interim", wire(privateCos: true, interim: true))
+        let progress = try item("line", wire(privateCos: true))
+        var projector = TimelineProjector(generation: 1, context: bound)
+        var conversation = ConversationCore(context: bound)
+        _ = conversation.attached(now: F.at(0))
+        let authorized = try projector.apply([.reset([progress, interim])], now: F.at(0))
+        _ = conversation.receive(authorized, now: F.at(0))
+        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["interim", Projection.typingRowID])
+        XCTAssertTrue(conversation.snapshot.rows[0].item.interim)
+
+        conversation.updateCompanyTurnScope(.privateCos(binding: nil))
+        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["interim"])
+        XCTAssertFalse(conversation.snapshot.rows[0].item.interim)
+        _ = conversation.receive(projector.project(now: F.at(1)), now: F.at(1), companyTurnScopeIsCurrent: false)
+        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["interim"])
+        XCTAssertNil(conversation.snapshot.rows[0].item.companyTurn)
+        XCTAssertEqual(conversation.snapshot.generation, 1)
+    }
+
     func testCompanyShapeRejectsLeakedFieldsWrongAudienceAndThreadFallback() throws {
         var content = wire()
         var raw = try XCTUnwrap(content["io.atum.progress"] as? [String: Any])

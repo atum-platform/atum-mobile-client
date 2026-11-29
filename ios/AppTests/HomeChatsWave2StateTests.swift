@@ -86,7 +86,8 @@ final class HomeChatsWave2StateTests: XCTestCase {
         // Same production sequence as refreshConversationIdentity: keep the
         // store, reopen its source, and remap the SDK cache with the new facts.
         await store.attach(source: cachedSource(ready))
-        for _ in 0..<200 where store.snapshot.rows.last?.item.body != "Đang chạy tác vụ…" {
+        let footerIsPublished = { store.snapshot.rows.last?.id == Projection.typingRowID }
+        for _ in 0..<200 where !footerIsPublished() {
             try await Task.sleep(for: .milliseconds(10))
         }
         let displayedContent = store.snapshot.rows.filter {

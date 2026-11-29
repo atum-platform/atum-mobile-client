@@ -43,9 +43,7 @@ public enum ConversationEffect: Equatable, Sendable {
     case abortSend(ChatEventRef)
     /// `Timeline.paginateBackwards(numEvents:)`.
     case paginateBackwards(events: UInt16)
-    /// B13: `ChatReceipt.readPrivate` (`ReadPolicy.Call.privateReceipt`;
-    /// the SDK source also clears a marked-unread flag). The store reports
-    /// the result with `receiptFinished(succeeded:now:)`.
+    /// B13: acknowledge the event and clear an explicit unread mark if owed.
     case markReadPrivate
     case markMainRead(eventID: String)
     /// B15: `ChatReceipt.fullyRead(eventID:)` on leaving, for the last event
@@ -210,10 +208,50 @@ public struct ConversationCore: Sendable {
 
     /// Identity can arrive after the room opens. Keep draft, held sends and
     /// follow state while the app reopens the SDK timeline with fresh mapping.
-    public mutating func updateContext(_ context: RoomContext) {
-        guard context.ownUserID == self.context.ownUserID, context != self.context else { return }
+    public mutating func updateContext(_ context: RoomContext, replacingMapping: Bool = false) {
+        guard context.ownUserID == self.context.ownUserID,
+              replacingMapping || context != self.context else { return }
+        let lostPrivateCos = self.context.isCompanyPrivateCos && !context.isCompanyPrivateCos
+        if self.context.companyTurnScope != context.companyTurnScope || lostPrivateCos {
+            revokeCompanyTurnPresentation(removeGreeting: lostPrivateCos)
+        }
         self.context = context
         replacesIdentityProjection = true
+    }
+
+    /// A renewed proof uses the already mapped timeline. Withdraw any old
+    /// protected presentation synchronously, including buffered handover
+    /// rows, while the projector recalculates from its unfiltered items.
+    public mutating func updateCompanyTurnScope(_ scope: RoomContext.CompanyTurnScope?) {
+        guard context.companyTurnScope != scope else { return }
+        context.companyTurnScope = scope
+        revokeCompanyTurnPresentation()
+    }
+
+    private mutating func revokeCompanyTurnPresentation(removeGreeting: Bool = false) {
+        if let rows = projected?.snapshot.rows {
+            projected?.snapshot.rows = Self.withoutCompanyTurnPresentation(rows, removeGreeting: removeGreeting)
+        }
+        if let rows = handoverRows {
+            handoverRows = Self.withoutCompanyTurnPresentation(rows, removeGreeting: removeGreeting)
+        }
+        if let rows = mergedRows {
+            mergedRows = Self.withoutCompanyTurnPresentation(rows, removeGreeting: removeGreeting)
+        }
+    }
+
+    private static func withoutCompanyTurnPresentation(_ rows: [ChatRow], removeGreeting: Bool = false) -> [ChatRow] {
+        rows.compactMap { row in
+            var row = row
+            if row.item.companyTurn != nil {
+                guard row.id != Projection.typingRowID else { return nil }
+                row.item.companyTurn = nil
+                row.item.interim = false
+                row.item.progress = nil
+            }
+            if removeGreeting { row.item.privateCosGreeting = nil }
+            return row
+        }
     }
 
     public init(kind: RoomKind, draft: String = "", history: HistoryLoading = .onScroll) {
@@ -268,15 +306,28 @@ public struct ConversationCore: Sendable {
     /// missing reply details and loads history in the background: one page
     /// for a chat with nothing cached (§2.3 rule 7), pages until a handover
     /// caught up, and the `whileFollowing` depth.
-    public mutating func receive(_ projection: ProjectedTimeline, now: Date) -> [ConversationEffect] {
+    public mutating func receive(_ projection: ProjectedTimeline, now: Date,
+                                 companyTurnScopeIsCurrent: Bool = true,
+                                 followsChanges: Bool = true) -> [ConversationEffect] {
+        let previousRows = displayRows
+        var projection = projection
+        if !companyTurnScopeIsCurrent {
+            projection.snapshot.rows = Self.withoutCompanyTurnPresentation(projection.snapshot.rows)
+        }
         projected = projection
+        let rows = projection.snapshot.rows
+        let hasEventRows = rows.contains { $0.item.kind.isEventContent }
         if replacesIdentityProjection {
-            handoverRows = nil
-            mergedRows = nil
-            replacesIdentityProjection = false
+            // A remapped progress notice can surface only as the working footer.
+            // The footer's dots alone may arrive before any remapped event.
+            let hasWorkingLine = rows.last.map {
+                $0.id == Projection.typingRowID && ($0.item.progress != nil || !$0.item.body.isEmpty)
+            } ?? false
+            if hasEventRows || hasWorkingLine || pagination == .idle(hitTimelineStart: true) {
+                finishIdentityHandover()
+            }
         }
         localChange = nil
-        let rows = projection.snapshot.rows
         if !retryingIDs.isEmpty {
             // The source's next state for a retried send ends its clock:
             // sending, sent (then just its time), failed again, or gone.
@@ -293,7 +344,14 @@ public struct ConversationCore: Sendable {
             }
         }
         settleHanding(rows, now: now)
-        apply(follow.handle(FollowInput.from(projection.snapshot.change)))
+        // An empty replacement batch keeps the displayed rows (lane B): treat it
+        // as in-place. An SDK metadata batch or duplicate typing projection can
+        // be in-place without changing what the transcript displays (blip diag).
+        let keepsPreviousRows = !hasEventRows && mergedRows != nil
+        let followInput = FollowInput.from(keepsPreviousRows ? .inPlace : projection.snapshot.change)
+        if followsChanges, followInput != .inPlaceEdit || previousRows != displayRows {
+            apply(follow.handle(followInput))
+        }
 
         var effects = readStep(now: now)
         for eventID in ChatReplyDetails.fetchRequests(rows: rows, alreadyRequested: requestedReplyFetches) {
@@ -302,7 +360,9 @@ public struct ConversationCore: Sendable {
         }
         if !receivedFirstProjection {
             receivedFirstProjection = true
-            if !rows.contains(where: { $0.item.kind.isEventContent }), let page = startBackgroundPage(now: now) {
+            if hasEventRows, pageInFlight == nil, usesPager {
+                pager.deferForInitialPlacement(now: Self.seconds(now))
+            } else if !hasEventRows, let page = startBackgroundPage(now: now) {
                 effects.append(page)
             }
         }
@@ -317,6 +377,9 @@ public struct ConversationCore: Sendable {
     @discardableResult
     public mutating func paginationChanged(_ state: PaginationState, now: Date) -> [ConversationEffect] {
         pagination = state
+        if replacesIdentityProjection, receivedFirstProjection, state == .idle(hitTimelineStart: true) {
+            finishIdentityHandover()
+        }
         guard usesPager, pageInFlight != .background, pageInFlight != .search else { return [] }
         return pageEffects(pager.statusChanged(state, now: Self.seconds(now)))
     }
@@ -331,7 +394,10 @@ public struct ConversationCore: Sendable {
     public mutating func paginationFinished(hitTimelineStart: Bool?, now: Date) -> [ConversationEffect] {
         let finished = pageInFlight
         pageInFlight = nil
-        if hitTimelineStart == true { pagination = .idle(hitTimelineStart: true) }
+        if hitTimelineStart == true {
+            pagination = .idle(hitTimelineStart: true)
+            if replacesIdentityProjection, receivedFirstProjection { finishIdentityHandover() }
+        }
         var effects = [ConversationEffect]()
         switch finished {
         case .scroll?:
@@ -470,10 +536,11 @@ public struct ConversationCore: Sendable {
     /// (two screens from the top, one request in flight, 0.1 s throttle).
     public mutating func handle(_ input: FollowInput, now: Date) -> [ConversationEffect] {
         apply(follow.handle(input))
-        guard case let .geometry(_, distanceFromTop, viewportHeight, _) = input else { return [] }
+        guard case let .geometry(_, distanceFromTop, viewportHeight, motion) = input else { return [] }
         if let page = backgroundPage(now: now) { return [page] }
-        guard usesPager else { return [] }
+        guard usesPager, receivedFirstProjection else { return [] }
         return pageEffects(pager.geometry(distanceFromTop: distanceFromTop, viewportHeight: viewportHeight,
+                                          userScrolling: motion == .user,
                                           now: Self.seconds(now)))
     }
 
@@ -502,8 +569,9 @@ public struct ConversationCore: Sendable {
     /// acknowledges nothing; `ReadPolicy` asks again after 1 s, 4 s and 15 s
     /// (B13, D5). A success may be followed by another receipt when a newer
     /// event arrived meanwhile.
-    public mutating func receiptFinished(succeeded: Bool, now: Date) -> [ConversationEffect] {
-        read.finished(succeeded: succeeded, now: Self.seconds(now))
+    public mutating func receiptFinished(succeeded: Bool, clearedUnreadFlag: Bool = false,
+                                         now: Date) -> [ConversationEffect] {
+        read.finished(succeeded: succeeded, clearedUnreadFlag: clearedUnreadFlag, now: Self.seconds(now))
         return readDue(now: now)
     }
 
@@ -641,6 +709,12 @@ public struct ConversationCore: Sendable {
 
     /// The rows the timeline side shows, without held sends.
     private var displayRows: [ChatRow] { mergedRows ?? projected?.snapshot.rows ?? [] }
+
+    private mutating func finishIdentityHandover() {
+        handoverRows = nil
+        mergedRows = nil
+        replacesIdentityProjection = false
+    }
 
     private var heldRows: [ChatRow] {
         (handing + pendingSends).map { held in

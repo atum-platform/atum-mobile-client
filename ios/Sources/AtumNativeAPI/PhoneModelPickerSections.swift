@@ -77,7 +77,7 @@ public enum PhoneModelPickerSections {
                             searchText: (PhoneModelPickerProjection.Row) -> String = { _ in "" })
         -> [PhoneModelPickerSection] {
         let starred = Set(favorites)
-        let terms = normalized(query, locale: locale).split(whereSeparator: \.isWhitespace).map(String.init)
+        let terms = queryTerms(query, locale: locale)
 
         func isStarred(_ row: PhoneModelPickerProjection.Row) -> Bool {
             row.favoriteID.map(starred.contains) ?? false
@@ -124,7 +124,8 @@ public enum PhoneModelPickerSections {
 
     /// The connections the filter can narrow to: Atum first, then each other
     /// connection in the order its rows first appear.
-    public static func connections(in rows: [PhoneModelPickerProjection.Row]) -> [String] {
+    public static func connections(in rows: [PhoneModelPickerProjection.Row],
+                                   work: [PhoneModelPickerProjection.WorkRow] = []) -> [String] {
         var seen = Set<String>()
         var connections: [String] = []
         if let atum = rows.first(where: { $0.source == .atum }) {
@@ -134,7 +135,28 @@ public enum PhoneModelPickerSections {
         for row in rows where seen.insert(row.connectionID).inserted {
             connections.append(row.connectionID)
         }
+        for row in work where seen.insert(row.connectionID).inserted {
+            connections.append(row.connectionID)
+        }
         return connections
+    }
+
+    public static func work(_ rows: [PhoneModelPickerProjection.WorkRow], query: String,
+                            filter: PhoneModelPickerFilter, locale: Locale = .current,
+                            searchText: (PhoneModelPickerProjection.WorkRow) -> String = { _ in "" })
+        -> [PhoneModelPickerProjection.WorkRow] {
+        guard !filter.favoritesOnly else { return [] }
+        let terms = queryTerms(query, locale: locale)
+        return rows.filter { row in
+            if let connection = filter.connection, row.connectionID != connection { return false }
+            guard !terms.isEmpty else { return true }
+            let haystack = normalized(row.displayName + " " + searchText(row), locale: locale)
+            return terms.allSatisfy { haystack.contains($0) }
+        }
+    }
+
+    private static func queryTerms(_ query: String, locale: Locale) -> [String] {
+        normalized(query, locale: locale).split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     /// Case- and diacritic-insensitive, as a person types it.
@@ -176,5 +198,93 @@ public struct PhoneModelPickerDisclosure: Equatable, Sendable {
     public mutating func toggle(_ section: PhoneModelPickerSection, browsing: Bool) {
         guard section.isCollapsible else { return }
         overrides[section.id] = !isOpen(section, browsing: browsing)
+    }
+}
+
+/// The short list the picker opens with (owner, 2026-11-29, after T3 Code
+/// mobile's picker): per provider group, the current choice first, then that
+/// group's top models in the catalog's own order (the server and the plan
+/// catalogs list their recommended models first), up to `perGroup` rows. The
+/// rest wait behind one "Show all models" control. A row that is current, names
+/// the saved choice, or is saving is never hidden. A search or a filter always
+/// looks at every model. Ordering is the same short or full, so expanding only
+/// adds rows under the ones already shown.
+public enum PhoneModelPickerShortlist {
+    public static let perGroup = 3
+
+    /// Current rows first, the rest in their own order.
+    public static func ordered<Row>(_ rows: [Row], isCurrent: (Row) -> Bool) -> [Row] {
+        rows.filter(isCurrent) + rows.filter { !isCurrent($0) }
+    }
+
+    /// One group's rows as drawn: `ordered`, then cut to `perGroup` unless the
+    /// full list is shown. A `kept` row stays past the cut.
+    public static func group<Row>(_ rows: [Row], showAll: Bool, isCurrent: (Row) -> Bool,
+                                  kept: (Row) -> Bool) -> (rows: [Row], hidden: Int) {
+        let ordered = ordered(rows, isCurrent: isCurrent)
+        guard !showAll else { return (ordered, 0) }
+        var shown: [Row] = []
+        for (index, row) in ordered.enumerated() where index < perGroup || kept(row) {
+            shown.append(row)
+        }
+        return (shown, ordered.count - shown.count)
+    }
+
+    /// The cloud list's sections as drawn. Atum's line-up and the stars stay
+    /// whole; the subscriptions are cut per connection and each connection's
+    /// own section is cut on its own.
+    public static func sections(_ sections: [PhoneModelPickerSection], showAll: Bool,
+                                kept: (PhoneModelPickerProjection.Row) -> Bool = { _ in false })
+        -> (sections: [PhoneModelPickerSection], hidden: Int) {
+        var hidden = 0
+        let cut = sections.map { section -> PhoneModelPickerSection in
+            switch section.kind {
+            case .defaults:
+                return section
+            case .connection:
+                let result = group(section.rows, showAll: showAll, isCurrent: \.selected, kept: { kept($0) || isKept($0) })
+                hidden += result.hidden
+                return PhoneModelPickerSection(kind: section.kind, rows: result.rows)
+            case .subscriptions:
+                var order: [String] = []
+                var groups: [String: [PhoneModelPickerProjection.Row]] = [:]
+                for row in section.rows {
+                    if groups[row.connectionID] == nil { order.append(row.connectionID) }
+                    groups[row.connectionID, default: []].append(row)
+                }
+                let rows = order.flatMap { connection -> [PhoneModelPickerProjection.Row] in
+                    let result = group(groups[connection] ?? [], showAll: showAll, isCurrent: \.selected,
+                                       kept: { kept($0) || isKept($0) })
+                    hidden += result.hidden
+                    return result.rows
+                }
+                return PhoneModelPickerSection(kind: section.kind, rows: rows)
+            }
+        }
+        return (cut, hidden)
+    }
+
+    /// The Work rows as drawn, cut per plan; plans keep the order they first appear in.
+    public static func work(_ rows: [PhoneModelPickerProjection.WorkRow], showAll: Bool,
+                            kept: (PhoneModelPickerProjection.WorkRow) -> Bool = { _ in false })
+        -> (rows: [PhoneModelPickerProjection.WorkRow], hidden: Int) {
+        var order: [AccountPlan] = []
+        var groups: [AccountPlan: [PhoneModelPickerProjection.WorkRow]] = [:]
+        for row in rows {
+            if groups[row.id.plan] == nil { order.append(row.id.plan) }
+            groups[row.id.plan, default: []].append(row)
+        }
+        var hidden = 0
+        let shown = order.flatMap { plan -> [PhoneModelPickerProjection.WorkRow] in
+            let result = group(groups[plan] ?? [], showAll: showAll, isCurrent: \.selected, kept: kept)
+            hidden += result.hidden
+            return result.rows
+        }
+        return (shown, hidden)
+    }
+
+    /// A saved choice the catalog cannot run now says why under its name.
+    private static func isKept(_ row: PhoneModelPickerProjection.Row) -> Bool {
+        row.selected || row.unavailable != nil
     }
 }

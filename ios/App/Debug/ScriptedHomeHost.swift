@@ -42,6 +42,8 @@ struct ScriptedHomeHost: View {
     /// listing on the New assistant sheet (desktop D9). Without it the sheet
     /// has no shelf, as for an account the platform offers none.
     @State private var listingHire = ListingHireFlow()
+    @State private var betaFeatures = AtumDebugLaunch.scriptedBetaFeatures
+    @State private var topUp: ProtonTopUpContext?
     @MainActor private static var scriptedHireAttempts = 0
     @Environment(\.colorScheme) private var scheme
     private let design: LiveDesign
@@ -103,6 +105,12 @@ struct ScriptedHomeHost: View {
         }
     }
 
+    /// `-AtumScriptedBetaFeatures NO` (`AtumDebugLaunch.scriptedBetaFeatures`,
+    /// the same flag the Store and Researcher gates read): an account without
+    /// beta features sees desktop #132's Team Space gate. Every other
+    /// scripted walk keeps today's Team Space.
+    private var teamSpaceGate: TeamSpaceBetaGate { TeamSpaceBetaGate(betaFeatures: betaFeatures) }
+
     /// `-AtumScriptedSignInAgain`: the native domain sign-in has ended (W4-E3 bell).
     static var signInAgain: Bool { ProcessInfo.processInfo.arguments.contains("-AtumScriptedSignInAgain") }
 
@@ -111,7 +119,8 @@ struct ScriptedHomeHost: View {
             design.color("ground", scheme: scheme).ignoresSafeArea()
             RootTabs(router: router, design: design,
                      availability: PhoneTabAvailability(drive: ScriptedDrive.enabled, teamSpace: true),
-                     badges: PhoneTabBadges(teamSpace: scriptedTabBadge)) {
+                     badges: PhoneTabBadges(teamSpace: scriptedTabBadge),
+                     teamSpaceGate: teamSpaceGate) {
                 HomeScreen(
                     design: design,
                     router: router,
@@ -226,10 +235,10 @@ struct ScriptedHomeHost: View {
                             Text(verbatim: rows.first(where: { $0.id == roomID })?.title ?? "")
                                 .font(.headline)
                                 .accessibilityIdentifier("home.scripted.destination.title")
-                            // The chat's Store link (an assistant card's
+                            // The chat's Discover link (an assistant card's
                             // shelf), the live way out of a chat to a tab.
                             Button { router.openStore(shelf: .pets) } label: {
-                                Text(verbatim: "Store")
+                                Text(verbatim: PhoneTabCopy.title(for: .store, design: design))
                             }
                             .accessibilityIdentifier("home.scripted.destination.store")
                         }
@@ -282,7 +291,8 @@ struct ScriptedHomeHost: View {
                             if scriptedChannelFailures.remove(roomID) != nil { return .failed }
                             router.openTeamSpace(roomId: roomID)
                             return .opened
-                        }
+                        },
+                        settingsRequestShown: { router.teamSpaceSettingsShown($0) }
                     )
                 )
                 .navigationDestination(for: String.self) { roomID in
@@ -293,6 +303,7 @@ struct ScriptedHomeHost: View {
                     .accessibilityIdentifier("teamSpace.scripted.destination")
                     .toolbarVisibility(.hidden, for: .tabBar)
                 }
+                .teamSpaceComingSoon(teamSpaceGate, design: design)
             } account: {
                 AccountScreen(
                     design: design,
@@ -321,14 +332,40 @@ struct ScriptedHomeHost: View {
                     openStoreRoom: { roomID in
                         router.dismissAccount()
                         router.open(roomId: roomID)
-                    }
+                    },
+                    route: router.settingsRoute,
+                    routeGeneration: router.settingsRouteGeneration,
+                    mutedChats: AccountMutedChat.from(Self.testHomeRows(roster, productRows: rows)),
+                    openRoom: { roomID in
+                        router.dismissAccount()
+                        router.open(roomId: roomID)
+                    },
+                    teamSpace: AccountTeamSpaceSummary.make(
+                        companyName: scriptedTeamSpace.switcher.first(where: \.isActive)?.title,
+                        menu: scriptedTeamSpace.menu)
+                        .gated(by: teamSpaceGate),
+                    openTeamSpace: { router.openTeamSpaceSettings($0, companyID: scriptedCompany) }
                 )
             }
         }
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
+        // W4-AK2: the roster's place icons (`-AtumScriptedAgentPlace`); none by default.
+        .environment(\.assistantPlaces, ScriptedAssistantProjections.places ?? AssistantPlaces.none)
         .focusEffectDisabled()
+        .environment(\.atumBetaFeatures, betaFeatures)
+        .environment(\.protonTopUp, topUp)
         .task { applyDebugSurface() }
+        .task {
+            guard AtumDebugLaunch.betaRevocationFile != nil else { return }
+            let purchases = ApplePurchaseCoordinator(
+                store: ScriptedApplePurchaseStore(), environment: .production, refreshWallet: {})
+            let store = ScriptedStoreAPI(mode: .acquire)
+            purchases.bind(accountID: ScriptedStoreAPI.account, api: ScriptedApplePurchasesAPI(store: store))
+            topUp = ProtonTopUpContext(purchases: purchases, balance: { nil },
+                                       betaFeatures: { [flag = $betaFeatures] in flag.wrappedValue })
+            if await AtumDebugLaunch.waitForBetaRevocation() { betaFeatures = false }
+        }
         // F2: the live shell's pop hooks (`AppRoot`), so a Back or swipe-back
         // here clears Router's typed room mirror exactly as the app does and
         // a second tap on the same row pushes again.
@@ -344,8 +381,13 @@ struct ScriptedHomeHost: View {
     /// Release and only chooses a destination the same Router actions reach.
     private func applyDebugSurface() {
         let arguments = ProcessInfo.processInfo.arguments
+        if Self.retainedChannel { retainTeamSpaceChannel() }
         if arguments.contains("-AtumDebugAccount") {
             router.presentAccount()
+        } else if let flag = arguments.firstIndex(of: "-AtumDebugSettings"),
+                  arguments.indices.contains(flag + 1) {
+            // A screen entrance or an old destination id, as the app routes it.
+            router.presentSettings(.legacy(arguments[flag + 1]))
         } else if arguments.contains("-AtumDebugDrive") {
             router.select(tab: .drive)
         } else if arguments.contains("-AtumDebugStore") {
@@ -353,6 +395,29 @@ struct ScriptedHomeHost: View {
         } else if arguments.contains("-AtumDebugTeamSpace") {
             router.select(tab: .teamSpace)
         }
+    }
+
+    /// `-AtumScriptedRetainedChannel` (review r1): Team Space keeps #general
+    /// open behind Home, as after a notification moved the person to Home
+    /// (`prepareRoot` → `showHomeRoot`), and the user tab callback behaves as
+    /// the live shell's (`AppRoot.configureRouter`): a tab return claims the
+    /// route and reopens that tab's retained room on the next turn.
+    static var retainedChannel: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AtumScriptedRetainedChannel")
+    }
+
+    private func retainTeamSpaceChannel() {
+        router.onUserSelectedTab = { [router] tab in
+            guard let roomID = router.retainedRoomID(for: tab) else { return }
+            let request = router.claimNavigation()
+            Task { @MainActor in
+                guard request == router.navigationGeneration else { return }
+                UITestProbe.append("tab-return \(roomID)", to: "team-actions.txt")
+                if tab == .teamSpace { router.openTeamSpace(roomId: roomID) } else { router.open(roomId: roomID) }
+            }
+        }
+        router.openTeamSpace(roomId: "!general:atum.test")
+        router.showHomeRoot()
     }
 
     private static let accountName = "Bạn"
@@ -435,13 +500,17 @@ struct ScriptedHomeHost: View {
             // Studio has a logo (served by the scripted media below); Anka has
             // none and shows the Kit monogram.
             logos: ["studio": Self.scriptedLogoURI],
-            menu: CompanyMenuAllowed(overview: true, invite: true, create: true, leave: true),
+            // `-AtumScriptedRetainedChannel` also reads the member snapshot, so
+            // Settings › Team Space offers both People and AI (review r1).
+            menu: CompanyMenuAllowed(overview: true, invite: true, members: Self.retainedChannel,
+                                     create: true, leave: true),
             inviteAbilities: CompanyInviteAbilities(invite: true, method: .admin, inviteLink: true,
                                                     revokeInviteLink: true),
             canCreateChannel: true,
             // The section captures show the desktop's C2 channels mode.
             sectionsChannels: true,
-            activeRoomID: router.teamSpaceRoomID)
+            activeRoomID: router.teamSpaceRoomID,
+            settingsRequest: router.teamSpaceSettingsRequest)
     }
 
     /// TS-11/TS-13 with synthetic answers (the desktop public pack's fixture shapes): "@nobody"

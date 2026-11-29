@@ -7,8 +7,9 @@ STYLE §8). atum-app ships the paths in `packages/atum-kit/dist/phosphor-icons.j
 so this script reads the Kit file at the design pin and vendors only the icons the
 phone maps in `ios/Vendor/AtumKitIcons/phosphor-map.json`.
 
-  generate-phosphor-symbols.py --source <phosphor-icons.json> --revision <sha>
-      refresh the vendored subset from an atum-app checkout's Kit file
+  generate-phosphor-symbols.py --source <phosphor-icons.json> --revision <sha> [--repository <owner/name>]
+      refresh the vendored subset from a checkout's Kit file (atum-app by default;
+      the Kit now also ships in atum-desktop at `packages/atum-kit`)
   generate-phosphor-symbols.py
       regenerate the .symbolset assets from the vendored subset
   generate-phosphor-symbols.py --check
@@ -191,11 +192,11 @@ def swift_map():
             "    static let aliases: [String: String] = [\n" + "\n".join(lines) + "\n    ]\n}\n")
 
 
-def refresh_subset(source, revision):
+def refresh_subset(source, revision, repository):
     data = source.read_bytes()
     kit = json.loads(data)
     wanted = sorted(set(load_map().values()))
-    subset = {"source": {"repository": "atum-platform/atum-app",
+    subset = {"source": {"repository": repository,
                          "path": "packages/atum-kit/dist/phosphor-icons.json",
                          "revision": revision,
                          "sha256": hashlib.sha256(data).hexdigest()},
@@ -212,12 +213,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path)
     parser.add_argument("--revision")
+    parser.add_argument("--repository", default="atum-platform/atum-app")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.source:
         if not args.revision:
             parser.error("--source needs --revision")
-        refresh_subset(args.source, args.revision)
+        refresh_subset(args.source, args.revision, args.repository)
     subset = json.loads(SUBSET.read_text())
     if subset["viewBox"] != [0, 0, 256, 256]:
         raise SystemExit("unexpected Phosphor viewBox")
