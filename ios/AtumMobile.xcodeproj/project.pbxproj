@@ -379,6 +379,48 @@
 		FF01DEF113A4327D55782296 /* CompanyLogo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F802940C864EB823935C92C5 /* CompanyLogo.swift */; };
 		FF4A3F894DB7CB26795D5390 /* AgentScreenUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BC90126B61ED7B1D9D95402 /* AgentScreenUITests.swift */; };
 		FF4A7FB1D7B91C6B385B3586 /* StoreCommerceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CFFC0417081A9085D996D97 /* StoreCommerceUITests.swift */; };
+		0362F46B91D3319DD58577F7 /* SharePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59222F64B0F0D53153E2B98B /* SharePickerView.swift */; };
+		149C148E0B4B9EB16EA56D00 /* SharePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59222F64B0F0D53153E2B98B /* SharePickerView.swift */; };
+		191B714F98297E6357EA4F79 /* SharePickerDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E093EB2FDD0ACF4F0BAC8AF /* SharePickerDesign.swift */; };
+		1EF8853C847016826BCED758 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 62020021FB030D6A03C2CFBA /* Assets.xcassets */; };
+		21B3C708075A8217A6DAF511 /* AtumShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = FBAD718C3EFE96CCF863BF82 /* AtumShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		224E1DC96D4601A58CC8F617 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30635388E4F462B12710F72B /* ShareViewController.swift */; };
+		2AA6AF6FD5C1CE38AE429639 /* SharePickerCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6959BE6D34E5C76E9FCBAB89 /* SharePickerCopy.swift */; };
+		2C296F58D4E4516E4E94A213 /* SharePickerPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE90D647B332A55D8DE5EDA /* SharePickerPreview.swift */; };
+		46468A3A8DF1B9AC8B73A7F4 /* AtumNativeAPI in Frameworks */ = {isa = PBXBuildFile; productRef = EAF7FCEC0F3F0E116753C594 /* AtumNativeAPI */; };
+		46C0D360431B07EEEF026710 /* ShareLocalizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 108E857B109FEA6E85A65B41 /* ShareLocalizable.xcstrings */; };
+		495097F2C56830374FC604BE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 62020021FB030D6A03C2CFBA /* Assets.xcassets */; };
+		4A224AE3646676278191A11F /* atum-kit-tokens.json in Resources */ = {isa = PBXBuildFile; fileRef = 8F31FAF4E8281E3D2D44DA6C /* atum-kit-tokens.json */; };
+		571EE41054100EDC8E2BF252 /* ShareLocalizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 108E857B109FEA6E85A65B41 /* ShareLocalizable.xcstrings */; };
+		57EF65DE7209FEE23132C311 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = DCFA888CDA1AFED5BE2A5687 /* PrivacyInfo.xcprivacy */; };
+		5EB0F556B51A8F82AC14BC7B /* AtumChat in Frameworks */ = {isa = PBXBuildFile; productRef = 3EE1FA575D53F4B0866032B1 /* AtumChat */; };
+		6C040D7F1F34BD0F1F8FEA86 /* AtumKitAppSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0411747283C3A4B1A0122105 /* AtumKitAppSupport.swift */; };
+		6E4DAADCB781483A8018925E /* SharePickerDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E093EB2FDD0ACF4F0BAC8AF /* SharePickerDesign.swift */; };
+		77A38601B8BB10220634ECF8 /* ShareItemLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAC648513E88CA8908DA83BC /* ShareItemLoader.swift */; };
+		7895CE4C4302556B12E2CF75 /* SharePickerCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6959BE6D34E5C76E9FCBAB89 /* SharePickerCopy.swift */; };
+		78D0988E3A22774D7D2A2C23 /* ShareSuggestionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ADCF06A517A153D733A6EB7 /* ShareSuggestionsTests.swift */; };
+		7AFA38231B7B370EE762663A /* atum-kit-tokens.json in Resources */ = {isa = PBXBuildFile; fileRef = 8F31FAF4E8281E3D2D44DA6C /* atum-kit-tokens.json */; };
+		831358EA53B4524A8E47C07A /* ShareComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 634B1A21F342946105A99E10 /* ShareComposerModel.swift */; };
+		8583A5B6E96D824C3CB66536 /* OutgoingShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BAF969F9D680A1D3226DEA9 /* OutgoingShareSuggestions.swift */; };
+		910DB36DC94EE2AAD85F5D4C /* AtumNativeAPI in Frameworks */ = {isa = PBXBuildFile; productRef = 159CC59E32ABF2D178ACB317 /* AtumNativeAPI */; };
+		9217675CFB964B14B269FECF /* ShareIntake.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44AC41C7BF14DF35AFB05A7 /* ShareIntake.swift */; };
+		92C4A6D671D53D51CDF3CA1D /* SharePickerRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C592C961120AF443ED6C7DF /* SharePickerRow.swift */; };
+		A638930BC643F0108D11234D /* SharePickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC2A08F838014C4E0E84F20 /* SharePickerTests.swift */; };
+		ADCB41A5DCA83B0DCB1829E4 /* ShareItemLoaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A824CB1272A87D1DCE75F35 /* ShareItemLoaderTests.swift */; };
+		AF0B25C86845DEE963A70BB5 /* SharePickerSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBAA4314062C5ACD99D9642A /* SharePickerSections.swift */; };
+		B0AC137F37352B500273333C /* AtumChat in Frameworks */ = {isa = PBXBuildFile; productRef = 25B5E43BBF0DD1AE26604746 /* AtumChat */; };
+		BC32EAB7ADA5981C0E9A1D62 /* AtumKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EB56378C2BC54E677F08543 /* AtumKit.swift */; };
+		C49DDFABCDDEAEB776334969 /* ShareItemLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAC648513E88CA8908DA83BC /* ShareItemLoader.swift */; };
+		C9B745DFCF01B1A5ED1416BF /* ShareComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 634B1A21F342946105A99E10 /* ShareComposerModel.swift */; };
+		D349EEA4E1124E111857982F /* ShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB821F4EFDE27F918F36BAD3 /* ShareSuggestions.swift */; };
+		D7A099FA07EA579B7C7117AE /* OutgoingShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BAF969F9D680A1D3226DEA9 /* OutgoingShareSuggestions.swift */; };
+		DA345611D7B7B6AF42822CFB /* AtumKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EB56378C2BC54E677F08543 /* AtumKit.swift */; };
+		DACA1E46B5BF39C40EC46B12 /* ShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB821F4EFDE27F918F36BAD3 /* ShareSuggestions.swift */; };
+		E04E8563C1A7396C59693B6C /* SharePickerRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C592C961120AF443ED6C7DF /* SharePickerRow.swift */; };
+		E0B3A42F40AE84929BA11D88 /* SharePickerPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE90D647B332A55D8DE5EDA /* SharePickerPreview.swift */; };
+		E8C4342C7EBA6AC87DE549B5 /* SharePickerSections.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBAA4314062C5ACD99D9642A /* SharePickerSections.swift */; };
+		F56BB86C7F12EE9799ED617B /* ShareQueueDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AD5F14D26848D4847216983 /* ShareQueueDelivery.swift */; };
+		FF65D2708406471350AB9981 /* ShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB821F4EFDE27F918F36BAD3 /* ShareSuggestions.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -403,6 +445,13 @@
 			remoteGlobalIDString = 7A7E445DC742345241BEAF1D;
 			remoteInfo = AtumMobile;
 		};
+		5C0DB62E61AAC43A0549B354 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E2DA5981BE16866407F4E52A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 77645F2D37E62B7D0BD4B290;
+			remoteInfo = AtumShare;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -423,6 +472,7 @@
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
+				21B3C708075A8217A6DAF511 /* AtumShare.appex in Embed Foundation Extensions */,
 				9942CF559209F592799C015F /* AtumNotifications.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
@@ -783,6 +833,29 @@
 		FF24603753D3B4F72078B922 /* AttachSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachSheet.swift; sourceTree = "<group>"; };
 		FFAAC357B5A8394814F318E4 /* SessionLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLifecycle.swift; sourceTree = "<group>"; };
 		FFC664004AF714C51541782F /* ChatPanelUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPanelUITests.swift; sourceTree = "<group>"; };
+		0411747283C3A4B1A0122105 /* AtumKitAppSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AtumKitAppSupport.swift; sourceTree = "<group>"; };
+		0CC2A08F838014C4E0E84F20 /* SharePickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerTests.swift; sourceTree = "<group>"; };
+		108E857B109FEA6E85A65B41 /* ShareLocalizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = ShareLocalizable.xcstrings; sourceTree = "<group>"; };
+		1AD5F14D26848D4847216983 /* ShareQueueDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareQueueDelivery.swift; sourceTree = "<group>"; };
+		30635388E4F462B12710F72B /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		4BAF969F9D680A1D3226DEA9 /* OutgoingShareSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutgoingShareSuggestions.swift; sourceTree = "<group>"; };
+		59222F64B0F0D53153E2B98B /* SharePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerView.swift; sourceTree = "<group>"; };
+		5ADCF06A517A153D733A6EB7 /* ShareSuggestionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSuggestionsTests.swift; sourceTree = "<group>"; };
+		5EE90D647B332A55D8DE5EDA /* SharePickerPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerPreview.swift; sourceTree = "<group>"; };
+		62020021FB030D6A03C2CFBA /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		634B1A21F342946105A99E10 /* ShareComposerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareComposerModel.swift; sourceTree = "<group>"; };
+		6959BE6D34E5C76E9FCBAB89 /* SharePickerCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerCopy.swift; sourceTree = "<group>"; };
+		7A824CB1272A87D1DCE75F35 /* ShareItemLoaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareItemLoaderTests.swift; sourceTree = "<group>"; };
+		7C592C961120AF443ED6C7DF /* SharePickerRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerRow.swift; sourceTree = "<group>"; };
+		8F31FAF4E8281E3D2D44DA6C /* atum-kit-tokens.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "atum-kit-tokens.json"; sourceTree = "<group>"; };
+		9E093EB2FDD0ACF4F0BAC8AF /* SharePickerDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerDesign.swift; sourceTree = "<group>"; };
+		BB821F4EFDE27F918F36BAD3 /* ShareSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSuggestions.swift; sourceTree = "<group>"; };
+		BE819985B47DAAA1BD112438 /* AtumShareTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AtumShareTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C44AC41C7BF14DF35AFB05A7 /* ShareIntake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareIntake.swift; sourceTree = "<group>"; };
+		CAC648513E88CA8908DA83BC /* ShareItemLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareItemLoader.swift; sourceTree = "<group>"; };
+		DCFA888CDA1AFED5BE2A5687 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		EBAA4314062C5ACD99D9642A /* SharePickerSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePickerSections.swift; sourceTree = "<group>"; };
+		FBAD718C3EFE96CCF863BF82 /* AtumShare.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = AtumShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -838,12 +911,32 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AE52AFF063742D40A8229B02 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				910DB36DC94EE2AAD85F5D4C /* AtumNativeAPI in Frameworks */,
+				B0AC137F37352B500273333C /* AtumChat in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FACF7F44E50751BA9963F21E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				46468A3A8DF1B9AC8B73A7F4 /* AtumNativeAPI in Frameworks */,
+				5EB0F556B51A8F82AC14BC7B /* AtumChat in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		024A806B413742CED1546150 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				FBAD718C3EFE96CCF863BF82 /* AtumShare.appex */,
+				BE819985B47DAAA1BD112438 /* AtumShareTests.xctest */,
 				83512ADC6230E271BAEB51D0 /* AtumMobile.app */,
 				B0C5457A5495F8263F9B4B28 /* AtumMobileTests.xctest */,
 				ECE7745AE55313511629B0DB /* AtumMobileUITests.xctest */,
@@ -895,6 +988,7 @@
 		196444A7339AA2130B711755 /* DesignSystem */ = {
 			isa = PBXGroup;
 			children = (
+				0411747283C3A4B1A0122105 /* AtumKitAppSupport.swift */,
 				A79DAA0826AD59000F42AC06 /* AtumAppearance.swift */,
 				3CDA670495E738C2EA73023F /* AtumAvatar.swift */,
 				5EB56378C2BC54E677F08543 /* AtumKit.swift */,
@@ -1101,6 +1195,9 @@
 		6D0280FC692E355766730F66 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				4BAF969F9D680A1D3226DEA9 /* OutgoingShareSuggestions.swift */,
+				C44AC41C7BF14DF35AFB05A7 /* ShareIntake.swift */,
+				1AD5F14D26848D4847216983 /* ShareQueueDelivery.swift */,
 				99F22D7ED106BEA5B648BDE0 /* AppRoot.swift */,
 				23A2083BB4DA250A5DC8B663 /* Assets.xcassets */,
 				0CEDFF380E705A45A33EF920 /* AtumMobile.entitlements */,
@@ -1425,6 +1522,10 @@
 		E31FBD66ED9EB280D58B8D3A = {
 			isa = PBXGroup;
 			children = (
+				093BA29232F4A722AE32A85C /* AtumDesign */,
+				AB6764883C400AE766D51D79 /* Share */,
+				41CFC5DAAF4C41FB1C627D9B /* Shared */,
+				B308E2C1F556343DA5C10EC5 /* ShareTests */,
 				6D0280FC692E355766730F66 /* App */,
 				6D4B6DCF77FFBDC9F748D8BC /* AppTests */,
 				ADE4A47B23014B345592E191 /* atum-mobile-client */,
@@ -1514,6 +1615,52 @@
 			path = AppBots;
 			sourceTree = "<group>";
 		};
+		093BA29232F4A722AE32A85C /* AtumDesign */ = {
+			isa = PBXGroup;
+			children = (
+				8F31FAF4E8281E3D2D44DA6C /* atum-kit-tokens.json */,
+			);
+			name = AtumDesign;
+			path = Vendor/AtumDesign;
+			sourceTree = "<group>";
+		};
+		41CFC5DAAF4C41FB1C627D9B /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				BB821F4EFDE27F918F36BAD3 /* ShareSuggestions.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		AB6764883C400AE766D51D79 /* Share */ = {
+			isa = PBXGroup;
+			children = (
+				62020021FB030D6A03C2CFBA /* Assets.xcassets */,
+				DCFA888CDA1AFED5BE2A5687 /* PrivacyInfo.xcprivacy */,
+				634B1A21F342946105A99E10 /* ShareComposerModel.swift */,
+				CAC648513E88CA8908DA83BC /* ShareItemLoader.swift */,
+				108E857B109FEA6E85A65B41 /* ShareLocalizable.xcstrings */,
+				6959BE6D34E5C76E9FCBAB89 /* SharePickerCopy.swift */,
+				9E093EB2FDD0ACF4F0BAC8AF /* SharePickerDesign.swift */,
+				5EE90D647B332A55D8DE5EDA /* SharePickerPreview.swift */,
+				7C592C961120AF443ED6C7DF /* SharePickerRow.swift */,
+				EBAA4314062C5ACD99D9642A /* SharePickerSections.swift */,
+				59222F64B0F0D53153E2B98B /* SharePickerView.swift */,
+				30635388E4F462B12710F72B /* ShareViewController.swift */,
+			);
+			path = Share;
+			sourceTree = "<group>";
+		};
+		B308E2C1F556343DA5C10EC5 /* ShareTests */ = {
+			isa = PBXGroup;
+			children = (
+				7A824CB1272A87D1DCE75F35 /* ShareItemLoaderTests.swift */,
+				0CC2A08F838014C4E0E84F20 /* SharePickerTests.swift */,
+				5ADCF06A517A153D733A6EB7 /* ShareSuggestionsTests.swift */,
+			);
+			path = ShareTests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -1593,6 +1740,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				0FB4D23C62447C07CF908201 /* PBXTargetDependency */,
 				60B4CBF52C079BE71773D1A4 /* PBXTargetDependency */,
 			);
 			name = AtumMobile;
@@ -1632,6 +1780,48 @@
 			productReference = 6475C3D3539F83EFF25CFA1C /* AtumNotificationsTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		4718A379CF5E881829AD03EB /* AtumShareTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8B1CBCACCB0B28D15A9909A5 /* Build configuration list for PBXNativeTarget "AtumShareTests" */;
+			buildPhases = (
+				9D4272C4168C2983E5D16082 /* Sources */,
+				EFA3194325A83851C52CC5E6 /* Resources */,
+				AE52AFF063742D40A8229B02 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AtumShareTests;
+			packageProductDependencies = (
+				159CC59E32ABF2D178ACB317 /* AtumNativeAPI */,
+				25B5E43BBF0DD1AE26604746 /* AtumChat */,
+			);
+			productName = AtumShareTests;
+			productReference = BE819985B47DAAA1BD112438 /* AtumShareTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		77645F2D37E62B7D0BD4B290 /* AtumShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1B20AEFCFB0387A51597326C /* Build configuration list for PBXNativeTarget "AtumShare" */;
+			buildPhases = (
+				BE84942BE8F4913A9F16886C /* Sources */,
+				45A3BCE800E83E0C925A5538 /* Resources */,
+				FACF7F44E50751BA9963F21E /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AtumShare;
+			packageProductDependencies = (
+				EAF7FCEC0F3F0E116753C594 /* AtumNativeAPI */,
+				3EE1FA575D53F4B0866032B1 /* AtumChat */,
+			);
+			productName = AtumShare;
+			productReference = FBAD718C3EFE96CCF863BF82 /* AtumShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1641,6 +1831,14 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
+					77645F2D37E62B7D0BD4B290 = {
+						DevelopmentTeam = 7D5FC62RXD;
+						ProvisioningStyle = Automatic;
+					};
+					4718A379CF5E881829AD03EB = {
+						DevelopmentTeam = 7D5FC62RXD;
+						ProvisioningStyle = Automatic;
+					};
 					0E2D82AB88983450184906D0 = {
 						DevelopmentTeam = 7D5FC62RXD;
 						ProvisioningStyle = Manual;
@@ -1688,6 +1886,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				77645F2D37E62B7D0BD4B290 /* AtumShare */,
+				4718A379CF5E881829AD03EB /* AtumShareTests */,
 				7A7E445DC742345241BEAF1D /* AtumMobile */,
 				0E2D82AB88983450184906D0 /* AtumNotifications */,
 				C7B1B49EF1C15D9D8A237203 /* AtumNotificationsTests */,
@@ -1745,6 +1945,27 @@
 				A3DF398F7FFDBDF7FD846FAC /* Localizable.xcstrings in Resources */,
 				EA09A0B0A55C11DD1CAF9AD0 /* MatrixRustSDK-LICENSE.txt in Resources */,
 				282F9A8E0CF933BF588450C2 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		45A3BCE800E83E0C925A5538 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1EF8853C847016826BCED758 /* Assets.xcassets in Resources */,
+				57EF65DE7209FEE23132C311 /* PrivacyInfo.xcprivacy in Resources */,
+				571EE41054100EDC8E2BF252 /* ShareLocalizable.xcstrings in Resources */,
+				4A224AE3646676278191A11F /* atum-kit-tokens.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EFA3194325A83851C52CC5E6 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				495097F2C56830374FC604BE /* Assets.xcassets in Resources */,
+				46C0D360431B07EEEF026710 /* ShareLocalizable.xcstrings in Resources */,
+				7AFA38231B7B370EE762663A /* atum-kit-tokens.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1881,6 +2102,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				6C040D7F1F34BD0F1F8FEA86 /* AtumKitAppSupport.swift in Sources */,
+				8583A5B6E96D824C3CB66536 /* OutgoingShareSuggestions.swift in Sources */,
+				9217675CFB964B14B269FECF /* ShareIntake.swift in Sources */,
+				F56BB86C7F12EE9799ED617B /* ShareQueueDelivery.swift in Sources */,
+				DACA1E46B5BF39C40EC46B12 /* ShareSuggestions.swift in Sources */,
 				82E415FD278E1C4315D44042 /* AccountAssistantRoster.swift in Sources */,
 				A27274037CD4A16665AE9E60 /* AccountConnectionsSection.swift in Sources */,
 				5F3DD9CAB7D741BC1C2C831F /* AccountDevices.swift in Sources */,
@@ -2110,6 +2336,45 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		9D4272C4168C2983E5D16082 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DA345611D7B7B6AF42822CFB /* AtumKit.swift in Sources */,
+				D7A099FA07EA579B7C7117AE /* OutgoingShareSuggestions.swift in Sources */,
+				C9B745DFCF01B1A5ED1416BF /* ShareComposerModel.swift in Sources */,
+				77A38601B8BB10220634ECF8 /* ShareItemLoader.swift in Sources */,
+				ADCB41A5DCA83B0DCB1829E4 /* ShareItemLoaderTests.swift in Sources */,
+				7895CE4C4302556B12E2CF75 /* SharePickerCopy.swift in Sources */,
+				191B714F98297E6357EA4F79 /* SharePickerDesign.swift in Sources */,
+				E0B3A42F40AE84929BA11D88 /* SharePickerPreview.swift in Sources */,
+				92C4A6D671D53D51CDF3CA1D /* SharePickerRow.swift in Sources */,
+				AF0B25C86845DEE963A70BB5 /* SharePickerSections.swift in Sources */,
+				A638930BC643F0108D11234D /* SharePickerTests.swift in Sources */,
+				0362F46B91D3319DD58577F7 /* SharePickerView.swift in Sources */,
+				D349EEA4E1124E111857982F /* ShareSuggestions.swift in Sources */,
+				78D0988E3A22774D7D2A2C23 /* ShareSuggestionsTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BE84942BE8F4913A9F16886C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BC32EAB7ADA5981C0E9A1D62 /* AtumKit.swift in Sources */,
+				831358EA53B4524A8E47C07A /* ShareComposerModel.swift in Sources */,
+				C49DDFABCDDEAEB776334969 /* ShareItemLoader.swift in Sources */,
+				2AA6AF6FD5C1CE38AE429639 /* SharePickerCopy.swift in Sources */,
+				6E4DAADCB781483A8018925E /* SharePickerDesign.swift in Sources */,
+				2C296F58D4E4516E4E94A213 /* SharePickerPreview.swift in Sources */,
+				E04E8563C1A7396C59693B6C /* SharePickerRow.swift in Sources */,
+				E8C4342C7EBA6AC87DE549B5 /* SharePickerSections.swift in Sources */,
+				149C148E0B4B9EB16EA56D00 /* SharePickerView.swift in Sources */,
+				FF65D2708406471350AB9981 /* ShareSuggestions.swift in Sources */,
+				224E1DC96D4601A58CC8F617 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -2127,6 +2392,11 @@
 			isa = PBXTargetDependency;
 			target = 7A7E445DC742345241BEAF1D /* AtumMobile */;
 			targetProxy = CACEC67EB7881175B42F25D6 /* PBXContainerItemProxy */;
+		};
+		0FB4D23C62447C07CF908201 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 77645F2D37E62B7D0BD4B290 /* AtumShare */;
+			targetProxy = 5C0DB62E61AAC43A0549B354 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -2456,6 +2726,80 @@
 			};
 			name = Release;
 		};
+		62862693A02BD41C096BE2FC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Share/AtumShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.share;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		68FD938B0EA8FC2F22962819 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.share.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		7394B54DF9E2E6DDBA345BB6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.share.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		D14911A385A2BA074C02668B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Share/AtumShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.share;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -2509,6 +2853,24 @@
 			buildConfigurations = (
 				F0F81C554C60A20E73BE0CC2 /* Debug */,
 				E38F0DD05C7814C5F9610C4D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		1B20AEFCFB0387A51597326C /* Build configuration list for PBXNativeTarget "AtumShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				62862693A02BD41C096BE2FC /* Debug */,
+				D14911A385A2BA074C02668B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8B1CBCACCB0B28D15A9909A5 /* Build configuration list for PBXNativeTarget "AtumShareTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7394B54DF9E2E6DDBA345BB6 /* Debug */,
+				68FD938B0EA8FC2F22962819 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -2623,6 +2985,22 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 97704AB3428F663611A759AD /* XCRemoteSwiftPackageReference "atum-matrix-rust-components-swift" */;
 			productName = MatrixRustSDK;
+		};
+		159CC59E32ABF2D178ACB317 /* AtumNativeAPI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AtumNativeAPI;
+		};
+		25B5E43BBF0DD1AE26604746 /* AtumChat */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AtumChat;
+		};
+		3EE1FA575D53F4B0866032B1 /* AtumChat */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AtumChat;
+		};
+		EAF7FCEC0F3F0E116753C594 /* AtumNativeAPI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AtumNativeAPI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -485,6 +485,7 @@ final class LiveAppModel {
     private let matrixRenewal = MobileSingleFlight()
     @ObservationIgnored private var lastRenewalAttemptAt: Date?
     @ObservationIgnored private var isSceneActive = false
+    @ObservationIgnored private let shareIntake = ShareIntake()
     @ObservationIgnored private var keepAliveTask: Task<Void, Never>?
     @ObservationIgnored private var keepAliveGeneration: UInt64 = 0
     private let pushPromptStore = LivePushPromptStore()
@@ -882,6 +883,7 @@ final class LiveAppModel {
             let recoverySavePresent = try current.runtime.requireRecoverySignOutReceipt(
                 allowUnfinishedRecovery: allowUnfinishedRecovery
             )
+            try shareIntake.suspendIntake()
             _ = try localSignOut.signOut(
                 installation: current.installation,
                 session: current.runtime.ticket,
@@ -969,6 +971,7 @@ final class LiveAppModel {
                 throw LocalSignOutFailure.confirmationRequired
             }
             await withdrawContextlessDrive(reason: .signOut)
+            try shareIntake.suspendIntake()
             _ = try StrandedSessionArchive(marker: marker).archive()
             if let installation = recoveryState.installation {
                 recoverySavedStore.clear(installationID: installation.id)
@@ -4191,7 +4194,11 @@ final class LiveAppModel {
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: Self.typingFactory(for: info))
         store.onUnsentAfterClose = { [weak self] text in self?.keepUnsentText(text, roomID: roomID) }
-        store.onMessageSent = { LiveReporting.shared.messageSent() }
+        let outgoingShareAccount = shareAccount
+        store.onMessageSent = { [weak self] in
+            LiveReporting.shared.messageSent()
+            if let outgoingShareAccount { self?.shareIntake.sent(roomID: roomID, account: outgoingShareAccount) }
+        }
         store.accountOffersRecovery = offersHistoryRecovery
         conversation = store
         conversationAvatar = row.avatar
@@ -4510,6 +4517,7 @@ final class LiveAppModel {
     func sceneBecameActive() {
         Task { [weak self] in await self?.applePurchases.replayUnfinished() }
         isSceneActive = true
+        shareIntake.setForeground(true)
         activeAgentScreen?.resume()
         startSessionKeepAlive()
         if returningFromBackground {
@@ -4527,6 +4535,7 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
+        shareIntake.setForeground(false)
         if let cleanup = activeAgentScreen?.suspend() {
             let assertion = LiveBackgroundAssertion(name: "atum.screen-release")
             Task {
@@ -5294,7 +5303,9 @@ final class LiveAppModel {
         context = nil
         clearCompanyAccountScope()
         do {
+            try shareIntake.suspendIntake()
             let receipt = try StrandedSessionArchive(marker: marker).archive()
+            await shareIntake.clearAccount()
             LiveFlowLog.session(.continuity, outcome: "sign_in_again_archived", code: receipt.logCode)
         } catch {
             LiveAuthDiagnostics.record(phase: "sign_in_again_archive", error: error)
@@ -5331,6 +5342,7 @@ final class LiveAppModel {
         if let runtime = context?.runtime { await runtime.pause() }
         if let current = context { await withdrawDrive(current, reason: .forcedSessionEnd) }
         else { await withdrawContextlessDrive(reason: .forcedSessionEnd) }
+        try? shareIntake.suspendIntake()
         context = nil
         domainClient = nil
         clearCompanyAccountScope()
@@ -5564,7 +5576,9 @@ final class LiveAppModel {
 
     private func performBootstrap() async {
         LiveAuthDiagnostics.clear()
-        do { _ = try localSignOut?.resumePending() }
+        do {
+            if try localSignOut?.resumePending() != nil { await shareIntake.clearAccount() }
+        }
         catch {
             LiveAuthDiagnostics.record(phase: "bootstrap_sign_out_resume", error: error)
             launchFailureOutcome = .retryLaunch
@@ -5592,6 +5606,7 @@ final class LiveAppModel {
         do {
             failurePhase = "bootstrap_installation"
             guard let installation = try marker.load() else {
+                await shareIntake.clearAccount()
                 failurePhase = "bootstrap_empty_inventory"
                 // Attributes only; throws when the Keychain cannot be read
                 // (the quiet retry state, below).
@@ -7450,8 +7465,56 @@ final class LiveAppModel {
     /// Sign-out removes catalog avatar bytes, legacy thumbnail files and the
     /// notification room directory. Matrix media lives in the SDK store.
     private func clearAccountCaches() async {
+        await shareIntake.clearAccount()
         await AvatarDiskCache().removeAll()
         NotificationRoomPublisher.removeAll()
+    }
+
+    private var shareAccount: ShareAccount? {
+        guard case .signedIn = stage, !signOutInProgress, let ticket = context?.runtime.ticket else { return nil }
+        return ShareAccount(userID: ticket.session.userID, generation: ticket.generation)
+    }
+
+    func shareIntakeInput(rooms: [LiveProductRoom]) -> ShareIntake.Input? {
+        guard let account = shareAccount, let session = liveMatrix, session.isReady, session.hasPublishedRooms else { return nil }
+        let directory = ShareIntake.directory(account: account, products: rooms, rooms: session.rooms,
+                                             workspace: companyWorkspace, allows: allowsShareTarget)
+        return ShareIntake.Input(directory: directory, sessionID: ObjectIdentifier(session))
+    }
+
+    func updateShareIntake(_ input: ShareIntake.Input?) {
+        let session = liveMatrix
+        let account = input?.directory.account
+        shareIntake.update(input, session: session) { [weak self, weak session] roomID in
+            guard let self, let session, self.liveMatrix === session,
+                  self.shareAccount == account,
+                  let row = session.rooms.first(where: { $0.roomID == roomID }) else { return false }
+            return self.allowsShareTarget(row)
+        }
+    }
+
+    private func allowsShareTarget(_ row: LiveMatrixRoomRow) -> Bool {
+        let id = row.roomID
+        guard id.hasPrefix("!"), row.legacyAppBotMove == nil,
+              !(pendingRoomMutations[RoomMutationKey(roomID: id, kind: .lowPriority)]?.desired ?? row.isLowPriority),
+              !hiddenRooms.isHidden(roomID: id, latestTimestamp: row.latestTimestamp),
+              !MobileAppBotRoomAccountData.isHidden(hiddenAt: row.appBotHiddenAt, lastMessageAt: row.latestTimestamp ?? 0)
+        else { return false }
+        switch companyWorkspace.personalChatRestoreClassification(id) {
+        case let .company(claim):
+            return !companyWorkspace.isLeavePending(companyID: claim.companyID)
+                && companyWorkspace.channelsByCompany[claim.companyID]?.channels.contains {
+                    $0.room.roomId == id && $0.room.state == "ready" && $0.channel.state == .active
+                } == true
+        case let .conversation(claim):
+            return !companyWorkspace.isLeavePending(companyID: claim.companyID)
+                && claim.state == .active && companyWorkspace.conversations.isFresh(roomID: id)
+                && companyWorkspace.conversations.conversation(roomID: id)?.hidden == false
+        case .privateCos, .notesSelf, .quarantined, .unknown:
+            return false
+        case .personal:
+            return row.roomType == nil || row.roomType == "io.atum.assistant"
+        }
     }
 
     /// The signed-in Matrix account the notification room directory belongs to.
