@@ -42,6 +42,9 @@ struct ScriptedChatHost: View {
     @State private var scriptedRoutines: AgentRoutinesSnapshot
     @State private var scriptedOpeningPhase: AppBotRoomOpeningPhase?
     @State private var scriptedHandle: NativeHandle?
+    /// R16 lane C (`-AtumScriptedLateInfo <seconds>`): the room info resolves
+    /// this long after the open; until then only the roster seed is known.
+    @State private var scriptedInfoResolved = Self.lateInfoSeconds == nil
     @Environment(\.colorScheme) private var scheme
     private let design: LiveDesign
 
@@ -96,6 +99,19 @@ struct ScriptedChatHost: View {
     static func avatar(for script: ScriptedScript) -> LiveProductAvatar? {
         script.context.kind == .assistant ? .eclipse : nil
     }
+
+    /// R16 lane C: `-AtumScriptedLateInfo <seconds>` holds the room info
+    /// back (the chat opens on the roster seed); `-AtumScriptedColdOpen
+    /// <seconds>` holds the first rows back (a room with nothing cached).
+    static let lateInfoFlag = "-AtumScriptedLateInfo"
+    static let coldOpenFlag = "-AtumScriptedColdOpen"
+    private static func seconds(after flag: String) -> TimeInterval? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
+        return TimeInterval(arguments[index + 1])
+    }
+    private static let lateInfoSeconds = seconds(after: lateInfoFlag)
+    private static let coldOpenSeconds = seconds(after: coldOpenFlag)
 
     static let connectionGlyphFlag = "-AtumScriptedConnectionGlyph"
     /// Gives Atum's room face and the group's members a Matrix photo (a
@@ -201,7 +217,7 @@ struct ScriptedChatHost: View {
                     } else {
                         ChatScreen(
                             store: store, design: design, avatar: Self.avatar(for: script),
-                            info: chatInfo,
+                            info: scriptedInfoResolved ? chatInfo : nil,
                             teamSpaceChat: Self.isTeamChannel,
                             infoActions: ChatInfoActions(
                                 setPinned: { _, value in infoPinned = value },
@@ -403,7 +419,8 @@ struct ScriptedChatHost: View {
                             loadMatrixThumbnail: Self.photoLoader,
                             lookActions: ScriptedLook.actions(roomKind: script.context.kind),
                             // W4-AG2 captures (`-AtumScriptedAgentScreen <mode>`).
-                            agentScreen: ScriptedAgentScreen.entry(scenario: script.name)
+                            agentScreen: ScriptedAgentScreen.entry(scenario: script.name),
+                            headerSeed: headerSeed
                         )
                         // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
                         .modifier(ScriptedGroupThreadsCapture(store: store, design: design,
@@ -442,6 +459,15 @@ struct ScriptedChatHost: View {
             let source: any ChatTimelineSource = UITestProbe.folder != nil || UITestProbe.lateDetails || UITestProbe.searchPageDelay > 0
                 ? ScriptedSourceProbe(inner: scripted, lateDetails: UITestProbe.lateDetails)
                 : scripted
+            if let late = Self.lateInfoSeconds {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(late))
+                    scriptedInfoResolved = true
+                }
+            }
+            if let cold = Self.coldOpenSeconds {
+                try? await Task.sleep(for: .seconds(cold))
+            }
             UITestProbe.append("source-start", to: "clock.txt")
             await store.attach(source: source)
         }
@@ -525,6 +551,17 @@ struct ScriptedChatHost: View {
         guard let app = scriptedAppBot else { return .empty }
         return AppBotCatalogPresentation(appsByBotUserID: [app.botUserID: app],
                                          roomIDBySlug: [app.slug: script.name])
+    }
+
+    /// What Home's row knew about the chat: the same name and face sources
+    /// the room info resolves to.
+    private var headerSeed: ChatHeaderSeed {
+        let info = chatInfo
+        return ChatHeaderSeed(roomID: info.roomID, title: info.title,
+                              subtitle: ChatTitleCapsule.subtitle(info), avatar: info.avatar,
+                              matrixAvatarURI: info.matrixAvatarURI, avatarSHA256: info.avatarSHA256,
+                              avatarCandidates: info.avatarCandidates,
+                              appVerification: script.context.kind == .appBot ? .official : nil)
     }
 
     private var chatInfo: ChatInfoPresentation {
