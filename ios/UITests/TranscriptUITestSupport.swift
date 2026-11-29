@@ -459,6 +459,10 @@ class TranscriptUITestCase: AtumUITestCase {
         }
     }
 
+    /// The height above the tab button's top that the system tab bar's soft
+    /// bottom scroll edge fades (69 pt measured; rounded up).
+    static let tabBarScrollEdgePocket: CGFloat = 72
+
     static let auditTypes: [(String, XCUIAccessibilityAuditType)] = [
         ("contrast", .contrast), ("elementDetection", .elementDetection), ("hitRegion", .hitRegion),
         ("sufficientElementDescription", .sufficientElementDescription), ("dynamicType", .dynamicType),
@@ -487,7 +491,16 @@ class TranscriptUITestCase: AtumUITestCase {
         if inChat {
             bottom = self.visibleBottom(app) - 56
         } else if inTabbedList {
-            bottom = self.element(app, "phone.tab.chats").frame.minY - 8
+            // The system tab bar's soft bottom scroll edge (iOS 26 Liquid
+            // Glass) fades and dims list rows in a pocket above the bar:
+            // hosted 390 x 844 hierarchy, edge effect at y 696.2 with the
+            // tab button's top at 765, so ~69 pt. A row resting there is
+            // content under the system scroll edge effect, expected iOS
+            // behaviour and not a contrast defect. Scrolling cannot move
+            // every row out of it (a full list always has rows resting in
+            // the pocket), so contrast findings that reach into the pocket
+            // are ignored; rows above it still fail.
+            bottom = self.element(app, "phone.tab.chats").frame.minY - Self.tabBarScrollEdgePocket
         } else {
             bottom = CGFloat.greatestFiniteMagnitude
         }
