@@ -680,6 +680,42 @@
       "key": "src.matrix.roster-create-copy.copies.rateLimited.seconds=1",
       "value": 1
     },
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=1",
+      "value": 1
+    },
+    "src.matrix.roster-message-results-copy.copy.searched": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "src.matrix.roster-message-results-copy.copy.searched.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "src.matrix.roster-message-results-copy.copy.searched.count=1",
+      "value": 1
+    },
+    "src.matrix.roster-message-results-copy.copy.skipped": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "src.matrix.roster-message-results-copy.copy.skipped.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "src.matrix.roster-message-results-copy.copy.skipped.count=1",
+      "value": 1
+    },
     "src.matrix.team-space.revamp-copy.copy.showAllActivity": {
       "alternatives": [
         {
@@ -2506,6 +2542,11 @@
     ],
     "desktop.dm.yesterday": [],
     "desktop.dm.you": [],
+    "desktop.matrixShell.agentHireTitle": [],
+    "desktop.matrixShell.discover": [],
+    "desktop.matrixShell.discoverUnavailable": [],
+    "desktop.surfaces.comingSoon": [],
+    "desktop.surfaces.comingSoonHelp": [],
     "desktop.timeline.delegationCountFinished": [
       {
         "kind": "number",
@@ -2721,6 +2762,7 @@
     ],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.devices": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.files": [],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.filesUnavailable": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.less": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.minutes": [
       {
@@ -2748,6 +2790,8 @@
         "nullable": false
       }
     ],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.noFiles": [],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.nothingScheduled": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.notifications": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.onDevice": [
       {
@@ -2770,13 +2814,55 @@
       }
     ],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.saveShort": [],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.scheduleUnavailable": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.sentHere": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.steerHint": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.stop": [],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.tryAgain": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.usingNow": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.waiting": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.watch": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.working": [],
+    "shared.matrix-agent-screen-copy.copy.agentUsing": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.connecting": [],
+    "shared.matrix-agent-screen-copy.copy.continueMessage": [],
+    "shared.matrix-agent-screen-copy.copy.controlLine": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.controlMoved": [],
+    "shared.matrix-agent-screen-copy.copy.elsewhere": [],
+    "shared.matrix-agent-screen-copy.copy.handBack": [],
+    "shared.matrix-agent-screen-copy.copy.handBackContinue": [],
+    "shared.matrix-agent-screen-copy.copy.handBackForce": [],
+    "shared.matrix-agent-screen-copy.copy.handBackForceHint": [],
+    "shared.matrix-agent-screen-copy.copy.handingBack": [],
+    "shared.matrix-agent-screen-copy.copy.idle": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.ownerOnly": [],
+    "shared.matrix-agent-screen-copy.copy.reconnect": [],
+    "shared.matrix-agent-screen-copy.copy.streamLost": [],
+    "shared.matrix-agent-screen-copy.copy.tab": [],
+    "shared.matrix-agent-screen-copy.copy.takeOver": [],
+    "shared.matrix-agent-screen-copy.copy.unavailable": [],
+    "shared.matrix-agent-screen-copy.copy.watchLine": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.youControl": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.attachmentUnsupported": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.couldntConfirm": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.couldntVerifyMac": [],
@@ -3626,6 +3712,93 @@
         "nullable": false
       }
     ],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.attachments": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.bcc": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.cc": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.end": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.forwarded": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.inReplyTo": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.location": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.start": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.subject": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.title": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.to": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.message.create-event": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.message.send-email": [],
+    "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.message.update-event": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.descriptions.browser": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.descriptions.folders": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.descriptions.google": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.descriptions.location": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.descriptions.messages": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.descriptions.teamSpaces": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.descriptions.unknown": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.failed": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.allowThere": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.lastSeen": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.needsFullDisk": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.needsPermission": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.notConnected": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.notConnectedWord": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.offline": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.older": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.ready": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.tip": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.title": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.tryAgain": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.macs.updateThere": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.names.browser": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.names.folders": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.names.google": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.names.location": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.names.messages": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.names.teamSpaces": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.names.unknown": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.readFailed": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.retry": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.sectionHelp": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.serviceUpdateRequired": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.heldOff": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.heldOffTip": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.macOffline": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.macsOffline": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.needsFullDiskOn": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.needsMac": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.notConnected": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.unavailable": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.status.updateMac": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.title": [],
+    "shared.matrix-knowledge-sources-copy.matrixKnowledgeSourcesCopy.unavailable": [],
     "shared.matrix-management-copy.copy.actions.expensive-model": [],
     "shared.matrix-management-copy.copy.actions.mcp-add": [],
     "shared.matrix-management-copy.copy.actions.mcp-auth": [],
@@ -3653,6 +3826,18 @@
       }
     ],
     "shared.matrix-management-copy.copy.title": [],
+    "shared.matrix-notification-copy.copy.accountLevel": [],
+    "shared.matrix-notification-copy.copy.accountLevelHelp": [],
+    "shared.matrix-notification-copy.copy.encryptedMentionsHelp": [],
+    "shared.matrix-notification-copy.copy.failed": [],
+    "shared.matrix-notification-copy.copy.notifications": [],
+    "shared.matrix-notification-copy.copy.roomModeHelp.all": [],
+    "shared.matrix-notification-copy.copy.roomModeHelp.mentions": [],
+    "shared.matrix-notification-copy.copy.roomModeHelp.nothing": [],
+    "shared.matrix-notification-copy.copy.roomModes.all": [],
+    "shared.matrix-notification-copy.copy.roomModes.inherit": [],
+    "shared.matrix-notification-copy.copy.roomModes.mentions": [],
+    "shared.matrix-notification-copy.copy.roomModes.nothing": [],
     "shared.matrix-pages-copy.archiveCopy.archive": [],
     "shared.matrix-pages-copy.archiveCopy.detail": [
       {
@@ -3706,6 +3891,38 @@
     ],
     "shared.matrix-pages-copy.updateCopy.title": [],
     "shared.matrix-pages-copy.updateCopy.update": [],
+    "shared.matrix-phone-trust-copy.copy.compareBody": [],
+    "shared.matrix-phone-trust-copy.copy.compareTitle": [],
+    "shared.matrix-phone-trust-copy.copy.confirmStartBody": [],
+    "shared.matrix-phone-trust-copy.copy.confirmTitle": [],
+    "shared.matrix-phone-trust-copy.copy.existingBody": [],
+    "shared.matrix-phone-trust-copy.copy.incomingBody": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-trust-copy.copy.incomingBody.device=null": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-trust-copy.copy.keyBody": [],
+    "shared.matrix-phone-trust-copy.copy.keySavedToast": [],
+    "shared.matrix-phone-trust-copy.copy.mismatchBody": [],
+    "shared.matrix-phone-trust-copy.copy.private": [],
+    "shared.matrix-phone-trust-copy.copy.privateHelp": [],
+    "shared.matrix-phone-trust-copy.copy.privateNotReady": [],
+    "shared.matrix-phone-trust-copy.copy.privateOneWay": [],
+    "shared.matrix-phone-trust-copy.copy.privatePeopleOnly": [],
+    "shared.matrix-phone-trust-copy.copy.retryBusy": [],
+    "shared.matrix-phone-trust-copy.copy.retryStorage": [],
+    "shared.matrix-phone-trust-copy.copy.saveToPasswords": [],
+    "shared.matrix-phone-trust-copy.copy.securityLead": [],
+    "shared.matrix-phone-trust-copy.copy.securityTitle": [],
+    "shared.matrix-phone-trust-copy.copy.setUpElsewhereBody": [],
+    "shared.matrix-phone-trust-copy.copy.thisIPhone": [],
     "shared.matrix-runtime-copy.words.apply": [],
     "shared.matrix-runtime-copy.words.builtin": [],
     "shared.matrix-runtime-copy.words.cancel": [],
@@ -4096,6 +4313,28 @@
     "shared.matrix-voice-settings-copy.matrixVoiceSettingsCopy.title": [],
     "shared.matrix-voice-settings-copy.matrixVoiceSettingsCopy.tts": [],
     "shared.matrix-voice-settings-copy.matrixVoiceSettingsCopy.unknown": [],
+    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.autoLine": [],
+    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.autoTitle": [],
+    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.finishInBrowser": [],
+    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.freeLine": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.greetingWriting": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.inUse": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.stopUsing": [],
     "src.matrix.account-step-copy.copies.setUpHelp": [],
     "src.matrix.account-step-copy.copies.setUpTitle": [],
     "src.matrix.account-step-copy.copies.unlockHelp": [],
@@ -4254,6 +4493,22 @@
         "nullable": false
       }
     ],
+    "src.matrix.agent-place-copy.COPY.aMac": [],
+    "src.matrix.agent-place-copy.COPY.cloud": [],
+    "src.matrix.agent-place-copy.COPY.mac": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.agent-place-copy.COPY.macOff": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.agent-place-copy.COPY.macs": [],
+    "src.matrix.agent-place-copy.COPY.macsOff": [],
     "src.matrix.app-copy.matrixAppCopy.addShortcut": [],
     "src.matrix.app-copy.matrixAppCopy.addToGroup": [
       {
@@ -4727,8 +4982,6 @@
     "src.matrix.attention-copy.copies.items.approval": [],
     "src.matrix.attention-copy.copies.items.connect": [],
     "src.matrix.attention-copy.copies.items.device_damaged": [],
-    "src.matrix.attention-copy.copies.items.disk_critical": [],
-    "src.matrix.attention-copy.copies.items.disk_low": [],
     "src.matrix.attention-copy.copies.items.protons": [],
     "src.matrix.attention-copy.copies.items.recovery": [],
     "src.matrix.attention-copy.copies.items.runtime": [],
@@ -4742,7 +4995,6 @@
         "nullable": false
       }
     ],
-    "src.matrix.attention-copy.copies.snooze": [],
     "src.matrix.attention-copy.copies.verified": [],
     "src.matrix.chat-copy.copies.advanced": [],
     "src.matrix.chat-copy.copies.agentOptions": [
@@ -5183,6 +5435,7 @@
     "src.matrix.conversation-copy.copies.noMembership": [],
     "src.matrix.conversation-copy.copies.remove": [],
     "src.matrix.conversation-copy.copies.unnamed": [],
+    "src.matrix.copy.copies.addSkills": [],
     "src.matrix.copy.copies.addToRequest": [],
     "src.matrix.copy.copies.attach": [],
     "src.matrix.copy.copies.cancel": [],
@@ -5545,6 +5798,42 @@
     "src.matrix.founder.founder-copy.FOUNDER_COPY.unready": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.verified": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.viewProfile": [],
+    "src.matrix.google-write-card-copy.copies.approve": [],
+    "src.matrix.google-write-card-copy.copies.approved": [],
+    "src.matrix.google-write-card-copy.copies.approving": [],
+    "src.matrix.google-write-card-copy.copies.changed": [],
+    "src.matrix.google-write-card-copy.copies.closed": [],
+    "src.matrix.google-write-card-copy.copies.decline": [],
+    "src.matrix.google-write-card-copy.copies.declined": [],
+    "src.matrix.google-write-card-copy.copies.declining": [],
+    "src.matrix.google-write-card-copy.copies.labels.appliesTo": [],
+    "src.matrix.google-write-card-copy.copies.labels.conversation": [],
+    "src.matrix.google-write-card-copy.copies.labels.labels": [],
+    "src.matrix.google-write-card-copy.copies.labels.name": [],
+    "src.matrix.google-write-card-copy.copies.labels.oneEmail": [],
+    "src.matrix.google-write-card-copy.copies.labels.quote": [],
+    "src.matrix.google-write-card-copy.copies.labels.truncated": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.add_labels": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.archive": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.mark_read": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.mark_unread": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.remove_labels": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.star": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.trash": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.unarchive": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.unstar": [],
+    "src.matrix.google-write-card-copy.copies.mailbox.untrash": [],
+    "src.matrix.google-write-card-copy.copies.question.create_draft": [],
+    "src.matrix.google-write-card-copy.copies.question.create_label": [],
+    "src.matrix.google-write-card-copy.copies.question.update_draft": [],
+    "src.matrix.google-write-card-copy.copies.retry": [],
+    "src.matrix.google-write-card-copy.copies.superseded": [],
+    "src.matrix.google-write-card-copy.copies.work.approved": [],
+    "src.matrix.google-write-card-copy.copies.work.changed": [],
+    "src.matrix.google-write-card-copy.copies.work.declined": [],
+    "src.matrix.google-write-card-copy.copies.work.expired": [],
+    "src.matrix.google-write-card-copy.copies.work.source": [],
+    "src.matrix.google-write-card-copy.copies.work.superseded": [],
     "src.matrix.group-picker-copy.copies.add": [
       {
         "kind": "number",
@@ -6182,6 +6471,7 @@
     ],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.manage": [],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.needsAttention": [],
+    "src.matrix.mobile-copy.mobileScreensCopy.connections.needsRenew": [],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.notConnected": [],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.onMacs": [
       {
@@ -6619,6 +6909,9 @@
     ],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.waiting": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.waitingForAnswer": [],
+    "src.matrix.mobile-copy.mobileScreensCopy.search.device": [],
+    "src.matrix.mobile-copy.mobileScreensCopy.search.plain": [],
+    "src.matrix.mobile-copy.mobileScreensCopy.search.searchIn": [],
     "src.matrix.mobile-copy.mobileScreensCopy.shell.agentAccountRefused": [],
     "src.matrix.mobile-copy.mobileScreensCopy.shell.agentCancel": [],
     "src.matrix.mobile-copy.mobileScreensCopy.shell.agentDotNeedsYou": [],
@@ -7183,6 +7476,7 @@
     ],
     "src.matrix.model-picker-copy.COPY.reconnectOpencode": [],
     "src.matrix.model-picker-copy.COPY.searchPlaceholder": [],
+    "src.matrix.model-picker-copy.COPY.shelfCostlyDetail": [],
     "src.matrix.model-picker-copy.COPY.subscriptions": [],
     "src.matrix.model-picker-copy.COPY.switchProblem.busy": [],
     "src.matrix.model-picker-copy.COPY.switchProblem.failed": [],
@@ -7398,6 +7692,13 @@
     "src.matrix.profile-copy.copies.nameFailed": [],
     "src.matrix.profile-copy.copies.save": [],
     "src.matrix.read-state-copy.copies.notifications": [],
+    "src.matrix.room-upgrade-copy.copies.continues": [],
+    "src.matrix.room-upgrade-copy.copies.earlier": [],
+    "src.matrix.room-upgrade-copy.copies.join": [],
+    "src.matrix.room-upgrade-copy.copies.moved": [],
+    "src.matrix.room-upgrade-copy.copies.open": [],
+    "src.matrix.room-upgrade-copy.copies.unavailable": [],
+    "src.matrix.room-upgrade-copy.copies.unconfirmed": [],
     "src.matrix.roster-copy.copies.audio": [],
     "src.matrix.roster-copy.copies.byline": [
       {
@@ -7441,6 +7742,11 @@
     "src.matrix.roster-create-copy.copies.createAssistant": [],
     "src.matrix.roster-create-copy.copies.createGroup": [],
     "src.matrix.roster-create-copy.copies.creating": [],
+    "src.matrix.roster-create-copy.copies.filterAll": [],
+    "src.matrix.roster-create-copy.copies.filterFavourites": [],
+    "src.matrix.roster-create-copy.copies.filterLowPriority": [],
+    "src.matrix.roster-create-copy.copies.filterMenu": [],
+    "src.matrix.roster-create-copy.copies.filterUnread": [],
     "src.matrix.roster-create-copy.copies.find": [],
     "src.matrix.roster-create-copy.copies.findOnAtum": [
       {
@@ -7562,6 +7868,75 @@
     "src.matrix.roster-create-copy.copies.startTitle": [],
     "src.matrix.roster-create-copy.copies.you": [],
     "src.matrix.roster-create-copy.copies.yourAssistant": [],
+    "src.matrix.roster-message-results-copy.copy.company": [],
+    "src.matrix.roster-message-results-copy.copy.device": [],
+    "src.matrix.roster-message-results-copy.copy.latest": [],
+    "src.matrix.roster-message-results-copy.copy.partial": [],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceUnavailable": [],
+    "src.matrix.roster-message-results-copy.copy.phone.earliestMatch": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.historyIncomplete": [],
+    "src.matrix.roster-message-results-copy.copy.phone.plainFailed": [],
+    "src.matrix.roster-message-results-copy.copy.phone.privatePlaceholder": [],
+    "src.matrix.roster-message-results-copy.copy.plain": [],
+    "src.matrix.roster-message-results-copy.copy.searched": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.searched.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.searched.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.skipped": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.skipped.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.skipped.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
     "src.matrix.security-copy.copies.accept": [],
     "src.matrix.security-copy.copies.agentRecoveryHelp": [],
     "src.matrix.security-copy.copies.agentRecoveryTitle": [],
@@ -7647,6 +8022,22 @@
     "src.matrix.settings-copy.copy.notifications": [],
     "src.matrix.settings-copy.copy.startup": [],
     "src.matrix.settings-copy.copy.troubleshooting": [],
+    "src.matrix.settings-index-copy.copies.appLanguage": [],
+    "src.matrix.settings-index-copy.copies.companySections.workspace": [],
+    "src.matrix.settings-index-copy.copies.groups.screens": [],
+    "src.matrix.settings-index-copy.copies.manageInSettings": [],
+    "src.matrix.settings-index-copy.copies.mutedChats": [],
+    "src.matrix.settings-index-copy.copies.noMutedChats": [],
+    "src.matrix.settings-index-copy.copies.noTeamSpace": [],
+    "src.matrix.settings-index-copy.copies.notificationPreferences": [],
+    "src.matrix.settings-index-copy.copies.openTeamSpace": [],
+    "src.matrix.settings-index-copy.copies.purchased": [],
+    "src.matrix.settings-index-copy.copies.reporting": [],
+    "src.matrix.settings-index-copy.copies.sections.billing": [],
+    "src.matrix.settings-index-copy.copies.sections.chat": [],
+    "src.matrix.settings-index-copy.copies.sections.devices": [],
+    "src.matrix.settings-index-copy.copies.sections.teamSpace": [],
+    "src.matrix.settings-index-copy.copies.sections.work": [],
     "src.matrix.sign-in-copy.copies.accountMismatch": [],
     "src.matrix.sign-in-copy.copies.continueWithEmail": [],
     "src.matrix.sign-in-copy.copies.createAccount": [],
@@ -7764,6 +8155,7 @@
     "src.matrix.team-space.revamp-copy.copy.suggestedHint": [],
     "src.matrix.team-space.revamp-copy.copy.tryAgain": [],
     "src.matrix.team-space.revamp-copy.copy.workspace": [],
+    "src.matrix.thread-copy.copy.allThreads": [],
     "src.matrix.thread-copy.copy.backToThreads": [],
     "src.matrix.thread-copy.copy.closeThreads": [],
     "src.matrix.thread-copy.copy.follow": [],
@@ -7909,7 +8301,8 @@
         "kind": "string",
         "nullable": false
       }
-    ]
+    ],
+    "src.matrix.workplace-copy.workplaceCopy.store": []
   },
   "schemaVersion": 1
 }

@@ -184,11 +184,20 @@ public enum ManagedModelLineup {
     public static let hardAlias = "nhat-thuc"
     /// The aliases the picker always lists, in the server's display order.
     public static let servedAliases = [defaultAlias, hardAlias]
+    /// A presentation-only row ID. The announcement never supplies a write route.
+    public static let announcedID = "announced-sonnet-5.5"
+
+    public static func displayAlias(for alias: String) -> String {
+        switch alias {
+        case "binh-minh", "default", "google-protected": defaultAlias
+        default: alias
+        }
+    }
 
     /// The one-line description the desktop draws under the model's name. It
     /// says what the model is for; it never names a provider or a price.
     public enum Tagline: String, Equatable, Sendable {
-        case everyday, hard
+        case everyday, hard, flagship
     }
 
     public static func tagline(for alias: String) -> Tagline? {
@@ -202,18 +211,21 @@ public enum ManagedModelLineup {
 
 /// The plain name of one alias, from its offer. A served alias is named by the
 /// model the server runs for it, `providerModel` ("openai/gpt-6-luna" → "GPT-6
-/// Luna"), as desktop does (`matrixPlainModelName`, atum-desktop #186): the
-/// offer's `displayName` for those aliases still carries the retired moniker,
-/// so it is never read. Any other alias keeps the server's own name.
+/// Luna"), as desktop does (`matrixPlainModelName`, atum-desktop #186).
 public enum ManagedModelName {
-    public static func name(alias: String, displayName: String, providerModel: String) -> String {
-        if !ManagedModelLineup.servedAliases.contains(alias) {
-            let named = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !named.isEmpty { return named }
+    public static func name(alias: String, displayName: String, providerModel: String) -> String? {
+        if !ManagedModelLineup.servedAliases.contains(ManagedModelLineup.displayAlias(for: alias)),
+           let named = ModelDisplayName.showable(displayName) {
+            return named
         }
-        let model = providerModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "/").last.map(String.init) ?? providerModel
-        return ModelDisplayName.name(model: model)
+        let reference = providerModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let segments = reference.split(separator: "/", omittingEmptySubsequences: false)
+        guard reference.utf16.count <= 200, segments.count <= 4,
+              !ModelDisplayName.isRetiredMoniker(reference),
+              segments.allSatisfy({ $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$"#,
+                                              options: .regularExpression) != nil }),
+              let model = segments.last else { return nil }
+        return ModelDisplayName.resolved(model: String(model))
     }
 }
 
@@ -224,11 +236,18 @@ public struct ManagedModelNames: Equatable, Sendable {
     private var names: [String: String]
 
     public init(offer: ManagedModelSnapshot? = nil, cached: [String: String] = [:]) {
-        names = cached
-        for model in offer?.models ?? [] { names[model.alias] = model.name }
+        names = cached.compactMapValues(ModelDisplayName.showable)
+        var offered: [String: String] = [:]
+        for model in offer?.models ?? [] {
+            let alias = ManagedModelLineup.displayAlias(for: model.alias)
+            if let name = model.name, model.alias == alias || offered[alias] == nil {
+                offered[alias] = name
+            }
+        }
+        names.merge(offered) { _, current in current }
     }
 
-    public subscript(alias: String) -> String? { names[alias] }
+    public subscript(alias: String) -> String? { names[ManagedModelLineup.displayAlias(for: alias)] }
 
     public var all: [String: String] { names }
 }
@@ -266,7 +285,9 @@ public struct ManagedModelOffer: Decodable, Equatable, Identifiable, Sendable {
     /// The provider model the alias runs now (`openai/gpt-6-luna`).
     public let providerModel: String
     /// The plain model name a person sees (`ManagedModelName`).
-    public var name: String { ManagedModelName.name(alias: alias, displayName: displayName, providerModel: providerModel) }
+    public var name: String? {
+        ManagedModelName.name(alias: alias, displayName: displayName, providerModel: providerModel)
+    }
     private let effortIDs: [ManagedModelEffort: String]
     fileprivate let defaultEffortID: String
     public let efforts: [ManagedModelEffort]

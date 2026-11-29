@@ -6,7 +6,7 @@ import XCTest
 /// - The picker opens short: each provider's current and top models, the rest
 ///   behind "Show all models" (`-AtumScriptedSubscriptions many`). The relay's
 ///   long-context alias (`gpt-6.1-900k`) is never listed.
-/// - Atum's models read by their plain names; the retired moniker row is gone.
+/// - Atum's models read by their plain names and the Sonnet announcement is disabled.
 /// - While the offer read is in flight (`-AtumScriptedPickerReads slow-offer`)
 ///   the chip says "Loading model…", never a default model name.
 ///
@@ -30,11 +30,13 @@ final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
 
         XCTAssertTrue(element(app, "phone.model.row.nguyet-thuc").waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["GPT-6 Luna"].firstMatch.exists, "Atum's default reads by its plain name")
-        XCTAssertFalse(element(app, "phone.model.row.thai-cuc").exists, "the retired announced row is gone")
         XCTAssertFalse(element(app, "phone.model.row.gpt-6.1-900k").exists, "a size alias is never a model")
         // ChatGPT: the saved model first, then the catalog's top models.
         XCTAssertTrue(element(app, "phone.model.row.gpt-6.1").exists)
         XCTAssertFalse(element(app, "phone.model.row.gpt-5.6-codex").exists, "held back by the short list")
+        let announcement = reveal(app, "phone.model.row.announced-sonnet-5.5")
+        XCTAssertTrue(announcement.label.contains("Sonnet 5.5"))
+        XCTAssertFalse(announcement.isEnabled)
         let showAll = reveal(app, "phone.model.show-all")
         XCTAssertEqual(showAll.label, "Hiện tất cả mô hình")
         keepScreenshot("picker-short-\(tag)", of: app)

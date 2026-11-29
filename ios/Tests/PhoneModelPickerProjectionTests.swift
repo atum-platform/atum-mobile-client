@@ -2,6 +2,7 @@ import XCTest
 @testable import AtumNativeAPI
 
 final class PhoneModelPickerProjectionTests: XCTestCase {
+    private let lineup = ManagedModelLineup.servedAliases + [ManagedModelLineup.announcedID]
     private func fixture(_ name: String) throws -> Data {
         let url = try XCTUnwrap(Bundle.module.url(
             forResource: name, withExtension: "json", subdirectory: "model-choice-v1.3"
@@ -64,14 +65,14 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
 
     func testCloudProjectsTheLineUpWithOfferEligibilityAndCleanNames() throws {
         let rows = PhoneModelPickerProjection.cloud(try cloudSnapshot())
-        XCTAssertEqual(rows.map(\.source), [.atum, .atum])
-        XCTAssertEqual(rows.map(\.model), ["nguyet-thuc", "nhat-thuc"])
-        XCTAssertEqual(rows.map(\.favoriteID), ["nguyet-thuc", "nhat-thuc"])
-        XCTAssertEqual(rows.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra"])
-        XCTAssertEqual(rows.map(\.namePending), [false, false])
-        XCTAssertEqual(rows.map(\.selected), [false, true])
-        XCTAssertEqual(rows.map(\.selectable), [true, false])
-        XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard])
+        XCTAssertEqual(rows.map(\.source), [.atum, .atum, .atum])
+        XCTAssertEqual(rows.map(\.model), lineup)
+        XCTAssertEqual(rows.map(\.favoriteID), ["nguyet-thuc", "nhat-thuc", nil])
+        XCTAssertEqual(rows.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra", "Sonnet 5.5"])
+        XCTAssertEqual(rows.map(\.namePending), [false, false, false])
+        XCTAssertEqual(rows.map(\.selected), [false, true, false])
+        XCTAssertEqual(rows.map(\.selectable), [true, false, false])
+        XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard, .flagship])
         XCTAssertFalse(rows.map(\.displayName).contains("openai/gpt-6-luna"), "never the raw provider id")
         XCTAssertFalse(rows.map(\.displayName).contains { $0.contains("20×") || $0.contains("20x") })
     }
@@ -82,13 +83,13 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let empty = try readySnapshot(efforts: ["medium"])
         let rows = PhoneModelPickerProjection.conversation(
             offer: empty, destination: nil, destinationID: try ManagedModelDestinationID("cloud"))
-        XCTAssertEqual(rows.map(\.model), ["nguyet-thuc", "nhat-thuc"])
+        XCTAssertEqual(rows.map(\.model), lineup)
     }
 
     func testDefaultBadgeNamesTheLineUpDefaultOnlyWhileItCanBeChosen() throws {
         // `cloudSnapshot()` offers the default ready and the hard model unavailable.
         let ready = PhoneModelPickerProjection.cloud(try cloudSnapshot())
-        XCTAssertEqual(ready.map(\.badges), [[.default], []])
+        XCTAssertEqual(ready.map(\.badges), [[.default], [], []])
 
         // A cloud destination whose default is not eligible now: a badge on a
         // row nobody can pick would lie, so nothing carries it.
@@ -97,7 +98,7 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             destination: try ManagedModelDestinationID("cloud"),
             cloudEligibleAliases: [ManagedModelLineup.hardAlias]
         )
-        XCTAssertEqual(offline.map(\.badges), [[], []])
+        XCTAssertEqual(offline.map(\.badges), [[], [], []])
     }
 
     func testDestinationDefaultBadgeFollowsTheServerRecommendation() throws {
@@ -146,7 +147,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         XCTAssertNil(rows.first?.favoriteID, "no opaque controller route exists to favorite yet")
         XCTAssertFalse(rows.dropFirst().contains(where: \.selected),
                        "an external choice must not fall back to a selected Atum recommendation")
-        XCTAssertTrue(rows.dropFirst().allSatisfy { $0.source == .atum && $0.selectable })
+        XCTAssertEqual(rows.dropFirst().filter(\.selectable).map(\.model), ManagedModelLineup.servedAliases)
+        XCTAssertFalse(try XCTUnwrap(rows.last).selectable)
     }
 
     func testMissingMacChoiceProducesNoSyntheticSelectableRows() throws {
@@ -209,8 +211,8 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             destination: try ManagedModelDestinationID("cloud"),
             cloudEligibleAliases: [ManagedModelLineup.defaultAlias]
         )
-        XCTAssertEqual(rows.map(\.source), [.atum, .atum])
-        XCTAssertEqual(rows.map(\.selectable), [true, false])
+        XCTAssertEqual(rows.map(\.source), [.atum, .atum, .atum])
+        XCTAssertEqual(rows.map(\.selectable), [true, false, false])
         XCTAssertEqual(rows.filter(\.selected).map(\.model), [ManagedModelLineup.defaultAlias])
     }
 
@@ -229,10 +231,10 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
             let rows = PhoneModelPickerProjection.conversation(
                 offer: try cloudSnapshot(), destination: destination, destinationID: cloud,
                 selectedAtumModel: ManagedModelLineup.defaultAlias, destinationReady: false)
-            XCTAssertEqual(rows.map(\.model), ["nguyet-thuc", "nhat-thuc"])
-            XCTAssertEqual(rows.map(\.selected), [false, false])
-            XCTAssertEqual(rows.map(\.selectable), [false, false])
-            XCTAssertEqual(rows.map(\.badges), [[], []])
+            XCTAssertEqual(rows.map(\.model), lineup)
+            XCTAssertEqual(rows.map(\.selected), [false, false, false])
+            XCTAssertEqual(rows.map(\.selectable), [false, false, false])
+            XCTAssertEqual(rows.map(\.badges), [[], [], []])
             let offer = try cloudSnapshot()
             XCTAssertNil(PhoneModelPickerProjection.conversationThinking(
                 offer: offer, rows: rows, work: .init(revision: offer.revision, selection: nil)
@@ -248,14 +250,14 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let cloud = try ManagedModelDestinationID("cloud")
         let fresh = PhoneModelPickerProjection.destination(
             snapshot, destination: cloud, cloudEligibleAliases: [ManagedModelLineup.defaultAlias])
-        XCTAssertEqual(fresh.map(\.selectable), [true, false])
+        XCTAssertEqual(fresh.map(\.selectable), [true, false, false])
         XCTAssertEqual(fresh.filter(\.selected).map(\.model), [ManagedModelLineup.defaultAlias])
         let stale = PhoneModelPickerProjection.destination(
             snapshot, destination: cloud, cloudEligibleAliases: [ManagedModelLineup.defaultAlias],
             destinationReady: false)
         XCTAssertEqual(stale.map(\.model), fresh.map(\.model))
-        XCTAssertEqual(stale.map(\.selectable), [false, false])
-        XCTAssertEqual(stale.map(\.selected), [false, false])
+        XCTAssertEqual(stale.map(\.selectable), [false, false, false])
+        XCTAssertEqual(stale.map(\.selected), [false, false, false])
         let mac = PhoneModelPickerProjection.destination(
             snapshot, destination: try ManagedModelDestinationID("mac:mini-b"), cloudEligibleAliases: [],
             destinationReady: false)
@@ -535,7 +537,7 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         let destination = try ManagedModelDestinationID("cloud")
         let lineUp = PhoneModelPickerProjection.conversation(
             offer: nil, destination: snapshot, destinationID: destination)
-        XCTAssertEqual(lineUp.map(\.model), ["nguyet-thuc", "nhat-thuc"],
+        XCTAssertEqual(lineUp.map(\.model), lineup,
                        "the line-up stays present when only the 1.4 read answers")
         XCTAssertTrue(lineUp.allSatisfy { !$0.selected },
                       "the saved choice belongs to a subscription")
@@ -626,16 +628,19 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         XCTAssertEqual(after.filter(\.selected).map(\.model), [ManagedModelLineup.hardAlias])
     }
 
-    func testTheMacProjectionListsOnlyTheServedAliasesNamedByTheOffer() throws {
+    func testTheMacProjectionNamesServedAliasesFromTheOfferAndKeepsTheAnnouncementDisabled() throws {
         let snapshot = try NativeAPI.decode(ManagedModelDestinationSnapshot.self, from: fixture("destination.snapshot"))
         let destination = try ManagedModelDestinationID("mac:mini-b")
         let unnamed = PhoneModelPickerProjection.mac(snapshot, destination: destination)
-        XCTAssertEqual(unnamed.map(\.model), ManagedModelLineup.servedAliases)
-        XCTAssertEqual(unnamed.map(\.namePending), [true, true], "no built-in name stands in")
-        XCTAssertEqual(unnamed.map(\.displayName), ["", ""])
+        XCTAssertEqual(unnamed.map(\.model), lineup)
+        XCTAssertEqual(unnamed.map(\.namePending), [true, true, false], "the served rows wait for their names")
+        XCTAssertEqual(unnamed.map(\.displayName), ["", "", "Sonnet 5.5"])
         let named = PhoneModelPickerProjection.mac(snapshot, destination: destination,
                                                    names: ManagedModelNames(offer: try cloudSnapshot()))
-        XCTAssertEqual(named.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra"])
-        XCTAssertEqual(named.map(\.namePending), [false, false])
+        XCTAssertEqual(named.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra", "Sonnet 5.5"])
+        XCTAssertEqual(named.map(\.namePending), [false, false, false])
+        XCTAssertFalse(PhoneModelPickerProjection.canSelectAtumModel(
+            ManagedModelLineup.announcedID, snapshot: snapshot, destination: destination,
+            cloudEligibleAliases: Set(lineup)))
     }
 }

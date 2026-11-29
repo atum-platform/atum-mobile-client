@@ -32,31 +32,38 @@ private struct ModelPickerRefreshModifier: ViewModifier {
 /// so nothing draws a retired moniker or a default while its reads are in flight.
 @MainActor
 enum ModelNameMemory {
-    private static let aliasKey = "atum.model-picker.model-names.v1"
+    private static let aliasKey = "atum.model-picker.model-names.v2"
     private static let faceKey = "atum.model-picker.assistant-model-labels.v1"
     private static var store: UserDefaults { .standard }
-    private static var aliases: [String: String] = store.dictionary(forKey: aliasKey) as? [String: String] ?? [:]
-    private static var faces: [String: PhoneModelPickerProjection.ChipShown] = [:]
+    private static var aliases = store.dictionary(forKey: aliasKey) as? [String: [String: String]] ?? [:]
     private static var labels: [String: String] = store.dictionary(forKey: faceKey) as? [String: String] ?? [:]
 
-    static var names: ManagedModelNames { ManagedModelNames(cached: aliases) }
-
-    static func remember(_ offer: ManagedModelSnapshot) {
-        let next = ManagedModelNames(offer: offer, cached: aliases).all
-        guard next != aliases else { return }
-        aliases = next
-        store.set(next, forKey: aliasKey)
+    static func scopeKey(accountID: String, principal: NativeID) -> String {
+        accountID + "\u{0}" + principal.rawValue
     }
 
-    /// This launch's last face, else the name an earlier launch kept (no mark).
+    static func names(for key: String?) -> ManagedModelNames {
+        ManagedModelNames(cached: key.flatMap { aliases[$0] } ?? [:])
+    }
+
+    static func remember(_ offer: ManagedModelSnapshot, for key: String?) {
+        guard let key else { return }
+        let cached = aliases[key] ?? [:]
+        let next = ManagedModelNames(offer: offer, cached: cached).all
+        guard next != cached else { return }
+        aliases[key] = next
+        store.set(aliases, forKey: aliasKey)
+    }
+
+    /// The last confirmed name is drawn without a mark until a read answers.
     static func face(for key: String?) -> PhoneModelPickerProjection.ChipShown? {
-        guard let key else { return nil }
-        return faces[key] ?? labels[key].map { .remembered($0) }
+        guard let key, let name = labels[key], PhoneModelPickerProjection.isKnownChipName(name) else { return nil }
+        return .remembered(name)
     }
 
     static func remember(_ face: PhoneModelPickerProjection.ChipShown, for key: String?) {
-        guard let key else { return }
-        faces[key] = face
+        guard let key, PhoneModelPickerProjection.isKnownChipName(face.name) else { return }
+        if case .remembered = face { return }
         guard labels[key] != face.name else { return }
         labels[key] = face.name
         store.set(labels, forKey: faceKey)
@@ -78,10 +85,10 @@ struct AssistantSubscriptionActions {
     /// The one-time training-off confirmation a ChatGPT pick needs first.
     /// Without it a ChatGPT pick is never written (`ChatGPTTrainingGate`).
     var training: ChatGPTTrainingActions?
-    /// The connect sheet's registry poll, made when the sheet opens and bound
+    /// The connect sheet's readiness poll, made when the sheet opens and bound
     /// to that account session; it never rotates the grant. Nil: the sheet
     /// does not follow the read.
-    var makeConnectionsPoll: (@MainActor () -> @MainActor () async -> AccountConnections?)?
+    var makeConnectionsPoll: AccountPlanPollFactory?
 }
 
 /// One subscription pick, for an idempotent retry of the same write.
@@ -199,7 +206,7 @@ struct PhoneConversationModelPicker: View {
         let atum = PhoneModelPickerProjection.conversation(
             offer: snapshot, destination: destination, destinationID: cloudDestination,
             selectedAtumModel: pickedAtumModel, destinationReady: atumWritable,
-            names: ModelNameMemory.names
+            names: ModelNameMemory.names(for: modelFaceKey)
         )
         let subscriptions = PhoneModelPickerProjection.subscriptions(
             destination, destination: cloudDestination, account: account,
@@ -207,6 +214,8 @@ struct PhoneConversationModelPicker: View {
         ).map { pickedAtumModel == nil ? $0 : $0.selecting(false) }
         return PhoneModelPickerProjection.yieldingToWork(atum + subscriptions, answering: answeringWork)
     }
+
+    private var modelFaceKey: String? { destinations?.faceKey ?? actions?.faceKey }
 
     /// The Work model that answers now, unless a cloud pick replaced it.
     private var answeringWork: WorkModelSelection? {
@@ -590,7 +599,7 @@ struct PhoneConversationModelPicker: View {
     }
 
     private func apply(_ value: ManagedModelSnapshot) {
-        ModelNameMemory.remember(value)
+        ModelNameMemory.remember(value, for: modelFaceKey)
         snapshot = value
         pickedAtum = PhoneModelPickerProjection.reconciled(pickedAtum, destination: destination, offer: value)
         unavailable = false
@@ -771,7 +780,7 @@ struct PhoneModelDestinationsPicker: View {
     private func loadOffer(within budget: PhoneModelPickerRead, token: ModelPickerLifetime.Token) async {
         let result = await budget.scoped(isCurrent: actions.isCurrent) { await actions.readOffer() }
         guard lifetime.isCurrentLoad(token) else { return }
-        if case let .value(value) = result { ModelNameMemory.remember(value) }
+        if case let .value(value) = result { ModelNameMemory.remember(value, for: actions.faceKey) }
         offer = result
     }
 
@@ -796,8 +805,9 @@ struct PhoneModelDestinationsPicker: View {
 
     /// The offer's names over the ones an earlier read left (never built-in ones).
     private var names: ManagedModelNames {
-        guard case let .value(value)? = offer else { return ModelNameMemory.names }
-        return ManagedModelNames(offer: value, cached: ModelNameMemory.names.all)
+        let cached = ModelNameMemory.names(for: actions.faceKey)
+        guard case let .value(value)? = offer else { return cached }
+        return ManagedModelNames(offer: value, cached: cached.all)
     }
 
     private var cloudEligibleAliases: Set<String> {

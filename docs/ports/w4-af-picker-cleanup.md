@@ -8,9 +8,11 @@ Owner, 29 Nov, after installing TestFlight r13 (client main `2077449`):
 2. A second ChatGPT list showed names with raw size suffixes ("…900K").
 3. The picker listed every model instead of a short list by priority.
 
-Built on W4-AE (`feat/w4-ae-picker-refresh`, PR #121). Selection and write
-semantics are unchanged: Work rows write `work_selection_set` only; cloud rows
-write the 1.1 offer or the 1.3/1.4/1.5 destination with the same fences.
+This branch merges W4-AE (client PR #121, `3ca7e80b`). Git merged the
+overlapping files cleanly. The composer and both pickers retain W4-AE's
+foreground and reappearance refresh and revision fences. Work rows write
+`work_selection_set`. Cloud rows write the 1.1 offer or the 1.3/1.4/1.5
+destination with the existing fences.
 
 ## Root causes
 
@@ -32,25 +34,33 @@ write the 1.1 offer or the 1.3/1.4/1.5 destination with the same fences.
 
 ## What changed
 
-- `ManagedModelLineup` keeps only the two served wire aliases and their
-  taglines. The announced third row is gone. Atum's rows are named only by the
-  offer, the same way desktop #186 (`fix/retire-moniker`, `matrixPlainModelName`)
-  does it: `ManagedModelOffer.name` takes a served alias's plain name from
-  `providerModel` ("openai/gpt-6-luna" → "GPT-6 Luna"). The offer's
-  `displayName` is not read for those aliases, because it still carries the
-  moniker. Other aliases keep the server's own name. `ManagedModelNames`
-  merges the offer's names with names an earlier read left behind.
+- Atum's served rows take their names from the offer's `providerModel`, as in
+  merged desktop #186 (`fbbc385d`, `matrixPlainModelName`). The current lineup
+  reads **GPT-6 Luna** and **GPT-6.1 Terra**. Older `binh-minh` selections use
+  the Luna alias for display and keep the original wire value. Offer references
+  must produce a valid plain name. Case, accents and separators are folded
+  before rejecting retired labels from catalogs, peer placement and caches.
+  The assistant's current and last-known offer names take precedence over a
+  peer label.
+- Desktop #190 (`222288e6`) supplies the **Sonnet 5.5** announcement. The
+  conversation and destination pickers use the existing disabled row treatment
+  with the desktop's flagship tagline and localized “Coming soon” copy. This
+  row has a local list ID, no star and no selection or write route. The placement
+  chooser continues to list the models available for that destination.
 - An Atum row with no name yet has `namePending` set. The list draws
   "Loading model…" with the row's tagline, never a built-in name.
 - `ModelNameMemory` keeps each alias's last plain name and each assistant's
   last real chip label in `UserDefaults`, so they survive a relaunch as on
-  desktop #186. It stores model names only, keyed by account and assistant
-  principal (`faceKey`). A label kept from an earlier launch is drawn without
-  a mark until a read answers.
+  desktop #186. It stores names keyed by account and assistant principal
+  (`faceKey`). Existing per-assistant chip labels are filtered on read. The old
+  shared alias cache is bypassed because those entries cannot be attributed to
+  an assistant or account. A remembered name is drawn without a mark or warning.
 - `PhoneModelPickerProjection.shownChip`. A Work model shows as soon as it is
   read. A pick shows at once. A cloud face waits until every read of the first
-  load has settled. Until then the chip and the card's Model row show the
-  assistant's last real face, or "Loading model…".
+  load has settled. Until then, or when those reads fail to confirm a choice,
+  the chip and the card's Model row show the assistant's last confirmed name
+  or “Loading model…”. A destination recommendation alone, or a missing name
+  for an explicitly saved choice, cannot name the chip.
 - `SubscriptionModelListing` hides ChatGPT `-900k` aliases from relay and Work
   rows and from hand-offs. A saved choice that names one stays visible.
   `withoutWorkDuplicates` drops a relay row when the Work ChatGPT plan lists
@@ -69,25 +79,28 @@ write the 1.1 offer or the 1.3/1.4/1.5 destination with the same fences.
 
 ## Copy (desktop export needed next wave)
 
-Three new pending keys, localized in en, vi, ja, zh-Hans (`zh`) and zh-Hant in
+The pending keys below are localized in en, vi, ja, zh-Hans (`zh`) and zh-Hant in
 `PhoneModelPickerPendingCopy`:
 
 - `src.matrix.model-picker-copy.COPY.showAllModels` (phone-first; desktop has no short list)
 - `src.matrix.model-picker-copy.COPY.showFewerModels` (phone-first)
 - `src.matrix.model-picker-copy.COPY.modelLoading`: desktop #186's own words
   ("Loading model…"), which desktop has not exported yet
+- `src.matrix.model-picker-copy.COPY.taglineFlagship` restores the localized
+  desktop tagline alongside the pinned `desktop.surfaces.comingSoon` label.
 
-`COPY.taglineFlagship` is no longer used. The pinned `Localizable.xcstrings`
-carries no moniker string, so no exported key has to be removed for the phone.
+The pinned copy, scripted host and gallery already carry plain provider names.
+The source regression check covers them and the phone's JSON fixtures.
 
-## Desktop parity (atum-desktop `origin/main` c013e691, read only)
+## Desktop parity decisions
 
-- Desktop main still has the moniker (`MATRIX_MODEL_LINEUP`, `atumChipName`)
-  and the announced flagship row. Desktop #186 (`fix/retire-moniker`,
-  f42db72a, open) removes both. The phone follows #186: names come from
-  `providerModel`, the last names persist, and "Loading model…" shows when
-  nothing is known.
-- Desktop has no short list. It draws the full list.
+- Desktop #186 supplies the naming and last-confirmed chip behavior. The
+  phone uses its existing first-read gate and loading copy for a remote Work
+  plan. It has no Mac-local Work startup signal and adds no launch hold or
+  pulse for that state.
+- Desktop #190 supplies the lineup. The phone keeps W4-AF's compact default
+  for long provider catalogs, with all three Atum rows in lineup order.
+  “Show all models”, search and connection filters expose the full provider lists.
 - With a Work ChatGPT plan, desktop shows only the Work rows for ChatGPT
   (`hasCodexRelay`). Without one, it lists the cloud relay's
   `modelDetails`. `atumChatGptModelVisible` is applied only on the local
@@ -114,7 +127,7 @@ carries no moniker string, so no exported key has to be removed for the phone.
 ## r3 hosted check fixes
 
 - On `fb3f79ab`, hosted `swift` and `resources` passed. The copy gate failed
-  because its pending list still named the retired `COPY.taglineFlagship`
+  because its pending list still named the then-unused `COPY.taglineFlagship`
   and omitted `COPY.showAllModels`, `COPY.showFewerModels` and
   `COPY.modelLoading`. The pending list now matches those guarded reads.
   `PhoneModelPickerCopy.text` checks `design.copy.contains` before looking up
@@ -137,14 +150,20 @@ carries no moniker string, so no exported key has to be removed for the phone.
   shortlist animation exceeded the raw-animation baseline by one. A scoped
   lint exception preserves the picker's disclosure timing and its immediate
   toggle under Reduce Motion.
-- Local checks passed for the copy gate, design import, design lint and
-  Swift source review. The public outbound guard runs against the committed
-  head. Swift build and runtime verification use the hosted lane check.
-  - Set `app_tests` to `PhoneModelPickerCopyTests HomeChatsWave3StateTests TimelinePaginationPublicationTests AccountConnectionsStateTests`.
-  - Set `swift_filter` to `AccountConnectionsTests|ChatSearchTests|PhoneModelPicker(Cleanup|Projection|Sections)Tests|PhoneSubscriptionModelsTests|PhoneWorkPickerFaceTests`.
+- Local verification for the #121 merge and desktop parity update uses the
+  focused SwiftPM filter below, `swiftc -parse` for touched app and UI-test
+  sources, `tests.test_copy_keys_in_pin` and `tests.test_design_lint`. All
+  exited 0, with 235 Swift package tests and 18 Python tests passing. The
+  first package run exposed three assertions that assumed every lineup row
+  could name the chip or be selected. They now check the announcement's
+  read-only behavior.
+- The public outbound guard runs against the committed head. The coordinator
+  owns the hosted app build and runtime verification.
+  - `app_tests` uses `PhoneModelPickerCopyTests HomeChatsWave3StateTests TimelinePaginationPublicationTests AccountConnectionsStateTests`.
+  - `swift_filter` uses `AccountConnectionsTests|AgentHomeContractTests|ChatSearchTests|ModelChoiceDestinationContractTests|ModelPickerPreferencesTests|PhoneModelPicker(Cleanup|Projection|Sections|Status)Tests|PhoneSubscriptionModelsTests|PhoneWork(PickerFace|Selection)Tests|WorkPlanReadinessTests|ManagedModelPickerStateTests|ModelWriteRequestsTests`.
+  - The UI classes for the separate UI workflow are `PhoneModelPickerShortlistUITests PhoneModelPickerSettledReadsUITests PhoneModelPickerWorkUITests ChatInfoUITests`.
 
 ## Follow-ups
 
-- The platform now offers more Atum aliases (Sonnet 5.5 in its short list,
-  more under "show more"). The phone still lists only the two served aliases;
-  drawing the rest is a product decision and changes the selectable set.
+- Promoting the Sonnet announcement or listing additional platform aliases
+  needs a separate change to the selectable lineup.

@@ -131,12 +131,10 @@ extension LiveAppModel {
         }
     }
 
-    /// Each company Home search may ask, with the rooms its directory lists.
-    /// A company is asked once one of its rooms is joined (desktop
-    /// `globalCompanyIds`: companies of the rooms in the roster's snapshot).
+    /// Directory targets only. The service asks companies with at least one
+    /// eligible room using current SDK membership and encryption.
     func homeSearchTargets() -> [String: [CompanySearchTarget]] {
-        guard let liveMatrix else { return [:] }
-        let joined = Set(liveMatrix.rooms.map(\.roomID))
+        guard liveMatrix != nil else { return [:] }
         let companies = Set(companyWorkspace.channelsByCompany.keys)
             .union(companyWorkspace.conversations.directories.keys)
         var result = [String: [CompanySearchTarget]]()
@@ -144,7 +142,7 @@ extension LiveAppModel {
             let targets = CompanySearchTarget.targets(
                 channels: companyWorkspace.channelsByCompany[company],
                 conversations: companyWorkspace.conversations.directories[company])
-            if targets.contains(where: { joined.contains($0.roomID) }) { result[company] = targets }
+            if !targets.isEmpty { result[company] = targets }
         }
         return result
     }
@@ -153,9 +151,7 @@ extension LiveAppModel {
     /// directory-listed (exact binding), joined, and known unencrypted.
     func homeSearchEligibility() -> CompanySearchEligibility {
         guard let liveMatrix else { return CompanySearchEligibility() }
-        let rows = Dictionary(liveMatrix.rooms.map { ($0.roomID, $0) }, uniquingKeysWith: { first, _ in first })
-        return CompanySearchEligibility(targets: homeSearchTargets(), isJoined: { rows[$0] != nil },
-                                        encryption: { rows[$0]?.isEncrypted ?? nil })
+        return liveMatrix.companySearchEligibility(targets: homeSearchTargets())
     }
 
     /// Messages and Files share this one service: one queue (at most four
@@ -168,15 +164,10 @@ extension LiveAppModel {
     /// Desktop `searchCompanies` (see `CompanySearchService`): every room is
     /// checked against the live eligibility when queued, when it gets its
     /// slot, after its member reads, and when its answer arrives.
-    func homeCompanySearch(_ term: String, tab: CompanySearchTab) async -> [CompanySearchResult] {
-        guard let liveMatrix else { return [] }
-        let environment = CompanySearchService.Environment(
-            targets: { [weak self] in self?.homeSearchTargets() ?? [:] },
-            eligibility: { [weak self] in self?.homeSearchEligibility() ?? CompanySearchEligibility() },
-            ownUserID: { try? liveMatrix.companyOwnUserID() },
-            senders: { roomID, from in await liveMatrix.companySearchSenders(roomID: roomID, from: from) },
-            endpoint: { try liveMatrix.companySearchEndpoint() })
-        return await Self.homeCompanySearchService.search(term, tab: tab, environment: environment)
+    func homeCompanySearch(_ term: String, tab: CompanySearchTab) async -> CompanySearchBatch {
+        guard let liveMatrix else { return CompanySearchBatch() }
+        return await Self.homeCompanySearchService.searchBatch(term, tab: tab,
+                                                               environment: companySearchEnvironment(liveMatrix))
     }
 
     /// Team Space header search (W4-E7, desktop #114): the same service and rules as
@@ -184,14 +175,24 @@ extension LiveAppModel {
     func teamSpaceCompanySearch(companyID: String, term: String,
                                 continuation: CompanySearchCursor?) async -> CompanySearchPage? {
         guard let liveMatrix, companyWorkspace.activeCompanyID == companyID else { return nil }
-        let environment = CompanySearchService.Environment(
-            targets: { [weak self] in self?.homeSearchTargets() ?? [:] },
-            eligibility: { [weak self] in self?.homeSearchEligibility() ?? CompanySearchEligibility() },
+        return await Self.homeCompanySearchService.searchCompanyMessages(
+            companyID: companyID, term: term, continuation: continuation,
+            environment: companySearchEnvironment(liveMatrix))
+    }
+
+    private func companySearchEnvironment(_ liveMatrix: LiveMatrixSession) -> CompanySearchService.Environment {
+        CompanySearchService.Environment(
+            targets: { [weak self] in
+                guard let self, self.liveMatrix === liveMatrix else { return [:] }
+                return self.homeSearchTargets()
+            },
+            eligibility: { [weak self] in
+                guard let self, self.liveMatrix === liveMatrix else { return CompanySearchEligibility() }
+                return self.homeSearchEligibility()
+            },
             ownUserID: { try? liveMatrix.companyOwnUserID() },
             senders: { roomID, from in await liveMatrix.companySearchSenders(roomID: roomID, from: from) },
             endpoint: { try liveMatrix.companySearchEndpoint() })
-        return await Self.homeCompanySearchService.searchCompanyMessages(
-            companyID: companyID, term: term, continuation: continuation, environment: environment)
     }
 
     /// Desktop `openGlobalEvent` → `openCompanyMessage`: the room is still
@@ -201,7 +202,9 @@ extension LiveAppModel {
     func openHomeSearchResult(_ result: CompanySearchResult) async -> Bool {
         guard let liveMatrix else { return false }
         return await CompanyMessageSearch.confirmOpen(
-            result, eligibility: { homeSearchEligibility() },
+            result, eligibility: {
+                self.liveMatrix === liveMatrix ? homeSearchEligibility() : CompanySearchEligibility()
+            },
             read: {
                 await liveMatrix.companyEventSummary(roomID: result.roomID, eventID: result.eventID)
                     .map { (sender: $0.senderID, threadRootID: $0.threadRootID) }

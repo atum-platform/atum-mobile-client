@@ -301,9 +301,9 @@ final class PhoneModelPickerSectionsTests: XCTestCase {
         let sections = PhoneModelPickerSections.make(rows: rows, favorites: [], query: "", filter: .none)
 
         XCTAssertEqual(sections.map(\.id), ["defaults", "connection:own_key:openrouter"])
-        XCTAssertEqual(models(sections[0]), ManagedModelLineup.servedAliases,
+        XCTAssertEqual(models(sections[0]), ManagedModelLineup.servedAliases + [ManagedModelLineup.announcedID],
                        "the way back to Atum's models is the first thing in the list")
-        XCTAssertTrue(sections[0].rows.allSatisfy(\.selectable))
+        XCTAssertEqual(sections[0].rows.filter(\.selectable).map(\.model), ManagedModelLineup.servedAliases)
         XCTAssertEqual(sections[1].rows.map(\.model), ["openai/gpt-6.1-sol"])
         XCTAssertEqual(sections.filter(\.containsCurrent).map(\.id), ["connection:own_key:openrouter"],
                        "the external saved choice is current and its section is the one that opens")

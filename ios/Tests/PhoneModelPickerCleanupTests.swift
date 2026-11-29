@@ -110,7 +110,7 @@ import XCTest
         XCTAssertEqual(ManagedModelName.name(alias: "nguyet-thuc", displayName: "Anything",
                                              providerModel: "openai/gpt-6.1-sol"), "GPT-6.1 Sol")
         let rows = PhoneModelPickerProjection.cloud(legacy)
-        XCTAssertEqual(rows.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra"])
+        XCTAssertEqual(rows.map(\.displayName), ["GPT-6 Luna", "GPT-6.1 Terra", "Sonnet 5.5"])
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: legacy)?.name, "GPT-6 Luna")
     }
 
@@ -127,24 +127,67 @@ import XCTest
         XCTAssertEqual(names["other"], "Kept")
     }
 
+    func testRetiredNamesCannotComeBackFromAnOfferPeerOrCache() throws {
+        let stale = "Nguye\u{0323}\u{0302}t_Thu\u{0323}\u{031B}c 1.3"
+        let alias = ManagedModelLineup.defaultAlias
+        let names = ManagedModelNames(cached: [alias: stale])
+        XCTAssertNil(names[alias])
+        for wireAlias in [ManagedModelLineup.hardAlias, "binh-minh", "thai-cuc"] {
+            let label = wireAlias.replacingOccurrences(of: "-", with: "_").uppercased() + " 1.3"
+            XCTAssertNil(ModelDisplayName.showable(label))
+        }
+        XCTAssertNil(ManagedModelName.name(alias: alias, displayName: stale, providerModel: "atum-managed/\(alias)"))
+        XCTAssertNil(ManagedModelName.name(alias: alias, displayName: stale, providerModel: "openai//gpt-6-luna"))
+        XCTAssertEqual(ManagedModelName.name(alias: "other", displayName: stale, providerModel: "openai/gpt-6-sol"),
+                       "GPT-6 Sol")
+        XCTAssertEqual(ModelDisplayName.name(model: "gpt-6-sol", displayName: stale), "GPT-6 Sol")
+        XCTAssertEqual(ModelDisplayName.destinationLabel(model: alias), "Atum")
+        XCTAssertNil(PhoneModelPickerProjection.shownChip(settled: false, picked: false, work: nil,
+                                                          cloud: nil, remembered: .remembered(stale)))
+        let current = ManagedModelNames(offer: try offerSnapshot())
+        XCTAssertEqual(AgentHomeModelRows.modelName(source: .atum, model: "binh-minh",
+                                                    peerLabel: "Stale peer name", names: current), "GPT-6 Luna")
+        XCTAssertNil(AgentHomeModelRows.modelName(source: .atum, model: alias, peerLabel: stale, names: names))
+    }
+
+    func testRetiredSavedChoiceUsesTheOfferNameWithoutChangingItsWireAlias() throws {
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "atum",
+                                                  "model": "binh-minh", "effort": "medium"])
+        let offer = try offerSnapshot()
+        let rows = PhoneModelPickerProjection.conversation(offer: offer, destination: saved, destinationID: cloud)
+        XCTAssertEqual(rows.filter(\.selected).map(\.model), [ManagedModelLineup.defaultAlias])
+        XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: offer)?.name,
+                       "GPT-6 Luna")
+        XCTAssertEqual(saved.choice(for: cloud)?.model, "binh-minh")
+    }
+
+    func testAnUnnamedSavedChoiceDoesNotFallBackToTheOfferDefault() throws {
+        let saved = try destination(cloudChoice: ["destination": "cloud", "source": "atum",
+                                                  "model": "future-model", "effort": "medium"])
+        XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: try offerSnapshot()))
+    }
+
     func testAtumRowsWithoutAnOfferHaveNoNameRatherThanABuiltInOne() throws {
         let rows = PhoneModelPickerProjection.conversation(offer: nil, destination: try destination(),
                                                            destinationID: cloud)
-        XCTAssertEqual(rows.map(\.model), ManagedModelLineup.servedAliases)
-        XCTAssertTrue(rows.allSatisfy { $0.namePending && $0.displayName.isEmpty })
-        XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard])
+        XCTAssertEqual(rows.map(\.model), ManagedModelLineup.servedAliases + [ManagedModelLineup.announcedID])
+        XCTAssertTrue(rows.dropLast().allSatisfy { $0.namePending && $0.displayName.isEmpty })
+        XCTAssertEqual(rows.map(\.tagline), [.everyday, .hard, .flagship])
     }
 
     // MARK: The chip's first name (the r13 blip)
 
     func testTheChipsFirstRenderedNameBeforeAnyReadIsNeverAMoniker() throws {
-        // Nothing read: no face at all, so the chip says only "Model".
+        // Nothing read: no face at all, so the chip uses the loading copy.
         let before = PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: nil)
         XCTAssertNil(before)
         XCTAssertNil(PhoneModelPickerProjection.shownChip(settled: false, picked: false, work: nil,
                                                           cloud: before, remembered: nil))
         // A cached destination alone (the reads in flight) names nothing either.
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: try destination(), offer: nil))
+        let cachedNames = ManagedModelNames(cached: [ManagedModelLineup.defaultAlias: "GPT-6 Luna"])
+        XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: try destination(), offer: nil,
+                                                     names: cachedNames), "a recommendation cannot name the chip")
         // Even an old server's offer read first never shows its moniker.
         let legacy = try offerSnapshot(legacy: true)
         let first = PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: legacy)

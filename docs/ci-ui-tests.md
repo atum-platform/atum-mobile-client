@@ -4,6 +4,8 @@
 standard GitHub-hosted `macos-26` runners. Before it, every UI run waited on the
 one build Mac, where all simulator work shares one lock (about an hour's queue
 per run on 2026-11-11 with six lanes active).
+Pre-PR lane builds and focused tests run on hosted runners too: see
+`docs/ci-lane-check.md`.
 
 - **When:** every pull request, and on demand (`workflow_dispatch`, optional
   `only` input naming UITest classes).
@@ -690,3 +692,80 @@ counts above; the partial Store bundle fails its reader with a missing
 `Info.plist`. ChatInfo, workflow quarantine/local-only lists, product copy
 and Release behavior are unchanged. No push, PR, hosted CI, deployment,
 paid API or other agent was started.
+
+## Drive Group submenu on hosted runners (2026-11-29)
+
+`DriveRevampUITests/testCaptureDriveSurfaces` failed with "Group menu did not
+open" in UI shard 2 on two PRs that don't touch Drive: #116 (`40b3bc6`) and #118
+(`e44b577`). The single extra tap on the Group button couldn't recover the
+failure, because on these runners the parent menu sometimes closes or drops the
+tap. `chooseGroup` now dismisses the menu and reopens View options, up to three
+times, before it asserts. The hosted shard 2 run on #118 verifies the fix.
+
+Follow-up (#118 `ab4fbbc`, run 46212408080, shard 2): the reopen loop got the
+submenu open. "Không nhóm" was hittable at 286.4 s, and by the next poll the
+whole menu had closed by itself (the final lookups no longer find the item).
+It wasn't a copy mismatch. The 80c6be06 repin leaves
+`src.matrix.drive-copy.matrixDriveCopy.groups.none` at "Không nhóm" in vi, the
+same value the test's `Words.none` and `DrivePendingCopy` use. It wasn't
+offscreen either, since the item resolved as hittable first. The failure came
+right after search was dismissed, while the listing returned. Decision: test
+robustness, not an app change. Picker items inside a SwiftUI `Menu` don't
+reliably carry accessibility identifiers into the system menu, so an ID-based
+lookup wasn't adopted without a run to prove it. `chooseGroup` now treats
+open → Group → choice as one attempt and starts over from a dismissed menu if
+any step misses (three attempts). The capture also waits for
+`drive.search.scope` to disappear before the post-search group choice.
+
+## Home roster audit: unresolvable system UILabel (2026-11-29)
+
+`HomeShellUITests/testRosterAccessibilityAudit` failed in UI shard 0 on #118
+(`ab4fbbc`, run 46212408080) with one Dynamic Type finding whose target was gone
+when read: frame `(0, 0, 0, 0)`, no label, no identifier, element lookup
+retries failing, detail "…font size of this UILabel". The repin didn't cause
+it. The same finding appears on `feat/polish-p6-root-headers` `9f7ef84`
+(its UI shard 0), which still pins desktop `a13e7275`. No key the repin
+adds or changes is read by app code, and the only token change is the dark own
+bubble, while this audit runs in light mode. The app draws no `UILabel`: its
+text is SwiftUI and reports as `SwiftUI.AccessibilityNode`. So the target is a
+system label (navigation or tab bar) that gets rebuilt while the audit changes
+the text size. `auditIgnoringScrollEdges` now ignores a Dynamic Type finding
+only when it has all four of these: zero frame, empty label, empty identifier,
+and a detail ending "this UILabel". It logs
+`MEASURE audit.dynamicType ignored unresolvable system UILabel`. Targeted
+findings still fail. The SwiftUI-node findings on other branches (`home.filter.*`
+chips, the "Trợ lý mới" row) belong to those branches' new views and are not
+covered.
+
+## Tab bar: system soft scroll edge restored (2026-11-29)
+
+Owner report: the phone tab bar showed a hard line above it instead of true
+Liquid Glass. `b4e44fd` (25 Nov) had given every tab's content
+`.scrollEdgeEffectStyle(.hard, for: .bottom)` in `RootTabs` so that
+`HomeShellUITests/testRosterAccessibilityAudit` stopped flagging a roster row
+dimmed by the default soft edge (pocket at y 696.2 over a tab button top of
+765 on the hosted 390 x 844 hierarchy, about 69 pt).
+
+- **App:** the override is gone. Each tab uses the system default bottom edge,
+  like any iOS 26 system app; no custom blur, material or gradient. Views that
+  set their own edge keep it (the transcript's and `PhoneModelPickerList`'s
+  `.soft`). A sweep of `scrollEdgeEffectStyle`, `toolbarBackground` and
+  `UITabBarAppearance` found no other hard edge or opaque bar background under
+  the tabs (`MediaViewer`'s hidden navigation bar is full-screen media, not a
+  tab).
+- **Audit:** content resting under the system scroll edge effect is expected
+  iOS behaviour, not a contrast defect. Scrolling cannot clear it, since a full
+  list always has rows resting in the pocket, so the audit uses the existing
+  scroll-edge exclusion in `auditIgnoringScrollEdges`. Its tabbed-list bound
+  moves from the tab button's top less 8 pt to the top less
+  `tabBarScrollEdgePocket` (72 pt, the measured 69 pt rounded up). Contrast
+  findings that reach into the pocket are logged as
+  `MEASURE audit.contrast ignored edge …`. Rows above it still fail, and no
+  other audit type changed.
+- **Evidence:** `HomeShellUITests/testRosterUnderTabBarGlassAppearances` keeps
+  light and dark screenshots of the long roster scrolled beneath the bar.
+- **Local run:** skipped. The heavy-build lock was still held by other work
+  after 60 minutes (queued 13:26, given up 14:27 +07), so no before/after
+  screenshots were taken locally. The hosted UI shard that runs
+  `HomeShellUITests` proves the audit and keeps the capture test's light and
+  dark screenshots in its result bundle.

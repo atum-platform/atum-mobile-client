@@ -44,11 +44,17 @@ struct MatrixOwnProfile: Equatable, Sendable {
 final class MatrixLiveRuntime {
     let client: Client
     let ticket: MatrixCustodyTicket
+    let isLocalSearchAvailable: Bool
     private let reader: MatrixSessionReader
     private let delegate: MatrixLiveSessionDelegate
     private let sessionStore: MatrixSessionKeychain
     private let marker: OIDCInstallationMarker
     private let recoveryStore: MatrixRecoveryKeychain
+    private let recoverySaveStore: MatrixRecoverySaveStore
+    private var securityPaused = false
+    let recoveryOperations: MatrixRecoveryOperationGate
+    private var pendingProvision: (id: UUID, progress: MatrixRecoverySetupProgress)?
+    private var verificationController: MatrixSASVerification?
     private var recoveryObserver: MatrixLiveRecoveryObserver?
     private var recoveryStateStream: TaskHandle?
     private var recoverySink: (@MainActor @Sendable (MatrixLiveRecoverySnapshot) -> Void)?
@@ -57,18 +63,38 @@ final class MatrixLiveRuntime {
     /// optional "restore messages" entry is not offered. Never blocking.
     fileprivate(set) var oldHistoryUnavailable = false
 
-    private init(client: Client, ticket: MatrixCustodyTicket,
+    private init(client: Client, ticket: MatrixCustodyTicket, isLocalSearchAvailable: Bool,
                  reader: MatrixSessionReader, delegate: MatrixLiveSessionDelegate,
                  sessionStore: MatrixSessionKeychain, marker: OIDCInstallationMarker,
-                 recoveryStore: MatrixRecoveryKeychain) {
+                 recoveryStore: MatrixRecoveryKeychain,
+                 recoverySaveStore: MatrixRecoverySaveStore? = nil,
+                 recoveryOperations: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate()) {
         self.client = client
         self.ticket = ticket
+        self.isLocalSearchAvailable = isLocalSearchAvailable
         self.reader = reader
         self.delegate = delegate
         self.sessionStore = sessionStore
         self.marker = marker
         self.recoveryStore = recoveryStore
+        self.recoverySaveStore = recoverySaveStore ?? MatrixRecoverySaveStore(ticket: ticket)
+        self.recoveryOperations = recoveryOperations
     }
+
+    #if DEBUG
+    // Tests inject a loopback client and receipt storage for unsigned simulator runs.
+    convenience init(loopbackClient: Client, ticket: MatrixCustodyTicket, reader: MatrixSessionReader,
+                     sessionStore: MatrixSessionKeychain, recoverySaveStore: MatrixRecoverySaveStore,
+                     recoveryOperations: MatrixRecoveryOperationGate) throws {
+        let delegate = MatrixLiveSessionDelegate(session: try loopbackClient.session())
+        try delegate.activate(reader: reader, ticket: ticket)
+        self.init(client: loopbackClient, ticket: ticket, isLocalSearchAvailable: false, reader: reader,
+                  delegate: delegate, sessionStore: sessionStore,
+                  marker: OIDCInstallationMarker(probeID: ticket.generation),
+                  recoveryStore: MatrixRecoveryKeychain(), recoverySaveStore: recoverySaveStore,
+                  recoveryOperations: recoveryOperations)
+    }
+    #endif
 
     static func create(prepared: MatrixCustodyTicket,
                        store: MatrixSessionKeychain,
@@ -79,7 +105,7 @@ final class MatrixLiveRuntime {
         let paths = try directories.createPrepared(generation: prepared.generation)
         let session = try sdkSession(prepared.session)
         let delegate = MatrixLiveSessionDelegate(session: session)
-        let client = try await build(paths: paths, ticket: prepared, delegate: delegate)
+        let (client, searchAvailable) = try await build(paths: paths, ticket: prepared, delegate: delegate)
         do {
             try store.recheck(prepared, marker: marker)
             try await client.restoreSession(session: session)
@@ -97,7 +123,7 @@ final class MatrixLiveRuntime {
             try reader.recheck(ready)
             try delegate.activate(reader: reader, ticket: ready)
             try delegate.requireCurrent()
-            return MatrixLiveRuntime(client: client, ticket: ready,
+            return MatrixLiveRuntime(client: client, ticket: ready, isLocalSearchAvailable: searchAvailable,
                                      reader: reader, delegate: delegate,
                                      sessionStore: store, marker: marker,
                                      recoveryStore: recoveryStore)
@@ -112,13 +138,14 @@ final class MatrixLiveRuntime {
                        marker: OIDCInstallationMarker,
                        recoveryStore: MatrixRecoveryKeychain,
                        directories: MatrixStoreDirectory,
-                       reader: MatrixSessionReader) async throws -> MatrixLiveRuntime {
+                       reader: MatrixSessionReader,
+                       recoveryOperations: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate()) async throws -> MatrixLiveRuntime {
         try reader.recheck(ticket)
         let paths = try directories.requireExisting(generation: ticket.generation)
         let session = try sdkSession(ticket.session)
         let delegate = MatrixLiveSessionDelegate(session: session)
         try delegate.activate(reader: reader, ticket: ticket)
-        let client = try await build(paths: paths, ticket: ticket, delegate: delegate)
+        let (client, searchAvailable) = try await build(paths: paths, ticket: ticket, delegate: delegate)
         do {
             // 0.20 (E4): the stock SDK restore over the existing store, so the
             // committed project signs in and resumes without the candidate SDK.
@@ -132,10 +159,10 @@ final class MatrixLiveRuntime {
                 throw MatrixLiveRuntimeFailure.identityMismatch
             }
             try delegate.requireCurrent()
-            let runtime = MatrixLiveRuntime(client: client, ticket: ticket,
+            let runtime = MatrixLiveRuntime(client: client, ticket: ticket, isLocalSearchAvailable: searchAvailable,
                                             reader: reader, delegate: delegate,
                                             sessionStore: store, marker: marker,
-                                            recoveryStore: recoveryStore)
+                                            recoveryStore: recoveryStore, recoveryOperations: recoveryOperations)
             // The device keys must still be the ones recorded at sign-in. A
             // mismatch only means old encrypted history cannot open on this
             // phone; plain chats keep working, so it never blocks the app.
@@ -531,12 +558,297 @@ final class MatrixLiveRuntime {
     /// Import only a key the owner explicitly supplied. The SDK validates it
     /// and downloads the account backup; no device comparison UI is involved.
     func recover(using recoveryKey: String) async throws -> MatrixLiveRecoverySnapshot {
-        try await recoverAndPersist(recoveryKey: recoveryKey)
+        try beginRecoveryOperation()
+        defer { recoveryOperations.endOperation() }
+        let keyID = try? await currentRecoveryStorageKeyID()
+        try requireSecurityCurrent()
+        let snapshot = try await recoverAndPersist(recoveryKey: recoveryKey)
+        try requireSecurityCurrent()
+        if let keyID, (try? await currentRecoveryStorageKeyID()) == keyID,
+           client.encryption().backupState() == .enabled {
+            try requireSecurityCurrent()
+            // Existing restoration must still succeed if local receipt storage
+            // is unavailable. Private creation remains unavailable in that case.
+            try? recoverySaveStore.write(
+                id: UUID(), storageKeyID: keyID, pendingKey: nil
+            )
+        }
+        return snapshot
     }
 
     func pause() async {
+        securityPaused = true
+        verificationController?.invalidate()
         stopObservingRecovery()
         try? await client.pause()
+    }
+
+    var deviceVerification: MatrixSASVerification {
+        if let verificationController { return verificationController }
+        let controller = MatrixSASVerification(
+            userID: ticket.session.userID, deviceID: ticket.session.deviceID,
+            requireCurrent: { [weak self] in
+                guard let self else { throw MatrixSecurityFailure.sessionUnavailable }
+                try self.requireSecurityCurrent()
+            },
+            load: { [weak self] in
+                guard let self else { throw MatrixSecurityFailure.sessionUnavailable }
+                try self.requireSecurityCurrent()
+                return try await self.client.getSessionVerificationController()
+            }
+        )
+        verificationController = controller
+        return controller
+    }
+
+    func securitySnapshot() async throws -> MatrixSecuritySnapshot {
+        try requireSecurityCurrent()
+        let keyID = try? await currentRecoveryStorageKeyID()
+        try requireSecurityCurrent()
+        let receipt = try? recoverySaveStore.read()
+        let encryption = client.encryption()
+        return MatrixSecuritySnapshot(
+            sessionVerified: encryption.verificationState() == .verified,
+            recoveryEnabled: encryption.recoveryState() == .enabled,
+            backupEnabled: encryption.backupState() == .enabled,
+            recoveryKeyConfirmed: keyID != nil && receipt?.storageKeyID == keyID && receipt?.pendingKey == nil,
+            pendingSaveID: receipt?.pendingSaveID
+        )
+    }
+
+    /// The existing sign-out confirmation can inspect the local receipt even
+    /// when the SDK has not loaded recovery account data yet.
+    func recoverySignOutInterruption() async throws -> RecoverySignOutInterruption? {
+        let timedOut: Bool
+        do {
+            try await recoveryOperations.waitForOperation()
+            timedOut = false
+        } catch RecoverySignOutInterruption.operationTimedOut {
+            timedOut = true
+        }
+        if let id = try pendingRecoverySaveID() { return .pendingSave(id) }
+        return timedOut ? .operationTimedOut : nil
+    }
+
+    func beginRecoverySignOut(allowUnfinishedRecovery: Bool) async throws {
+        do {
+            try await recoveryOperations.beginSignOut(allowUnfinishedRecovery: allowUnfinishedRecovery)
+        } catch RecoverySignOutInterruption.operationTimedOut {
+            if let id = try pendingRecoverySaveID() { throw RecoverySignOutInterruption.pendingSave(id) }
+            throw RecoverySignOutInterruption.operationTimedOut
+        }
+    }
+
+    private func pendingRecoverySaveID() throws -> UUID? {
+        try requireCurrent()
+        return try recoverySignOutRecord()?.pendingSaveID
+    }
+
+    func endRecoverySignOut() { recoveryOperations.endSignOut() }
+
+    func requireRecoverySignOutReceipt(allowUnfinishedRecovery: Bool) throws -> Bool {
+        try requireCurrent()
+        return try recoveryOperations.requireSignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery) {
+            try recoverySignOutRecord()
+        }
+    }
+
+    private func recoverySignOutRecord() throws -> MatrixRecoverySaveStore.Record? {
+        let record = try recoverySaveStore.read()
+        // The SDK can report the key while its final readiness refresh is
+        // still stuck. Give that key the same custody as a returned result.
+        guard !securityPaused, record?.pendingSaveID == nil, let pendingProvision,
+              let key = pendingProvision.progress.keyAfterPartialSetup() else { return record }
+        try recoverySaveStore.write(id: pendingProvision.id, storageKeyID: nil, pendingKey: key)
+        return try recoverySaveStore.read()
+    }
+
+    /// Explicit Security setup for an already cross-signed phone. The pinned
+    /// FFI has no non-destructive cross-signing bootstrap on a live client.
+    /// Its resetIdentity first deletes recovery, before any authentication.
+    func setupRecovery() async throws -> UUID {
+        try beginRecoveryOperation()
+        defer { recoveryOperations.endOperation() }
+        // A pending receipt can be saved again without consulting the server.
+        // An unreadable store still permits the server-side refusal checks.
+        if let id = try? recoverySaveStore.read()?.pendingSaveID { return id }
+        let encryption = client.encryption()
+        await encryption.waitForE2eeInitializationTasks()
+        try requireSecurityCurrent()
+        if encryption.verificationState() != .verified {
+            do {
+                let existing = try await encryption.userIdentity(
+                    userId: ticket.session.userID, fallbackToServer: true
+                )
+                try requireSecurityCurrent()
+                throw existing == nil
+                    ? MatrixSecurityFailure.crossSigningBootstrapUnavailable
+                    : MatrixSecurityFailure.verificationRequired
+            } catch let error as MatrixSecurityFailure {
+                throw error
+            } catch {
+                throw MatrixSecurityFailure.recoveryNotReady
+            }
+        }
+        guard encryption.recoveryState() == .disabled else {
+            throw encryption.recoveryState() == .unknown
+                ? MatrixSecurityFailure.recoveryNotReady : MatrixSecurityFailure.existingRecovery
+        }
+        try await Self.requireNoServerBackup(encryption)
+        try requireRecoveryProvisioning(encryption)
+        let progress = MatrixRecoverySetupProgress()
+
+        // Check again at the write boundary. The pinned SDK has no atomic
+        // create-if-absent, so another device can still create a backup
+        // between the last negative response and the SDK's creation request.
+        try await Self.requireNoServerBackup(encryption)
+        try requireRecoveryProvisioning(encryption)
+        if let id = try recoverySaveStore.read()?.pendingSaveID { return id }
+        let id = UUID()
+        pendingProvision = (id, progress)
+        defer { pendingProvision = nil }
+        let key: String
+        do {
+            key = try await encryption.enableRecovery(
+                waitForBackupsToUpload: false, passphrase: nil, progressListener: progress
+            )
+        } catch RecoveryError.BackupExistsOnServer {
+            throw MatrixSecurityFailure.existingRecovery
+        } catch {
+            // Rust can emit the key before its final readiness refresh fails.
+            guard let generated = progress.keyAfterPartialSetup() else {
+                throw MatrixSecurityFailure.recoveryNotReady
+            }
+            key = generated
+        }
+        // A caller cancellation after the write must still leave a receipt.
+        // A runtime that has already paused for sign-out must not write one.
+        guard !securityPaused else { throw MatrixSecurityFailure.sessionUnavailable }
+        do { try requireCurrent() }
+        catch { throw MatrixSecurityFailure.sessionUnavailable }
+        try recoverySaveStore.write(id: id, storageKeyID: nil, pendingKey: key)
+        return id
+    }
+
+    private static func requireNoServerBackup(_ encryption: Encryption) async throws {
+        guard let exists = try? await encryption.backupExistsOnServer() else {
+            throw MatrixSecurityFailure.recoveryNotReady
+        }
+        if exists { throw MatrixSecurityFailure.existingRecovery }
+    }
+
+    private func requireRecoveryProvisioning(_ encryption: Encryption) throws {
+        try requireSecurityCurrent()
+        try recoveryOperations.requireProvisioningAllowed()
+        guard encryption.verificationState() == .verified else {
+            throw MatrixSecurityFailure.verificationRequired
+        }
+        switch encryption.recoveryState() {
+        case .disabled: break
+        case .unknown: throw MatrixSecurityFailure.recoveryNotReady
+        default: throw MatrixSecurityFailure.existingRecovery
+        }
+    }
+
+    /// The caller uses the secret only for this explicit presentation or
+    /// local-only Copy action. It does not belong in observable model state.
+    func withRecoveryKey<T>(_ id: UUID, use: (String) throws -> T) throws -> T {
+        try requireSecurityCurrent()
+        return try use(pendingRecoveryKey(id))
+    }
+
+    /// A platform save completion or the user's explicit fallback confirmation
+    /// permits the key custody receipt. A Copy tap alone does not.
+    func saveRecoveryKey(
+        _ id: UUID, using save: @MainActor (String) async throws -> Void
+    ) async throws {
+        try beginRecoveryOperation()
+        defer { recoveryOperations.endOperation() }
+        let key = try pendingRecoveryKey(id)
+        let keyID = try await validatePendingRecoveryKey(key)
+        try requireSecurityCurrent()
+        do { try await save(key) }
+        catch is CancellationError { throw MatrixSecurityFailure.saveCancelled }
+        catch { throw MatrixSecurityFailure.platformSaveUnavailable }
+        try await recordRecoveryKeyConfirmation(id: id, keyID: keyID)
+    }
+
+    func confirmRecoveryKeySaved(_ id: UUID) async throws {
+        try await saveRecoveryKey(id) { _ in }
+    }
+
+    /// UI projections are advisory. The actual private create path rechecks
+    /// the SDK state and exact key custody receipt at the mutation boundary.
+    func requirePrivateChatReadiness() async throws {
+        let state = try await securitySnapshot()
+        guard state.canCreatePrivateChat, !recoveryOperations.operationInFlight else {
+            throw MatrixSecurityFailure.recoveryNotReady
+        }
+    }
+
+    private func beginRecoveryOperation() throws {
+        try requireSecurityCurrent()
+        try recoveryOperations.beginOperation()
+    }
+
+    private func requireSecurityCurrent() throws {
+        guard !securityPaused, !oldHistoryUnavailable, !Task.isCancelled else {
+            throw MatrixSecurityFailure.sessionUnavailable
+        }
+        do { try requireCurrent() }
+        catch { throw MatrixSecurityFailure.sessionUnavailable }
+    }
+
+    private func currentRecoveryStorageKeyID() async throws -> String? {
+        try requireSecurityCurrent()
+        let data: String?
+        do { data = try await client.accountData(eventType: "m.secret_storage.default_key") }
+        catch { throw MatrixSecurityFailure.recoveryNotReady }
+        try requireSecurityCurrent()
+        return MatrixRecoverySaveStore.defaultKeyID(in: data)
+    }
+
+    private func pendingRecoveryKey(_ id: UUID) throws -> String {
+        let record = try recoverySaveStore.read()
+        guard record?.id == id, let key = record?.pendingKey else {
+            throw MatrixSecurityFailure.recoveryKeyUnavailable
+        }
+        return key
+    }
+
+    private func validatePendingRecoveryKey(_ key: String) async throws -> String {
+        let encryption = client.encryption()
+        do {
+            guard let keyID = try await currentRecoveryStorageKeyID() else {
+                throw MatrixSecurityFailure.recoveryNotReady
+            }
+            // The awaited native setup return and sync echo can race with a
+            // desktop key change. Let the SDK check the exact key before use.
+            try await encryption.recover(recoveryKey: key)
+            try requireSecurityCurrent()
+            try await encryption.waitForBackupUploadSteadyState(progressListener: nil)
+            try requireSecurityCurrent()
+            guard encryption.recoveryState() == .enabled,
+                  encryption.backupState() == .enabled else {
+                throw MatrixSecurityFailure.recoveryNotReady
+            }
+            return keyID
+        } catch let error as MatrixSecurityFailure {
+            throw error
+        } catch {
+            throw MatrixSecurityFailure.recoveryNotReady
+        }
+    }
+
+    private func recordRecoveryKeyConfirmation(id: UUID, keyID: String) async throws {
+        guard try await currentRecoveryStorageKeyID() == keyID,
+              client.encryption().recoveryState() == .enabled,
+              client.encryption().backupState() == .enabled else {
+            throw MatrixSecurityFailure.recoveryNotReady
+        }
+        guard try recoverySaveStore.read()?.id == id else { throw MatrixSecurityFailure.recoveryKeyUnavailable }
+        try requireSecurityCurrent()
+        try recoverySaveStore.write(id: id, storageKeyID: keyID, pendingKey: nil)
     }
 
     private func recoverAndPersist(
@@ -555,12 +867,12 @@ final class MatrixLiveRuntime {
         // Stock SDK: the SDK validates the key, keeps the backup key in its own
         // store and reports readiness. The phone-only key journal is a
         // candidate-lane feature and is not written here.
-        try requireCurrent()
+        try requireSecurityCurrent()
         try await client.encryption().recover(recoveryKey: value)
-        try requireCurrent()
+        try requireSecurityCurrent()
         var lastStockSnapshot: MatrixLiveRecoverySnapshot?
         for _ in 0..<MobileOwnerRecoveryTiming.readinessPollCount {
-            try Task.checkCancellation()
+            try requireSecurityCurrent()
             let snapshot = try await recoverySnapshot()
             lastStockSnapshot = snapshot
             if snapshot.recovery == .ready {
@@ -574,12 +886,12 @@ final class MatrixLiveRuntime {
         LiveFlowLog.recovery(.readiness, outcome: "timeout", code: lastStockSnapshot?.logCode)
         throw MatrixLiveRuntimeFailure.recoveryNotReady
         #else
-        try requireCurrent()
+        try requireSecurityCurrent()
         let recovered = try await client.encryption().recoverWithDetails(
             recoveryKey: value,
             expectedKeyId: nil
         )
-        try requireCurrent()
+        try requireSecurityCurrent()
         let input = try MatrixRecoveryInput(recoveryKey: recovered.recoveryKey,
                                             keyID: recovered.keyId,
                                             metadataJSON: recovered.metadataJson)
@@ -598,7 +910,7 @@ final class MatrixLiveRuntime {
         }
         var lastSnapshot: MatrixLiveRecoverySnapshot?
         for _ in 0..<MobileOwnerRecoveryTiming.readinessPollCount {
-            try Task.checkCancellation()
+            try requireSecurityCurrent()
             let snapshot = try await recoverySnapshot()
             lastSnapshot = snapshot
             if snapshot.recovery == .ready {
@@ -645,15 +957,18 @@ final class MatrixLiveRuntime {
     }
 
     private static func build(paths: MatrixStorePaths, ticket: MatrixCustodyTicket,
-                              delegate: MatrixLiveSessionDelegate) async throws -> Client {
+                              delegate: MatrixLiveSessionDelegate) async throws -> (Client, Bool) {
         let sqlite = SqliteStoreBuilder(dataPath: paths.data.path,
                                         cachePath: paths.cache.path)
             .passphrase(passphrase: ticket.passphrase)
-        return try await ClientBuilder()
+        let builder = ClientBuilder()
             .homeserverUrl(url: ticket.session.homeserver)
             .disableWellKnownLookup(disableWellKnownLookup: true)
             .sqliteStore(config: sqlite)
             .disableAutomaticTokenRefresh()
+            // The pinned signing initializer cannot retry a rejected cached
+            // identity. The backup flag can create a backup without a user
+            // recovery key even when signing failed or an identity already exists.
             .autoEnableCrossSigning(autoEnableCrossSigning: false)
             .autoEnableBackups(autoEnableBackups: false)
             .slidingSyncVersionBuilder(versionBuilder: .native)
@@ -664,7 +979,8 @@ final class MatrixLiveRuntime {
                                                   timeout: 30_000,
                                                   maxConcurrentRequests: 8,
                                                   maxRetryTime: 30_000))
-            .build()
+        return try await MatrixLocalSearchStore.build(builder, cacheDirectory: paths.cache,
+                                                     sessionSecret: ticket.passphrase)
     }
 }
 

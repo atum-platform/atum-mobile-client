@@ -46,7 +46,7 @@ struct PhoneModelPickerList: View {
     let planConnects: [AccountPlan]
     /// Makes the connect sheet's registry poll when it opens (bound to that
     /// account session; it never rotates the grant).
-    let makeConnectionsPoll: (@MainActor () -> @MainActor () async -> AccountConnections?)?
+    let makeConnectionsPoll: AccountPlanPollFactory?
     /// The sheet saw a plan land: the picker takes that registry, so the
     /// plan's Connect entry goes away.
     let onConnectionsChanged: @MainActor (AccountConnections) -> Void
@@ -94,7 +94,7 @@ struct PhoneModelPickerList: View {
          selectEffort: @escaping (ManagedModelEffort) -> Void = { _ in },
          switchBack: (() -> Void)? = nil,
          planConnects: [AccountPlan] = [],
-         makeConnectionsPoll: (@MainActor () -> @MainActor () async -> AccountConnections?)? = nil,
+         makeConnectionsPoll: AccountPlanPollFactory? = nil,
          onConnectionsChanged: @escaping @MainActor (AccountConnections) -> Void = { _ in },
          destinationStatus: PhoneModelPickerStatus? = nil,
          providerStatuses: [PhoneModelPickerStatus] = [],
@@ -214,9 +214,14 @@ struct PhoneModelPickerList: View {
         .onChange(of: rows) { _, _ in disclosure.settle(sections) }
         .onChange(of: failedStatuses, initial: true) { _, next in announceFailures(next) }
         .sheet(item: $connecting) { request in
-            AccountPlanConnectSheet(design: design, plan: request.plan,
-                                    makePoll: request.handoff ? nil : makeConnectionsPoll,
-                                    onLanded: onConnectionsChanged)
+            AccountPlanConnectSheet(design: design, request: request,
+                                    makePoll: request.handoff ? nil : makeConnectionsPoll) { poll, request, announce in
+                await poll.follow(request) { landing in
+                    if let registry = landing.registry { onConnectionsChanged(registry) }
+                    announce()
+                    return true
+                }
+            }
         }
     }
 
@@ -239,7 +244,7 @@ struct PhoneModelPickerList: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                 let connect = Button(AccountConnectionsWords.text(AccountConnectionsCopy.connect, design: design)) {
-                    connecting = AccountPlanConnectRequest(plan: plan)
+                    connecting = AccountPlanConnectRequest(plan: plan, wasSignedOut: true)
                 }
                 .buttonStyle(.atumSecondary)
                 .accessibilityLabel(AccountConnectionsWords.text(AccountConnectionsCopy.sheetTitle(plan),

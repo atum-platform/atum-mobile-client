@@ -11,6 +11,7 @@ and stays the job of its own Swift test or `copy.contains` guard.
 from pathlib import Path
 import json
 import re
+import unicodedata
 import unittest
 
 
@@ -19,14 +20,18 @@ VENDOR = ROOT / "ios/Vendor/AtumDesign"
 SOURCES = [ROOT / "ios/App", ROOT / "ios/Sources", ROOT / "ios/Notifications"]
 KEY = re.compile(r'"((?:desktop|src|shared)\.[A-Za-z0-9_.\-=]+)"')
 WORK_COPY = "src.matrix.mobile-copy.mobileScreensCopy.work."
+ATTENTION_COPY = "src.matrix.attention-copy.copies."
 RETIRED_KEYS = (
     WORK_COPY + "planRow",
     WORK_COPY + "consent",
     "shared.matrix-company-copy.copy.channelOpenFailed",
+    ATTENTION_COPY + "items.disk_critical",
+    ATTENTION_COPY + "items.disk_low",
+    ATTENTION_COPY + "snooze",
 )
-# Catch a channel suffix passed to a copy wrapper as well as full key literals.
+# Catch suffixes used by copy wrappers and the attention policy's raw values.
 RETIRED_REFERENCE = re.compile(
-    rf"\b(?:{re.escape(WORK_COPY)}(?:planRow|consent)|channelOpenFailed)\b"
+    rf"\b(?:{'|'.join(map(re.escape, RETIRED_KEYS))}|channelOpenFailed|disk_critical|disk_low)\b"
 )
 
 # Keys the pin does not carry yet. Each is read only after `design.copy.contains`
@@ -36,9 +41,14 @@ PENDING = {
     "src.matrix.mobile-device-copy.mobileDeviceCopy.dictationListening",
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
+    "src.matrix.model-picker-copy.COPY.taglineFlagship",
     "src.matrix.model-picker-copy.COPY.showAllModels",
     "src.matrix.model-picker-copy.COPY.showFewerModels",
     "src.matrix.model-picker-copy.COPY.modelLoading",
+
+    # Recovery sign-out timeout
+    "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait",
+    "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting",
 
     # App panel pages
     "src.matrix.app-bots.panel.panelCopy.failed",
@@ -153,12 +163,24 @@ def missing(pinned, literals):
 
 
 class CopyKeysInPinTests(unittest.TestCase):
+    def test_retired_model_display_labels_stay_out_of_phone_sources_and_fixtures(self):
+        # Keep the exact hyphenated wire identifiers available to the decoders.
+        retired = re.compile(r"\b(?:nguyet thuc|nhat thuc|binh minh|thai cuc)\b", re.IGNORECASE)
+        paths = [path for source in SOURCES for path in source.rglob("*.swift")]
+        paths += list((ROOT / "ios/Tests/Fixtures").rglob("*.json"))
+        paths += list((ROOT / "ios/Sources/AtumPrototype/Fixtures").rglob("*.json"))
+        paths += [VENDOR / "Localizable.xcstrings"]
+        for path in paths:
+            decomposed = unicodedata.normalize("NFD", path.read_text(encoding="utf-8"))
+            plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+            self.assertIsNone(retired.search(plain), str(path.relative_to(ROOT)))
+
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()
-        self.assertEqual(pin["revision"], "a13e7275f88d12b9011b646303a05437a582d739")
-        self.assertEqual(pin["manifestSha256"], "2f1c4ea3c95f4b9612817198956306851e2951b123d3873cc851b8d59fa64dc1")
-        self.assertEqual(len(strings), 4138)
+        self.assertEqual(pin["revision"], "a0e27fd70c15ab741295288bc5b1e89d71e872bd")
+        self.assertEqual(pin["manifestSha256"], "3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0")
+        self.assertEqual(len(strings), 4360)
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
         literals = list(key_literals())

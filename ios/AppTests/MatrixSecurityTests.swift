@@ -1,0 +1,1007 @@
+import CryptoKit
+import Foundation
+import MatrixRustSDK
+import Network
+import Security
+import XCTest
+@testable import AtumMobile
+@testable import AtumNativeAPI
+
+@MainActor
+final class MatrixSecurityTests: XCTestCase {
+    func testSASRequiresMatchingCurrentEmojiAndNativeCompletion() async throws {
+        let native = NativeSAS()
+        let controller = makeController(native)
+        await controller.request()
+        guard case .requested(let id) = controller.state else { return XCTFail() }
+        native.emit { $0.didAcceptVerificationRequest() }
+        await waitFor { native.actions.contains(.start) }
+        native.emit { $0.didStartSasVerification() }
+        native.emit { $0.didReceiveVerificationData(data: Self.emoji) }
+        await waitFor {
+            if case .comparing = controller.state { return true }
+            return false
+        }
+        await controller.compare(UUID(), matches: true)
+        XCTAssertFalse(native.actions.contains(.approve))
+        await controller.compare(id, matches: true)
+        XCTAssertEqual(controller.state, .waitingForPeer(id))
+        XCTAssertEqual(native.actions, [.request, .start, .approve])
+        native.emit { $0.didFinish() }
+        await waitFor { controller.state == .finished(.matched) }
+        controller.invalidate()
+    }
+
+    func testMismatchCallsNativeDeclineAndSuppressesLateFinish() async throws {
+        let native = NativeSAS()
+        let controller = makeController(native)
+        let id = await beginComparison(controller, native: native)
+        await controller.compare(id, matches: false)
+        native.emit { $0.didFinish() }
+        await controller.compare(id, matches: true)
+        XCTAssertEqual(controller.state, .finished(.mismatch))
+        XCTAssertEqual(native.actions, [.request, .start, .decline])
+        controller.invalidate()
+    }
+
+    func testCancelClearsDisplayedSASAndBlocksLateTap() async throws {
+        let native = NativeSAS()
+        let controller = makeController(native)
+        let id = await beginComparison(controller, native: native)
+        await controller.cancel(id)
+        await controller.compare(id, matches: true)
+        native.emit { $0.didFinish() }
+        XCTAssertEqual(controller.state, .finished(.cancelled))
+        XCTAssertEqual(native.actions, [.request, .start, .cancel])
+        controller.invalidate()
+    }
+
+    func testIncomingOnlyAcceptsSameAccountAndWaitsForRequesterToStart() async throws {
+        let native = NativeSAS()
+        let controller = makeController(native)
+        await controller.listen()
+        native.emit { $0.didReceiveVerificationRequest(details: Self.invite(userID: "@other:example.org")) }
+        native.emit { $0.didReceiveVerificationRequest(details: Self.invite(deviceID: "PHONE")) }
+        native.emit { $0.didReceiveVerificationRequest(details: Self.invite()) }
+        await waitFor {
+            if case .incoming = controller.state { return true }
+            return false
+        }
+        guard case .incoming(let offer) = controller.state else { return XCTFail() }
+        XCTAssertEqual(native.actions, [.acknowledge])
+        await controller.accept(offer.id)
+        native.emit { $0.didAcceptVerificationRequest() }
+        native.emit { $0.didStartSasVerification() }
+        native.emit { $0.didReceiveVerificationData(data: Self.emoji) }
+        await waitFor {
+            if case .comparing = controller.state { return true }
+            return false
+        }
+        XCTAssertEqual(native.actions, [.acknowledge, .accept])
+        native.receivePeerCancel()
+        await waitFor { controller.state == .finished(.peerCancelled) }
+        await controller.compare(offer.id, matches: true)
+        XCTAssertFalse(native.actions.contains(.approve))
+        controller.invalidate()
+    }
+
+    func testSASDeadlineAndSessionChangeCannotApprove() async throws {
+        let native = NativeSAS()
+        let timed = makeController(native, timeout: .milliseconds(300))
+        await timed.request()
+        guard case .requested(let id) = timed.state else { return XCTFail() }
+        await waitFor { timed.state == .finished(.timedOut) && native.actions.contains(.cancel) }
+        native.emit { $0.didFinish() }
+        await timed.compare(id, matches: true)
+        XCTAssertEqual(timed.state, .finished(.timedOut))
+        timed.invalidate()
+
+        let current = NativeSAS()
+        let authority = TestAuthority()
+        let controller = MatrixSASVerification(
+            userID: "@me:example.org", deviceID: "PHONE",
+            requireCurrent: {
+                guard authority.current else { throw MatrixSecurityFailure.sessionUnavailable }
+            },
+            load: { current }
+        )
+        let oldID = await beginComparison(controller, native: current)
+        authority.current = false
+        await controller.compare(oldID, matches: true)
+        current.emit { $0.didFinish() }
+        await waitFor { controller.state == .finished(.cancelled) }
+        XCTAssertFalse(current.actions.contains(.approve))
+    }
+
+    func testPrivateRequiresAllFourDistinctFacts() {
+        for bitmask in 0..<16 {
+            let snapshot = MatrixSecuritySnapshot(
+                sessionVerified: bitmask & 1 != 0, recoveryEnabled: bitmask & 2 != 0,
+                backupEnabled: bitmask & 4 != 0, recoveryKeyConfirmed: bitmask & 8 != 0,
+                pendingSaveID: nil
+            )
+            XCTAssertEqual(snapshot.canCreatePrivateChat, bitmask == 15)
+        }
+    }
+
+    func testPrivateRoomRecipeAndParticipantEvidence() throws {
+        let person = try Self.lookup(kind: "human", user: "@person:example.org")
+        let targets = try PrivatePeopleChat.people([person], ownUserID: "@me:example.org")
+        let plain = PrivatePeopleChat.parameters(name: nil, isDirect: true, targets: targets)
+        let encrypted = PrivatePeopleChat.parameters(
+            name: "Fixture", isDirect: false, targets: targets, encrypted: true
+        )
+        XCTAssertFalse(plain.isEncrypted)
+        XCTAssertEqual(plain.historyVisibilityOverride, .shared)
+        XCTAssertEqual(encrypted.invite, ["@person:example.org"])
+        XCTAssertTrue(encrypted.isEncrypted)
+        XCTAssertEqual(encrypted.historyVisibilityOverride, .joined)
+        for kind in ["agent", "app", "organization"] {
+            let nonHuman = try Self.lookup(kind: kind, user: "@nonhuman:example.org")
+            XCTAssertThrowsError(try PrivatePeopleChat.people([person, nonHuman], ownUserID: "@me:example.org")) {
+                XCTAssertEqual($0 as? MatrixSecurityFailure, .notHuman)
+            }
+        }
+        XCTAssertThrowsError(try PrivatePeopleChat.people([person, person], ownUserID: "@me:example.org"))
+        XCTAssertThrowsError(try PrivatePeopleChat.people([person], ownUserID: "@person:example.org"))
+    }
+
+    func testRecoveryReceiptUsesExactDefaultKeyIDAndRejectsEmptyState() {
+        XCTAssertEqual(MatrixRecoverySaveStore.defaultKeyID(in: #"{"type":"m.secret_storage.default_key","content":{"key":"one"}}"#), "one")
+        XCTAssertEqual(MatrixRecoverySaveStore.defaultKeyID(in: #"{"key":"two"}"#), "two")
+        XCTAssertNil(MatrixRecoverySaveStore.defaultKeyID(in: #"{"content":{}}"#))
+        XCTAssertNil(MatrixRecoverySaveStore.defaultKeyID(in: #"{"key":"not valid"}"#))
+    }
+
+    func testPinnedBinaryBootstrapRecoveryAndRoomCreationAgainstLoopback() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let unconfigured = try await fixtureClient(endpoint, device: "BEFORE", autoCrossSigning: false)
+        await unconfigured.encryption().waitForE2eeInitializationTasks()
+        do {
+            _ = try await unconfigured.getSessionVerificationController()
+            XCTFail("A client without an identity should have no native SAS controller")
+        } catch {
+            XCTAssertNotEqual(unconfigured.encryption().verificationState(), .verified)
+        }
+        try await unconfigured.pause()
+
+        // Probe the selected artifact's separate builder-only bootstrap on
+        // a fixture that accepts first signing upload without interactive auth.
+        let owner = try await fixtureClient(endpoint, device: "OWNER", autoCrossSigning: true, oauth: true)
+        await owner.encryption().waitForE2eeInitializationTasks()
+        XCTAssertEqual(server.signingUploads, [200])
+        let sdk = owner.encryption()
+        let native = try await owner.getSessionVerificationController()
+        let identity = try await sdk.userIdentity(userId: "@me:example.org", fallbackToServer: false)
+        XCTAssertNotNil(identity)
+        let backupBefore = try await sdk.backupExistsOnServer()
+        XCTAssertFalse(backupBefore)
+        let recoveryKey = try await sdk.enableRecovery(
+            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+        )
+        XCTAssertTrue(!recoveryKey.isEmpty)
+        XCTAssertEqual(sdk.recoveryState(), .enabled)
+        XCTAssertEqual(sdk.backupState(), .enabled)
+
+        let replacement = try await fixtureClient(endpoint, device: "REPLACEMENT", autoCrossSigning: false)
+        await replacement.encryption().waitForE2eeInitializationTasks()
+        try await replacement.encryption().recover(recoveryKey: recoveryKey)
+        XCTAssertEqual(replacement.encryption().recoveryState(), .enabled)
+        try await native.requestDeviceVerification()
+        try await native.cancelVerification()
+
+        let target = try NativeMatrixUser("@person:example.org")
+        _ = try await owner.createRoom(request: PrivatePeopleChat.parameters(
+            name: nil, isDirect: true, targets: [target]
+        ))
+        _ = try await owner.createRoom(request: PrivatePeopleChat.parameters(
+            name: "Fixture", isDirect: false, targets: [target], encrypted: true
+        ))
+        let observed = server.roomEncryptionEvents
+        XCTAssertEqual(observed.count, 2)
+        XCTAssertNil(observed.first ?? nil)
+        XCTAssertEqual(observed.last ?? nil, "m.megolm.v1.aes-sha2")
+        try await owner.pause()
+        try await replacement.pause()
+    }
+
+    func testPinnedBinaryAutoBootstrapPreservesExistingIdentityAndRecovery() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let owner = try await fixtureClient(endpoint, device: "OWNER", autoCrossSigning: true, oauth: true)
+        let sdk = owner.encryption()
+        await sdk.waitForE2eeInitializationTasks()
+        _ = try await sdk.enableRecovery(
+            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+        )
+        let original = try server.recoveryFingerprint()
+        let second = try await fixtureClient(endpoint, device: "SECOND", autoCrossSigning: true,
+                                             autoBackups: true, oauth: true)
+        let otherSDK = second.encryption()
+        await otherSDK.waitForE2eeInitializationTasks()
+        let existing = try await otherSDK.userIdentity(userId: "@me:example.org", fallbackToServer: false)
+        XCTAssertNotNil(existing)
+        XCTAssertNotEqual(otherSDK.verificationState(), .verified)
+        do {
+            _ = try await otherSDK.enableRecovery(
+                waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+            )
+            XCTFail("This device must not be able to replace the existing backup")
+        } catch RecoveryError.BackupExistsOnServer {
+            // The stock SDK checks for the current server backup before creating one.
+        }
+        XCTAssertEqual(server.signingUploads, [200])
+        XCTAssertEqual(try server.recoveryFingerprint(), original)
+        try await second.pause()
+        try await owner.pause()
+    }
+
+    func testPinnedBinaryAutomaticBackupCreatesNoSecretStorageOnFreshAccount() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let phone = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: true,
+                                            autoBackups: true, oauth: true)
+        let sdk = phone.encryption()
+        await sdk.waitForE2eeInitializationTasks()
+
+        XCTAssertEqual(server.signingUploads, [200])
+        XCTAssertTrue(server.hasServerBackup)
+        XCTAssertFalse(server.hasDefaultStorageKey)
+        XCTAssertEqual(sdk.backupState(), .enabled)
+        XCTAssertEqual(sdk.recoveryState(), .disabled)
+        try await phone.pause()
+    }
+
+    func testPinnedBinaryAutomaticBackupAlsoRunsForExistingIdentityOrRejectedUpload() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let owner = try await fixtureClient(endpoint, device: "OWNER", autoCrossSigning: true, oauth: true)
+        await owner.encryption().waitForE2eeInitializationTasks()
+        XCTAssertFalse(server.hasServerBackup)
+        let second = try await fixtureClient(endpoint, device: "SECOND", autoCrossSigning: true,
+                                             autoBackups: true, oauth: true)
+        await second.encryption().waitForE2eeInitializationTasks()
+        XCTAssertEqual(server.signingUploads, [200])
+        XCTAssertTrue(server.hasServerBackup, "The backup flag does not observe the identity precondition")
+        XCTAssertFalse(server.hasDefaultStorageKey)
+        try await second.pause()
+        try await owner.pause()
+
+        let rejectingServer = try SecurityFixtureHomeserver(requireSigningApproval: true)
+        defer { rejectingServer.stop() }
+        let rejectingEndpoint = try await rejectingServer.start()
+        let phone = try await fixtureClient(rejectingEndpoint, device: "PHONE", autoCrossSigning: true,
+                                            autoBackups: true, oauth: true)
+        await phone.encryption().waitForE2eeInitializationTasks()
+        XCTAssertEqual(rejectingServer.signingUploads, [401])
+        XCTAssertFalse(rejectingServer.hasServerIdentity)
+        XCTAssertTrue(rejectingServer.hasServerBackup)
+        XCTAssertFalse(rejectingServer.hasDefaultStorageKey)
+        try await phone.pause()
+    }
+
+    func testPinnedBinaryAutoBootstrapDoesNotSurfaceOAuthChallenge() async throws {
+        let server = try SecurityFixtureHomeserver(requireSigningApproval: true)
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let deviceKey: String
+        do {
+            let client = try await fixtureClient(
+                endpoint, device: "PHONE", autoCrossSigning: true, oauth: true, storeDirectory: directory
+            )
+            let room = try await client.joinRoomById(roomId: "!plain:example.org")
+            let eventID = try await room.sendRaw(eventType: "m.room.message",
+                                                  content: #"{"msgtype":"m.text","body":"fixture"}"#)
+            XCTAssertEqual(eventID, "$plain-message")
+            let sdk = client.encryption()
+            await sdk.waitForE2eeInitializationTasks()
+            let localIdentity = try await sdk.userIdentity(userId: "@me:example.org", fallbackToServer: true)
+            XCTAssertNotNil(localIdentity, "A generated local identity does not prove upload succeeded")
+            XCTAssertNotEqual(sdk.verificationState(), .verified)
+            let ed25519 = await sdk.ed25519Key()
+            deviceKey = try XCTUnwrap(ed25519)
+            try await client.pause()
+        }
+        XCTAssertEqual(server.signingUploads, [401])
+        XCTAssertEqual(server.plainMessages, ["fixture"])
+
+        // Restore the exact same device store. The rejected identity is still
+        // cached, so a second enable-on-restore does not send an upload.
+        server.allowSigningUpload()
+        let retry = try await fixtureClient(
+            endpoint, device: "PHONE", autoCrossSigning: true, oauth: true, storeDirectory: directory
+        )
+        let retrySDK = retry.encryption()
+        await retrySDK.waitForE2eeInitializationTasks()
+        let resumedDeviceKey = await retrySDK.ed25519Key()
+        XCTAssertEqual(resumedDeviceKey, deviceKey)
+        XCTAssertEqual(server.signingUploads, [401])
+        XCTAssertFalse(server.hasServerIdentity)
+        XCTAssertNotEqual(retrySDK.verificationState(), .verified)
+        XCTAssertEqual(server.recoveryWrites, [])
+        try await retry.pause()
+    }
+
+    func testPinnedBinaryEnableRecoveryDoesNotBootstrapCrossSigning() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let phone = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: false, oauth: true)
+        let sdk = phone.encryption()
+        await sdk.waitForE2eeInitializationTasks()
+        _ = try await sdk.enableRecovery(
+            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+        )
+        XCTAssertEqual(server.signingUploads, [])
+        XCTAssertFalse(server.hasServerIdentity)
+        XCTAssertTrue(server.recoveryWrites.contains("create backup"))
+        XCTAssertNotEqual(sdk.verificationState(), .verified)
+        try await phone.pause()
+    }
+
+    func testLiveSetupProvisionsWhenServerConfirmsNoBackup() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let keychain = FixtureReceiptKeychain(readStatus: errSecMissingEntitlement)
+        let runtime = try await provisionableRuntime(server, keychain: keychain)
+
+        let checksBeforeFailure = server.backupChecksBeforeFirstWrite
+        await assertSetupRefused(runtime, as: .secureStorageUnavailable)
+        XCTAssertTrue(server.recoveryWrites.isEmpty)
+        XCTAssertGreaterThanOrEqual(server.backupChecksBeforeFirstWrite - checksBeforeFailure, 2)
+
+        keychain.readStatus = errSecSuccess
+        let checksBeforeSetup = server.backupChecksBeforeFirstWrite
+        let id = try await runtime.setupRecovery()
+        XCTAssertTrue(try runtime.withRecoveryKey(id) { !$0.isEmpty })
+        let pending = try await runtime.recoverySignOutInterruption()
+        XCTAssertEqual(pending, .pendingSave(id))
+        XCTAssertEqual(server.activeBackupVersion, "1")
+        XCTAssertTrue(server.hasDefaultStorageKey)
+        XCTAssertEqual(server.recoveryWrites.filter { $0.contains("backup") }, ["create backup"])
+        XCTAssertGreaterThanOrEqual(server.backupChecksBeforeFirstWrite - checksBeforeSetup, 2)
+
+        server.failBackupChecks()
+        let resumedID = try await runtime.setupRecovery()
+        XCTAssertEqual(resumedID, id)
+        await runtime.pause()
+    }
+
+    func testLiveSetupRefusesExistingBackupAndRechecksBeforeWriting() async throws {
+        for absentFirst in [false, true] {
+            let server = try SecurityFixtureHomeserver()
+            defer { server.stop() }
+            let keychain = FixtureReceiptKeychain(readStatus: errSecMissingEntitlement)
+            let runtime = try await provisionableRuntime(server, keychain: keychain)
+            server.seedExistingBackup(absentFirst: absentFirst)
+            let established = try server.recoveryFingerprint()
+            let checksBeforeSetup = server.backupChecksBeforeFirstWrite
+            await assertSetupRefused(runtime, as: .existingRecovery)
+            XCTAssertGreaterThanOrEqual(server.backupChecksBeforeFirstWrite - checksBeforeSetup, absentFirst ? 2 : 1)
+            XCTAssertEqual(try server.recoveryFingerprint(), established)
+            XCTAssertEqual(server.activeBackupVersion, "1")
+            XCTAssertTrue(server.recoveryWrites.isEmpty)
+            await runtime.pause()
+        }
+    }
+
+    func testLiveSetupRefusesFailedServerBackupCheck() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let keychain = FixtureReceiptKeychain(readStatus: errSecMissingEntitlement)
+        let runtime = try await provisionableRuntime(server, keychain: keychain)
+        server.failBackupChecks()
+        let checksBeforeSetup = server.backupChecksBeforeFirstWrite
+        await assertSetupRefused(runtime, as: .recoveryNotReady)
+        XCTAssertGreaterThan(server.backupChecksBeforeFirstWrite, checksBeforeSetup)
+        XCTAssertTrue(server.recoveryWrites.isEmpty)
+        XCTAssertFalse(server.hasServerBackup)
+        await runtime.pause()
+    }
+
+    private func assertSetupRefused(_ runtime: MatrixLiveRuntime, as expected: MatrixSecurityFailure,
+                                    file: StaticString = #filePath, line: UInt = #line) async {
+        do {
+            _ = try await runtime.setupRecovery()
+            XCTFail("Setup proceeded without confirmed absence", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? MatrixSecurityFailure, expected, file: file, line: line)
+        }
+    }
+
+    func testSignOutWaitsForSuspendedSetupAndRequiresItsNewReceiptToBeSaved() async throws {
+        let gate = MatrixRecoveryOperationGate()
+        let id = UUID()
+        var receipt: MatrixRecoverySaveStore.Record?
+        var finishSetup: CheckedContinuation<Void, Never>?
+        let setup = Task { @MainActor in
+            try gate.beginOperation()
+            defer { gate.endOperation() }
+            await withCheckedContinuation { finishSetup = $0 }
+            receipt = .init(userID: "@me:example.org", deviceID: "PHONE", id: id,
+                            storageKeyID: nil, pendingKey: "fixture-recovery-key")
+        }
+        await waitFor { finishSetup != nil }
+        XCTAssertNil(receipt, "the sign-out prompt would see no pending key yet")
+
+        var signOutStarted = false
+        var reachedDestructiveBoundary = false
+        let signOut = Task { @MainActor in
+            signOutStarted = true
+            try await gate.beginSignOut()
+            defer { gate.endSignOut() }
+            _ = try gate.requireSignOutReceipt { receipt }
+            reachedDestructiveBoundary = true
+        }
+        await waitFor { signOutStarted }
+        XCTAssertFalse(reachedDestructiveBoundary)
+        finishSetup?.resume()
+        try await setup.value
+        do {
+            try await signOut.value
+            XCTFail("sign-out authorized a newly generated unsaved key")
+        } catch {
+            XCTAssertEqual(error as? RecoverySignOutInterruption, .pendingSave(id))
+        }
+        XCTAssertFalse(reachedDestructiveBoundary)
+        XCTAssertEqual(receipt?.pendingSaveID, id)
+        receipt = .init(userID: "@me:example.org", deviceID: "PHONE", id: id,
+                        storageKeyID: "saved-storage-key", pendingKey: nil)
+        try await gate.beginSignOut()
+        defer { gate.endSignOut() }
+        XCTAssertTrue(try gate.requireSignOutReceipt { receipt }, "the saved receipt is included in cleanup")
+    }
+
+    func testLiveSignOutRecoveryWaitTimesOutAndCanProceedWithExplicitChoice() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let gate = MatrixRecoveryOperationGate(waitLimit: .milliseconds(50))
+        let keychain = FixtureReceiptKeychain()
+        let runtime = try await provisionableRuntime(server, keychain: keychain, gate: gate, crossSign: false)
+        try gate.beginOperation()
+        defer { gate.endOperation() }
+
+        let started = ContinuousClock.now
+        var finished = false
+        let waiting = Task { @MainActor in
+            defer { finished = true }
+            let preflight = try await runtime.recoverySignOutInterruption()
+            XCTAssertEqual(preflight, .operationTimedOut)
+            do {
+                try await runtime.beginRecoverySignOut(allowUnfinishedRecovery: false)
+                XCTFail("An unfinished operation requires an explicit choice")
+            } catch {
+                XCTAssertEqual(error as? RecoverySignOutInterruption, .operationTimedOut)
+            }
+        }
+        await waitFor { finished }
+        guard finished else { return }
+        try await waiting.value
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
+        XCTAssertTrue(gate.operationInFlight)
+
+        try await runtime.beginRecoverySignOut(allowUnfinishedRecovery: true)
+        XCTAssertFalse(try runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: true))
+        let id = UUID()
+        try MatrixRecoverySaveStore(ticket: runtime.ticket, operations: keychain)
+            .write(id: id, storageKeyID: nil, pendingKey: "fixture")
+        XCTAssertThrowsError(try runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: true)) {
+            XCTAssertEqual($0 as? RecoverySignOutInterruption, .pendingSave(id))
+        }
+        runtime.endRecoverySignOut()
+        let pending = try await runtime.recoverySignOutInterruption()
+        XCTAssertEqual(pending, .pendingSave(id))
+        await runtime.pause()
+    }
+
+    func testCancellingSignOutWaitReleasesRecoveryGate() async throws {
+        let gate = MatrixRecoveryOperationGate()
+        try gate.beginOperation()
+        defer { gate.endOperation() }
+        var started = false
+        let waiting = Task { @MainActor in
+            started = true
+            try await gate.beginSignOut()
+        }
+        await waitFor { started }
+        let cancelledAt = ContinuousClock.now
+        waiting.cancel()
+        do {
+            try await waiting.value
+            XCTFail("A cancelled sign-out wait must throw")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertLessThan(cancelledAt.duration(to: .now), .seconds(2))
+        try await gate.beginSignOut(allowUnfinishedRecovery: true)
+        gate.endSignOut()
+    }
+
+    func testPinnedBinaryResetDeletesRecoveryBeforeOAuthApproval() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let owner = try await fixtureClient(endpoint, device: "OWNER", autoCrossSigning: true, oauth: true)
+        let sdk = owner.encryption()
+        await sdk.waitForE2eeInitializationTasks()
+        _ = try await sdk.enableRecovery(
+            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+        )
+        XCTAssertTrue(server.hasServerBackup)
+        let handle = try await sdk.resetIdentity()
+        let reset = try XCTUnwrap(handle)
+        guard case .oAuth = reset.authType() else { return XCTFail("Expected OAuth reset approval") }
+        XCTAssertEqual(server.signingUploads, [200, 401])
+        XCTAssertFalse(server.hasServerBackup)
+        XCTAssertEqual(Array(server.recoveryWrites.suffix(2)), ["delete backup", "clear default key"])
+        await reset.cancel()
+        try await owner.pause()
+    }
+
+    private func fixtureClient(
+        _ endpoint: String, device: String, autoCrossSigning: Bool, autoBackups: Bool = false, oauth: Bool = false,
+        storeDirectory: URL? = nil
+    ) async throws -> Client {
+        var builder = ClientBuilder()
+            .homeserverUrl(url: endpoint)
+            .disableWellKnownLookup(disableWellKnownLookup: true)
+            .disableAutomaticTokenRefresh()
+            .autoEnableCrossSigning(autoEnableCrossSigning: autoCrossSigning)
+            .autoEnableBackups(autoEnableBackups: autoBackups)
+            .requestConfig(config: RequestConfig(retryLimit: 0, timeout: 15_000,
+                                                  maxConcurrentRequests: 4, maxRetryTime: 15_000))
+        if let storeDirectory {
+            builder = builder.sqliteStore(config: SqliteStoreBuilder(
+                dataPath: storeDirectory.path, cachePath: storeDirectory.path
+            ).passphrase(passphrase: "fixture"))
+        }
+        let client = try await builder.build()
+        try await client.restoreSession(session: Session(
+            accessToken: "fixture-" + device, refreshToken: nil, userId: "@me:example.org",
+            deviceId: device, homeserverUrl: endpoint,
+            oauthData: oauth ? #"{"client_id":"fixture-mobile"}"# : nil, slidingSyncVersion: .native
+        ))
+        return client
+    }
+
+    private func provisionableRuntime(_ server: SecurityFixtureHomeserver,
+                                      keychain: FixtureReceiptKeychain,
+                                      gate: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate(),
+                                      crossSign: Bool = true) async throws
+        -> MatrixLiveRuntime {
+        let endpoint = try await server.start()
+        let client = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: crossSign, oauth: true)
+        let encryption = client.encryption()
+        await encryption.waitForE2eeInitializationTasks()
+        XCTAssertEqual(encryption.recoveryState(), .disabled)
+
+        // Use the real SDK client, session guards and receipt codec with
+        // isolated in-memory Keychain operations.
+        let clients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z")
+        let url = try XCTUnwrap(URL(string: "https://login.example.org"))
+        let metadata = MASMetadata(issuer: url.absoluteString, authorizationEndpoint: url,
+                                   tokenEndpoint: url, jwksURI: url, revocationEndpoint: url,
+                                   signingAlgorithms: ["ES256"])
+        let session = try client.session()
+        let stored = MatrixStoredSession(userID: session.userId, deviceID: session.deviceId,
+                                         homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
+                                         accessToken: session.accessToken, refreshToken: "fixture-refresh",
+                                         expiresAt: Date().addingTimeInterval(600))
+        let curveKey = await encryption.curve25519Key()
+        let signingKey = await encryption.ed25519Key()
+        let envelope = MatrixCustodyRecord.Envelope(
+            version: 1, installationID: UUID(), generation: UUID(), issuer: metadata.issuer,
+            subject: "fixture", session: stored, passphrase: Data(repeating: 42, count: 32).base64EncodedString(),
+            phase: .ready, deviceKeys: .init(curve: try XCTUnwrap(curveKey), ed: try XCTUnwrap(signingKey))
+        )
+        let reader = MatrixSessionReader(clients: clients, metadata: metadata,
+                                         operations: try FixtureCustodyReader(envelope))
+        let ticket = try reader.loadCurrent()
+        return try MatrixLiveRuntime(
+            loopbackClient: crossSign ? VerifiedRecoveryFixtureClient(client) : client,
+            ticket: ticket, reader: reader,
+            sessionStore: MatrixSessionKeychain(generation: ticket.generation, clients: clients, metadata: metadata),
+            recoverySaveStore: MatrixRecoverySaveStore(ticket: ticket, operations: keychain),
+            recoveryOperations: gate
+        )
+    }
+
+    private func makeController(_ native: NativeSAS, timeout: Duration = .seconds(30)) -> MatrixSASVerification {
+        MatrixSASVerification(userID: "@me:example.org", deviceID: "PHONE", timeout: timeout,
+                              requireCurrent: { try Task.checkCancellation() }, load: { native })
+    }
+
+    private func beginComparison(_ controller: MatrixSASVerification, native: NativeSAS) async -> UUID {
+        await controller.request()
+        guard case .requested(let id) = controller.state else { XCTFail(); return UUID() }
+        native.emit { $0.didAcceptVerificationRequest() }
+        await waitFor { native.actions.contains(.start) }
+        native.emit { $0.didStartSasVerification() }
+        native.emit { $0.didReceiveVerificationData(data: Self.emoji) }
+        await waitFor {
+            if case .comparing = controller.state { return true }
+            return false
+        }
+        return id
+    }
+
+    private func waitFor(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        let limit = ContinuousClock.now.advanced(by: .seconds(3))
+        while !condition(), ContinuousClock.now < limit {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(condition(), file: file, line: line)
+    }
+
+    private static var emoji: SessionVerificationData {
+        .emojis(emojis: (0..<7).map { _ in TestEmoji(noHandle: .init()) }, indices: Data(repeating: 1, count: 7))
+    }
+
+    private static func invite(userID: String = "@me:example.org", deviceID: String = "MAC") -> SessionVerificationRequestDetails {
+        SessionVerificationRequestDetails(
+            senderProfile: .init(userId: userID, displayName: nil, avatarUrl: nil, status: nil, call: nil),
+            flowId: "fixture-flow", deviceId: deviceID, deviceDisplayName: "Fixture Mac",
+            firstSeenTimestamp: 1
+        )
+    }
+
+    private static func lookup(kind: String, user: String) throws -> AliasLookupResponse {
+        try NativeAPI.decode(AliasLookupResponse.self, from: JSONSerialization.data(withJSONObject: [
+            "state": "assigned", "handle": "person", "principal": "00000000-0000-4000-8000-175097128f22",
+            "kind": kind, "generation": 1, "matrixUser": user
+        ]))
+    }
+}
+
+/// The pinned SDK's verification projection depends on a sync round trip.
+/// Supply that one input while exercising the real recovery endpoints.
+private final class VerifiedRecoveryFixtureClient: Client, @unchecked Sendable {
+    private let native: Client
+    private let verifiedEncryption: Encryption
+
+    init(_ native: Client) {
+        self.native = native
+        verifiedEncryption = VerifiedRecoveryFixtureEncryption(native.encryption())
+        super.init(noHandle: Client.NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
+    override func encryption() -> Encryption { verifiedEncryption }
+    override func session() throws -> Session { try native.session() }
+    override func pause() async throws { try await native.pause() }
+}
+
+private final class VerifiedRecoveryFixtureEncryption: Encryption, @unchecked Sendable {
+    private let native: Encryption
+
+    init(_ native: Encryption) {
+        self.native = native
+        super.init(noHandle: Encryption.NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
+    override func verificationState() -> VerificationState { .verified }
+    override func recoveryState() -> RecoveryState { native.recoveryState() }
+    override func waitForE2eeInitializationTasks() async { await native.waitForE2eeInitializationTasks() }
+    override func backupExistsOnServer() async throws -> Bool { try await native.backupExistsOnServer() }
+    override func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?,
+                                 progressListener: EnableRecoveryProgressListener) async throws -> String {
+        try await native.enableRecovery(waitForBackupsToUpload: waitForBackupsToUpload,
+                                        passphrase: passphrase, progressListener: progressListener)
+    }
+}
+
+private struct FixtureCustodyReader: MatrixKeychainReading {
+    let encoded: Data
+
+    init(_ envelope: MatrixCustodyRecord.Envelope) throws {
+        encoded = try JSONEncoder().encode(envelope)
+    }
+
+    func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
+        let attributes = MatrixCustodyRecord.match.merging([
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]) { _, new in new }
+        if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
+            return (errSecSuccess, [attributes] as CFArray)
+        }
+        let item = attributes.merging([kSecValueData as String: encoded]) { _, new in new }
+        return (errSecSuccess, item as CFDictionary)
+    }
+}
+
+@MainActor
+private final class FixtureReceiptKeychain: OIDCKeychainOperations {
+    var readStatus: OSStatus
+    private var data: Data?
+
+    init(readStatus: OSStatus = errSecSuccess) {
+        self.readStatus = readStatus
+    }
+
+    func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
+        guard readStatus == errSecSuccess else { return (readStatus, nil) }
+        guard let data else { return (errSecItemNotFound, nil) }
+        return (errSecSuccess, data as CFData)
+    }
+
+    func add(_ attributes: [String: Any]) -> OSStatus {
+        guard data == nil else { return errSecDuplicateItem }
+        return store(attributes)
+    }
+
+    func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+        guard data != nil else { return errSecItemNotFound }
+        return store(attributes)
+    }
+
+    func delete(_ query: [String: Any]) -> OSStatus {
+        XCTFail("The runtime must leave receipt deletion to sign-out cleanup")
+        return errSecParam
+    }
+
+    private func store(_ attributes: [String: Any]) -> OSStatus {
+        guard let value = attributes[kSecValueData as String] as? Data else { return errSecParam }
+        data = value
+        return errSecSuccess
+    }
+}
+
+@MainActor private final class TestAuthority { var current = true }
+
+private final class TestEmoji: SessionVerificationEmoji, @unchecked Sendable {
+    override func symbol() -> String { "🌳" }
+    override func description() -> String { "Tree" }
+}
+
+private final class NativeSAS: SessionVerificationControllerProtocol, @unchecked Sendable {
+    enum Action: Equatable { case acknowledge, accept, start, request, approve, decline, cancel }
+
+    private let lock = NSLock()
+    private var delegate: SessionVerificationControllerDelegate?
+    private var calls: [Action] = []
+    private var cancellation: SessionVerificationCancelInfo?
+    var actions: [Action] { lock.withLock { calls } }
+
+    func setDelegate(delegate: SessionVerificationControllerDelegate?) { lock.withLock { self.delegate = delegate } }
+    func emit(_ event: (SessionVerificationControllerDelegate) -> Void) {
+        if let delegate = lock.withLock({ delegate }) { event(delegate) }
+    }
+    func receivePeerCancel() {
+        lock.withLock { cancellation = .init(reason: "fixture", cancelCode: "m.user", cancelledByUs: false) }
+        emit { $0.didCancel() }
+    }
+    private func append(_ action: Action) { lock.withLock { calls.append(action) } }
+    func acceptVerificationRequest() async throws { append(.accept) }
+    func acknowledgeVerificationRequest(senderId: String, flowId: String) async throws { append(.acknowledge) }
+    func approveVerification() async throws { append(.approve) }
+    func cancelVerification() async throws { append(.cancel) }
+    func declineVerification() async throws { append(.decline) }
+    func requestCancelInfo() -> SessionVerificationCancelInfo? { lock.withLock { cancellation } }
+    func sasCancelInfo() -> SessionVerificationCancelInfo? { nil }
+    func requestDeviceVerification() async throws { append(.request) }
+    func requestUserVerification(userId: String) async throws { XCTFail("Expected self-verification") }
+    func startSasVerification() async throws { append(.start) }
+}
+
+/// A loopback protocol fixture for the native library. The only keys seen here
+/// are ephemeral test keys generated by the selected simulator binary.
+private final class SecurityFixtureHomeserver: @unchecked Sendable {
+    private enum Failure: Error { case unreachable }
+    private let listener: NWListener
+    private var requireSigningApproval: Bool
+    private let queue = DispatchQueue(label: "MatrixSecurityTests.fixture")
+    private var accountData: [String: [String: Any]] = [:]
+    private var deviceKeys: [String: [String: Any]] = [:]
+    private var identity: [String: [String: Any]] = [:]
+    private var backup: [String: Any]?
+    private var roomEvents: [String?] = []
+    private var signingStatuses: [Int] = []
+    private var messages: [String] = []
+    private var writes: [String] = []
+    private var backupCheckCount = 0
+    private var initialAbsence = false
+    private var deniesBackupChecks = false
+
+    init(requireSigningApproval: Bool = false) throws {
+        self.requireSigningApproval = requireSigningApproval
+        let config = NWParameters.tcp
+        config.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: config)
+    }
+
+    var roomEncryptionEvents: [String?] { queue.sync { roomEvents } }
+    var signingUploads: [Int] { queue.sync { signingStatuses } }
+    var recoveryWrites: [String] { queue.sync { writes } }
+    var hasServerBackup: Bool { queue.sync { backup != nil } }
+    var activeBackupVersion: String? { queue.sync { backup?["version"] as? String } }
+    var hasServerIdentity: Bool { queue.sync { !identity.isEmpty } }
+    var hasDefaultStorageKey: Bool { queue.sync { accountData["m.secret_storage.default_key"]?["key"] != nil } }
+    var plainMessages: [String] { queue.sync { messages } }
+    var backupChecksBeforeFirstWrite: Int { queue.sync { backupCheckCount } }
+
+    func seedExistingBackup(absentFirst: Bool) {
+        queue.sync {
+            initialAbsence = absentFirst
+            backup = ["version": "1", "count": 0, "etag": "fixture",
+                      "algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
+                      "auth_data": ["public_key": String(Data(repeating: 42, count: 32).base64EncodedString().dropLast()),
+                                    "signatures": [:]]]
+        }
+    }
+
+    func failBackupChecks() { queue.sync { deniesBackupChecks = true } }
+
+    func allowSigningUpload() { queue.sync { requireSigningApproval = false } }
+
+    func recoveryFingerprint() throws -> SHA256.Digest {
+        try queue.sync {
+            let state: [String: Any] = ["identity": identity, "backup": backup ?? [:], "accountData": accountData]
+            return SHA256.hash(data: try JSONSerialization.data(withJSONObject: state, options: .sortedKeys))
+        }
+    }
+
+    func start() async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            listener.newConnectionHandler = { [weak self] connection in
+                guard let self else { connection.cancel(); return }
+                connection.start(queue: queue)
+                receive(connection)
+            }
+            listener.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    if let port = listener.port {
+                        continuation.resume(returning: "http://127.0.0.1:\(port.rawValue)")
+                    } else {
+                        continuation.resume(throwing: Failure.unreachable)
+                    }
+                case .failed:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: Failure.unreachable)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel() }
+
+    private func receive(_ connection: NWConnection, buffer: Data = Data()) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, complete, error in
+            guard let self, error == nil, let data else { connection.cancel(); return }
+            let message = buffer + data
+            if replyIfComplete(message, connection: connection) { return }
+            guard !complete, message.count < 2_000_000 else { connection.cancel(); return }
+            receive(connection, buffer: message)
+        }
+    }
+
+    private func replyIfComplete(_ message: Data, connection: NWConnection) -> Bool {
+        guard let separator = message.range(of: Data([13, 10, 13, 10])),
+              let header = String(data: message[..<separator.lowerBound], encoding: .utf8),
+              let first = header.components(separatedBy: "\r\n").first
+        else { return false }
+        let request = first.split(separator: " ")
+        guard request.count >= 2 else { connection.cancel(); return true }
+        let length = header.components(separatedBy: "\r\n")
+            .first { $0.lowercased().hasPrefix("content-length:") }
+            .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
+        let body = message[separator.upperBound...]
+        guard body.count >= length else { return false }
+        let path = String(request[1]).split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
+        let payload = (try? JSONSerialization.jsonObject(with: Data(body.prefix(length)))) as? [String: Any] ?? [:]
+        let (status, response) = reply(method: String(request[0]), path: path, payload: payload)
+        let responseData = (try? JSONSerialization.data(withJSONObject: response)) ?? Data("{}".utf8)
+        let headers = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(responseData.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(headers.utf8) + responseData,
+                        completion: .contentProcessed { _ in connection.cancel() })
+        return true
+    }
+
+    private func reply(method: String, path: String, payload: [String: Any]) -> (String, [String: Any]) {
+        let ok = "200 OK"
+        let notFound: (String, [String: Any]) = ("404 Not Found", [
+            "errcode": "M_NOT_FOUND", "error": "Fixture resource does not exist"
+        ])
+        if path.hasSuffix("/versions") {
+            return (ok, ["versions": ["v1.17"], "unstable_features": [:]])
+        }
+        if path.hasSuffix("/keys/query") {
+            var keys: [String: Any] = ["failures": [:], "device_keys": ["@me:example.org": deviceKeys]]
+            for (kind, key) in identity { keys[kind] = ["@me:example.org": key] }
+            return (ok, keys)
+        }
+        if path.hasSuffix("/keys/upload") {
+            if let key = payload["device_keys"] as? [String: Any], let device = key["device_id"] as? String {
+                deviceKeys[device] = key
+            }
+            return (ok, ["one_time_key_counts": ["signed_curve25519": 50]])
+        }
+        if path.hasSuffix("/keys/device_signing/upload") {
+            if requireSigningApproval || !identity.isEmpty {
+                signingStatuses.append(401)
+                return ("401 Unauthorized", [
+                    "session": "fixture-approval",
+                    "flows": [["stages": ["m.oauth"]], ["stages": ["org.matrix.cross_signing_reset"]]],
+                    "params": [
+                        "m.oauth": ["url": "https://example.invalid/account?action=org.matrix.cross_signing_reset"],
+                        "org.matrix.cross_signing_reset": [
+                            "url": "https://example.invalid/account?action=org.matrix.cross_signing_reset"
+                        ]
+                    ]
+                ])
+            }
+            signingStatuses.append(200)
+            for kind in ["master_key", "self_signing_key", "user_signing_key"] {
+                identity[kind + "s"] = payload[kind] as? [String: Any]
+            }
+            return (ok, [:])
+        }
+        if path.hasSuffix("/keys/signatures/upload") { return (ok, ["failures": [:]]) }
+        if let eventType = path.components(separatedBy: "/account_data/").last,
+           path.contains("/account_data/") {
+            let key = eventType.removingPercentEncoding ?? eventType
+            if method == "PUT" {
+                if key == "m.secret_storage.default_key", payload["key"] == nil {
+                    writes.append("clear default key")
+                } else {
+                    writes.append("write account data")
+                }
+                accountData[key] = payload
+                return (ok, [:])
+            }
+            return accountData[key].map { (ok, $0) } ?? notFound
+        }
+        if path.hasSuffix("/room_keys/version") || path.hasSuffix("/room_keys/version/1") {
+            if method == "POST" {
+                let version = backup == nil ? "1" : "2"
+                writes.append("create backup")
+                backup = payload.merging(["version": version, "count": 0, "etag": "fixture"]) { _, new in new }
+                return (ok, ["version": version])
+            }
+            if method == "DELETE" {
+                writes.append("delete backup")
+                backup = nil
+                return (ok, [:])
+            }
+            if writes.isEmpty { backupCheckCount += 1 }
+            if deniesBackupChecks { return ("403 Forbidden", ["errcode": "M_FORBIDDEN"]) }
+            if initialAbsence {
+                initialAbsence = false
+                return notFound
+            }
+            return backup.map { (ok, $0) } ?? notFound
+        }
+        if path.hasSuffix("/room_keys/keys") { return (ok, ["rooms": [:], "etag": "fixture", "count": 0]) }
+        if path.contains("/sendToDevice/") { return (ok, [:]) }
+        if method == "POST", path.removingPercentEncoding?.hasSuffix("/rooms/!plain:example.org/join") == true {
+            return (ok, ["room_id": "!plain:example.org"])
+        }
+        if method == "PUT", path.contains("/send/m.room.message/"), let body = payload["body"] as? String {
+            messages.append(body)
+            return (ok, ["event_id": "$plain-message"])
+        }
+        if path.hasSuffix("/createRoom") {
+            let events = payload["initial_state"] as? [[String: Any]] ?? []
+            let encryption = events.first { $0["type"] as? String == "m.room.encryption" }
+            let content = encryption?["content"] as? [String: Any]
+            roomEvents.append(content?["algorithm"] as? String)
+            return (ok, ["room_id": "!fixture\(roomEvents.count):example.org"])
+        }
+        return notFound
+    }
+}

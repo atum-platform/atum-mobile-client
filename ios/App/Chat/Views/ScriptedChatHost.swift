@@ -24,6 +24,8 @@ struct ScriptedChatHost: View {
     @State private var path: [String]
     @State private var infoPinned = false
     @State private var infoMuted = false
+    /// S3: the scripted room's notification mode (inherited All at first).
+    @State private var scriptedNotifications = ScriptedRoomNotifications()
     @State private var infoLowPriority = false
     /// HC-7: the name Rename gave the scripted chat.
     @State private var scriptedTitle: String?
@@ -390,6 +392,7 @@ struct ScriptedChatHost: View {
                                             UITestProbe.append("rename \(request.shared) \(title)", to: "panel.txt")
                                             return true
                                         }) : nil,
+                                notifications: scriptedNotifications.actions,
                                 handles: ScriptedHandles.lookup
                             ),
                             appBot: scriptedAppBot,
@@ -397,6 +400,11 @@ struct ScriptedChatHost: View {
                             mediaAccess: ScriptedMediaAccess.access,
                             loadMatrixThumbnail: Self.photoLoader
                         )
+                        // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
+                        .modifier(ScriptedGroupThreadsCapture(store: store, design: design,
+                                                              title: scriptedTitle ?? script.title))
+                        // Chat parity ML6 captures (`-AtumScriptedChatActions`).
+                        .modifier(ScriptedChatActionsCapture(store: store, design: design))
                     }
                 }
         }
@@ -749,7 +757,7 @@ struct ScriptedChatHost: View {
                     return .confirmed(ChatGPTTrainingStatus(current: true, connectionID: connectionID,
                                                             confirmedAt: Self.trainingConfirmedAt, revision: 1))
                 }),
-            makeConnectionsPoll: { { Self.scriptedAccountConnections } })
+                makeConnectionsPoll: nil)
     }
 
     /// `-AtumScriptedWork claude:claude-opus-5-5` (W4-Y2): the assistant's
@@ -1037,6 +1045,45 @@ private struct EncodableRoutine: Encodable {
     enum Keys: String, CodingKey { case id, title, instruction, schedule, timezone, enabled, notifications, revision, nextRunAt, lastRun }
 }
 
+/// S3: one scripted room's Matrix notification mode. A choice lands after a
+/// short write and reaches every observer, as a synced change does.
+@MainActor
+final class ScriptedRoomNotifications {
+    private var snapshot = ChatNotificationSettings(effectiveMode: .all, isInherited: true,
+                                                    hasEncryptedMentionCaveat: false)
+    private var observers: [UUID: AsyncStream<ChatNotificationSettings>.Continuation] = [:]
+
+    var actions: ChatNotificationActions {
+        ChatNotificationActions(session: .init(
+            id: ObjectIdentifier(self),
+            observe: { [weak self] _, onChange in
+                guard let self else { return }
+                let (changes, continuation) = AsyncStream.makeStream(
+                    of: ChatNotificationSettings.self, bufferingPolicy: .bufferingNewest(1))
+                let id = UUID()
+                observers[id] = continuation
+                continuation.yield(snapshot)
+                defer { observers[id] = nil }
+                // The stream ends when the sheet's task is cancelled.
+                for await change in changes { onChange(change) }
+            },
+            set: { [weak self] _, choice in
+                try await Task.sleep(for: .milliseconds(300))
+                guard let self else { return }
+                snapshot = switch choice {
+                case .restoreDefault:
+                    ChatNotificationSettings(effectiveMode: .all, isInherited: true, hasEncryptedMentionCaveat: false)
+                case let .set(mode):
+                    ChatNotificationSettings(effectiveMode: mode, isInherited: false, hasEncryptedMentionCaveat: false)
+                }
+                UITestProbe.append("notifications \(ChatNotificationMenuOption(choice).rawValue)", to: "panel.txt")
+                for observer in observers.values { observer.yield(snapshot) }
+            },
+            legacyLevel: { _ in nil }
+        ))
+    }
+}
+
 /// Debug only: what the app did that the screen cannot show, for the UI
 /// tests (receipts, how each hold of the row being read landed). Written
 /// only with `-AtumUITestProbeDir <folder on the Mac>`, which a UI test
@@ -1192,6 +1239,7 @@ actor ScriptedSourceProbe: ChatTimelineSource {
         switch receipt {
         case .readPublic: UITestProbe.append("receipt readPublic", to: "receipts.txt")
         case .readPrivate: UITestProbe.append("receipt readPrivate", to: "receipts.txt")
+        case .readMain: UITestProbe.append("receipt readMain", to: "receipts.txt")
         case .fullyRead: UITestProbe.append("receipt fullyRead", to: "receipts.txt")
         }
         try await inner.sendReceipt(receipt)

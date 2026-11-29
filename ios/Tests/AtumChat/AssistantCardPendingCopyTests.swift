@@ -5,7 +5,7 @@ import XCTest
 /// five-locale tables, so no locale reads another language (D-5).
 final class AssistantCardPendingCopyTests: XCTestCase {
     func testTheRoutineCountSpeaksTheAppLanguage() {
-        XCTAssertEqual(AssistantRoutinePendingCopy.count(0, locale: "en"), "No routines")
+        XCTAssertEqual(AssistantRoutinePendingCopy.count(0, locale: "en"), "None yet")
         XCTAssertEqual(AssistantRoutinePendingCopy.count(1, locale: "en"), "1 routine")
         XCTAssertEqual(AssistantRoutinePendingCopy.count(3, locale: "en"), "3 routines")
         XCTAssertEqual(AssistantRoutinePendingCopy.count(0, locale: "vi"), "Chưa có")

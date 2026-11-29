@@ -114,6 +114,8 @@ struct AssistantCard: View {
     /// The first load's reads have all answered; before that the row shows
     /// only a real face it remembers (`PhoneModelPickerProjection.shownChip`).
     @State private var modelFaceSettled = false
+    @State private var modelDestinationReadState = PhoneModelPickerReadState.unavailable
+    @State private var modelFaceReadLifetime = ModelPickerLifetime()
     @State private var modelPresented = false
     @State private var destinationsPresented = false
     @State private var routinesPresented = false
@@ -309,6 +311,7 @@ struct AssistantCard: View {
             enqueue(old)
         }
         .onDisappear {
+            modelFaceReadLifetime.retire()
             modelWork?.retire()
             modelWork = nil
             routineTask?.cancel()
@@ -321,6 +324,9 @@ struct AssistantCard: View {
         .onChange(of: modelPresented || destinationsPresented) { _, open in
             if !open { Task { await loadModelFace() } }
         }
+        .onChange(of: modelShown) { _, shown in
+            if let shown { ModelNameMemory.remember(shown, for: modelFaceKey) }
+        }
         .sheet(isPresented: $modelPresented) {
             NavigationStack {
                 if let models {
@@ -331,7 +337,7 @@ struct AssistantCard: View {
                         initialSnapshot: modelSnapshot,
                         initialDestination: modelDestination,
                         onSnapshot: { value in
-                            ModelNameMemory.remember(value)
+                            ModelNameMemory.remember(value, for: modelFaceKey)
                             modelSnapshot = value
                         },
                         onDestination: { value in modelDestination = value }
@@ -784,13 +790,16 @@ struct AssistantCard: View {
     /// never a default or a guess while the reads are in flight.
     private var modelShown: PhoneModelPickerProjection.ChipShown? {
         let work = modelWork?.value
-        let workFace = PhoneModelPickerProjection.workFace(PhoneModelPickerProjection.answeringWork(work),
+        let answeringWork = PhoneModelPickerProjection.answeringWork(work)
+        let workFace = PhoneModelPickerProjection.workFace(answeringWork,
                                                            reported: modelAccount.value?.workPlanHandoffs ?? [],
                                                            state: work)
         let cloud = PhoneModelPickerProjection.chip(pick: nil, destination: modelDestination,
                                                     offer: modelSnapshot, account: modelAccount.value,
-                                                    names: ModelNameMemory.names)
-        return PhoneModelPickerProjection.shownChip(settled: modelFaceSettled, picked: false, work: workFace,
+                                                    names: ModelNameMemory.names(for: modelFaceKey))
+        let settled = modelFaceSettled && modelDestinationReadState != .loading && modelDestinationReadState != .failed
+            && work?.readState != .failed && answeringWork == nil
+        return PhoneModelPickerProjection.shownChip(settled: settled, picked: false, work: workFace,
                                                     cloud: cloud, remembered: ModelNameMemory.face(for: modelFaceKey))
     }
 
@@ -947,25 +956,34 @@ struct AssistantCard: View {
 
     @MainActor private func loadModel() async {
         async let work: Void = loadModelFace()
-        if let models, modelSnapshot == nil, case let .value(value) = await models.read() {
-            ModelNameMemory.remember(value)
+        if let models, modelSnapshot == nil, case let .value(value) = await models.read(),
+           !Task.isCancelled, value.revision >= modelSnapshot?.revision ?? .min {
+            ModelNameMemory.remember(value, for: modelFaceKey)
             modelSnapshot = value
         }
         await work
-        modelFaceSettled = true
-        if let shown = modelShown { ModelNameMemory.remember(shown, for: modelFaceKey) }
+        if !Task.isCancelled { modelFaceSettled = true }
     }
 
     /// The destination, Work selection and (when either names a plan's
     /// model) the account catalog, so the row names what answers. Reads only.
     @MainActor private func loadModelFace() async {
-        guard let modelDestinations else { return }
-        if case let .value(value) = await modelDestinations.read() { modelDestination = value }
+        guard let modelDestinations, !Task.isCancelled, let token = modelFaceReadLifetime.beginLoad() else { return }
+        defer { modelFaceReadLifetime.endLoad(token) }
+        modelDestinationReadState = .loading
+        let result = await modelDestinations.read()
+        guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        if case let .value(value) = result, value.revision >= modelDestination?.revision ?? .min {
+            modelDestination = value
+        }
         if modelWork?.value == nil { modelWork = modelDestinations.makeWorkSelection?() }
         await modelWork?.reload()
+        guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
         let plan = PhoneModelPickerProjection.answeringWork(modelWork?.value) != nil
             || modelDestination?.choice(for: try! ManagedModelDestinationID("cloud"))?.source.isSubscription == true
         if plan, let read = modelDestinations.subscriptions?.read { await modelAccount.reload(read) }
+        guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        modelDestinationReadState = result.state
     }
 
     @MainActor private func apply(_ value: AgentDefinitionSnapshot) {
@@ -1393,7 +1411,7 @@ enum AssistantCardCopyKey: String {
     case skillsLabelOne = "src.matrix.assistant-card.copy.assistantCardCopies.skillsLabel.count=1"
     case findSkills = "src.matrix.assistant-card.copy.assistantCardCopies.findSkills"
     case routines = "src.matrix.assistant-card.copy.assistantCardCopies.routines"
-    /// Not in this pin yet: read behind `design.copy.contains` (`routineCount`).
+    /// Kept behind a pin presence check for older design exports.
     case routineCount = "src.matrix.assistant-card.copy.assistantCardCopies.routineCount"
     case addRoutine = "src.matrix.assistant-card.copy.assistantCardCopies.addRoutine"
     case routineEmpty = "src.matrix.assistant-card.copy.assistantCardCopies.routineEmpty"
@@ -1485,7 +1503,7 @@ struct AssistantCardCopy {
         }
     }
 
-    /// The value beside "Routines": "3 routines", "No routines", "Chưa có".
+    /// The value beside "Routines": "3 routines", "None yet", "Chưa có".
     func routineCount(_ count: Int) -> String {
         let key = AssistantCardCopyKey.routineCount.rawValue
         if design.copy.contains(key) { return design.text(key, arguments: [.number(Int64(max(0, count)))]) }

@@ -250,7 +250,7 @@ struct ChatComposer: View {
 
     private var lineState: LineState {
         LineState(refusal: store.mediaComposer.refusal, dictation: dictationRefusalLine, turn: turnLine,
-                  mentions: !store.mentionSuggestions.isEmpty)
+                  mentions: !store.mentionSuggestions.isEmpty || store.offersRoomMention)
     }
 
     /// §3.4's circle at this text size: 36 pt at the default size, at most
@@ -701,25 +701,28 @@ private struct ComposerModelChoiceButton: View {
             .atumDesign(visual: atum)
         }
         .onChange(of: shown) { _, next in
-            if let next { ModelNameMemory.remember(next, for: destinations?.faceKey ?? actions?.faceKey) }
+            if let next { ModelNameMemory.remember(next, for: modelFaceKey) }
         }
         .task { if isVisible { await read() } }
-        .onModelPickerRefresh(isVisible: isVisible) { await read() }
+        .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
         .onDisappear { readLifetime.retire() }
     }
 
     private func read() async {
         guard !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
-        defer {
-            readLifetime.endLoad(token)
-            readsSettled = true
-        }
-        if let actions, case let .value(value) = await actions.read(), readLifetime.isCurrentLoad(token) {
+        defer { readLifetime.endLoad(token) }
+        readsSettled = false
+        if let actions, case let .value(value) = await actions.read(),
+           readLifetime.isCurrentLoad(token), !Task.isCancelled {
             adopt(offer: value)
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-        if let destinations, case let .value(value) = await destinations.read(), readLifetime.isCurrentLoad(token) {
-            adopt(destination: value)
+        var destinationAnswered = true
+        if let destinations {
+            let result = await destinations.read()
+            guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+            if case let .value(value) = result { adopt(destination: value) }
+            destinationAnswered = result.state != .failed
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
         // The Work selection answers ahead of the cloud choice (desktop #143).
@@ -735,6 +738,8 @@ private struct ComposerModelChoiceButton: View {
            let readAccount = destinations?.subscriptions?.read {
             await accountState.reload(readAccount)
         }
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        readsSettled = destinationAnswered && work?.value?.readState != .failed
     }
 
     private var answeringWork: WorkModelSelection? {
@@ -748,7 +753,7 @@ private struct ComposerModelChoiceButton: View {
 
     private func adopt(offer: ManagedModelSnapshot) {
         guard offer.revision >= snapshot?.revision ?? .min else { return }
-        ModelNameMemory.remember(offer)
+        ModelNameMemory.remember(offer, for: modelFaceKey)
         snapshot = offer
         picked = PhoneModelPickerProjection.reconciled(picked, destination: destination, offer: offer)
     }
@@ -767,13 +772,14 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }
+    private var modelFaceKey: String? { destinations?.faceKey ?? actions?.faceKey }
 
     /// The chip's name and mark facts (`PhoneModelPickerProjection.chip`):
     /// a pick still current, else the saved choice's, never a raw id.
     private var face: PhoneModelPickerProjection.ChipFace? {
         PhoneModelPickerProjection.chip(pick: picked, destination: destination,
                                         offer: snapshot, account: accountState.value,
-                                        names: ModelNameMemory.names)
+                                        names: ModelNameMemory.names(for: modelFaceKey))
     }
 
     /// The face drawn now (`PhoneModelPickerProjection.shownChip`): never a
@@ -781,8 +787,8 @@ private struct ComposerModelChoiceButton: View {
     /// row draws, its connection label included.
     private var shown: PhoneModelPickerProjection.ChipShown? {
         PhoneModelPickerProjection.shownChip(
-            settled: readsSettled, picked: picked != nil, work: workFace, cloud: face,
-            remembered: ModelNameMemory.face(for: destinations?.faceKey ?? actions?.faceKey))
+            settled: readsSettled && answeringWork == nil, picked: picked != nil, work: workFace, cloud: face,
+            remembered: ModelNameMemory.face(for: modelFaceKey))
     }
 
     private static func cloudFace(_ shown: PhoneModelPickerProjection.ChipShown?)
@@ -1013,7 +1019,10 @@ struct ComposerMentionPicker: View {
 
     var body: some View {
         let suggestions = store.mentionSuggestions
-        if !suggestions.isEmpty {
+        // Chat parity S14: the room row only with notify power (rechecked on
+        // the pick and again at send), after the people, as desktop orders it.
+        let offersRoom = store.offersRoomMention
+        if !suggestions.isEmpty || offersRoom {
             VStack(spacing: 0) {
                 ForEach(suggestions) { candidate in
                     Button { store.pickMention(candidate) } label: {
@@ -1041,6 +1050,9 @@ struct ComposerMentionPicker: View {
                     .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("composer.mention." + candidate.userID)
+                }
+                if offersRoom {
+                    RoomMentionSuggestionRow(design: design) { Task { await store.pickRoomMention() } }
                 }
             }
             .modifier(LiveGlass(design: design, radius: 20))

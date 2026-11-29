@@ -326,9 +326,14 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
             + PhoneModelPickerProjection.subscriptions(saved, destination: cloud, account: status)
         XCTAssertFalse(rows.contains { if case .ownKey = $0.source { true } else { false } })
         for row in rows {
-            let face = try XCTUnwrap(PhoneModelPickerProjection.chip(
+            let projected = PhoneModelPickerProjection.chip(
                 pick: .init(row: row, destinationRevision: 7, offerRevision: nil),
-                destination: saved, offer: nil, account: status, names: atumNames))
+                destination: saved, offer: nil, account: status, names: atumNames)
+            if row.model == ManagedModelLineup.announcedID {
+                XCTAssertNil(projected, "the announcement has no chip face")
+                continue
+            }
+            let face = try XCTUnwrap(projected)
             XCTAssertEqual(face.source, row.source, row.model)
             XCTAssertEqual(face.connectionLabel, row.connectionLabel, row.model)
         }

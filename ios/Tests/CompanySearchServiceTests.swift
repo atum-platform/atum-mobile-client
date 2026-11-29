@@ -24,6 +24,7 @@ final class CompanySearchServiceTests: XCTestCase {
         var nextBatch: String?
         var responseOverride: Data?
         var fails = false
+        var failedRooms = Set<String>()
         var active = 0
         var peak = 0
         /// Runs after the request is recorded, before the answer is returned.
@@ -47,6 +48,7 @@ final class CompanySearchServiceTests: XCTestCase {
             let filter = events?["filter"] as? [String: Any] ?? [:]
             let files = filter["contains_url"] as? Bool == true
             let rooms = filter["rooms"] as? [String] ?? []
+            if !failedRooms.isDisjoint(with: rooms) { throw URLError(.notConnectedToInternet) }
             let senders = filter["senders"] as? [String] ?? authors
             let results: [[String: Any]] = rooms.flatMap { room in
                 senders.filter(authors.contains).flatMap { sender in
@@ -137,6 +139,16 @@ final class CompanySearchServiceTests: XCTestCase {
         XCTAssertEqual(foundMessages.map(\.roomID), [general.roomID, design.roomID, studio.roomID])
         XCTAssertEqual(foundFiles.map(\.text), ["launch-deck.pdf", "launch-deck.pdf", "launch-deck.pdf"])
         XCTAssertEqual(search.limiter.running, 0)
+    }
+
+    func testFailedCompanyIsDistinctFromSuccessfulEmptyCoverage() async {
+        eligibility = allEligible()
+        transport.failedRooms = [studio.roomID]
+        transport.authors = []
+        let answer = await service(limit: 4).searchBatch("launch", tab: .messages, environment: environment())
+        XCTAssertTrue(answer.results.isEmpty)
+        XCTAssertEqual(answer.failedCompanyIDs, [companyB])
+        XCTAssertEqual(answer.searchedRoomsByCompany, [companyA: [general.roomID, design.roomID]])
     }
 
     func testTeamSpaceAsksFor25InOneCompanyAndResumesWithItsToken() async throws {

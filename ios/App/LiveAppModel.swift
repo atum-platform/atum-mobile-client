@@ -789,16 +789,40 @@ final class LiveAppModel {
     /// save confirmation. Remote token revocation is deliberately not part of
     /// this local data-loss boundary.
     @discardableResult
-    func signOut(confirmedRecoverySaved: Bool) async -> Bool {
+    func signOut(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false) async -> AccountSignOutResult {
         guard !signOutInProgress, let current = context, let localSignOut else {
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         if holdsRecoveryKey && !(confirmedRecoverySaved || recoveryKeySavedOnThisPhone) {
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         signOutInProgress = true
+        do {
+            try await current.runtime.beginRecoverySignOut(allowUnfinishedRecovery: allowUnfinishedRecovery)
+        } catch let interruption as RecoverySignOutInterruption {
+            signOutInProgress = false
+            return .interrupted(interruption)
+        } catch {
+            signOutInProgress = false
+            signOutFailureToken &+= 1
+            return .failed
+        }
+        defer { current.runtime.endRecoverySignOut() }
+        do {
+            guard !Task.isCancelled, context?.runtime === current.runtime else {
+                throw LocalSignOutFailure.identityChanged
+            }
+            _ = try current.runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery)
+        } catch let interruption as RecoverySignOutInterruption {
+            signOutInProgress = false
+            return .interrupted(interruption)
+        } catch {
+            signOutInProgress = false
+            signOutFailureToken &+= 1
+            return .failed
+        }
         personalChatRestoreSession.beginSignOut()
         liveMatrix?.clearPersonalChatClaimChecks()
         // Phone approvals: fence any in-flight set-up, revoke this iPhone's
@@ -812,7 +836,7 @@ final class LiveAppModel {
             personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
             signOutInProgress = false
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
@@ -835,17 +859,25 @@ final class LiveAppModel {
         // logged without the token and sign-out proceeds.
         await removePushForSignOut(using: current.runtime)
         if let liveMatrix { await liveMatrix.stop() }
-        liveMatrix = nil
-        await current.runtime.pause()
-
         do {
+            guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
+            // Check again before pausing the runtime so a receipt that arrived
+            // while sign-out awaited other work can still be presented for save.
+            _ = try current.runtime.requireRecoverySignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery)
+            liveMatrix = nil
+            await current.runtime.pause()
+            guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
+            let recoverySavePresent = try current.runtime.requireRecoverySignOutReceipt(
+                allowUnfinishedRecovery: allowUnfinishedRecovery
+            )
             _ = try localSignOut.signOut(
                 installation: current.installation,
                 session: current.runtime.ticket,
                 sessionStore: current.sessionStore,
                 domainStore: current.domainStore,
                 recoveryStore: recovery,
-                confirmedRecoverySaved: confirmedRecoverySaved || recoveryKeySavedOnThisPhone
+                confirmedRecoverySaved: confirmedRecoverySaved || recoveryKeySavedOnThisPhone,
+                recoverySavePresent: recoverySavePresent
             )
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -866,7 +898,7 @@ final class LiveAppModel {
             await clearAccountCaches()
             signOutInProgress = false
             stage = .signedOut(nil)
-            return true
+            return .signedOut
         } catch let failure as LocalSignOutFailure where failure == .rollbackIncomplete {
             // Active and quarantined records may be split. Never reopen a
             // runtime against that uncertain namespace; bootstrap resumes the
@@ -882,16 +914,18 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             launchFailureOutcome = .retryLaunch
             stage = .unavailable
-            return false
+            return .failed
         } catch {
             // A staging failure rolls the active namespace back. Recompose the
             // current product instead of pretending sign-out succeeded.
-            context = current
-            personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
+            let remaining = context ?? current
+            context = remaining
+            personalChatRestoreSession.abortSignOut(installationID: remaining.installation.id)
             signOutInProgress = false
+            publishSignedIn(remaining)
+            if let interruption = error as? RecoverySignOutInterruption { return .interrupted(interruption) }
             signOutFailureToken &+= 1
-            publishSignedIn(current)
-            return false
+            return .failed
         }
     }
 
@@ -902,14 +936,15 @@ final class LiveAppModel {
     /// Matrix store and a surviving recovery key are deliberately retained;
     /// the person reaches Welcome without an unsafe broad delete.
     @discardableResult
-    func signOutFromStatus(confirmedRecoverySaved: Bool) async -> Bool {
+    func signOutFromStatus(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false) async -> AccountSignOutResult {
         if context != nil {
-            return await signOut(confirmedRecoverySaved: confirmedRecoverySaved)
+            return await signOut(confirmedRecoverySaved: confirmedRecoverySaved,
+                                 allowUnfinishedRecovery: allowUnfinishedRecovery)
         }
         guard !signOutInProgress,
               stage == .recoveryRequired || stage == .unavailable else {
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
         signOutInProgress = true
         do {
@@ -936,11 +971,11 @@ final class LiveAppModel {
             await clearAccountCaches()
             signOutInProgress = false
             stage = .signedOut(nil)
-            return true
+            return .signedOut
         } catch {
             signOutInProgress = false
             signOutFailureToken &+= 1
-            return false
+            return .failed
         }
     }
 
@@ -1650,6 +1685,92 @@ final class LiveAppModel {
         return .failed
     }
 
+    // MARK: ML5 trust UI hooks (coordinator integrates and gates the release)
+
+    /// The live runtime behind `SecurityActions.live`; nil while signed out.
+    var securityRuntime: MatrixLiveRuntime? { context?.runtime }
+
+    /// Advisory only: the create calls recheck readiness at dispatch.
+    func privateChatReady() async -> Bool {
+        guard let runtime = context?.runtime else { return false }
+        return (try? await runtime.securitySnapshot())?.canCreatePrivateChat == true
+    }
+
+    /// S9 private DM: exact handle lookup, positive human evidence, then the
+    /// runtime's private path. Never reuses or converts a plain DM.
+    func createPrivateDirect(_ rawHandle: String) async -> PrivateChatCreateResult {
+        guard let handle = HomeAddFriendPolicy.handle(rawHandle), let client = domainClient,
+              let session = liveMatrix, session.isReady else { return .failed }
+        let lookup: AliasLookupResponse
+        switch await privateLookup(handle, client: client) {
+        case let .found(found): lookup = found
+        case let .refused(result): return result
+        }
+        guard liveMatrix === session, domainClient === client, !Task.isCancelled else { return .failed }
+        guard case .assigned = lookup else { return .notFound(handle.rawValue) }
+        guard lookup.humanMessageTarget != nil else { return .peopleOnly }
+        do {
+            let roomID = try await session.createPrivateDirectRoom(inviting: lookup)
+            return await waitForRoom(roomID, session: session) ? .openRoom(roomID) : .failed
+        } catch {
+            return Self.privateCreateResult(error)
+        }
+    }
+
+    /// S9 private group. Each selected person, including one first inferred
+    /// from room membership, needs a fresh lookup naming that exact MXID.
+    func createPrivateGroup(_ typedName: String, selected: [HomeGroupCandidate],
+                            requestID: UUID) async -> PrivateChatCreateResult {
+        guard let client = domainClient, let session = liveMatrix, session.isReady,
+              selected.count <= HomeGroupPolicy.maximumInvites,
+              Set(selected.map(\.id)).count == selected.count,
+              let name = HomeGroupPolicy.name(typed: typedName, selected: selected)
+        else { return .failed }
+        guard selected.allSatisfy({ $0.kind == .person }) else { return .peopleOnly }
+        var lookups = [AliasLookupResponse]()
+        for candidate in selected {
+            guard let known = candidate.handle ?? handle(for: candidate.id),
+                  let exact = HomeAddFriendPolicy.handle(known) else { return .peopleOnly }
+            switch await privateLookup(exact, client: client) {
+            case let .found(lookup):
+                guard lookup.humanMessageTarget?.rawValue == candidate.id else { return .peopleOnly }
+                lookups.append(lookup)
+            case let .refused(result):
+                return result == .notFound(exact.rawValue) ? .peopleOnly : result
+            }
+            guard liveMatrix === session, domainClient === client, !Task.isCancelled else { return .failed }
+        }
+        do {
+            let roomID = try await session.createPrivateGroup(name: name, inviting: lookups,
+                                                              requestID: requestID)
+            return await waitForRoom(roomID, session: session) ? .openRoom(roomID) : .failed
+        } catch {
+            return Self.privateCreateResult(error)
+        }
+    }
+
+    private func privateLookup(_ handle: NativeHandle,
+                               client: NativeDomainClient) async -> PrivateLookup {
+        do {
+            return .found(try await client.aliasLookup(handle: handle))
+        } catch let failure as NativeDomainClientFailure {
+            if case let .http(http) = failure, http.response.error == .rateLimited {
+                return .refused(.rateLimited(http.retryAfterSeconds.flatMap(Int.init(exactly:))))
+            }
+            return .refused(.failed)
+        } catch {
+            return .refused(.failed)
+        }
+    }
+
+    private static func privateCreateResult(_ error: Error) -> PrivateChatCreateResult {
+        switch error as? MatrixSecurityFailure {
+        case .notHuman?, .invalidParticipants?: .peopleOnly
+        case .recoveryNotReady?, .sessionUnavailable?, .verificationRequired?: .notReady
+        default: .failed
+        }
+    }
+
     private func waitForGroup(named name: String,
                               preferredRoomID: String? = nil,
                               excluding baseline: Set<String>,
@@ -2086,7 +2207,7 @@ final class LiveAppModel {
                                                      model: model, effort: effort, requestID: requestID,
                                                      work: work, selectionIsCurrent: selectionIsCurrent)
             },
-            faceKey: accountID + "\u{0}" + agent.principal.rawValue
+            faceKey: ModelNameMemory.scopeKey(accountID: accountID, principal: agent.principal)
         )
     }
 
@@ -2143,7 +2264,7 @@ final class LiveAppModel {
                         }
                     }
                 ),
-                makeConnectionsPoll: { [weak self] in self?.accountConnectionsPoller() ?? { nil } }
+                makeConnectionsPoll: { Self.accountPlanPoll(client: client, isCurrent: current) }
             ),
             makeWorkSelection: { [weak self] in
                 guard let self, current() else { return nil }
@@ -2152,7 +2273,7 @@ final class LiveAppModel {
                 self.workModelPickers.add(picker)
                 return picker
             },
-            faceKey: accountID + "\u{0}" + agent.principal.rawValue
+            faceKey: ModelNameMemory.scopeKey(accountID: accountID, principal: agent.principal)
         )
     }
 
@@ -2660,29 +2781,27 @@ final class LiveAppModel {
         }
     }
 
-    /// The connect sheet's follow-up read, bound to the account session that
-    /// is current when the sheet opens: once that client is replaced (sign-out,
-    /// account switch) it answers nothing. Each read is a `.poll`: it never
-    /// refreshes the grant or replays a 401, so a poll still running as the
-    /// app suspends can never start the one-time token spend.
-    func accountConnectionsPoller() -> @MainActor () async -> AccountConnections? {
-        guard let client = domainClient else { return { nil } }
-        return { [weak self] in
-            guard let self, self.domainClient === client else { return nil }
-            let value = try? await client.accountConnections(.poll)
-            guard self.domainClient === client else { return nil }
-            return value
-        }
+    private static func accountPlanPoll(client: NativeDomainClient?, isCurrent: @escaping @MainActor () -> Bool)
+        -> AccountPlanPoll {
+        AccountPlanPoll(isCurrent: isCurrent,
+                        readReadiness: { await client?.workPlanReadiness() ?? .unavailable },
+                        readRegistry: { try? await client?.accountConnections(.poll) })
     }
 
-    /// The account's connections (`atum.account-connections/1`) for Settings ›
-    /// Connections and the picker's first read. nil is "could not read"; an
-    /// answer that arrives after a sign-out or account switch is dropped.
-    func accountConnections() async -> AccountConnections? {
-        guard let client = domainClient else { return nil }
-        let value = try? await client.accountConnections()
-        guard domainClient === client else { return nil }
-        return value
+    /// Settings reads and sheet polls are bound to this account and client.
+    func accountConnectionsActions() -> AccountConnectionsActions {
+        let client = domainClient
+        let generation = accountScopeGeneration
+        let current: @MainActor () -> Bool = { [weak self] in
+            self?.accountScopeGeneration == generation && self?.domainClient === client
+        }
+        return AccountConnectionsActions(
+            scope: .init(generation: generation, client: client.map { ObjectIdentifier($0) }),
+            isCurrent: current,
+            read: { try? await client?.accountConnections() },
+            readReadiness: { await client?.workPlanReadiness() ?? .unavailable },
+            makePoll: { Self.accountPlanPoll(client: client, isCurrent: current) }
+        )
     }
 
     /// The account's ChatGPT-with-Google training-off confirmation, read from
@@ -4068,13 +4187,19 @@ final class LiveAppModel {
             }
             context.companyTurnScope = .privateCos(binding: binding)
         }
-        return ConversationRoomInfo(roomID: roomID, title: title, context: context,
-                                    knownNames: knownAgentAndBotNames,
-                                    catalogBotUserIDs: catalogBotUserIDs,
-                                    languageCode: appLanguage,
-                                    roomIsEncrypted: room.isEncrypted,
-                                    isMarkedUnread: room.isMarkedUnread,
-                                    shareActivity: shareActivity)
+        context.showsGroupThreads = liveMatrix?.isReady == true
+            && peopleChatActions(in: room, kind: context.kind) == .peopleGroup
+        var info = ConversationRoomInfo(roomID: roomID, title: title, context: context,
+                                        knownNames: knownAgentAndBotNames,
+                                        catalogBotUserIDs: catalogBotUserIDs,
+                                        languageCode: appLanguage,
+                                        roomIsEncrypted: room.isEncrypted,
+                                        isMarkedUnread: room.isMarkedUnread,
+                                        shareActivity: shareActivity)
+        if case .channel = context.companyTurnScope {
+            info.roomMentionAuthority = companyWorkspace.viewerMayMentionChannel(roomID: roomID)
+        }
+        return info
     }
 
     struct PrivateCosTurnKey: Equatable {
@@ -6802,7 +6927,8 @@ final class LiveAppModel {
                 marker: marker,
                 recoveryStore: recovery,
                 directories: MatrixStoreDirectory(),
-                reader: reader
+                reader: reader,
+                recoveryOperations: current.runtime.recoveryOperations
             )
             builtRuntime = runtime
             resumeRecoveryJournal(session: ticket, sessionStore: current.sessionStore)
