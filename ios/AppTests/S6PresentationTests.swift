@@ -49,14 +49,72 @@ final class S6PresentationTests: XCTestCase {
                                       options: .s1)
         XCTAssertEqual(settled.first { $0.id == "q" }?.delivery, DeliveryMark.none,
                        "my newest settled message carries no mark")
-        // A flat run's line holds no time, so a settled unread message draws
-        // no line at all, not an empty one or a lone separator.
-        XCTAssertFalse(DeliveryLine.shows(ChatRow(item: item), isLatestAnswer: false, flat: true))
-        XCTAssertTrue(DeliveryLine.shows(ChatRow(item: item, grouping: RowGrouping(showsTime: true)),
-                                         isLatestAnswer: false, flat: false), "a bubble run keeps its time")
-        XCTAssertTrue(DeliveryLine.shows(ChatRow(item: item, delivery: .seen(readerCount: 1)),
-                                         isLatestAnswer: false, flat: true), "the faces still show")
-        XCTAssertTrue(DeliveryLine.shows(ChatRow(item: item, delivery: .sending), isLatestAnswer: false, flat: true))
+        // Polish P7: the line holds only the failed mark and the faces (and,
+        // in a flat run, "đã sửa" and the sending clock), so a message that
+        // sends and settles unread draws no line at all; its time and its
+        // sending clock are in the bubble's corner.
+        XCTAssertFalse(DeliveryLine.shows(ChatRow(item: item), flat: true))
+        XCTAssertFalse(DeliveryLine.shows(ChatRow(item: item, grouping: RowGrouping(showsTime: true)), flat: false),
+                       "the run's time sits in the bubble's corner, not in a line under it")
+        XCTAssertTrue(BubbleMeta.shows(ChatRow(item: item, grouping: RowGrouping(showsTime: true))))
+        XCTAssertFalse(DeliveryLine.shows(ChatRow(item: item, grouping: RowGrouping(showsEdited: true)), flat: false),
+                       "a bubble's đã sửa is in its corner")
+        XCTAssertTrue(DeliveryLine.shows(ChatRow(item: item, grouping: RowGrouping(showsEdited: true)), flat: true),
+                      "a flat run has no bubble: đã sửa stays in its line")
+        XCTAssertTrue(DeliveryLine.shows(ChatRow(item: item, delivery: .seen(readerCount: 1)), flat: true),
+                      "the faces still show")
+        XCTAssertFalse(DeliveryLine.shows(ChatRow(item: item, delivery: .sending), flat: false),
+                       "a bubble's sending clock is in its corner (desktop app.tsx bubbleMeta)")
+        XCTAssertTrue(DeliveryLine.shows(ChatRow(item: item, delivery: .sending), flat: true),
+                      "a flat run has no corner: its clock stays under it")
+        XCTAssertTrue(DeliveryLine.shows(ChatRow(item: item, delivery: .failed), flat: false))
+        // Sending, the corner draws the time with the clock after it, so it
+        // keeps its size when the message settles (only the clock goes).
+        let sending = ChatRow(item: item, delivery: .sending, grouping: RowGrouping(position: .first))
+        XCTAssertTrue(BubbleMeta.shows(sending), "inside a run too")
+        XCTAssertTrue(BubbleMeta.showsClock(sending))
+        XCTAssertTrue(BubbleMeta.isSending(sending))
+        XCTAssertFalse(BubbleMeta.shows(ChatRow(item: item, delivery: .failed, grouping: RowGrouping(position: .single))),
+                       "a failed message has no corner time (desktop timeEligible)")
+        // The room at the end of the last line is the corner's characters,
+        // glued, in the corner's type and cleared.
+        XCTAssertTrue(BubbleMeta.endsRightToLeft("שלום עולם"))
+        XCTAssertTrue(BubbleMeta.endsRightToLeft("hello\nمرحبا بالعالم"))
+        XCTAssertFalse(BubbleMeta.endsRightToLeft("مرحبا\nhello"))
+        XCTAssertFalse(BubbleMeta.endsRightToLeft("你好，世界"))
+    }
+
+    /// Polish P7 r4 (hosted `Wave2MediaBotUITests`): the room is drawn but
+    /// never read. The text element's label is the message alone, so the
+    /// time is said once (by the bubble's label) and a message's words still
+    /// find its text; with no room the system keeps its own label.
+    @MainActor
+    func testTheCornersRoomIsDrawnButNotRead() throws {
+        let theme = ChatTheme(design: try LiveDesign())
+        let edited = ChatItem(id: "e", kind: .message, sender: "@moon:atum.test", body: "Moon đã sẵn sàng trò chuyện.",
+                              isEdited: true)
+        let mine = ChatItem(id: "s", kind: .message, sender: "@me:atum.test", isOwn: true, body: "Ok")
+        let rows = [
+            ChatRow(item: edited, grouping: RowGrouping(showsTime: true, showsEdited: true)),
+            ChatRow(item: mine, delivery: .sending, grouping: RowGrouping(position: .single)),
+        ]
+        for row in rows {
+            let room = try XCTUnwrap(BubbleMeta.room(row, theme: theme))
+            var link = AttributedString(" xem")
+            link.link = URL(string: "https://atum.test")
+            let message = AttributedString(row.item.body) + link
+            let text = CornerRoomText(message, room: room)
+            XCTAssertEqual(text.shown, message + room, "drawn with the room at its end")
+            XCTAssertTrue(String(text.shown.characters).contains(theme.time(row.item.timestamp)))
+            let spoken = try XCTUnwrap(text.spoken)
+            XCTAssertEqual(String(spoken.characters), row.item.body + " xem", "read as the message alone")
+            XCTAssertFalse(String(spoken.characters).contains(theme.time(row.item.timestamp)))
+            XCTAssertFalse(String(spoken.characters).contains(theme.copy.text(.edited)))
+            XCTAssertTrue(spoken.runs.contains { $0.link != nil }, "the label keeps the links")
+        }
+        let plain = CornerRoomText(AttributedString("Ok"), room: nil)
+        XCTAssertNil(plain.spoken, "no room: the system's own label")
+        XCTAssertEqual(plain.shown, AttributedString("Ok"))
     }
 
     func testRecoveryKeyGroupsOnlyWhileActiveAndRedactsEveryCharacterOtherwise() {

@@ -4,6 +4,8 @@
 standard GitHub-hosted `macos-26` runners. Before it, every UI run waited on the
 one build Mac, where all simulator work shares one lock (about an hour's queue
 per run on 2026-11-11 with six lanes active).
+Pre-PR lane builds and focused tests run on hosted runners too: see
+`docs/ci-lane-check.md`.
 
 - **When:** every pull request, and on demand (`workflow_dispatch`, optional
   `only` input naming UITest classes).
