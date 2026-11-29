@@ -354,8 +354,18 @@ struct AccountTeamSpaceSummary: Equatable {
     /// (`CompanySettingsSections.available`). Workspace and Billing are not
     /// drawn on the phone yet, so they are never offered (no dead links).
     var tabs: [CompanySettingsSection]
+    /// Desktop #132: without the account's beta features Team Space is
+    /// Coming soon, so the section offers no company, tab or way in (each
+    /// would only land on the Coming soon page).
+    var comingSoon = false
 
     static let empty = AccountTeamSpaceSummary(companyName: nil, tabs: [])
+    static let comingSoon = AccountTeamSpaceSummary(companyName: nil, tabs: [], comingSoon: true)
+
+    /// The section for this account's Team Space gate.
+    func gated(by gate: TeamSpaceBetaGate) -> AccountTeamSpaceSummary {
+        gate.isComingSoon ? .comingSoon : self
+    }
 }
 
 /// Help › Contact us when no Founder is reachable: desktop's "Email support"

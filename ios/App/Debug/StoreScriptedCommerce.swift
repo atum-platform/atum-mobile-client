@@ -392,7 +392,18 @@ struct StoreCommerceScriptedHost: View {
                 needs: item.needs, install: item.install)
         }
         return .init(availability: .ready, walletMicroProtons: commerce.wallet?.balances.available,
-                     items: items, apps: [])
+                     items: items, apps: AtumDebugLaunch.scriptedDimmedApps ? Self.dimmedApps : [])
     }
+
+    /// `-AtumScriptedDimmedApps` (r16, desktop #191): one coming-soon app and
+    /// one unavailable app, so the Apps shelf's dimmed rows can be walked.
+    private static let dimmedApps = [
+        LiveProductStoreApp(id: "atlas", title: "Atlas", subtitle: "Atlas subtitle", avatarCandidates: [],
+                            accent: nil, isAvailable: false, isVerified: false, verification: nil,
+                            roomID: nil, canManageShortcut: true, isComingSoon: true),
+        LiveProductStoreApp(id: "orbit", title: "Orbit", subtitle: "Orbit subtitle", avatarCandidates: [],
+                            accent: nil, isAvailable: false, isVerified: false, verification: nil,
+                            roomID: nil),
+    ]
 }
 #endif

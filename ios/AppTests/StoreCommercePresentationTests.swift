@@ -21,6 +21,21 @@ final class StoreCommercePresentationTests: XCTestCase {
         }
     }
 
+    /// r16, desktop #191 (`discover-view.tsx`): only an app that cannot open
+    /// has a reason; it is "Coming soon" for a coming-soon app and
+    /// "Unavailable" otherwise, from the pinned export.
+    func testOnlyAnUnavailableAppHasAReasonLine() {
+        func app(available: Bool, comingSoon: Bool) -> LiveProductStoreApp {
+            LiveProductStoreApp(id: "a", title: "A", subtitle: "sub", avatarCandidates: [], accent: nil,
+                                isAvailable: available, isVerified: false, verification: nil, roomID: nil,
+                                canManageShortcut: comingSoon, isComingSoon: comingSoon)
+        }
+        XCTAssertNil(app(available: true, comingSoon: false).unavailableReasonKey)
+        XCTAssertNil(app(available: true, comingSoon: true).unavailableReasonKey)
+        XCTAssertEqual(app(available: false, comingSoon: true).unavailableReasonKey, "desktop.atum.discover.comingSoon")
+        XCTAssertEqual(app(available: false, comingSoon: false).unavailableReasonKey, "desktop.atum.discover.unavailable")
+    }
+
     func testMonthlyPriceFormattingUsesDesktopKeysAndBothPreciseAmounts() throws {
         let json = #"{"id":"11111111-1111-4111-8111-111111111111","version":1,"priceMicroProtons":19000123456,"renewalPriceMicroProtons":39000654321,"scope":"account","billingInterval":"month","delivery":"cloud"}"#
         let offer = try StoreWire.decode(StoreCatalogOffer.self, from: Data(json.utf8))

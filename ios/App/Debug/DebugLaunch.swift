@@ -58,6 +58,10 @@ enum AtumDebugLaunch {
     }()
     static let scriptedBetaFeaturesFlag = "-AtumScriptedBetaFeatures"
 
+    /// Adds a coming-soon and an unavailable app to the scripted Store's Apps
+    /// shelf (desktop #191's dimmed rows). Off by default.
+    static let scriptedDimmedApps = ProcessInfo.processInfo.arguments.contains("-AtumScriptedDimmedApps")
+
     static let betaRevocationFile: String? = {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-AtumUITestBetaRevocationFile"),

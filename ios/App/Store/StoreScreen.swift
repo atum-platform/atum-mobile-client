@@ -709,7 +709,8 @@ struct StoreItemArt: View {
 /// An app row is the same row as an item: one button (Open, or Start a chat)
 /// with one trailing text value, not a capsule beside a price elsewhere in the
 /// list (design review S1). A coming-soon app's sidebar shortcut is a context
-/// menu and VoiceOver action; its row says Coming soon.
+/// menu and VoiceOver action. An app that cannot open dims only its tile and
+/// says why in place of its subtitle (desktop #191).
 private struct StoreAppRow: View {
     let design: LiveDesign
     let app: LiveProductStoreApp
@@ -755,12 +756,14 @@ private struct StoreAppRow: View {
                     .buttonStyle(StoreRowButtonStyle(design: design))
                     .accessibilityIdentifier("store.start.\(app.id)")
             case nil:
-                row(trailing: app.canManageShortcut ? design.text(StoreCopyKey.comingSoon) : nil, quiet: true)
+                // An available app with no action keeps the old trailing
+                // status; an unavailable one already says why in its line.
+                row(trailing: reason == nil && app.canManageShortcut ? design.text(StoreCopyKey.comingSoon) : nil,
+                    quiet: true)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("store.app.\(app.id)")
             }
         }
-        .opacity(app.isAvailable ? 1 : 0.6)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .contextMenu {
@@ -787,14 +790,19 @@ private struct StoreAppRow: View {
         }
     }
 
+    /// Desktop #191's reason line, drawn in place of the subtitle.
+    private var reason: String? { app.unavailableReasonKey.map { design.text($0) } }
+
     private func row(trailing: String?, quiet: Bool = false) -> some View {
         StoreRowLayout(
-            design: design, title: app.title, summary: app.subtitle,
-            summaryID: "store.app.\(app.id).summary",
+            design: design, title: app.title, summary: reason ?? app.subtitle,
+            summaryID: reason == nil ? "store.app.\(app.id).summary" : "store.app.\(app.id).reason",
             failure: shortcutSaveFailed ? design.text("src.matrix.chat-copy.copies.errorGeneric") : nil,
             seal: verification
         ) {
+            // Only the tile dims, as a Coming soon item's art does.
             AtumAvatar(kind: .app, name: app.title, art: art, size: 52)
+                .opacity(reason == nil ? 1 : StoreBetaGate.dimmedOpacity)
         } trailing: {
             if shortcutSaving {
                 ProgressView()
@@ -825,7 +833,8 @@ private struct StoreAppRow: View {
 
     private var accessibilityLabel: String {
         var parts = [app.title]
-        if let subtitle = app.subtitle, !subtitle.isEmpty { parts.append(subtitle) }
+        if let reason { parts.append(reason) }
+        else if let subtitle = app.subtitle, !subtitle.isEmpty { parts.append(subtitle) }
         if let verification {
             parts.append(design.text(verification == .official
                 ? "src.matrix.founder.founder-copy.FOUNDER_COPY.officialApp"
@@ -834,7 +843,7 @@ private struct StoreAppRow: View {
         switch action {
         case .open?: parts.append(design.text("desktop.atum.discover.open"))
         case .start?: parts.append(design.text("desktop.atum.roster.startChat"))
-        case nil: if app.canManageShortcut { parts.append(design.text(StoreCopyKey.comingSoon)) }
+        case nil: if reason == nil, app.canManageShortcut { parts.append(design.text(StoreCopyKey.comingSoon)) }
         }
         if shortcutSaveFailed { parts.append(design.text("src.matrix.chat-copy.copies.errorGeneric")) }
         return parts.joined(separator: ", ")

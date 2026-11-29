@@ -324,12 +324,14 @@ struct LiveProductStoreApp: Identifiable, Equatable {
     /// is the only thing the root needs to start it; no app is named.
     let canStartChat: Bool
     let slug: String
+    /// The catalog's `roster_state: coming_soon` (desktop #191 reason line).
+    let isComingSoon: Bool
 
     init(id: String, title: String, subtitle: String?,
          avatarCandidates: [LiveProductRemoteArt], accent: Color?, isAvailable: Bool,
          isVerified: Bool, verification: LiveProductAppVerification?, roomID: String?,
          shortcutVisible: Bool? = nil, canManageShortcut: Bool = false,
-         canStartChat: Bool = false, slug: String? = nil) {
+         canStartChat: Bool = false, slug: String? = nil, isComingSoon: Bool = false) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -343,6 +345,16 @@ struct LiveProductStoreApp: Identifiable, Equatable {
         self.canManageShortcut = canManageShortcut
         self.canStartChat = canStartChat
         self.slug = slug ?? id
+        self.isComingSoon = isComingSoon
+    }
+
+    /// Desktop #191 (`discover-view.tsx`): an app that cannot open says why
+    /// in its one line, in place of its subtitle — "Coming soon" for a
+    /// coming-soon app, else "Unavailable". A working app has no reason and
+    /// is never dimmed.
+    var unavailableReasonKey: String? {
+        guard !isAvailable else { return nil }
+        return isComingSoon ? StoreCopyKey.comingSoon : StoreCopyKey.notForSale
     }
 }
 

@@ -7842,7 +7842,8 @@ final class LiveAppModel {
                     shortcutVisible: shortcutVisible,
                     canManageShortcut: canManageShortcut,
                     canStartChat: canStartChat,
-                    slug: app.app
+                    slug: app.app,
+                    isComingSoon: app.effectiveRosterState == .comingSoon
                 )
             }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {

@@ -658,7 +658,8 @@ struct AppRoot: View {
                               companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
                                   .first(where: \.isActive)?.title,
                               menu: model.companyWorkspace.menuAllowed(
-                                  companyID: model.companyWorkspace.activeCompanyID)),
+                                  companyID: model.companyWorkspace.activeCompanyID))
+                              .gated(by: teamSpaceGate),
                           // The hand-off is bound to the company the section shows.
                           openTeamSpace: { tab in
                               router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)

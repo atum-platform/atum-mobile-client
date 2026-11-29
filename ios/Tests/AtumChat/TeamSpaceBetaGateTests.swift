@@ -11,17 +11,12 @@ final class TeamSpaceBetaGateTests: XCTestCase {
         XCTAssertTrue(TeamSpaceBetaGate.comingSoon.isComingSoon)
     }
 
-    func testGatedTabIsNamedComingSoonAndCarriesNoMark() {
-        XCTAssertEqual(TeamSpaceBetaGate.comingSoon.tabLabel(title: "Team space", comingSoon: "Coming soon"),
-                       "Team space · Coming soon")
-        XCTAssertEqual(TeamSpaceBetaGate.comingSoon.tabLabel(title: "Không gian nhóm", comingSoon: "Sắp có"),
-                       "Không gian nhóm · Sắp có")
+    func testGatedTabCarriesNoMark() {
         XCTAssertEqual(TeamSpaceBetaGate.comingSoon.tabBadge(.mention(3)), .none)
         XCTAssertEqual(TeamSpaceBetaGate.comingSoon.tabBadge(.dot), .none)
     }
 
     func testBetaAccountTabIsUnchanged() {
-        XCTAssertEqual(TeamSpaceBetaGate.open.tabLabel(title: "Team space", comingSoon: "Coming soon"), "Team space")
         XCTAssertEqual(TeamSpaceBetaGate.open.tabBadge(.mention(3)), .mention(3))
         XCTAssertEqual(TeamSpaceBetaGate.open.tabBadge(.none), .none)
     }

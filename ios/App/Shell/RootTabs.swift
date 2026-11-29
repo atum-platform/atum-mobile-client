@@ -134,8 +134,10 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
                 .environment(\.symbolVariants, .none)
         }
         .badge(badgeText(for: kind))
+        // The exported phone key (desktop wave 4g, bf588fcc) is the whole
+        // "Team space · Coming soon" label in every locale.
         .accessibilityLabel(Text(verbatim: gated
-            ? teamSpaceGate.tabLabel(title: title, comingSoon: design.text("desktop.surfaces.comingSoon"))
+            ? design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceSoon")
             : title))
         .accessibilityValue(Text(verbatim: gated ? ""
             : isAvailable(kind) ? badgeDescription(for: kind) : design.text("desktop.atum.discover.comingSoon")))

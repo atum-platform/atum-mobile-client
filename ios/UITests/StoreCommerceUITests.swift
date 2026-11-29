@@ -293,6 +293,28 @@ final class StoreCommerceUITests: TranscriptUITestCase {
         }
     }
 
+    /// r16, desktop #191: an app that cannot open dims only its tile and says
+    /// why in place of its subtitle: "Coming soon" for a coming-soon app,
+    /// "Unavailable" ("Chưa bán") otherwise. Light and dark.
+    @MainActor
+    func testDimmedAppRowsSayWhyInPlaceOfTheirSubtitle() {
+        for dark in [false, true] {
+            let app = launchStore("store.acquire",
+                                  extra: ["-AtumScriptedDimmedApps", "-atum.appearance", dark ? "dark" : "light"])
+            XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
+            let list = app.collectionViews.firstMatch
+            for (id, reason) in [("atlas", Self.comingSoon), ("orbit", "Chưa bán")] {
+                let row = element(app, "store.app.\(id)")
+                for _ in 0..<8 where !(row.exists && row.isHittable) { list.swipeUp() }
+                XCTAssertTrue(row.waitForExistence(timeout: 5), id)
+                XCTAssertEqual(row.label, "\(id.capitalized), \(reason)", "\(id) row")
+                XCTAssertFalse(row.label.contains("subtitle"), "\(id) still shows its subtitle")
+            }
+            keepScreenshot("U-Store-r16-dimmed-apps-\(dark ? "dark" : "light")-vi", of: app)
+            app.terminate()
+        }
+    }
+
     /// What is already owned is never Coming soon: the owned hire keeps its
     /// row, and the skill Mai owns keeps its row and its sheet. Without beta
     /// features the sheet's picker lists only the assistants that own the

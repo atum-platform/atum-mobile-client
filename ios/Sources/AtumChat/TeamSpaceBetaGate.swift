@@ -20,12 +20,6 @@ public enum TeamSpaceBetaGate: Equatable, Sendable {
 
     public var isComingSoon: Bool { self == .comingSoon }
 
-    /// The tab's spoken name. Desktop composes the rail label as
-    /// `${label} · ${status}`, so a gated tab reads "Team space · Coming soon".
-    public func tabLabel(title: String, comingSoon: String) -> String {
-        isComingSoon ? title + " · " + comingSoon : title
-    }
-
     /// A gated tab carries no mark (desktop drops `placeBadge` for an
     /// unavailable place), so it never invites a tap into rooms it cannot show.
     public func tabBadge(_ badge: Badge) -> Badge {
