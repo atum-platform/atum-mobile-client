@@ -112,6 +112,10 @@ TMPDIR=/Volumes/AtumTestFlight/w4-ah1-r3/tmp \
   --build-system native -j 2 --filter '(LookPackTests|LookAssetTests|RoomLookTests|NativeDomainClientTests)'
 ```
 
+`lockf` exited 75 after 120 minutes with `already locked`. SwiftPM never
+started, so there is no round 3 suite result. The standalone public guard
+exited 0 for the implementation and test changes.
+
 The physical iPhone path remains unverified. It needs a signed-in desktop/phone
 pair to confirm how quickly the selected room's sync cache reflects updates in
 both directions, and the UI lane to check the exact bubbles, native font
