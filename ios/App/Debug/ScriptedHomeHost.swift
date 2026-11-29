@@ -282,7 +282,8 @@ struct ScriptedHomeHost: View {
                             if scriptedChannelFailures.remove(roomID) != nil { return .failed }
                             router.openTeamSpace(roomId: roomID)
                             return .opened
-                        }
+                        },
+                        settingsRequestShown: { router.teamSpaceSettingsShown() }
                     )
                 )
                 .navigationDestination(for: String.self) { roomID in
@@ -321,7 +322,18 @@ struct ScriptedHomeHost: View {
                     openStoreRoom: { roomID in
                         router.dismissAccount()
                         router.open(roomId: roomID)
-                    }
+                    },
+                    route: router.settingsRoute,
+                    routeGeneration: router.settingsRouteGeneration,
+                    mutedChats: AccountMutedChat.from(Self.testHomeRows(roster, productRows: rows)),
+                    openRoom: { roomID in
+                        router.dismissAccount()
+                        router.open(roomId: roomID)
+                    },
+                    teamSpace: AccountTeamSpaceSummary.make(
+                        companyName: scriptedTeamSpace.switcher.first(where: \.isActive)?.title,
+                        menu: scriptedTeamSpace.menu),
+                    openTeamSpace: { router.openTeamSpaceSettings($0) }
                 )
             }
         }
@@ -346,6 +358,10 @@ struct ScriptedHomeHost: View {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-AtumDebugAccount") {
             router.presentAccount()
+        } else if let flag = arguments.firstIndex(of: "-AtumDebugSettings"),
+                  arguments.indices.contains(flag + 1) {
+            // A screen entrance or an old destination id, as the app routes it.
+            router.presentSettings(.legacy(arguments[flag + 1]))
         } else if arguments.contains("-AtumDebugDrive") {
             router.select(tab: .drive)
         } else if arguments.contains("-AtumDebugStore") {
@@ -441,7 +457,8 @@ struct ScriptedHomeHost: View {
             canCreateChannel: true,
             // The section captures show the desktop's C2 channels mode.
             sectionsChannels: true,
-            activeRoomID: router.teamSpaceRoomID)
+            activeRoomID: router.teamSpaceRoomID,
+            settingsRequest: router.teamSpaceSettingsRequest)
     }
 
     /// TS-11/TS-13 with synthetic answers (the desktop public pack's fixture shapes): "@nobody"

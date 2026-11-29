@@ -155,6 +155,92 @@ final class HomeShellUITests: TranscriptUITestCase {
                       "Store did not open from Settings")
     }
 
+    /// Desktop #190's one index: the account face opens App then Screens;
+    /// Settings › Chat lists the chat muted on Home, and its row closes
+    /// Settings and opens that chat through normal room routing.
+    @MainActor
+    func testSettingsIndexChatSectionOpensAMutedChat() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+
+        let luna = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna'")).firstMatch
+        XCTAssertTrue(luna.waitForExistence(timeout: 15))
+        luna.swipeLeft()
+        app.buttons["Tắt thông báo"].tap()
+        XCTAssertTrue(waitFor(2) {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna' AND label CONTAINS 'Đã tắt thông báo'"))
+                .firstMatch.exists
+        })
+
+        element(app, "home.account").tap()
+        XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 3))
+        XCTAssertTrue(element(app, "account.settings.group.app").exists, "no App group name")
+        for page in Self.indexSections {
+            XCTAssertTrue(scrollSettingsList(to: element(app, "account.settings.index." + page), in: app),
+                          "the Settings index has no \(page) row")
+        }
+        XCTAssertTrue(element(app, "account.settings.group.screens").exists, "no Screens group name")
+
+        openSettingsPage("chat", in: app)
+        let muted = element(app, "account.settings.chat.muted.!luna-plain:atum.test")
+        XCTAssertTrue(muted.waitForExistence(timeout: 3), "the muted chat is not listed")
+        XCTAssertFalse(element(app, "account.settings.chat.muted.empty").exists)
+        XCTAssertTrue(element(app, "account.settings.chat.notifications").exists,
+                      "Chat has no link to the notification preferences")
+        muted.tap()
+        XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+        XCTAssertTrue(element(app, "home.scripted.destination").waitForExistence(timeout: 3),
+                      "the muted chat did not open")
+    }
+
+    /// A screen's entrance opens its own section directly, with Back to the
+    /// index; Team Space's tab link closes Settings and opens the company
+    /// sheet on that tab.
+    @MainActor
+    func testScreenEntranceOpensItsSectionAndTeamSpaceTabOpensTheCompanySheet() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+               "-AtumDebugSettings", "teamSpace"]
+        app.launch()
+
+        XCTAssertTrue(element(app, "account.settings.teamSpace").waitForExistence(timeout: 15),
+                      "the Team Space entrance did not open its section")
+        XCTAssertTrue(element(app, "account.settings.teamSpace.company").exists)
+        XCTAssertFalse(element(app, "account.settings.teamSpace.tab.workspace").exists,
+                       "the phone draws no Workspace tab yet")
+        closeSettingsPage(in: app)
+        XCTAssertTrue(element(app, "account.settings.index.general").exists, "Back did not land on the index")
+
+        openSettingsPage("teamSpace", in: app)
+        let ai = element(app, "account.settings.teamSpace.tab.ai")
+        XCTAssertTrue(ai.waitForExistence(timeout: 3), "no AI tab link")
+        ai.tap()
+        XCTAssertTrue(waitFor(3) { !element(app, "account.screen").exists }, "Settings stayed open")
+        XCTAssertTrue(element(app, "company.overview").waitForExistence(timeout: 5),
+                      "the company sheet did not open")
+    }
+
+    /// Old destination ids still open their new home: Protons is Billing &
+    /// Protons, which shows the wallet.
+    @MainActor
+    func testOldDestinationOpensItsNewSection() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+               "-AtumDebugSettings", "protons"]
+        app.launch()
+
+        XCTAssertTrue(element(app, "account.settings.billing").waitForExistence(timeout: 15),
+                      "protons did not open Billing & Protons")
+        XCTAssertTrue(element(app, "account.settings.protons.balance").exists, "Billing has no wallet")
+    }
+
     @MainActor
     func testSearchFiltersNamesAndCancelRestoresRows() {
         let app = XCUIApplication()

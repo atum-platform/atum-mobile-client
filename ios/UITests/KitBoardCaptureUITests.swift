@@ -87,7 +87,7 @@ final class KitBoardSettingsCaptureUITests: TranscriptUITestCase {
     }
 
     /// Settings: the profile card index, the folded Account and Connections
-    /// pages, and General's appearance control forcing Dark, then Light,
+    /// pages, and Appearance's control forcing Dark, then Light,
     /// then back to the system.
     @MainActor
     func testSettingsPagesAndAppearanceSwitch() {
@@ -109,7 +109,8 @@ final class KitBoardSettingsCaptureUITests: TranscriptUITestCase {
         keepScreenshot("kit-settings-connections", of: app)
         closeSettingsPage(in: app)
 
-        openSettingsPage("general", in: app)
+        // Appearance has its own section (desktop #190).
+        openSettingsPage("appearance", in: app)
         let control = app.segmentedControls.firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 3), "no appearance control")
         for (word, name) in [("Tối", "dark"), ("Sáng", "light"), ("Theo hệ thống", "system")] {

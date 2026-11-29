@@ -1,66 +1,150 @@
 import AtumChat
+import AtumNativeAPI
 import Foundation
 
-/// The Settings information architecture is product state, not a reflection of
-/// whichever providers happened to answer most recently. Keep these identifiers
-/// and this order stable while capabilities load, fail, or remain unsupported.
-/// The order and ids mirror the desktop's destinations (atum-app
-/// `MATRIX_SETTINGS_DESTINATIONS`). Every id still opens something, so deep
-/// links keep working; `page` says which page draws it.
+/// One Settings index (desktop #190 slices 1–2, atum-desktop
+/// `src/matrix/settings-index.ts:11,23`): the App group, then the Screens
+/// group. The Settings information architecture is product state, not a
+/// reflection of whichever providers happened to answer most recently, so
+/// these identifiers and this order stay stable while capabilities load,
+/// fail, or remain unsupported. Each id is a page the index draws.
+///
+/// Raw values are the desktop's section ids, except `discover`: desktop's id
+/// is still `store` (its stale Settings label, wave 4n follow-up), and
+/// `store` resolves here as an alias (`AccountSettingsRoute.legacy`).
 enum AccountSettingsSectionID: String, CaseIterable, Identifiable, Sendable {
-    case account
-    case assistants
-    case protons
+    // App (desktop `SETTINGS_APP_SECTIONS`, in its order).
     case general
+    case account
+    case appearance
+    case notifications
     case connections
     case devices
     case privacy
+    case billing
     case help
     case advanced
+    // Screens (desktop `SETTINGS_SCREEN_SECTIONS` less Work: the phone has no
+    // embedded Work host and no exported device-neutral Work-absent line).
+    case chat
+    case teamSpace
+    case drive
+    case discover
 
     var id: String { rawValue }
 
-    /// The page a destination is drawn on, as the desktop's `settingsPageOf`
-    /// (atum-app `settings-revamp.tsx`, 050ede8edf5): Protons and Privacy are
-    /// sections of Account. The desktop folds "This Mac" into Connections but
-    /// no longer draws it there (DESIGN.md: no This Mac section); this phone's
-    /// own row is in Account's devices list, so `devices` opens Account.
-    /// Advanced holds only desktop-only tools (local model setup, repair of a
-    /// local assistant, developer pages; parity audit lane 5 §2.9), so the
-    /// phone has no Advanced page and its id opens Help, its group's sibling.
-    var page: AccountSettingsSectionID {
-        switch self {
-        case .protons, .privacy, .devices: .account
-        case .advanced: .help
-        default: self
-        }
+    var group: AccountSettingsGroupID {
+        AccountSettingsGroupID.allCases.first { $0.sections.contains(self) } ?? .app
     }
 }
 
-/// The index's quiet groups, separated only by space, with the desktop's pages
-/// in the desktop's order (atum-app `settings-revamp.tsx` `SETTINGS_NAV`): you
-/// (Account, Assistants, Connections), then the app (General, Help). The
-/// desktop's third group holds only Advanced, which is desktop-only by design.
+/// The index's two named groups, as the desktop draws them
+/// (`SETTINGS_INDEX`, `settings-revamp.tsx:139`): App, then Screens.
 enum AccountSettingsGroupID: String, CaseIterable, Identifiable, Sendable {
-    case you
     case app
+    case screens
 
     var id: String { rawValue }
 
     var sections: [AccountSettingsSectionID] {
         switch self {
-        case .you: [.account, .assistants, .connections]
-        case .app: [.general, .help]
+        case .app:
+            [.general, .account, .appearance, .notifications, .connections,
+             .devices, .privacy, .billing, .help, .advanced]
+        case .screens:
+            [.chat, .teamSpace, .drive, .discover]
         }
     }
 
-    /// The group's name for assistive technology. It is never drawn: the groups
-    /// are told apart by space alone, as on the desktop.
-    var accessibilityName: AccountSettingsText {
+    /// The group's visible name (desktop `copy.groups`). App reuses the
+    /// exported `desktop.atum.appView.title`, which says exactly what
+    /// `settings-index-copy` says in all five locales (wave 4n reuse table).
+    var titleKey: String {
         switch self {
-        case .you: .groupYou
-        case .app: .groupApp
+        case .app: "desktop.atum.appView.title"
+        case .screens: SettingsIndexCopyKey.groupScreens
         }
+    }
+}
+
+/// A row a link can land on inside its section (desktop
+/// `SETTINGS_ROW_ROUTES`, `settings-index.ts:56`). The page scrolls it into
+/// view; nothing is written.
+enum AccountSettingsRow: String, CaseIterable, Sendable {
+    case update
+    case language
+    case plans
+    case recoveryKey = "recovery-key"
+    case signedInDevices = "signed-in-devices"
+    case reporting
+    case mutedChats = "muted-chats"
+    case purchased
+}
+
+/// Where Settings opens: the index (`section == nil`), a section, or one row
+/// in a section. The account face opens the index; a screen's entrance opens
+/// its own section directly, with Back to the index.
+struct AccountSettingsRoute: Hashable, Sendable {
+    var section: AccountSettingsSectionID?
+    var row: AccountSettingsRow?
+
+    init(section: AccountSettingsSectionID? = nil, row: AccountSettingsRow? = nil) {
+        self.section = section
+        self.row = row
+    }
+
+    static let index = AccountSettingsRoute()
+
+    static func section(_ section: AccountSettingsSectionID) -> AccountSettingsRoute {
+        AccountSettingsRoute(section: section)
+    }
+
+    /// What each screen's entrance opens (desktop `SETTINGS_ENTRANCES`).
+    enum Entrance: String, CaseIterable, Sendable {
+        case accountFace, chat, teamSpace, drive, discover
+    }
+
+    static func entrance(_ entrance: Entrance) -> AccountSettingsRoute {
+        switch entrance {
+        case .accountFace: .index
+        case .chat: .section(.chat)
+        case .teamSpace: .section(.teamSpace)
+        case .drive: .section(.drive)
+        case .discover: .section(.discover)
+        }
+    }
+
+    /// Row-precise destinations (desktop `SETTINGS_ROW_ROUTES`), each with
+    /// the section that draws its row.
+    static let rowRoutes: [String: AccountSettingsRoute] = [
+        "aiPlans": AccountSettingsRoute(section: .connections, row: .plans),
+        "recovery": AccountSettingsRoute(section: .privacy, row: .recoveryKey),
+        "signedInDevices": AccountSettingsRoute(section: .privacy, row: .signedInDevices),
+        "reporting": AccountSettingsRoute(section: .privacy, row: .reporting),
+        "versions": AccountSettingsRoute(section: .general, row: .update),
+        "about": AccountSettingsRoute(section: .general, row: .update),
+    ]
+
+    /// Old destination ids → their new home (desktop `SETTINGS_LEGACY_ROUTES`,
+    /// `settings-index.ts:75`), plus the phone's own earlier ids. Nothing that
+    /// opened Settings before stops working.
+    static let legacyRoutes: [String: AccountSettingsSectionID] = [
+        "assistants": .chat,
+        "protons": .billing,
+        "apps": .connections,
+        "assistant": .advanced,
+        "cloud": .devices,
+        "subscriptions": .connections,
+        "store": .discover,
+    ]
+
+    /// Any id a caller may still pass: a section, a row route or an old
+    /// destination. An unknown id opens the index.
+    static func legacy(_ id: String) -> AccountSettingsRoute {
+        if let route = rowRoutes[id] { return route }
+        if let section = legacyRoutes[id] { return .section(section) }
+        if let section = AccountSettingsSectionID(rawValue: id) { return .section(section) }
+        return .index
     }
 }
 
@@ -74,19 +158,51 @@ extension AccountSettingsSectionID {
         case owed(AccountSettingsText)
     }
 
+    /// Every title is exported (wave 4n: 16 new `settings-index-copy` keys,
+    /// the rest reused). Discover reads the Discover key, not desktop's stale
+    /// `sections.store`.
     func title(isPad: Bool) -> Title {
         switch self {
-        case .account: .exported("desktop.atum.settings.account")
-        case .assistants: .exported("desktop.atum.roster.assistants")
-        case .protons: .exported("desktop.atum.protons.title")
         case .general: .exported("desktop.atum.settings.general")
+        case .account: .exported("desktop.atum.settings.account")
+        case .appearance: .exported("desktop.atum.settings.appearance")
+        case .notifications: .exported("desktop.atum.settings.notifications")
         case .connections: .owed(.destinationConnections)
-        case .devices: .owed(isPad ? .thisIPad : .thisIPhone)
+        case .devices: .exported(SettingsIndexCopyKey.sectionDevices)
         case .privacy: .owed(.destinationPrivacy)
+        case .billing: .exported(SettingsIndexCopyKey.sectionBilling)
         case .help: .owed(.destinationHelp)
         case .advanced: .owed(.destinationAdvanced)
+        case .chat: .exported(SettingsIndexCopyKey.sectionChat)
+        case .teamSpace: .exported(SettingsIndexCopyKey.sectionTeamSpace)
+        case .drive: .exported("src.matrix.drive-copy.matrixDriveCopy.title")
+        case .discover: .exported("desktop.matrixShell.discover")
         }
     }
+}
+
+/// The #190 Settings words the pinned export carries
+/// (`src.matrix.settings-index-copy.copies.*`, wave 4n).
+enum SettingsIndexCopyKey {
+    private static let prefix = "src.matrix.settings-index-copy.copies."
+    static let groupScreens = prefix + "groups.screens"
+    static let sectionDevices = prefix + "sections.devices"
+    static let sectionBilling = prefix + "sections.billing"
+    static let sectionTeamSpace = prefix + "sections.teamSpace"
+    static let sectionChat = prefix + "sections.chat"
+    static let appLanguage = prefix + "appLanguage"
+    static let mutedChats = prefix + "mutedChats"
+    static let noMutedChats = prefix + "noMutedChats"
+    static let notificationPreferences = prefix + "notificationPreferences"
+    static let noTeamSpace = prefix + "noTeamSpace"
+    static let openTeamSpace = prefix + "openTeamSpace"
+    static let purchased = prefix + "purchased"
+    static let reporting = prefix + "reporting"
+    static let companyWorkspace = prefix + "companySections.workspace"
+
+    static let all = [groupScreens, sectionDevices, sectionBilling, sectionTeamSpace, sectionChat,
+                      appLanguage, mutedChats, noMutedChats, notificationPreferences, noTeamSpace,
+                      openTeamSpace, purchased, reporting, companyWorkspace]
 }
 
 enum AccountSettingsCapability: Equatable, Sendable {
@@ -133,24 +249,22 @@ struct AccountSettingsCapabilities: Equatable, Sendable {
     static let phone = AccountSettingsCapabilities()
 }
 
-/// The order of the Account page's sections, after the profile, as the
-/// desktop's `AccountPane` then `PrivacyPane` draw them (050ede8edf5): how Atum
-/// answers, your devices, chats, memory, activity, ignored people, and the
-/// recovery key last, unless this phone must restore messages first.
-enum AccountPageSection: String, CaseIterable, Sendable {
-    case howAtumAnswers
+/// The order of the Privacy & security page, as the desktop's `PrivacyPane`
+/// draws it (`settings-revamp.tsx:747–786`): signed-in devices, chats,
+/// memory, activity, reporting (moved from Help in slice 2), ignored people,
+/// and the recovery key last, unless this phone must restore messages first.
+enum PrivacyPageSection: String, CaseIterable, Sendable {
     case recovery
     case devices
     case chats
     case memory
     case activity
+    case reporting
     case ignored
 
-    static func order(restoresFirst: Bool) -> [AccountPageSection] {
-        let everyone: [AccountPageSection] = [.devices, .chats, .memory, .activity, .ignored]
-        return restoresFirst
-            ? [.howAtumAnswers, .recovery] + everyone
-            : [.howAtumAnswers] + everyone + [.recovery]
+    static func order(restoresFirst: Bool) -> [PrivacyPageSection] {
+        let everyone: [PrivacyPageSection] = [.devices, .chats, .memory, .activity, .reporting, .ignored]
+        return restoresFirst ? [.recovery] + everyone : everyone + [.recovery]
     }
 }
 
@@ -158,6 +272,9 @@ struct AccountSettingsState: Equatable, Sendable {
     private(set) var accountID: String
     private(set) var capabilities: AccountSettingsCapabilities
     private(set) var selectedSection: AccountSettingsSectionID?
+    /// The row a route asked for, for the section it was asked with. The page
+    /// scrolls to it once and clears it.
+    private(set) var pendingRow: AccountSettingsRow?
 
     init(accountID: String,
          capabilities: AccountSettingsCapabilities = .phone) {
@@ -174,7 +291,18 @@ struct AccountSettingsState: Equatable, Sendable {
     }
 
     mutating func select(_ section: AccountSettingsSectionID?) {
+        if section != selectedSection { pendingRow = nil }
         selectedSection = section
+    }
+
+    /// Opens what a route names: the index, a section, or a row in a section.
+    mutating func open(_ route: AccountSettingsRoute) {
+        selectedSection = route.section
+        pendingRow = route.section == nil ? nil : route.row
+    }
+
+    mutating func rowShown() {
+        pendingRow = nil
     }
 
     /// A different signed-in account must not inherit a pushed detail or its
@@ -185,6 +313,7 @@ struct AccountSettingsState: Equatable, Sendable {
         if self.accountID != accountID {
             self.accountID = accountID
             selectedSection = nil
+            pendingRow = nil
         }
         self.capabilities = capabilities
     }
@@ -196,6 +325,37 @@ struct AccountSettingsState: Equatable, Sendable {
             confirmedSavedOnThisPhone: recoveryKeySavedOnThisPhone
         )
     }
+}
+
+/// One muted chat in Settings › Chat (desktop `ChatSettingsSection`): the
+/// row Home draws for it, so its name and face are Home's. Mute itself stays
+/// in that chat.
+struct AccountMutedChat: Identifiable, Equatable {
+    let row: HomeRow
+    var id: String { row.roomID }
+
+    /// Home's eligible muted rows, in Home's order: never an invitation, a
+    /// placeholder, or a chat that cannot open yet (desktop filters invites).
+    static func from(_ rows: [HomeRow]) -> [AccountMutedChat] {
+        rows.filter { row in
+            row.isMuted && row.kind != .invitation && row.canOpen && !row.roomID.isEmpty
+                && !row.isComingSoon && !row.awaitsStart && !row.isWaitingForRoom
+        }
+        .map(AccountMutedChat.init(row:))
+    }
+}
+
+/// Settings › Team Space (desktop `TeamSpaceSettingsSection`,
+/// `settings-screens.tsx:209`): the open company and the settings tabs this
+/// member may open on the phone. Nil company: the no-company landing.
+struct AccountTeamSpaceSummary: Equatable {
+    var companyName: String?
+    /// The company sheet's tabs this member may open on the phone
+    /// (`CompanySettingsSections.available`). Workspace and Billing are not
+    /// drawn on the phone yet, so they are never offered (no dead links).
+    var tabs: [CompanySettingsSection]
+
+    static let empty = AccountTeamSpaceSummary(companyName: nil, tabs: [])
 }
 
 /// Help › Contact us when no Founder is reachable: desktop's "Email support"
@@ -226,14 +386,11 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
     case destinationPrivacy
     case destinationHelp
     case destinationAdvanced
-    case groupYou
-    case groupApp
     case assistantsLead
     case assistantPrepared
     case assistantReady
     case assistantPreparing
     case openAssistant
-    case howAtumAnswers
     case protonsLeft
     case topUp
     case walletUnavailableHelp
@@ -272,11 +429,9 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
         case .destinationPrivacy: Self.desktopKey + "destinations.privacy"
         case .destinationHelp: Self.desktopKey + "destinations.help"
         case .destinationAdvanced: Self.desktopKey + "destinations.advanced"
-        case .groupYou: Self.desktopKey + "groups.you"
-        case .groupApp: Self.desktopKey + "groups.app"
         case .assistantPrepared: Self.desktopKey + "assistantsEmpty"
         case .assistantsLead, .assistantReady, .assistantPreparing, .openAssistant,
-             .howAtumAnswers, .protonsLeft, .topUp, .walletUnavailableHelp,
+             .protonsLeft, .topUp, .walletUnavailableHelp,
              .yourSubscription, .subscriptionHelp, .notAvailableYet, .google, .apps,
              .otherDevices, .memory, .remembers, .remembersHelp, .memoryDisclosure,
              .activity, .shareActivity, .shareActivityHelp, .chats, .chatsStored,
@@ -335,10 +490,6 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
             Self.t("Help", "Trợ giúp", ja: "ヘルプ", zh: "帮助", zhHant: "說明")
         case .destinationAdvanced:
             Self.t("Advanced", "Nâng cao", ja: "詳細", zh: "高级", zhHant: "進階")
-        case .groupYou:
-            Self.t("You", "Bạn", ja: "あなた", zh: "你", zhHant: "你")
-        case .groupApp:
-            Self.t("Atum", "Atum", ja: "Atum", zh: "Atum", zhHant: "Atum")
         case .assistantsLead:
             Self.t("Open an assistant to change its name, photo and how it works.",
                    "Mở một trợ lý để đổi tên, ảnh và cách trợ lý làm việc.",
@@ -357,9 +508,6 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
         case .openAssistant:
             Self.t("Open assistant", "Mở trợ lý", ja: "アシスタントを開く", zh: "打开助手",
                    zhHant: "開啟助理")
-        case .howAtumAnswers:
-            Self.t("How Atum answers", "Cách Atum trả lời", ja: "Atum の回答方法",
-                   zh: "Atum 的回答方式", zhHant: "Atum 的回答方式")
         case .protonsLeft:
             // `%1$@` is the whole-Proton balance, already formatted.
             Self.t("%1$@ left · used for Atum’s built-in models and the Store",
@@ -483,5 +631,20 @@ enum AccountSettingsText: String, CaseIterable, Sendable {
             Self.t("Opens iOS Settings", "Mở Cài đặt iOS", ja: "iOS の設定を開きます",
                    zh: "打开 iOS 设置", zhHant: "開啟 iOS 設定")
         }
+    }
+}
+
+extension AccountTeamSpaceSummary {
+    /// The open company's name and the company-sheet tabs the phone draws for
+    /// this member: People once the member snapshot is read, and AI. Only a
+    /// member who may open the overview or company settings is offered them.
+    static func make(companyName: String?, menu: CompanyMenuAllowed) -> AccountTeamSpaceSummary {
+        guard let companyName, !companyName.isEmpty else { return .empty }
+        let opens = menu.overview || menu.settings
+        return AccountTeamSpaceSummary(
+            companyName: companyName,
+            tabs: opens ? CompanySettingsSections.available(people: menu.members, workspace: false,
+                                                            billing: false) : []
+        )
     }
 }

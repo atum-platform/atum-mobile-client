@@ -109,6 +109,35 @@ final class DriveRevampUITests: AtumUITestCase {
 
     // MARK: Behaviour
 
+    /// Desktop's Drive gear: "…" › Settings opens Settings › Drive, whose
+    /// View is the toolbar's own choice (same key), so List chosen there is
+    /// the list Drive draws.
+    @MainActor
+    func testDriveSettingsEntranceSharesTheToolbarView() {
+        let app = launchDrive()
+        let words = Self.words["en"]!
+        XCTAssertTrue(element(app, "drive.grid").exists, "Icons is the default view")
+        openViewOptions(app)
+        let settings = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                        "drive.settings", "Settings"))
+            .allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(settings, "the view menu has no Settings item")
+        settings?.tap()
+        XCTAssertTrue(element(app, "account.settings.drive").waitForExistence(timeout: 5),
+                      "Settings did not open on Drive")
+
+        let view = app.buttons["account.settings.drive.view"].firstMatch
+        XCTAssertTrue(view.waitForExistence(timeout: 3), "Settings › Drive has no View")
+        XCTAssertTrue(element(app, "account.settings.drive.group").exists, "Settings › Drive has no Group by")
+        view.tap()
+        let list = menuItem(app, words.list)
+        XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 5), "no List choice")
+        list.tap()
+        app.buttons["account.close"].firstMatch.tap()
+        XCTAssertTrue(element(app, "drive.list").waitForExistence(timeout: 5),
+                      "List chosen in Settings is not Drive's view")
+    }
+
     /// Icons by default; List, Size and Kind from the "…" menu; the view and
     /// Group By (and the folder sort) are still there after a relaunch.
     @MainActor

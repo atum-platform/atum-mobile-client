@@ -505,7 +505,8 @@ struct AppRoot: View {
                         companyID: model.companyWorkspace.activeCompanyID),
                     sectionsChannels: model.companyWorkspace.teamSpaceProfile.channels,
                     boardLinkRequest: model.companyWorkspace.boardLinkRequest,
-                    activeRoomID: router.teamSpaceRoomID
+                    activeRoomID: router.teamSpaceRoomID,
+                    settingsRequest: router.teamSpaceSettingsRequest
                 ),
                 actions: TeamSpaceActions(
                     refresh: { await model.refreshCompanyWorkspace() },
@@ -561,7 +562,8 @@ struct AppRoot: View {
                         observeMembership: { rooms, onChange in
                             model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
                         }),
-                    openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) }
+                    openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) },
+                    settingsRequestShown: { router.teamSpaceSettingsShown() }
                 )
             )
             .navigationDestination(for: String.self) { roomID in
@@ -635,7 +637,24 @@ struct AppRoot: View {
                                   retire: model.assistantRetireActions(roomID: assistant.roomID),
                                   onRetired: { router.dismissAccount() }
                               ))
-                          })
+                          },
+                          route: router.settingsRoute,
+                          routeGeneration: router.settingsRouteGeneration,
+                          // Settings › Chat: Home's own muted rows, opened by
+                          // normal room routing once Settings closes.
+                          mutedChats: AccountMutedChat.from(home.rows),
+                          openRoom: { roomID in
+                              router.dismissAccount()
+                              requestRoomOpen(roomID)
+                          },
+                          teamSpace: AccountTeamSpaceSummary.make(
+                              companyName: model.companyWorkspace.switcherEntries(signals: companySignals)
+                                  .first(where: \.isActive)?.title,
+                              menu: model.companyWorkspace.menuAllowed(
+                                  companyID: model.companyWorkspace.activeCompanyID)),
+                          openTeamSpace: { router.openTeamSpaceSettings($0) },
+                          openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
+                              ? { router.openStorePurchasedFromSettings() } : nil)
         }
         .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
         .environment(\.protonTopUp, model.protonTopUp)

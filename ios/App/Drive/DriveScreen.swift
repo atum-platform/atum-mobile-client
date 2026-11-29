@@ -308,6 +308,18 @@ private struct DriveDirectoryView: View {
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("drive.group")
             }
+            // Desktop's Drive gear (`SETTINGS_ENTRANCES.driveGear`): the same
+            // View and Group by in Settings › Drive, within P6's "…" item.
+            Section {
+                Button { router.presentSettings(entrance: .drive) } label: {
+                    Label {
+                        Text(design.text("desktop.atum.settings.title"))
+                    } icon: {
+                        design.barIcon(AtumGlyph.settings.rawValue)
+                    }
+                }
+                .accessibilityIdentifier("drive.settings")
+            }
         } label: {
             (atum?.barIcon(.moreHorizontal) ?? Image("ph.dots-three"))
                 .accessibilityLabel(copy.viewMode)
