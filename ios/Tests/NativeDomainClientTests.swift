@@ -2424,19 +2424,12 @@ import AtumChat
     /// (desktop `electron/matrix/account.ts` `appRequest`).
     func testAppWorkspaceReadsTheManifestRouteAndNegotiatesThePanel() async throws {
         let version = "00000000-0000-4000-8000-088a99dcb870"
-        let look = try XCTUnwrap(String(data: LookFixtures.data("fixtures/moon.published.json"), encoding: .utf8))
+        let body = try appWorkspaceBody(slug: "moon", version: version)
         NativeDomainProtocol.state.handler = { request in
             guard request.url?.path == "/api/matrix/v1/apps/moon/manifest" else {
                 return .init(status: 404, chunks: [Data("{\"error\":\"matrix_404\"}".utf8)])
             }
-            return .json(Data("""
-            {"profile":"atum.app-workspace/1","descriptor":{"app":"moon","app_version_id":"\(version)","look":\(look)},
-             "manifest":{"profile":"atum.remote-app-manifest/1","app":{"slug":"moon","app_version_id":"\(version)"},
-              "launch":{"profile":"atum.app-launch/1","path":"/atum/launch"},
-              "routes":[{"id":"readings","label":{"vi":"Luận Giải","en":"Readings"},"icon":"book-2","path":"/readings","placements":["menu"],"session":"required"}]},
-             "web_origin":"https://moon.atumplatform.com","network_origins":[],
-             "app_panel":{"profile":"atum.app-panel/1","pages":[{"route_id":"readings","glyph":"book-open-text"}]}}
-            """.utf8))
+            return .json(body)
         }
         let workspace = try await client(TestAuthorization(first: "phone-domain-token")).appWorkspace(slug: "moon")
         XCTAssertEqual(workspace.panel?.pages.map(\.routeID), ["readings"])
@@ -2503,38 +2496,289 @@ import AtumChat
         XCTAssertNil(invalid.apps[0].look)
     }
 
-    func testCatalogWithdrawalWinsOverAnEarlierRefreshAndManifestCompletion() throws {
+    private func workspaceCatalog(look: Any? = nil, includingSecondApp: Bool = false,
+                                  version: String? = nil) throws -> AppCatalogResponse {
         var body = try XCTUnwrap(JSONSerialization.jsonObject(with: appCatalogBody()) as? [String: Any])
         var apps = try XCTUnwrap(body["apps"] as? [[String: Any]])
-        func catalog(look: Any) throws -> AppCatalogResponse {
-            apps[0]["look"] = look
-            body["apps"] = apps
-            return try NativeAPI.decode(AppCatalogResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        apps[0]["look"] = look
+        if let version { apps[0]["app_version_id"] = version }
+        if includingSecondApp {
+            var other = apps[0]
+            other["app"] = "other"
+            other["app_id"] = "00000000-0000-4000-8000-b454f82c5858"
+            other["app_version_id"] = "00000000-0000-4000-8000-b454f82c5859"
+            other["bot"] = NSNull()
+            apps.append(other)
         }
+        body["apps"] = apps
+        return try NativeAPI.decode(AppCatalogResponse.self, from: JSONSerialization.data(withJSONObject: body))
+    }
 
-        let offered = try catalog(look: LookFixtures.object())
+    private func appWorkspaceBody(slug: String, version: String) throws -> Data {
+        let look = try LookFixtures.data("fixtures/moon.published.json")
+        return Data("""
+        {"profile":"atum.app-workspace/1",
+         "descriptor":{"app":"\(slug)","app_version_id":"\(version)","look":\(String(decoding: look, as: UTF8.self))},
+         "manifest":{"profile":"atum.remote-app-manifest/1","app":{"slug":"\(slug)","app_version_id":"\(version)"},
+          "launch":{"profile":"atum.app-launch/1","path":"/atum/launch"},
+          "routes":[{"id":"readings","label":{"vi":"Luận Giải","en":"Readings"},"icon":"book-2","path":"/readings","placements":["menu"],"session":"required"}]},
+         "web_origin":"https://moon.atumplatform.com","network_origins":[],
+         "app_panel":{"profile":"atum.app-panel/1","pages":[{"route_id":"readings","glyph":"book-open-text"}]}}
+        """.utf8)
+    }
+
+    private func lookWorkspace(for app: AppDescriptor) throws -> AppWorkspaceSnapshot {
+        try NativeAPI.decode(AppWorkspaceSnapshot.self,
+                             from: appWorkspaceBody(slug: app.app, version: app.appVersionID.rawValue))
+    }
+
+    @available(macOS 14.0, *)
+    func testCatalogPrefetchReturnsWhileManifestReadIsPending() async throws {
+        let catalog = try workspaceCatalog(includingSecondApp: true)
+        let workspace = try lookWorkspace(for: catalog.apps[0])
+        let otherWorkspace = try lookWorkspace(for: catalog.apps[1])
+        let reads = AppWorkspaceReads()
+        reads.updateCatalog(catalog)
+        let requested = expectation(description: "First prefetch suspended")
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        var requests: [String] = []
+        reads.prefetch(catalog) { slug in
+            requests.append(slug)
+            if slug == workspace.slug {
+                requested.fulfill()
+                for await _ in release {}
+                return workspace
+            }
+            return otherWorkspace
+        }
+        XCTAssertTrue(requests.isEmpty)
+        await fulfillment(of: [requested], timeout: 2)
+        XCTAssertEqual(requests, [workspace.slug])
+        XCTAssertNil(reads.workspace(for: catalog.apps[0]))
+        gate.finish()
+        await reads.prefetchTask?.value
+        XCTAssertEqual(requests, catalog.apps.map(\.app))
+        XCTAssertEqual(reads.workspace(for: catalog.apps[1]), otherWorkspace)
+    }
+
+    @available(macOS 14.0, *)
+    func testPanelJoinsPrefetchAndSubsequentReadsUseItsFreshWorkspace() async throws {
+        let catalog = try workspaceCatalog()
+        let app = try XCTUnwrap(catalog.apps.first)
+        let workspace = try lookWorkspace(for: app)
+        var now = Date(timeIntervalSince1970: 0)
+        let reads = AppWorkspaceReads(now: { now })
+        reads.updateCatalog(catalog)
+        let requested = expectation(description: "Prefetch requested manifest")
+        let panelStarted = expectation(description: "Panel opened during prefetch")
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        var requests = 0
+        let fetch: AppWorkspaceReads.Fetch = { _ in
+            requests += 1
+            if requests == 1 {
+                requested.fulfill()
+                for await _ in release {}
+            }
+            return workspace
+        }
+        reads.prefetch(catalog, fetch: fetch)
+        await fulfillment(of: [requested], timeout: 2)
+        let panel = Task {
+            panelStarted.fulfill()
+            return await reads.refresh(app, fetch: fetch)
+        }
+        await fulfillment(of: [panelStarted], timeout: 2)
+        gate.finish()
+        let result = await panel.value
+        XCTAssertTrue(result)
+        XCTAssertEqual(reads.look(for: app)?.id, LookFixtures.moonID)
+
+        let reopened = await reads.refresh(app, fetch: fetch)
+        XCTAssertTrue(reopened)
+        now.addTimeInterval(60)
+        reads.updateCatalog(catalog)
+        reads.prefetch(catalog, fetch: fetch)
+        await reads.prefetchTask?.value
+        XCTAssertEqual(requests, 1)
+    }
+
+    @available(macOS 14.0, *)
+    func testManifestRateLimitStopsPrefetchUntilRetryAfter() async throws {
+        let catalog = try workspaceCatalog(includingSecondApp: true)
+        let app = try XCTUnwrap(catalog.apps.first)
+        let client = client(TestAuthorization(first: "phone-domain-token"))
+        NativeDomainProtocol.state.handler = { _ in
+            .init(status: 429, headers: ["retry-after": "900"],
+                  chunks: [Data("{\"error\":\"matrix_429\"}".utf8)])
+        }
+        var now = Date(timeIntervalSince1970: 0)
+        let reads = AppWorkspaceReads(now: { now })
+        reads.updateCatalog(catalog)
+        reads.prefetch(catalog, fetch: client.appWorkspace(slug:))
+        await reads.prefetchTask?.value
+        XCTAssertEqual(NativeDomainProtocol.state.requests.map { $0.url?.lastPathComponent }, ["manifest"])
+
+        now.addTimeInterval(899)
+        reads.updateCatalog(catalog)
+        reads.prefetch(catalog, fetch: client.appWorkspace(slug:))
+        await reads.prefetchTask?.value
+        let panelDuringBackoff = await reads.refresh(app, fetch: client.appWorkspace(slug:))
+        XCTAssertFalse(panelDuringBackoff)
+        XCTAssertEqual(NativeDomainProtocol.state.requests.count, 1)
+
+        now.addTimeInterval(1)
+        reads.prefetch(catalog, fetch: client.appWorkspace(slug:))
+        await reads.prefetchTask?.value
+        XCTAssertEqual(NativeDomainProtocol.state.requests.map { $0.url?.path }, [
+            "/api/matrix/v1/apps/moon/manifest", "/api/matrix/v1/apps/moon/manifest",
+        ])
+    }
+
+    @available(macOS 14.0, *)
+    func testRepeatedPrefetchFailuresLeaveQuotaForDirectReads() async throws {
+        let catalog = try workspaceCatalog(includingSecondApp: true)
+        let app = try XCTUnwrap(catalog.apps.first)
+        let workspace = try lookWorkspace(for: app)
+        var now = Date(timeIntervalSince1970: 0)
+        let reads = AppWorkspaceReads(now: { now })
+        reads.updateCatalog(catalog)
+        var attempts = 0
+        let unavailable: AppWorkspaceReads.Fetch = { _ in
+            attempts += 1
+            throw URLError(.notConnectedToInternet)
+        }
+        for _ in 0..<51 {
+            reads.prefetch(catalog, fetch: unavailable)
+            await reads.prefetchTask?.value
+        }
+        XCTAssertEqual(attempts, 100)
+        let panel = await reads.refresh(app) { _ in workspace }
+        XCTAssertTrue(panel)
+
+        now.addTimeInterval(60 * 60)
+        reads.prefetch(catalog, fetch: unavailable)
+        await reads.prefetchTask?.value
+        XCTAssertEqual(attempts, 102)
+    }
+
+    @available(macOS 14.0, *)
+    func testFailedCatalogRefreshKeepsThePendingPanelRead() async throws {
+        let catalog = try workspaceCatalog()
+        let app = try XCTUnwrap(catalog.apps.first)
+        let workspace = try lookWorkspace(for: app)
+        let reads = AppWorkspaceReads()
+        reads.updateCatalog(catalog)
+        var published = NativeRead<AppCatalogResponse>()
+        published.receive(catalog)
+        let requested = expectation(description: "Panel requested manifest")
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        let panel = Task {
+            await reads.refresh(app) { _ in
+                requested.fulfill()
+                for await _ in release {}
+                return workspace
+            }
+        }
+        await fulfillment(of: [requested], timeout: 2)
+        var refresh = AppCatalogRefresh()
+        let revision = refresh.begin()
+        if refresh.canPublish(revision) { published.fail(.failed) }
+        XCTAssertTrue(published.isStale)
+        gate.finish()
+
+        let result = await panel.value
+        XCTAssertTrue(result)
+        let current = try XCTUnwrap(published.value?.apps.first)
+        let state = AppPanelPagesPolicy.state(app: current, workspace: reads.workspace(for: current),
+                                             readFailed: !result)
+        guard case .pages(let pages) = state else { return XCTFail("Expected pages, got \(state)") }
+        XCTAssertEqual(pages.map(\.id), ["readings"])
+    }
+
+    @available(macOS 14.0, *)
+    func testCatalogWithdrawalWinsOverAnEarlierRefreshAndManifestCompletion() async throws {
+        let legacy = try workspaceCatalog()
+        let app = try XCTUnwrap(legacy.apps.first)
+        let workspace = try lookWorkspace(for: app)
+        let reads = AppWorkspaceReads()
+        reads.updateCatalog(legacy)
+        let requested = expectation(description: "Manifest fallback requested")
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        let panel = Task {
+            await reads.refresh(app) { _ in
+                requested.fulfill()
+                for await _ in release {}
+                return workspace
+            }
+        }
+        await fulfillment(of: [requested], timeout: 2)
+
+        let offered = try workspaceCatalog(look: LookFixtures.object())
         var refresh = AppCatalogRefresh()
         let oldRevision = refresh.begin()
-        let appID = try XCTUnwrap(offered.apps.first?.appID)
-        let oldManifest = try XCTUnwrap(refresh.beginManifest(for: appID, catalogRevision: oldRevision))
         // The foreground pass has its old response but is still waiting for its other reads.
         let manualRevision = refresh.begin()
-        let withdrawn = try catalog(look: NSNull())
+        let withdrawn = try workspaceCatalog(look: NSNull())
         var published = NativeRead<AppCatalogResponse>()
-        if refresh.canPublish(manualRevision) { published.receive(withdrawn) }
+        if refresh.canPublish(manualRevision) {
+            published.receive(withdrawn)
+            reads.updateCatalog(withdrawn)
+        }
         if refresh.canPublish(oldRevision) { published.receive(offered) }
+        gate.finish()
 
         XCTAssertEqual(offered.apps.first?.look?.id, LookFixtures.moonID)
         let currentApp = try XCTUnwrap(published.value?.apps.first)
         XCTAssertTrue(currentApp.hasLookProjection)
-        XCTAssertNil(currentApp.look)
-        XCTAssertFalse(refresh.canPublish(oldManifest))
-        XCTAssertNil(refresh.beginManifest(for: appID, catalogRevision: oldRevision))
+        let result = await panel.value
+        XCTAssertTrue(result)
+        XCTAssertEqual(reads.workspace(for: currentApp), workspace)
+        XCTAssertEqual(workspace.look?.id, LookFixtures.moonID)
+        XCTAssertNil(reads.look(for: currentApp))
+    }
 
-        let prefetch = try XCTUnwrap(refresh.beginManifest(for: appID, catalogRevision: manualRevision))
-        let panel = try XCTUnwrap(refresh.beginManifest(for: appID, catalogRevision: manualRevision))
-        XCTAssertTrue(refresh.canPublish(panel))
-        XCTAssertFalse(refresh.canPublish(prefetch))
+    @available(macOS 14.0, *)
+    func testWorkspaceFlightDoesNotCrossAChangedVersionOrAccount() async throws {
+        let catalog = try workspaceCatalog()
+        let app = try XCTUnwrap(catalog.apps.first)
+        let workspace = try lookWorkspace(for: app)
+        let upgraded = try workspaceCatalog(version: "00000000-0000-4000-8000-b454f82c5800")
+        let newerApp = try XCTUnwrap(upgraded.apps.first)
+        let newerWorkspace = try lookWorkspace(for: newerApp)
+        let reads = AppWorkspaceReads()
+        reads.updateCatalog(catalog)
+        let requested = expectation(description: "Old version requested")
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        let pending = Task {
+            await reads.refresh(app) { _ in
+                requested.fulfill()
+                for await _ in release {}
+                return workspace
+            }
+        }
+        await fulfillment(of: [requested], timeout: 2)
+        reads.updateCatalog(upgraded)
+        gate.finish()
+        let oldResult = await pending.value
+        XCTAssertFalse(oldResult)
+        XCTAssertNil(reads.workspace(for: app))
+        XCTAssertNil(reads.look(for: newerApp))
+
+        let newResult = await reads.refresh(newerApp) { _ in newerWorkspace }
+        XCTAssertTrue(newResult)
+        XCTAssertEqual(reads.workspace(for: newerApp), newerWorkspace)
+
+        reads.reset()
+       -        reads.updateCatalog(upgraded)
+        XCTAssertNil(reads.workspace(for: newerApp))
+        reads.updateCatalog(upgraded)
+        var fetchedAgain = false
+        let nextAccountResult = await reads.refresh(newerApp) { _ in
+            fetchedAgain = true
+            return newerWorkspace
+        }
+        XCTAssertTrue(nextAccountResult)
+        XCTAssertTrue(fetchedAgain)
     }
 
     func testLookAssetTransportUsesAnUnauthenticatedFixedPathAndBoundsTheBody() async throws {

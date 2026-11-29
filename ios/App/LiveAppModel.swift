@@ -234,16 +234,13 @@ final class LiveAppModel {
     /// A room this device created but could not record yet. It is retried on
     /// the next readiness callback; it is never invented after a restart.
     @ObservationIgnored private var founderUnrecordedRoomID: String?
-    private var appWorkspaces = [String: AppWorkspaceSnapshot]()
+    private let appWorkspaceReads = AppWorkspaceReads()
     private var lookGallery = [LookPack]()
     private var openRoomLook: RoomLookSelection = .default
     @ObservationIgnored private var lookGalleryTask: Task<Void, Never>?
     @ObservationIgnored private var roomLookWrites = [String: UUID]()
     @ObservationIgnored private let lookAssets = LookAssetStore()
     @ObservationIgnored private var appCatalogRefresh = AppCatalogRefresh()
-    /// When each app's manifest was last read, so a panel opened again soon
-    /// reuses it instead of spending the platform's manifest rate limit.
-    @ObservationIgnored private var appWorkspaceReadAt = [String: Date]()
     private struct AppOnboardingAttempt {
         let id: UUID
         let slug: String
@@ -383,6 +380,7 @@ final class LiveAppModel {
             default: replaced = true
             }
             guard replaced else { return }
+            appWorkspaceReads.cancelReads()
             retireWorkModelPickers()
             configureHandleDirectory()
             rebindPhoneApprovals()
@@ -2992,7 +2990,7 @@ final class LiveAppModel {
             onboardingCopy = nil
         }
         return AppBotPresentation(app: app, locale: appLanguage,
-                                  workspace: appWorkspaces[app.app],
+                                  workspace: appWorkspaceReads.workspace(for: app),
                                   onboardingCopy: onboardingCopy)
     }
 
@@ -3193,8 +3191,7 @@ final class LiveAppModel {
               let descriptor = appsRead.value?.apps.first(where: {
                   $0.appID.rawValue == requested.appID && $0.app == requested.slug
               }), descriptor.bot?.consent == .accepted, descriptor.link.state == .linked,
-              let workspace = appWorkspaces[descriptor.app],
-              workspace.appVersionID == descriptor.appVersionID, workspace.supportsLaunch,
+              let workspace = appWorkspaceReads.workspace(for: descriptor), workspace.supportsLaunch,
               workspace.routes.contains(where: {
                   $0.id == routeID && $0.session == .required
               }), routeID != descriptor.bot?.purchaseRouteID,
@@ -3239,14 +3236,14 @@ final class LiveAppModel {
                 activeMemberIDs: Set(room.memberProfiles.map(\.userID)))
         }
         return LookResolver.conversation(selection: selection ?? openRoomLook,
-                                         identity: app.flatMap { lookPack(for: $0) },
+                                         identity: app.flatMap { appWorkspaceReads.look(for: $0) },
                                          available: lookGallery + appLookPacks().map(\.pack),
                                          appearance: appearance)
     }
 
     func appPanelLook(roomID: String, appearance: LookAppearance) -> ResolvedAppPanelLook? {
         guard case .signedIn = stage, let app = appDescriptor(roomID: roomID) else { return nil }
-        return LookResolver.appPanel(pack: lookPack(for: app), appearance: appearance)
+        return LookResolver.appPanel(pack: appWorkspaceReads.look(for: app), appearance: appearance)
     }
 
     func materializeLookGround(_ ground: ResolvedLookGround, viewportPixels: CGSize) async -> MaterializedLookGround? {
@@ -3255,18 +3252,9 @@ final class LiveAppModel {
         return await lookAssets.materialize(ground, viewportPixels: viewportPixels, scope: scope)
     }
 
-    private func lookPack(for app: AppDescriptor) -> LookPack? {
-        // The catalog owns the roster's look, including a published withdrawal.
-        // Older catalog responses can use a matching-version manifest projection.
-        if app.hasLookProjection { return app.look }
-        guard let workspace = appWorkspaces[app.app],
-              workspace.appVersionID == app.appVersionID else { return nil }
-        return workspace.look
-    }
-
     private func appLookPacks() -> [(app: AppDescriptor, pack: LookPack)] {
         (appsRead.value?.apps ?? []).compactMap { app in
-            lookPack(for: app).map { (app, $0) }
+            appWorkspaceReads.look(for: app).map { (app, $0) }
         }
     }
 
@@ -3315,47 +3303,21 @@ final class LiveAppModel {
                       let app = self.appsRead.value?.apps.first(where: { $0.app == slug }) else {
                     return .unavailable(retry: false)
                 }
-                return AppPanelPagesPolicy.state(app: app, workspace: self.appWorkspaces[slug],
+                return AppPanelPagesPolicy.state(app: app,
+                                                 workspace: self.appWorkspaceReads.workspace(for: app),
                                                  readFailed: failed)
             },
-            refresh: { [weak self] in await self?.refreshAppPanel(slug: slug) ?? false },
+            refresh: { [weak self] in await self?.refreshAppWorkspace(slug: slug) ?? false },
             launch: { [weak self] routeID in await self?.launchAppPage(slug: slug, routeID: routeID) }
         )
     }
 
-    /// Reads the app's manifest (with its declared pages) again. A read within
-    /// the last minute for the same version stands; a failed read keeps the
-    /// last good one on screen, as desktop's panel does.
-    private func refreshAppPanel(slug: String) async -> Bool {
+    /// Panel opens and onboarding can await this app's manifest. A failed
+    /// refresh leaves any matching last good workspace available.
+    private func refreshAppWorkspace(slug: String) async -> Bool {
         guard let client = domainClient, case .signedIn = stage,
-              let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
-              descriptor.hasSurface else { return false }
-        if let readAt = appWorkspaceReadAt[slug], Date().timeIntervalSince(readAt) < 60,
-           appWorkspaces[slug]?.appVersionID == descriptor.appVersionID {
-            return true
-        }
-        return await refreshAppWorkspace(for: descriptor, client: client, generation: appAccountGeneration,
-                                         catalogRevision: appCatalogRefresh.revision)
-    }
-
-    private func refreshAppWorkspace(for descriptor: AppDescriptor, client: NativeDomainClient,
-                                     generation: UInt64, catalogRevision: UInt64) async -> Bool {
-        guard let request = appCatalogRefresh.beginManifest(for: descriptor.appID,
-                                                            catalogRevision: catalogRevision) else { return false }
-        do {
-            let workspace = try await client.appWorkspace(slug: descriptor.app)
-            guard !Task.isCancelled, domainClient === client, appAccountGeneration == generation,
-                  appCatalogRefresh.canPublish(request), workspace.appVersionID == descriptor.appVersionID,
-                  appsRead.value?.apps.contains(where: {
-                      $0.appID == descriptor.appID && $0.app == descriptor.app
-                          && $0.appVersionID == workspace.appVersionID && $0.hasSurface
-                  }) == true else { return false }
-            appWorkspaces[descriptor.app] = workspace
-            appWorkspaceReadAt[descriptor.app] = Date()
-            return true
-        } catch {
-            return false
-        }
+              let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }) else { return false }
+        return await appWorkspaceReads.refresh(descriptor, fetch: client.appWorkspace(slug:))
     }
 
     /// One panel page's signed launch URL, behind the same gate as the
@@ -3363,8 +3325,7 @@ final class LiveAppModel {
     private func launchAppPage(slug: String, routeID: String) async -> URL? {
         guard let client = domainClient, case .signedIn = stage,
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
-              let workspace = appWorkspaces[slug],
-              workspace.appVersionID == descriptor.appVersionID,
+              let workspace = appWorkspaceReads.workspace(for: descriptor),
               let route = workspace.routes.first(where: { $0.id == routeID }),
               route.placements.contains(.menu),
               AppPanelPagesPolicy.opens(route, workspace: workspace, app: descriptor),
@@ -3581,7 +3542,8 @@ final class LiveAppModel {
     /// the room list, and handed to the root to open.
     private func completeAppOnboarding(roomID: String, client: NativeDomainClient,
                                        attemptID: UUID) async throws {
-        await refreshDomainReads()
+        try requireCurrentAppAttempt(attemptID, client: client)
+        await refreshDomainReads(prioritizingWorkspace: appOnboardingAttempt?.slug)
         await refreshAppBotPointers()
         await refreshAppShortcuts()
         for _ in 0..<30 {
@@ -5618,8 +5580,7 @@ final class LiveAppModel {
         roomLookWrites.removeAll()
         lookAssets.endAccountScope()
         appCatalogRefresh.begin()
-        appWorkspaces.removeAll()
-        appWorkspaceReadAt.removeAll()
+        appWorkspaceReads.reset()
         appShortcuts.removeAll()
         appShortcutWriteOperations.removeAll()
         appShortcutMutationRevisions.removeAll()
@@ -5747,8 +5708,7 @@ final class LiveAppModel {
         firstRunMarker = .unknown
         agentsRead.clear()
         appsRead.clear()
-        appWorkspaces.removeAll()
-        appWorkspaceReadAt.removeAll()
+        appWorkspaceReads.updateCatalog(nil)
         appShortcuts.removeAll()
         appShortcutWriteOperations.removeAll()
         appShortcutMutationRevisions.removeAll()
@@ -6992,7 +6952,7 @@ final class LiveAppModel {
         }
     }
 
-    private func refreshDomainReads() async {
+    private func refreshDomainReads(prioritizingWorkspace slug: String? = nil) async {
         let catalogRevision = appCatalogRefresh.begin()
         if domainClient == nil { await restoreDomainAccessSilently() }
         guard let domainClient else {
@@ -7038,6 +6998,9 @@ final class LiveAppModel {
             && appAccountGeneration == appGeneration && appCatalogRefresh.canPublish(catalogRevision)
         if canPublishCatalog {
             apply(appsResult, to: &appsRead)
+            if case let .success(catalog) = appsResult {
+                appWorkspaceReads.updateCatalog(catalog)
+            }
             refreshConversationIdentity()
         }
         apply(storeCatalogResult, to: &storeCatalogRead)
@@ -7054,9 +7017,13 @@ final class LiveAppModel {
            assistantLifecycleGeneration == lifecycleGeneration {
             assistantLifecycleCapability = lifecycleResult
         }
-        if canPublishCatalog, case let .success(catalog) = appsResult {
-            await refreshAppWorkspaces(catalog: catalog, client: domainClient, generation: appGeneration,
-                                       catalogRevision: catalogRevision)
+        if let slug, self.domainClient === domainClient, appAccountGeneration == appGeneration {
+            _ = await refreshAppWorkspace(slug: slug)
+        }
+        if canPublishCatalog, case let .success(catalog) = appsResult,
+           !Task.isCancelled, self.domainClient === domainClient, appAccountGeneration == appGeneration,
+           appCatalogRefresh.canPublish(catalogRevision) {
+            appWorkspaceReads.prefetch(catalog, fetch: domainClient.appWorkspace(slug:))
         }
         if let officialAccountsResult, let officialScope {
             guard self.domainClient === domainClient else {
@@ -7096,21 +7063,6 @@ final class LiveAppModel {
             guard let gallery = try? await client.lookGallery(), !Task.isCancelled,
                   let self, self.domainClient === client, self.appAccountGeneration == generation else { return }
             self.lookGallery = gallery.items
-        }
-    }
-
-    private func refreshAppWorkspaces(catalog: AppCatalogResponse,
-                                      client: NativeDomainClient, generation: UInt64,
-                                      catalogRevision: UInt64) async {
-        // Legacy catalog entries need a manifest for look data. Linked bots
-        // also use the manifest to expose their declared composer actions.
-        for descriptor in catalog.apps where descriptor.hasSurface && (
-            !descriptor.hasLookProjection || (descriptor.bot != nil && descriptor.link.state == .linked)
-        ) {
-            guard !Task.isCancelled, domainClient === client, appAccountGeneration == generation,
-                  appCatalogRefresh.canPublish(catalogRevision) else { return }
-            _ = await refreshAppWorkspace(for: descriptor, client: client, generation: generation,
-                                          catalogRevision: catalogRevision)
         }
     }
 

@@ -10,7 +10,7 @@ at `d5836e1c630197bead634292870c47a5887c53c3`.
 
 | Surface | Existing entry point and decision |
 | --- | --- |
-| Catalog and manifest | [AppCatalog.swift](../../ios/Sources/AtumNativeAPI/AppCatalog.swift) and [AppOnboarding.swift](../../ios/Sources/AtumNativeAPI/AppOnboarding.swift) decode `descriptor.look` as optional presentation. A supplied catalog projection takes precedence, including an explicit null. A matching-version manifest can supply the pack for any surfaced app whose catalog entry omits the field. Catalog refreshes carry a monotonic revision through roster and manifest publication. Panel reads and prefetches also share per-app manifest ordering. The catalog stays on `atum.app-catalog/1`, which the platform augments for negotiated requests. |
+| Catalog and manifest | [AppCatalog.swift](../../ios/Sources/AtumNativeAPI/AppCatalog.swift) and [AppOnboarding.swift](../../ios/Sources/AtumNativeAPI/AppOnboarding.swift) decode `descriptor.look` as optional presentation. A supplied catalog projection takes precedence, including an explicit null. A matching-version manifest can supply the pack for a surfaced app whose catalog entry omits the field. Catalog refreshes carry a monotonic revision for roster publication. Panel reads and background prefetch share a per-account workspace cache and in-flight requests keyed by app ID, slug, and version. The catalog stays on `atum.app-catalog/1`, which the platform augments for negotiated requests. |
 | App side panel | [AppPanelPages.swift](../../ios/Sources/AtumNativeAPI/AppPanelPages.swift) still owns panel pages and launch checks. [LookResolver.appPanel](../../ios/Sources/AtumNativeAPI/ResolvedLook.swift) puts the declared panel background first, then chrome, with each one's ink ramp. It resolves the opaque page base and computes its light or dark tone from relative luminance. |
 | Domain HTTP | [NativeDomainClient.swift](../../ios/Sources/AtumNativeAPI/NativeDomainClient.swift) advertises `X-Atum-Look-Pack: 1` on the existing catalog and manifest reads and `GET /api/matrix/v1/looks/gallery`. The optional gallery loads independently and keeps its last good result across transient failures and absent capability. The package reuses the bounded, redirect-refusing transport for the credential-free `GET /api/matrix/v1/look-assets/{sha256}`. |
 | Image cache | [MatrixAvatarThumbnailCache.swift](../../ios/App/Chat/Media/MatrixAvatarThumbnailCache.swift) and [LookAssets.swift](../../ios/Sources/AtumNativeAPI/LookAssets.swift) use separate instances of the extracted [AccountImageByteCache.swift](../../ios/Sources/AtumNativeAPI/AccountImageByteCache.swift). Look bytes are cached in memory after verification. The cache clears on account teardown and rejects results from an expired scope. The existing avatar adapter still uses the SDK-owned persistent Matrix media cache underneath. |
@@ -58,8 +58,59 @@ app sources passed Swift parsing. The native SwiftPM builder ran `LookPackTests`
 build lock with two jobs. All 137 tests passed and SwiftPM exited 0. The public
 guard also exited 0 on the implementation commit.
 
+### Review round 3
+
+- P2. Catalog refresh schedules serial prefetch in a background task. Onboarding
+  awaits only the selected app's workspace before scheduling that pass and
+  handing off to the chat. Direct opens reuse a matching workspace read in the
+  last minute. Background reads reuse it for an hour and can spend at most 100
+  attempts per rolling hour in the active account scope. The platform allows
+  120 per account per hour. A typed manifest 429 stops the pass and sets a
+  shared cooldown through `Retry-After`. Later refreshes can resume when the
+  delay expires. The cache and budget are in memory for this app session.
+  [LiveAppModel.swift:3546](../../ios/App/LiveAppModel.swift#L3546) ·
+  [LiveAppModel.swift:7021](../../ios/App/LiveAppModel.swift#L7021) ·
+  [AppWorkspaceReads.swift:91](../../ios/Sources/AtumNativeAPI/AppWorkspaceReads.swift#L91)
+- P3. A panel and prefetch share one flight for a matching app ID, slug, and
+  version. Starting a catalog refresh leaves manifest reads in place. A failed
+  refresh keeps the previous catalog, and a published catalog retires only
+  workspaces and flights for surfaces it no longer describes. The current
+  catalog separately controls look resolution, so `look: null` still withdraws
+  a fallback while the same workspace can supply valid panel pages. Account
+  retirement clears reads, snapshots, and quota state. Client replacement
+  cancels outstanding reads for that client.
+  [AppCatalog.swift:29](../../ios/Sources/AtumNativeAPI/AppCatalog.swift#L29) ·
+  [AppWorkspaceReads.swift:52](../../ios/Sources/AtumNativeAPI/AppWorkspaceReads.swift#L52) ·
+  [LiveAppModel.swift:6999](../../ios/App/LiveAppModel.swift#L6999)
+- Reused the existing manifest client and typed HTTP retry metadata. The OIDC
+  read path already joins a shared task by identity. Its grant-specific flight
+  and the official-accounts cadence each own one operation. Manifest reads
+  follow the shared-task pattern with a slot per app version and cooldown
+  shared across apps.
+  [NativeDomainClient.swift:400](../../ios/Sources/AtumNativeAPI/NativeDomainClient.swift#L400) ·
+  [Failure.swift:41](../../ios/Sources/AtumNativeAPI/Failure.swift#L41) ·
+  [OIDCRefresh.swift:169](../../ios/Sources/AtumNativeAPI/OIDCRefresh.swift#L169) ·
+  [OfficialAccounts.swift:158](../../ios/Sources/AtumNativeAPI/OfficialAccounts.swift#L158)
+
+The regression cases cover a suspended background pass, a panel joining that
+pass, cached reads across refreshes, an HTTP 429 with `Retry-After`, the
+rolling prefetch budget, a failed catalog refresh during a panel read, a
+catalog withdrawal during a manifest read, and version and account changes.
+[NativeDomainClientTests.swift:2536](../../ios/Tests/NativeDomainClientTests.swift#L2536)
+
+The focused run reuses the round 2 scratch directory in the same worktree. The
+lock acquisition timeout is 120 minutes.
+
+```sh
+TMPDIR=/Volumes/AtumTestFlight/w4-ah1-r3/tmp \
+  lockf -k -t 7200 /Volumes/AtumTestFlight/.heavy-build.lock \
+  swift test --package-path ios --scratch-path /Volumes/AtumTestFlight/w4-ah1-r2/build \
+  --build-system native -j 2 --filter '(LookPackTests|LookAssetTests|RoomLookTests|NativeDomainClientTests)'
+```
+
 The physical iPhone path remains unverified. It needs a signed-in desktop/phone
 pair to confirm how quickly the selected room's sync cache reflects updates in
 both directions, and the UI lane to check the exact bubbles, native font
-fallbacks, Moon raster composition, and panel tint. The application target
-will need its normal hosted build.
+fallbacks, Moon raster composition, and panel tint. Also check linked and guest
+onboarding with a cold catalog and open the panel while a catalog refresh is
+failing. The application target will need its normal hosted build.
