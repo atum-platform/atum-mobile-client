@@ -699,3 +699,38 @@ open" in UI shard 2 on two PRs that don't touch Drive: #116 (`40b3bc6`) and #118
 failure, because on these runners the parent menu sometimes closes or drops the
 tap. `chooseGroup` now dismisses the menu and reopens View options, up to three
 times, before it asserts. The hosted shard 2 run on #118 verifies the fix.
+
+Follow-up (#118 `ab4fbbc`, run 46212408080, shard 2): the reopen loop got the
+submenu open. "Không nhóm" was hittable at 286.4 s, and by the next poll the
+whole menu had closed by itself (the final lookups no longer find the item).
+It wasn't a copy mismatch. The 80c6be06 repin leaves
+`src.matrix.drive-copy.matrixDriveCopy.groups.none` at "Không nhóm" in vi, the
+same value the test's `Words.none` and `DrivePendingCopy` use. It wasn't
+offscreen either, since the item resolved as hittable first. The failure came
+right after search was dismissed, while the listing returned. Decision: test
+robustness, not an app change. Picker items inside a SwiftUI `Menu` don't
+reliably carry accessibility identifiers into the system menu, so an ID-based
+lookup wasn't adopted without a run to prove it. `chooseGroup` now treats
+open → Group → choice as one attempt and starts over from a dismissed menu if
+any step misses (three attempts). The capture also waits for
+`drive.search.scope` to disappear before the post-search group choice.
+
+## Home roster audit: unresolvable system UILabel (2026-11-29)
+
+`HomeShellUITests/testRosterAccessibilityAudit` failed in UI shard 0 on #118
+(`ab4fbbc`, run 46212408080) with one Dynamic Type finding whose target was gone
+when read: frame `(0, 0, 0, 0)`, no label, no identifier, element lookup
+retries failing, detail "…font size of this UILabel". The repin didn't cause
+it. The same finding appears on `feat/polish-p6-root-headers` `9f7ef84`
+(its UI shard 0), which still pins desktop `a13e7275`. No key the repin
+adds or changes is read by app code, and the only token change is the dark own
+bubble, while this audit runs in light mode. The app draws no `UILabel`: its
+text is SwiftUI and reports as `SwiftUI.AccessibilityNode`. So the target is a
+system label (navigation or tab bar) that gets rebuilt while the audit changes
+the text size. `auditIgnoringScrollEdges` now ignores a Dynamic Type finding
+only when it has all four of these: zero frame, empty label, empty identifier,
+and a detail ending "this UILabel". It logs
+`MEASURE audit.dynamicType ignored unresolvable system UILabel`. Targeted
+findings still fail. The SwiftUI-node findings on other branches (`home.filter.*`
+chips, the "Trợ lý mới" row) belong to those branches' new views and are not
+covered.
