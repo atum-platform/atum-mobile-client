@@ -25,9 +25,16 @@ struct AgentScreenHost: ViewModifier {
         return snapshot.statusKnown && snapshot.problem != .ownerOnly
     }
 
-    func body(content: Content) -> some View {
+    /// Watch opens the Screen; nil while it is unavailable. A `return` gives
+    /// the closure its `@MainActor` type; a closure inside a ternary is typed
+    /// as a plain `() -> ()` and does not convert to the environment value.
+    private var watch: (@MainActor () -> Void)? {
+        guard available else { return nil }
         let opener = $presented
-        let watch: (@MainActor () -> Void)? = available ? { opener.wrappedValue = true } : nil
+        return { opener.wrappedValue = true }
+    }
+
+    func body(content: Content) -> some View {
         content
             .environment(\.agentScreenWatch, watch)
             .task(id: Probe(roomID: entry?.roomID, working: working)) {
