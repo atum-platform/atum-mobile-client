@@ -529,3 +529,20 @@ identifier and the company's name.
 
 See the locked run entry below. Not run: `swift build` / `swift test`, because
 no Swift package code changed (`ios/Sources` untouched).
+
+### Locked run (fix round 4): queued, not yet run
+
+- Script `/Volumes/AtumTestFlight/polish-p6/fix4/locked-run.sh`, under
+  `lockf -k /Volumes/AtumTestFlight/.heavy-build.lock`, queued 29 Nov 12:48
+  (+07) for head `36d1f6f`. At 14:48 it still had not got the lock: four
+  other lanes were ahead of it.
+- It runs one Debug `build-for-testing` (iPhone 16e simulator, arm64,
+  `CODE_SIGNING_ALLOWED=NO`, DerivedData `polish-p6/dd`). Then, once each:
+  `HomeShellUITests`, `ChatPanelUITests`, `AppSidePanelUITests`,
+  `TeamSpaceRevampUITests`, `TeamSpaceInviteUITests` and
+  `TeamSpaceDailyUITests`. Results go to `polish-p6/fix4/` (`run.txt`,
+  `build.log`, `ui.log`, `ui.summary.txt`, `ui-*.xcresult`).
+- **Not verified yet:** none of r4's SwiftUI has been compiled, and its UI
+  test changes have not run. The run must also confirm two things:
+  `toolbar(removing: .title)` keeps the name for VoiceOver on iOS 26, and
+  the Team Space logo menu opens the switcher.
