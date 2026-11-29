@@ -694,6 +694,9 @@ struct AppRoot: View {
             do { try await Task.sleep(for: Router.chatRestoreHold(for: intent.entry)) } catch { return }
             router.endChatRestore(intent.id)
         }
+        .onChange(of: model.shareIntakeInput(rooms: presentation.rooms.rooms), initial: true) { _, input in
+            model.updateShareIntake(input)
+        }
         // Communication notifications: what only the app knows about a room
         // (assistant/app faces, Team Space names and logos) for the extension.
         .task(id: NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
