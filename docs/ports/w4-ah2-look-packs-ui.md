@@ -168,3 +168,7 @@ restyles, and their scenarios pass no look flag, so they must stay unchanged.
   VoiceOver order in the picker.
 - The UI tests themselves, which will run on a hosted runner, and their
   screenshots.
+
+## Lane check fix (29 Nov, coordinator)
+
+Hosted lane check 46265481272 failed to compile: `textBubble(speech:)` still took a `String` after P7 moved row speech to `RowSpeech`. The parameter now takes `RowSpeech`. Main (`2f25e94b`, chat parity #119) merged in afterwards.

@@ -252,7 +252,7 @@ struct MessageBubbleRow: View {
     /// A text bubble (with its quote when it has one). On a look it takes the
     /// look's fill, text, border and corners (`ChatBubbleLook`).
     @ViewBuilder private func textBubble(_ theme: ChatTheme, shape standardShape: UnevenRoundedRectangle,
-                                         fill standardFill: Color, speech: String) -> some View {
+                                         fill standardFill: Color, speech: RowSpeech) -> some View {
         let style = bubbleStyle(theme, standardShape: standardShape, standardFill: standardFill)
         let shape = style.shape
         let fill = style.fill
