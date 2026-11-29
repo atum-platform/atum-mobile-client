@@ -690,3 +690,12 @@ counts above; the partial Store bundle fails its reader with a missing
 `Info.plist`. ChatInfo, workflow quarantine/local-only lists, product copy
 and Release behavior are unchanged. No push, PR, hosted CI, deployment,
 paid API or other agent was started.
+
+## Drive Group submenu on hosted runners (2026-11-29)
+
+`DriveRevampUITests/testCaptureDriveSurfaces` failed with "Group menu did not
+open" in UI shard 2 on two PRs that don't touch Drive: #116 (`40b3bc6`) and #118
+(`e44b577`). The single extra tap on the Group button couldn't recover the
+failure, because on these runners the parent menu sometimes closes or drops the
+tap. `chooseGroup` now dismisses the menu and reopens View options, up to three
+times, before it asserts. The hosted shard 2 run on #118 verifies the fix.

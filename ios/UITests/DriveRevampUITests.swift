@@ -62,20 +62,31 @@ final class DriveRevampUITests: AtumUITestCase {
     }
 
     @MainActor private func chooseGroup(_ app: XCUIApplication, _ label: String, words: Words) {
-        openViewOptions(app)
         // iOS 27 exposes the submenu as a button with its localized title.
-        let group = menuItem(app, words.group)
-        XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable Group menu")
-        let submenuItem = menuItem(app, words.none)
-        group.tap()
-        if !submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8),
-           group.exists, group.isHittable {
-            // The parent menu is still open. A slow menu can miss this tap.
-            group.tap()
-        }
         // None is unique to the submenu. Size also exists in the parent menu.
-        XCTAssertTrue(submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 15),
-                      "Group menu did not open")
+        let submenuItem = menuItem(app, words.none)
+        var opened = false
+        // Hosted runners sometimes drop the submenu tap or close the parent
+        // menu (#116 and #118 shard 2, 29 Nov). Retapping can't recover a
+        // closed menu, so dismiss and reopen the whole menu, up to three times.
+        for attempt in 1...3 where !opened {
+            openViewOptions(app)
+            let group = menuItem(app, words.group)
+            XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable Group menu")
+            group.tap()
+            opened = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
+            if !opened, group.exists, group.isHittable {
+                group.tap()
+                opened = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
+            }
+            if !opened, attempt < 3 {
+                // Close whatever menu is left before reopening.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+                _ = app.buttons["drive.viewOptions"].firstMatch
+                    .wait(for: \.isHittable, toEqual: true, timeout: 5)
+            }
+        }
+        XCTAssertTrue(opened, "Group menu did not open")
         let button = menuItem(app, label)
         XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable group choice \(label)")
         button.tap()
