@@ -2769,7 +2769,6 @@ import AtumChat
         XCTAssertEqual(reads.workspace(for: newerApp), newerWorkspace)
 
         reads.reset()
-       -        reads.updateCatalog(upgraded)
         XCTAssertNil(reads.workspace(for: newerApp))
         reads.updateCatalog(upgraded)
         var fetchedAgain = false

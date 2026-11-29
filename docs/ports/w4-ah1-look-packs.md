@@ -98,6 +98,10 @@ rolling prefetch budget, a failed catalog refresh during a panel read, a
 catalog withdrawal during a manifest read, and version and account changes.
 [NativeDomainClientTests.swift:2536](../../ios/Tests/NativeDomainClientTests.swift#L2536)
 
+The changed app source passed Swift parsing. The workspace reader and focused
+XCTest sources passed direct Swift type-checks. `python3 scripts/design_lint.py`
+exited 0.
+
 The focused run reuses the round 2 scratch directory in the same worktree. The
 lock acquisition timeout is 120 minutes.
 
