@@ -110,3 +110,5 @@ W4-AK1 engine (`docs/ports/w4-ak1-pets-place-engine.md`).
   (19 tests), Debug parsing of the changed Swift files, and the copy-key,
   design-lint and iOS project-source Python tests (24 tests). Hosted app and
   UI execution goes through the coordinator with the inputs above.
+
+- 30 Nov 2026 (coordinator): hosted lane check 46284133026 failed to compile: `@Observable` on the private `ScriptedAssistantProjections.PlaceFixture` (the macro's generated extension can't see a `private` type). Made the debug-only fixture internal; no behaviour change.

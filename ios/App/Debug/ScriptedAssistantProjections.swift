@@ -48,7 +48,7 @@ enum ScriptedAssistantProjections {
     }()
 
     @MainActor @Observable
-    private final class PlaceFixture {
+    final class PlaceFixture {
         var value: AgentPlaceProjection?
         private let pending: Bool
 
