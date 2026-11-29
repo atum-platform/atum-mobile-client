@@ -474,14 +474,13 @@ struct ChatLookOptionsRow: View {
 /// The background picker, pushed inside the chat's panel (desktop
 /// `look/look-picker.tsx`): Default, Atum and From apps, each a grid of
 /// thumbnails; the choice shows on the chat at once and is saved to the
-/// room's private account data. The private note sits under the title; a
-/// refused save shows the failure band. Close shuts the panel.
+/// room's private account data. The private note leads the list. A
+/// refused save shows the failure band. The system Back returns to the panel.
 struct ChatLookPickerPage: View {
     let design: LiveDesign
     let look: ChatLookContext
     /// The window's own scheme: the picker is Atum's sheet, never the ground's.
     let windowScheme: ColorScheme
-    let close: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -529,16 +528,6 @@ struct ChatLookPickerPage: View {
         .background(atum.color(.ground, scheme: windowScheme).ignoresSafeArea())
         .environment(\.colorScheme, windowScheme)
         .phoneScreenName(ChatCopy.text(design, .background))
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(action: close) {
-                    atum.barIcon(.close)
-                }
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel(ChatCopy.text(design, .close))
-                .accessibilityIdentifier("look.close")
-            }
-        }
         .accessibilityIdentifier("look.picker")
         .onChange(of: session.failed) { _, failed in
             // Desktop's band is `role="alert"`.

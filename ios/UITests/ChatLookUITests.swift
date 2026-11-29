@@ -44,6 +44,19 @@ final class ChatLookUITests: TranscriptUITestCase {
         XCTAssertTrue(element(app, "look.picker").waitForExistence(timeout: 3), boundedHierarchy(app))
     }
 
+    @MainActor
+    private func goBackFromPicker(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
+        let candidates = app.navigationBars.buttons.matching(identifier: "BackButton")
+        // The covered chat still has a Back button in the accessibility tree.
+        func hittableBack() -> XCUIElement? { candidates.allElementsBoundByIndex.first(where: \.isHittable) }
+        XCTAssertTrue(waitFor(5) { hittableBack() != nil }, boundedHierarchy(app), file: file, line: line)
+        XCTAssertFalse(element(app, "look.close").exists, "The pushed picker has Back only", file: file, line: line)
+        try XCTUnwrap(hittableBack(), file: file, line: line).tap()
+        XCTAssertTrue(element(app, "look.picker").waitForNonExistence(timeout: 5), file: file, line: line)
+        XCTAssertTrue(element(app, "info.background").waitForExistence(timeout: 5), boundedHierarchy(app),
+                      file: file, line: line)
+    }
+
     /// Moon's chat stands on its ground with its own bubbles; the picker lists
     /// Default, Atum and From apps with Default chosen; Dusk shows at once,
     /// is saved once, and stays chosen when sync agrees.
@@ -95,8 +108,11 @@ final class ChatLookUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, "look.saveFailed").exists)
         keepScreenshot("ah2-picker-dusk-chosen-light-vi", of: app)
 
-        XCTAssertEqual(element(app, "look.close").label, "Đóng")
-        element(app, "look.close").tap()
+        try goBackFromPicker(app)
+        let close = element(app, "info.close")
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5), boundedHierarchy(app))
+        XCTAssertEqual(close.label, "Đóng thông tin hội thoại")
+        close.tap()
         XCTAssertTrue(waitFor(3) { !self.element(app, "info.sheet").exists }, "Close did not close the panel")
         keepScreenshot("ah2-moon-bubbles-dusk-ground-light-vi", of: app)
     }
@@ -143,9 +159,10 @@ final class ChatLookUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(2) { defaultTile.isSelected && !dusk.isSelected }, "the previous choice did not return")
         keepScreenshot("ah2-picker-save-failed-light-vi", of: app)
         // Leaving the picker clears the band.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(element(app, "info.background").waitForExistence(timeout: 3))
-        element(app, "info.background").tap()
+        try goBackFromPicker(app)
+        let row = element(app, "info.background")
+        XCTAssertTrue(revealByScrolling(row, in: panelList(app), up: true), boundedHierarchy(app))
+        row.tap()
         XCTAssertTrue(element(app, "look.picker").waitForExistence(timeout: 3))
         XCTAssertFalse(element(app, "look.saveFailed").exists)
     }

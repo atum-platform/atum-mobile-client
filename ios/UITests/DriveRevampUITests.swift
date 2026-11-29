@@ -140,7 +140,13 @@ final class DriveRevampUITests: AtumUITestCase {
         let list = menuItem(app, words.list)
         XCTAssertTrue(list.wait(for: \.isHittable, toEqual: true, timeout: 5), "no List choice")
         list.tap()
-        app.buttons["account.close"].firstMatch.tap()
+        let back = app.navigationBars.buttons.matching(identifier: "BackButton").firstMatch
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5), "no Back from Settings › Drive")
+        back.tap()
+        let done = app.buttons.matching(identifier: "account.close").firstMatch
+        XCTAssertTrue(done.wait(for: \.isHittable, toEqual: true, timeout: 5), "no Done on the Settings index")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "Settings stayed open")
         XCTAssertTrue(element(app, "drive.list").waitForExistence(timeout: 5),
                       "List chosen in Settings is not Drive's view")
     }

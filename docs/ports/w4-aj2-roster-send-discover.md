@@ -199,3 +199,13 @@ Branch `fix/r15-settings-roster-looks-r1` (from `cccb35fb`).
 - `app_tests`: `AtumMobileTests/HomeSearchControllerTests`
 - `swift_filter`: `ChatRoomListFilterTests|ChatRoomListFilterSessionTests`
 - UI classes: `HomeSearchM1CaptureUITests`
+
+### 30 Nov 2026 · r16 hosted failure follow-up
+
+Run 46290816413 could not find the native menu's “Search in” section header
+as a static text element. The UI test checks that both scope choices are
+absent on the roster and available in the funnel before search, in order
+after Unread. It also checks that the category filter is absent from the
+funnel during a search. The app-level copy test still verifies the exact
+section title and choice labels in every locale. Desktop's funnel order
+and the phone menu implementation are unchanged.

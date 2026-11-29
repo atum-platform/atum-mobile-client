@@ -66,9 +66,9 @@ final class AgentScreenGlueTests: XCTestCase {
     func testSameRoomScopeStopDismissesTheScreenAndRemovesWatch() async throws {
         try await withOpenScreen { screen, router, host in
             screen.stop()
-            await self.until {
+            try await self.until("the stopped Screen to close and Watch to disappear") {
                 screen.snapshot.phase == .idle && !router.hasActivePresentation
-                    && host.presentedViewController == nil && self.watchButton(in: host.view) == nil
+                    && host.presentedViewController == nil && self.watchButton(in: host) == nil
             }
             XCTAssertEqual(router.activeRoomID, Self.roomID)
         }
@@ -77,9 +77,9 @@ final class AgentScreenGlueTests: XCTestCase {
     func testRouterReopeningCurrentRoomDismissesTheScreen() async throws {
         try await withOpenScreen { screen, router, host in
             router.open(roomId: Self.roomID)
-            await self.until {
+            try await self.until("the reopened chat to dismiss the Screen and show Watch") {
                 screen.snapshot.phase == .idle && host.presentedViewController == nil
-                    && self.watchButton(in: host.view) != nil
+                    && self.watchButton(in: host) != nil
             }
             XCTAssertFalse(router.hasActivePresentation)
             XCTAssertEqual(router.activeRoomID, Self.roomID)
@@ -126,6 +126,7 @@ final class AgentScreenGlueTests: XCTestCase {
             initial: [ChatItem(id: "hello", kind: .message, body: "Hello")],
             steps: [.init(at: 0.01, .typing([user]))], names: [user: "Atum"]))
         await store.attach(source: source)
+        try await until("the scripted typing footer") { ChatScreen.agentWorking(store.snapshot.rows) }
 
         let screen = ScriptedAgentScreen(mode: .connecting)
         let router = Router()
@@ -147,31 +148,50 @@ final class AgentScreenGlueTests: XCTestCase {
         window.layoutIfNeeded()
         host.view.layoutIfNeeded()
 
-        await until { self.watchButton(in: host.view) != nil }
-        XCTAssertTrue(try XCTUnwrap(watchButton(in: host.view)).accessibilityActivate())
-        await until { router.hasActivePresentation && screen.snapshot.phase == .connecting }
+        try await until("Watch in the chat") { self.watchButton(in: host) != nil }
+        let watch = try XCTUnwrap(watchButton(in: host))
+        guard watch.accessibilityActivate() else {
+            XCTFail("Watch could not be activated")
+            return
+        }
+        try await until("the actual Screen presentation") {
+            router.hasActivePresentation && screen.snapshot.phase == .connecting
+                && host.presentedViewController != nil
+        }
         try await check(screen, router, host)
     }
 
-    private func watchButton(in root: NSObject) -> NSObject? {
-        if root.isAccessibilityElement,
-           (root as? any UIAccessibilityIdentification)?.accessibilityIdentifier == "chat.agentScreen.watch" {
+    private func watchButton(in host: UIHostingController<RoutedChat>) -> NSObject? {
+        let label = host.rootView.design.text(AgentScreenCopyKey.watch)
+        return watchButton(in: host.view, label: label)
+    }
+
+    private func watchButton(in root: NSObject, label: String) -> NSObject? {
+        // The in-process SwiftUI accessibility nodes need not conform to
+        // UIAccessibilityIdentification, even when XCUITest can see their IDs.
+        if root.isAccessibilityElement, root.accessibilityTraits.contains(.button),
+           root.accessibilityLabel == label {
             return root
         }
         let count = root.accessibilityElementCount()
         let children = root.accessibilityElements ?? (count > 0 && count != NSNotFound
-            ? (0..<count).compactMap { root.accessibilityElement(at: $0) }
-            : (root as? UIView)?.subviews ?? [])
+            ? (0..<count).compactMap { root.accessibilityElement(at: $0) } : [])
         for case let child as NSObject in children {
-            if let button = watchButton(in: child) { return button }
+            if let button = watchButton(in: child, label: label) { return button }
+        }
+        // Some containers expose virtual elements alongside UIKit subviews.
+        let subviews = (root as? UIView)?.subviews ?? []
+        for child in subviews where !children.contains(where: { ($0 as? UIView) === child }) {
+            if let button = watchButton(in: child, label: label) { return button }
         }
         return nil
     }
 
-    private func until(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+    private func until(_ description: String, _ condition: () -> Bool,
+                       file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(condition(), "Timed out waiting for the Screen presentation", file: file, line: line)
+        _ = try XCTUnwrap(condition() ? true : nil, "Timed out waiting for \(description)", file: file, line: line)
     }
 
     private func enableAccessibilityAutomation() throws -> () -> Void {

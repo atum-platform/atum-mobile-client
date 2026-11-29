@@ -327,3 +327,13 @@ PENDING keys were added. The retired moniker is not rendered.
 - `app_tests`: `AccountSettingsStateTests SettingsRouteTests S2StateTests`
 - `swift_filter`: `TeamSpaceRevampPolicyTests|DriveArrangementTests`
 - UI classes: `HomeShellUITests DriveRevampUITests AccountConnectionsUITests`
+
+### 30 Nov 2026 · r16 hosted failure follow-up
+
+- Run 46290812347 called the balance template without its required value in
+  all five locales. The copy inventory now passes a sample total and
+  requires it in the rendered string. The app already passes the formatted
+  total, as desktop does. The test for the total-only line still runs.
+- In run 46290816413 the Drive settings test selected List and then looked
+  for Done on the pushed Drive settings page. It now goes Back to the
+  Settings index, taps Done there and checks that Drive draws the list.

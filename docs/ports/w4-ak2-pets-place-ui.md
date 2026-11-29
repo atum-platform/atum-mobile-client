@@ -112,3 +112,12 @@ W4-AK1 engine (`docs/ports/w4-ak1-pets-place-engine.md`).
   UI execution goes through the coordinator with the inputs above.
 
 - 30 Nov 2026 (coordinator): hosted lane check 46284133026 failed to compile: `@Observable` on the private `ScriptedAssistantProjections.PlaceFixture` (the macro's generated extension can't see a `private` type). Made the debug-only fixture internal; no behaviour change.
+
+### 30 Nov 2026 · r16 hosted failure follow-up
+
+Run 46290797817 passed the keyboard geometry and Send checks, then timed out
+reading the draft from `row.latest`. The fixture can add an assistant reply
+three seconds after sending, during the runner's accessibility reads. The
+test now waits for the outgoing bubble containing the draft in the
+transcript. It still checks that the current newest message, companion and
+Send are arranged correctly before the tap.

@@ -325,3 +325,14 @@ Recorded in the session's final report and the coordinator's lane check.
 - UI classes: `ChatLookUITests AppSidePanelUITests ChatPanelUITests ComposerAndMenuUITests`
 
 - 30 Nov 2026 (coordinator): hosted lane check 46285854226 failed to compile. `LookSendButtonStyle` forwarded to `PlainButtonStyle().makeBody`, which takes a primitive-style configuration. The call site now picks `.plain` when no look accent is set (unchanged visuals) and `LookSendButtonStyle` only with an accent. `testTheBalanceLineCarriesOnlyTheTotal` is `@MainActor` because `AccountSettingsCopy` is main-actor isolated.
+
+### 30 Nov 2026 · r16 hosted failure follow-up
+
+Run 46290816413 found a chat monogram at the position the test treated as the
+picker title. L1 already replaced that positional check with an assertion
+that the picker draws no title. The refused-save test also tapped the covered
+chat's Back button. Both tests now use the hittable system Back in the
+presented picker. Back returns to the panel and clears the failure through
+the existing disappearance handler. The picker is a pushed page and now
+follows P6 by leaving the X on the panel root. The host still supplies Escape
+while the picker is open.

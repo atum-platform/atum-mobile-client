@@ -126,6 +126,11 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
                 && send.frame.maxY <= keyboard.frame.minY + Self.framePoints
         }, boundedHierarchy(app))
         send.tap()
-        XCTAssertTrue(waitFor(5) { newest.exists && newest.label.contains(draft) }, boundedHierarchy(app))
+        // The scripted assistant can reply before XCUI samples the transcript,
+        // so find the outgoing bubble by its own text after the tap.
+        let sent = element(app, AccessibilityID.transcript).descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "message.body.", draft))
+            .firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 10), "Sent draft did not appear: \(boundedHierarchy(app))")
     }
 }

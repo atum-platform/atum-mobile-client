@@ -83,8 +83,7 @@ struct ChatPanelHost: View {
                         }
                     case .background:
                         if let look = actions.look {
-                            ChatLookPickerPage(design: design, look: look, windowScheme: windowScheme,
-                                               close: close)
+                            ChatLookPickerPage(design: design, look: look, windowScheme: windowScheme)
                         }
                     }
                 }

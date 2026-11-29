@@ -141,3 +141,15 @@ Verified locally without `xcodebuild`. AtumChat, AtumNativeAPI and AtumDesign we
 The package test, app and test source parsing, and the copy, design and project-source Python suites passed locally. Hosted app-test classes are `AgentScreenGlueTests S2StateTests`. The Swift filter is `AgentScreen`, and the UI test classes are `AgentScreenUITests AgentDeskBellUITests`. The coordinator runs the app and UI tests. The two pending copy keys remain a follow-up.
 
 - 30 Nov 2026 (coordinator): hosted lane check 46284420337 failed to compile: `@Observable private final class Dismissal` in `AgentScreenGlueTests`. The test helper is now internal; no app change.
+
+### 30 Nov 2026 · r16 hosted failure follow-up
+
+- Run 46290803625 failed during setup in both dismissal tests. The UI run
+  46290807546 opened Watch successfully. The in-process harness now waits for
+  the scripted working footer, finds the Watch button by its exported label
+  and button trait, and activates it. It requires a presented cover before
+  testing either dismissal and reports the first unmet precondition.
+- Run 46290807546 exposed the visible “Chat” text as the toolbar button's
+  accessible name. Desktop's compact workbench uses “Back to the chat” for
+  that name. The phone supplies that copy on the toolbar label and its
+  button, and the UI test asserts it on the navigation bar button.

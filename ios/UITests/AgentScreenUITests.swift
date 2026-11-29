@@ -60,7 +60,8 @@ final class AgentScreenUITests: TranscriptUITestCase {
             XCTAssertTrue(element(app, "agentScreen.reconnect").isHittable, "Reconnect: \(tag)")
             XCTAssertEqual(element(app, "agentScreen.reconnect").label, "Reconnect")
             XCTAssertTrue(element(app, "agentScreen.line").label.hasPrefix("Atum's browser in the cloud."))
-            XCTAssertEqual(element(app, "agentScreen.back").label, "Back to the chat")
+            let back = app.navigationBars.buttons.matching(identifier: "agentScreen.back").firstMatch
+            XCTAssertEqual(back.label, "Back to the chat")
             XCTAssertFalse(element(app, "agentScreen.keyboard").exists, "no keyboard while watching")
             keepScreenshot("w4-ag2-watch-\(tag)", of: app)
 
@@ -105,7 +106,7 @@ final class AgentScreenUITests: TranscriptUITestCase {
             XCTAssertTrue(wait(chip, label: "Atum is using the screen"), chip.label)
             XCTAssertTrue(wait(primary, label: "Take over"), primary.label)
 
-            element(app, "agentScreen.back").tap()
+            back.tap()
             XCTAssertTrue(element(app, "chat.agentScreen.watch").waitForExistence(timeout: 5), boundedHierarchy(app))
             XCTAssertTrue(waitFor(3) { self.probeLines("agent-screen.txt").contains { $0.text == "close" } },
                           "closing the Screen closes the viewer and sends nothing")

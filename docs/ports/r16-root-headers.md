@@ -91,3 +91,18 @@ Hosted CI should run: `HomeShellUITests`, `AgentDeskBellUITests`,
 Known risk: the P6 Company and Team Space edits applied cleanly in a 3-way
 apply, but they have not been compiled against r15 yet. The hosted build is the
 first type check.
+
+### 30 Nov 2026 · hosted failure follow-up on r16
+
+The wallpaper picker now follows the Back rule for a pushed chat panel page.
+Its panel root keeps the X, and the host keeps the Escape shortcut. The
+wallpaper UI tests check Back at the picker and Close at the panel root.
+The Drive test follows the existing Back then Done route through Settings.
+The Screen toolbar keeps the desktop's short visual text and uses the
+desktop's longer accessible label.
+
+Hosted AppTests to run: `AgentScreenGlueTests`, `AccountSettingsStateTests`,
+`HomeSearchControllerTests`. Hosted UI classes to run:
+`AgentScreenUITests`, `AgentPlacePetUITests`, `ChatLookUITests`,
+`HomeSearchM1CaptureUITests`, `DriveRevampUITests`, `ChatPanelUITests`,
+`AppSidePanelUITests`.
