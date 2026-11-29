@@ -163,3 +163,20 @@ desktop name “Back to the chat” and the same Close action. The exact
 accessibility assertion remains in `AgentScreenUITests`. The app source
 parsed locally and `AgentScreenCopyTests` passed in SwiftPM. The hosted
 accessibility tree needs confirmation.
+
+### 30 Nov 2026 · CI fix r3: the back name is an iOS 27 behaviour
+
+PR #125 run 46313770024 (head `8f33808f`) still read “Chat”. A focused hosted
+run (46318530590, `wip/r16-back-label`) with the title hidden by an empty
+principal item instead of `toolbar(removing: .title)` read “Chat” too, so the
+no-titles port is not the cause. Hosted runners use Xcode 26.6 with an
+iOS 26.2 simulator; this test only ever passed on the build Mac (Xcode 27,
+iOS 27). On iOS 26.2 the system bar names a titled bar button by its visible
+title and ignores `.accessibilityLabel` and `.accessibilityRepresentation`.
+
+Fix: the page keeps the plain `.accessibilityLabel` that passed in W4-AG2 (no
+visual change), and
+`AgentScreenUITests/testWatchTakeOverAndHandBackAndContinueInLightDarkAndAXXL`
+joins `LOCAL_ONLY_TESTS` in `ui-tests.yml`, so it runs on the build Mac's
+iOS 27 runtime. Known gap: VoiceOver on iOS 26 says “Chat” for this button.
+Follow-up in atum-platform/atum-mobile#47.

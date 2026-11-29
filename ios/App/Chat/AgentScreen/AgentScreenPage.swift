@@ -45,12 +45,8 @@ struct AgentScreenPage: View {
                         Label(design.text(AgentScreenCopyKey.backToChat), image: design.symbol("ChevronLeft"))
                             .labelStyle(.titleAndIcon)
                     }
-                    // The toolbar otherwise derives its name from the visible title.
-                    .accessibilityRepresentation {
-                        Button(action: close) {
-                            Text(verbatim: design.text(AgentScreenCopyKey.backToChatLabel))
-                        }
-                    }
+                    // iOS 27 reads this name; the iOS 26 bar reads the visible title.
+                    .accessibilityLabel(design.text(AgentScreenCopyKey.backToChatLabel))
                     .accessibilityIdentifier("agentScreen.back")
                 }
             }
