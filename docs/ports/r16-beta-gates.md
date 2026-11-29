@@ -121,8 +121,8 @@ The old port docs stay as they were: `w4-z1-beta-features.md`,
   AtumChatTests). `AtumCopyTests` now also pins `teamSpaceSoon` and
   `discover.unavailable` in all five locales.
 - `python3 scripts/design_lint.py`: OK (597 baseline findings, baseline unchanged).
-- `python3 scripts/public_guard.py --base origin/main --head HEAD`: see the
-  commit message.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD`: exit 0
+  (`PASS: 59 new commits`, no leaks found). `git diff --check` is clean.
 - Hosted CI should run: the AppTests `StoreCommercePresentationTests`
   (including the new `testOnlyAnUnavailableAppHasAReasonLine`),
   `ListingHireStateTests` and `AccountSettingsStateTests`, and these UI tests:
