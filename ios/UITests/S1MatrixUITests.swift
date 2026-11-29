@@ -309,13 +309,14 @@ final class BotRoomUITests: TranscriptUITestCase {
             .firstMatch.exists, "the approved waiting state stays attached to an assistant row")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Moon'"))
             .firstMatch.exists, "a Moon row is listed")
-        // An app row without a room would read "<name>, Cửa hàng"; the one
-        // element that says "Cửa hàng" is the bottom bar's Store tab.
+        // An app row without a room would read "<name>, Khám phá"; the one
+        // element that says "Khám phá" is the bottom bar's Discover tab.
         let storeTab = app.buttons.matching(identifier: "phone.tab.store")
         record("moonNoRoom.storeLabels", (0..<storeTab.count).map { storeTab.element(boundBy: $0).label })
-        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS ', Cửa hàng'"))
-            .firstMatch.exists, "a row opens the Store")
-        XCTAssertEqual(storeTab.count, 1, "only the bottom bar's Store tab")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS ', Khám phá'"))
+            .firstMatch.exists, "a row opens Discover")
+        XCTAssertEqual(storeTab.count, 1, "only the bottom bar's Discover tab")
+        XCTAssertEqual(storeTab.firstMatch.label, "Khám phá")
         assertNoBannedWords(app)
         keepScreenshot("moon-no-room", of: app)
     }

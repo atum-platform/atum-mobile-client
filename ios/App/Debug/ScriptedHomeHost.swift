@@ -226,10 +226,10 @@ struct ScriptedHomeHost: View {
                             Text(verbatim: rows.first(where: { $0.id == roomID })?.title ?? "")
                                 .font(.headline)
                                 .accessibilityIdentifier("home.scripted.destination.title")
-                            // The chat's Store link (an assistant card's
+                            // The chat's Discover link (an assistant card's
                             // shelf), the live way out of a chat to a tab.
                             Button { router.openStore(shelf: .pets) } label: {
-                                Text(verbatim: "Store")
+                                Text(verbatim: PhoneTabCopy.title(for: .store, design: design))
                             }
                             .accessibilityIdentifier("home.scripted.destination.store")
                         }

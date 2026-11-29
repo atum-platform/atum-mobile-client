@@ -748,9 +748,10 @@ struct HomeScreen: View {
     }
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
     /// the top centre): the account face (44 circle) leading, the Kit search
-    /// field in the middle, the glass plus (44) trailing. While searching,
-    /// Cancel replaces the face and the plus. At accessibility sizes the face
-    /// and plus sit on their own row above the field.
+    /// field in the middle, the roster filter's glass funnel (44) beside it,
+    /// the glass plus (44) trailing. While searching, Cancel replaces the face
+    /// and the plus; the funnel stays. At accessibility sizes the face and plus
+    /// sit on their own row above the field and the funnel.
     ///
     /// The field is one stable child of its row in every state: only the
     /// controls around it come and go. Rebuilding it on focus (an `if` that
@@ -770,6 +771,10 @@ struct HomeScreen: View {
             HStack(spacing: 10) {
                 if !accessible && !searching { accountButton }
                 searchField
+                // Desktop #190: search, then the roster filter, then the
+                // plus. It stays beside the field while searching, so the
+                // private scope is chosen there before typing.
+                filterButton
                 if searching {
                     Button(copy(.cancel)) { endSearch() }
                         .buttonStyle(.plain)
@@ -782,16 +787,6 @@ struct HomeScreen: View {
                     createButton
                 }
             }
-            // S2: the device-only scope is chosen before typing; S16: the
-            // list filter while not searching. One slot, never both.
-            if searching, let search, search.offersDeviceScope {
-                HomeSearchScopeChips(design: design, scope: search.scope) { scope in
-                    search.select(scope)
-                }
-            } else if !searching, !presentation.rows.isEmpty {
-                HomeFilterChips(design: design, selection: filterSession.effective(in: availableFilters),
-                                available: availableFilters, select: selectFilter)
-            }
         }
         .padding(.horizontal, atum.kit.space(.s4))
         .padding(.top, 2)
@@ -801,6 +796,30 @@ struct HomeScreen: View {
     }
 
     private var searching: Bool { searchFocused || !query.isEmpty || scope == .deviceOnly }
+
+    /// S2 and S16 in desktop #190's one funnel menu: the list filter while
+    /// not searching (search looks through every chat), and "Search in"
+    /// whenever this session offers private search, with or without rows.
+    private var filterMenu: ChatRoomListFilterMenu {
+        ChatRoomListFilterMenu(selection: filterSession.effective(in: availableFilters),
+                               available: availableFilters,
+                               offersListFilter: !searching && !presentation.rows.isEmpty,
+                               searchScope: search?.offersDeviceScope == true ? scope : nil)
+    }
+
+    private var filterButton: some View {
+        HomeRosterFilterButton(design: design, menu: filterMenu, selectFilter: selectFilter,
+                               selectScope: selectSearchScope)
+    }
+
+    /// The controller clears the field before anything is typed in the new
+    /// scope (#119's `select`). The private scope is then searched by typing,
+    /// so the field takes focus.
+    private func selectSearchScope(_ next: GlobalChatSearchScope) {
+        guard let search else { return }
+        search.select(next)
+        if next == .deviceOnly { searchFocused = true }
+    }
 
     /// The field's text belongs to the search controller (its input token
     /// drops a keystroke from a replaced scope).

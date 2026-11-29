@@ -3,7 +3,8 @@ import AtumNativeAPI
 import SwiftUI
 
 // ML3 S1/S2/S16 Home views: mockup M1 (`m1-p-results`), desktop #158
-// (`roster-message-results.tsx`) and #154 (roster filter). Values come from
+// (`roster-message-results.tsx`), #154 (roster filter) and #190 (search scope
+// inside the roster filter menu). Values come from
 // `HomeSearchController.shown` and `ChatRoomListFilterSession`; these views
 // only draw them.
 
@@ -34,105 +35,81 @@ struct HomeSearchWords {
     }
 }
 
-/// A Kit chip (`.ak-chip`): a capsule, 32 pt, quiet outline; the chosen chip
-/// is ink with on-ink words. Disabled chips stay in place (no layout jump)
-/// and read as unavailable.
-struct HomeChip: View {
+/// Desktop #190's roster filter (`roster-filter-button.tsx`): one funnel
+/// beside the search field, the same 44 pt glass circle as the plus. Its menu
+/// holds the S16 list filter (All, then only the filters with something to
+/// show) and, wherever private search is offered, "Search in" with Plain
+/// chats and Private · This device: the scope never sits as a raw row on the
+/// roster (owner, 29 Nov). Each group is a native single-choice picker. The
+/// funnel takes its Fill glyph (Kit STYLE §8, a selected state) when a filter
+/// or the private scope is chosen, and says what is chosen as its value.
+struct HomeRosterFilterButton: View {
     let design: LiveDesign
-    let title: String
-    let selected: Bool
-    var enabled = true
-    var leadingGlyph: AtumGlyph?
-    let action: () -> Void
+    let menu: ChatRoomListFilterMenu
+    let selectFilter: (ChatRoomListFilter) -> Void
+    let selectScope: (GlobalChatSearchScope) -> Void
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var words: HomeSearchWords { HomeSearchWords(design: design) }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: atum.kit.space(.s1)) {
-                if let leadingGlyph {
-                    Image(atum.symbol(leadingGlyph))
-                        .font(.caption)
-                        .accessibilityHidden(true)
+        Menu {
+            if menu.offersListFilter {
+                Picker(selection: Binding(get: { menu.selection }, set: selectFilter)) {
+                    ForEach([ChatRoomListFilter.all] + menu.choices, id: \.self) { filter in
+                        Label { Text(verbatim: words.filter(filter)) } icon: { Image(atum.symbol(glyph(filter))) }
+                            .tag(filter)
+                    }
+                } label: {
+                    Text(verbatim: words.text(.filterMenu))
                 }
-                Text(verbatim: title)
-                    .font(.subheadline)
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
-            .foregroundStyle(selected ? atum.color(.onInk, scheme: scheme) : atum.color(.ink, scheme: scheme))
-            .padding(.horizontal, atum.kit.space(.s3))
-            .padding(.vertical, atum.kit.space(.s1))
-            .frame(minHeight: atum.kit.controlHeight(.md))
-            .background {
-                if selected {
-                    Capsule().fill(atum.color(.ink, scheme: scheme))
-                } else {
-                    Capsule().strokeBorder(atum.color(.frame, scheme: scheme), lineWidth: 1)
+            if let scope = menu.searchScope {
+                Section {
+                    Picker(selection: Binding(get: { scope }, set: selectScope)) {
+                        Label { Text(verbatim: words.text(.plain)) } icon: { Image(atum.symbol(.messageCircle)) }
+                            .tag(GlobalChatSearchScope.plain)
+                        Label { Text(verbatim: words.text(.device)) } icon: { Image(atum.symbol(.lock)) }
+                            .tag(GlobalChatSearchScope.deviceOnly)
+                    } label: {
+                        Text(verbatim: words.text(.searchIn))
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: {
+                    Text(verbatim: words.text(.searchIn))
                 }
             }
-            .contentShape(Capsule())
+        } label: {
+            // A text style, held to the 44 pt glass circle it sits in (as the plus).
+            Image(atum.symbol(menu.isActive ? .funnelFilled : .funnel))
+                .font(.title3.weight(.light))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.4)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-/// S16: All / Unread / Favourites above the roster. Availability is
-/// computed on the unfiltered roster; an unavailable filter stays drawn but
-/// disabled, so the row never jumps while unread state changes.
-struct HomeFilterChips: View {
-    let design: LiveDesign
-    let selection: ChatRoomListFilter
-    let available: [ChatRoomListFilter]
-    let select: (ChatRoomListFilter) -> Void
-    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var words: HomeSearchWords { HomeSearchWords(design: design) }
-
-    var body: some View {
-        // The same controls wrap onto another line when their labels grow.
-        ChipFlow(spacing: atum.kit.space(.s2), trailing: false) {
-            ForEach(ChatRoomListFilter.allCases, id: \.self) { filter in
-                HomeChip(design: design, title: words.filter(filter), selected: filter == selection,
-                         enabled: available.contains(filter)) { select(filter) }
-                    .accessibilityIdentifier("home.filter.\(filter.rawValue)")
-            }
-        }
-        .accessibilityElement(children: .contain)
+        .foregroundStyle(atum.color(.ink, scheme: scheme))
+        .modifier(LiveGlass(design: design, radius: 22))
+        .disabled(!menu.isEnabled)
+        // Desktop dims the unavailable funnel to 45 %.
+        .opacity(menu.isEnabled ? 1 : 0.45)
         .accessibilityLabel(Text(verbatim: words.text(.filterMenu)))
-        .accessibilityIdentifier("home.filters")
-    }
-}
-
-/// S2: the device-only scope, chosen before typing. Choosing clears the
-/// field (the engine's `reset`); the private term never reaches any remote
-/// source or the roster's own name matching.
-struct HomeSearchScopeChips: View {
-    let design: LiveDesign
-    let scope: GlobalChatSearchScope
-    let select: (GlobalChatSearchScope) -> Void
-    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var words: HomeSearchWords { HomeSearchWords(design: design) }
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            chips
-            ScrollView(.horizontal, showsIndicators: false) { chips }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home.search.scope")
+        .accessibilityValue(Text(verbatim: menu.chosen(filter: words.filter, device: words.text(.device))
+            .joined(separator: ", ")))
+        .accessibilityIdentifier("home.filter")
     }
 
-    private var chips: some View {
-        HStack(spacing: atum.kit.space(.s2)) {
-            HomeChip(design: design, title: words.text(.plain), selected: scope == .plain) { select(.plain) }
-                .accessibilityIdentifier("home.search.scope.plain")
-            HomeChip(design: design, title: words.text(.device), selected: scope == .deviceOnly,
-                     leadingGlyph: .lock) { select(.deviceOnly) }
-                .accessibilityIdentifier("home.search.scope.device")
+    /// Desktop's menu icons: All a chat circle, Unread the envelope,
+    /// Favourites the star.
+    private func glyph(_ filter: ChatRoomListFilter) -> AtumGlyph {
+        switch filter {
+        case .all: .messageCircle
+        case .unread: .mail
+        case .favourites: .star
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

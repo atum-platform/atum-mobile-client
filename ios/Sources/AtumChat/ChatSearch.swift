@@ -1,6 +1,6 @@
 import Foundation
 
-public enum GlobalChatSearchScope: Equatable, Sendable {
+public enum GlobalChatSearchScope: Hashable, Sendable {
     case plain, deviceOnly
 }
 

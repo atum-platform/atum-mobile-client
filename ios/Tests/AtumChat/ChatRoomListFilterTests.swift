@@ -26,4 +26,52 @@ final class ChatRoomListFilterTests: XCTestCase {
         XCTAssertEqual(Filter.unread.effective(in: Filter.available(in: Array(rows.prefix(2)))), .all)
         XCTAssertEqual(Filter.favourites.effective(in: Filter.available(in: rows)), .favourites)
     }
+
+    // MARK: The roster filter menu (desktop #190 roster-filter-button.tsx)
+
+    private func words(_ filter: ChatRoomListFilter) -> String { filter.rawValue }
+
+    func testSearchInKeepsTheFunnelAvailableWithoutCategoryData() {
+        // No rows yet and no filter past All, but private search is offered.
+        let menu = ChatRoomListFilterMenu(selection: .all, available: [.all], offersListFilter: false,
+                                          searchScope: .plain)
+        XCTAssertTrue(menu.isEnabled)
+        XCTAssertFalse(menu.isActive)
+        XCTAssertEqual(menu.choices, [])
+        XCTAssertEqual(menu.chosen(filter: words, device: "device"), [])
+
+        // Neither a filter nor a scope: drawn but disabled, as on desktop.
+        let nothing = ChatRoomListFilterMenu(selection: .all, available: [.all], offersListFilter: true,
+                                             searchScope: nil)
+        XCTAssertFalse(nothing.isEnabled)
+        XCTAssertNil(nothing.searchScope)
+    }
+
+    func testPrivateScopeIsActiveAndSpokenAfterTheFilter() {
+        let menu = ChatRoomListFilterMenu(selection: .unread, available: [.all, .unread, .favourites],
+                                          offersListFilter: true, searchScope: .deviceOnly)
+        XCTAssertTrue(menu.isActive)
+        XCTAssertTrue(menu.isPrivateSearch)
+        XCTAssertEqual(menu.choices, [.unread, .favourites])
+        XCTAssertEqual(menu.chosen(filter: words, device: "device"), ["unread", "device"])
+
+        let scopeOnly = ChatRoomListFilterMenu(selection: .all, available: [.all], offersListFilter: false,
+                                               searchScope: .deviceOnly)
+        XCTAssertTrue(scopeOnly.isActive)
+        XCTAssertEqual(scopeOnly.chosen(filter: words, device: "device"), ["device"])
+    }
+
+    func testAStaleOrHiddenListFilterReadsAsAll() {
+        // Unread has nothing in it any more: All, and the funnel is quiet.
+        let stale = ChatRoomListFilterMenu(selection: .unread, available: [.all, .favourites],
+                                           offersListFilter: true, searchScope: .plain)
+        XCTAssertEqual(stale.selection, .all)
+        XCTAssertFalse(stale.isActive)
+        // While search is open the list filter is not offered or applied.
+        let searching = ChatRoomListFilterMenu(selection: .favourites, available: [.all, .favourites],
+                                               offersListFilter: false, searchScope: .plain)
+        XCTAssertEqual(searching.selection, .all)
+        XCTAssertEqual(searching.choices, [])
+        XCTAssertFalse(searching.isActive)
+    }
 }

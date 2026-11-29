@@ -7,7 +7,7 @@ public enum ComposerRules {
     /// B25: the field grows from one to six lines, then scrolls inside.
     public static let maximumLines = 6
 
-    /// B25: the send circle shows only for a draft with something besides
+    /// B25: Send is enabled only for a draft with something besides
     /// whitespace. The store applies the same test before it sends.
     public static func canSend(_ draft: String) -> Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

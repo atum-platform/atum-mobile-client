@@ -52,6 +52,8 @@ enum AtumGlyph: String, Sendable, CaseIterable {
     case files = "Files"
     case folder = "Folder"
     case folderFilled = "FolderFilled"
+    case funnel = "Funnel"
+    case funnelFilled = "FunnelFilled"
     case globe = "Globe"
     case home = "Home"
     case homeFilled = "HomeFilled"
