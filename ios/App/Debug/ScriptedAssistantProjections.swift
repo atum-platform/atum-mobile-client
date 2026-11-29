@@ -1,6 +1,7 @@
 #if DEBUG
 import AtumNativeAPI
 import Foundation
+import Observation
 
 /// Debug only (W4-AK2): the place icon and chat companion on a scripted
 /// assistant, through the same views the live root feeds from
@@ -9,7 +10,7 @@ import Foundation
 ///
 /// `-AtumScriptedAgentPlace <state>`: `cloud`, `mac` (a named MacBook),
 /// `mac-unnamed`, `mac-off` (a named Mac Studio, off), `macs`, `macs-off`, or
-/// `pending` (the read never settles).
+/// `pending` (publishes cloud after `release-agent-place` appears in the probe folder).
 ///
 /// `-AtumScriptedAgentPet <state>`: `gigi` and `cookie` (bundled, Cookie at
 /// scale 2), `personal` (a hatched pet the phone cannot draw), `none`
@@ -40,12 +41,32 @@ enum ScriptedAssistantProjections {
     }
 
     /// Every assistant row and chat reads the one fixture place.
-    static var places: AssistantPlaces? {
+    static let places: AssistantPlaces? = {
         guard let state = value(placeFlag) else { return nil }
-        let fixture = place(state)
-        return AssistantPlaces(place: { _ in fixture }, load: { _ in
-            if state == "pending" { try? await Task.sleep(for: .seconds(3_600)) }
-        })
+        let fixture = PlaceFixture(value: place(state), pending: state == "pending")
+        return AssistantPlaces(place: { _ in fixture.value }, load: { _ in await fixture.load() })
+    }()
+
+    @MainActor @Observable
+    final class PlaceFixture {
+        var value: AgentPlaceProjection?
+        private let pending: Bool
+
+        init(value: AgentPlaceProjection?, pending: Bool) {
+            self.value = value
+            self.pending = pending
+        }
+
+        func load() async {
+            guard pending, let release = UITestProbe.folder?.appendingPathComponent("release-agent-place") else { return }
+            while value == nil, !Task.isCancelled {
+                if FileManager.default.fileExists(atPath: release.path) {
+                    value = .cloud
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+        }
     }
 
     private static var reader: AgentPetReader?

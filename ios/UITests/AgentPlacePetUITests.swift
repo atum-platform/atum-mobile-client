@@ -32,13 +32,19 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
             if state == "mac-off" || state == "cloud" { keepScreenshot("w4-ak2-title-\(state)", of: app) }
             app.terminate()
         }
-        let app = launchChat(ScriptedScenario.chatBubbles.rawValue, extra: [Self.placeFlag, "pending"])
+        let folder = Self.liveEvidence.appendingPathComponent("probe/\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let app = launchChat(ScriptedScenario.chatBubbles.rawValue,
+                             extra: [Self.placeFlag, "pending", "-AtumUITestProbeDir", folder.path])
         let title = element(app, "chat.title")
         XCTAssertTrue(title.waitForExistence(timeout: 15))
         let value = title.value as? String ?? ""
         for words in placeWords.values {
             XCTAssertFalse(value.contains(words), "a pending read named a place: \(value)")
         }
+        try Data().write(to: folder.appendingPathComponent("release-agent-place"), options: .atomic)
+        let cloud = try XCTUnwrap(placeWords["cloud"])
+        XCTAssertTrue(waitFor(5) { (title.value as? String)?.contains(cloud) == true }, boundedHierarchy(app))
     }
 
     @MainActor
@@ -77,11 +83,10 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
         XCTAssertTrue(pet.waitForExistence(timeout: 5), boundedHierarchy(app))
         XCTAssertEqual(pet.label, "Thú cưng")
         XCTAssertEqual(pet.value as? String, "Gigi")
-        let composer = element(app, AccessibilityID.composerField)
-        if composer.exists {
-            XCTAssertLessThanOrEqual(pet.frame.maxY, composer.frame.minY + Self.framePoints,
-                                     "the companion is not above the composer")
-        }
+        let composer = composerField(app)
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertLessThanOrEqual(pet.frame.maxY, composer.frame.minY + Self.framePoints,
+                                 "the companion is not above the composer")
         keepScreenshot("w4-ak2-pet-gigi", of: app)
         app.terminate()
 
@@ -91,5 +96,36 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
             XCTAssertFalse(element(app, "chat.pet").waitForExistence(timeout: 2), "\(state) drew a companion")
             app.terminate()
         }
+    }
+
+    @MainActor
+    func testCompanionKeepsTheNewestMessageAndSendReachableAboveTheKeyboard() {
+        let app = launchChat(ScriptedScenario.chatKeyboard.rawValue, extra: [
+            Self.petFlag, "cookie", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL",
+        ])
+        let pet = element(app, "chat.pet")
+        let composer = composerField(app)
+        let newest = latest(app)
+        XCTAssertTrue(pet.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(newest.waitForExistence(timeout: 5), boundedHierarchy(app))
+        let original = newest.label
+        XCTAssertTrue(composer.waitForExistence(timeout: 5), boundedHierarchy(app))
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), boundedHierarchy(app))
+        let draft = "Kiểm tra nút gửi"
+        composer.typeText(draft)
+
+        let send = element(app, AccessibilityID.composerSend)
+        XCTAssertTrue(waitFor(5) {
+            guard newest.exists, pet.exists, send.exists, keyboard.exists else { return false }
+            return newest.label == original && newest.isHittable && !newest.frame.isEmpty
+                && newest.frame.minY >= self.visibleTop(app) - Self.framePoints
+                && newest.frame.maxY <= pet.frame.minY + Self.framePoints
+                && send.isHittable && send.isEnabled && !send.frame.isEmpty
+                && send.frame.maxY <= keyboard.frame.minY + Self.framePoints
+        }, boundedHierarchy(app))
+        send.tap()
+        XCTAssertTrue(waitFor(5) { newest.exists && newest.label.contains(draft) }, boundedHierarchy(app))
     }
 }

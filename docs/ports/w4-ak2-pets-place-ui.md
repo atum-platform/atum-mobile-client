@@ -85,3 +85,30 @@ W4-AK1 engine (`docs/ports/w4-ak1-pets-place-engine.md`).
   - `app_tests="AgentPlacePetPresentationTests LiveAssistantProjectionsTests KitGlyphTests"`
   - `swift_filter="AgentPetProjectionTests|AgentPlaceProjectionTests|AgentPetNameTests"`
   - The UI class `AgentPlacePetUITests` runs in the PR's UI shards.
+
+## Review r1 fixes
+
+- Place loads use the owner Work selection read directly. A confirmed Cloud
+  write supplies the cleared Work selection at the acknowledged revision. A
+  committed move refreshes the owner home and gives a Mac home priority over
+  Work, as on desktop. Each place task includes the room and its account,
+  client and agent binding. Foreground refresh includes every previously
+  requested agent in the roster, including a failed first read. The live
+  projection tests cover Cloud readback against an older Work revision, a
+  committed move to a Mac, recovery after a first failure and transport routes.
+- The stage and the card's Pet row observe the same reader while mounted. The
+  first observer refreshes, and the last observer leaving cancels the active
+  read and the retry or visit timer. Returning to a surface starts a fresh
+  read and resets the retry cadence. The card name follows the current
+  companion, so recovery restores the name and expiry restores Choose. Package
+  tests cover shared visibility, retry cancellation, re-entry and visit expiry.
+- The pending-place UI fixture publishes Cloud only after the test releases
+  it. The placement test requires the composer, and a keyboard-up iPhone
+  case uses the largest standard text size, verifies the newest message stays
+  above the companion and sends a draft with the visible Send button.
+- Local verification passed with `swift test --filter 'AgentPet|AgentPlace'`
+  (19 tests), Debug parsing of the changed Swift files, and the copy-key,
+  design-lint and iOS project-source Python tests (24 tests). Hosted app and
+  UI execution goes through the coordinator with the inputs above.
+
+- 30 Nov 2026 (coordinator): hosted lane check 46284133026 failed to compile: `@Observable` on the private `ScriptedAssistantProjections.PlaceFixture` (the macro's generated extension can't see a `private` type). Made the debug-only fixture internal; no behaviour change.

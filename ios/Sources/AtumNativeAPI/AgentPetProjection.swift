@@ -93,6 +93,7 @@ public final class AgentPetReader {
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var scheduled: Task<Void, Never>?
     @ObservationIgnored private var failureIndex = 0
+    @ObservationIgnored private var observers = 0
 
     public var value: AgentPetProjection? { scopeIsCurrent ? projection : nil }
     private var scopeIsCurrent: Bool { !retired && isCurrent() }
@@ -109,31 +110,62 @@ public final class AgentPetReader {
         self.sleep = sleep
     }
 
-    /// Waits for one read. Later retries publish through `value`.
+    /// Starts a read when the first surface begins observing this reader.
+    public func beginObserving() {
+        guard scopeIsCurrent else { return }
+        observers += 1
+        if observers == 1 { _ = startRead() }
+    }
+
+    public func endObserving() {
+        guard observers > 0 else { return }
+        observers -= 1
+        guard observers == 0 else { return }
+        cancelReads()
+        failureIndex = 0
+        projection = nil
+    }
+
+    public func refreshIfObserved() {
+        guard observers > 0 else { return }
+        _ = startRead()
+    }
+
+    /// Waits for one read. Visible observers also receive retries through `value`.
     public func refresh() async {
-        guard scopeIsCurrent, !Task.isCancelled else { return }
-        if let request { return await request.value }
+        await startRead()?.value
+    }
+
+    private func startRead() -> Task<Void, Never>? {
+        guard scopeIsCurrent, !Task.isCancelled else { return nil }
+        if let request { return request }
         scheduled?.cancel()
         scheduled = nil
         if projection == nil { publish(.loading) }
-        // Keep one reader across the card and stage even when one view task leaves.
         let request = Task { [weak self] in
             guard let self else { return }
             await self.read()
         }
         self.request = request
-        await request.value
+        return request
     }
 
     public func retire() {
         retired = true
-        request?.cancel()
-        scheduled?.cancel()
+        observers = 0
+        cancelReads()
         publish(nil)
     }
 
+    private func cancelReads() {
+        request?.cancel()
+        request = nil
+        scheduled?.cancel()
+        scheduled = nil
+    }
+
     private func read() async {
-        defer { request = nil }
+        defer { if !Task.isCancelled { request = nil } }
         guard scopeIsCurrent, !Task.isCancelled else { return }
         do {
             let selection = try await readSelection()
@@ -166,6 +198,7 @@ public final class AgentPetReader {
     }
 
     private func schedule(after delay: Duration, expiresVisit: Bool) {
+        guard observers > 0 else { return }
         scheduled = Task { [weak self, sleep] in
             do { try await sleep(delay) } catch { return }
             guard let self, self.scopeIsCurrent, !Task.isCancelled else { return }

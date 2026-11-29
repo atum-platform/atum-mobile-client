@@ -2,6 +2,14 @@ import AtumDesign
 import AtumNativeAPI
 import SwiftUI
 
+struct AssistantPlaceBindingID: Hashable, Sendable {
+    let accountID: String
+    let generation: UInt64
+    let client: ObjectIdentifier
+    let agentID: NativeID
+    let principal: NativeID
+}
+
 /// Where an assistant is working, as the roster row, the chat title and the
 /// card read it (desktop `useAgentPlace`, `agent-place-icon.tsx:47`): the
 /// model's one shared projection per agent (`LiveAssistantProjections`,
@@ -10,6 +18,7 @@ import SwiftUI
 struct AssistantPlaces: Sendable {
     var place: @MainActor @Sendable (String) -> AgentPlaceProjection?
     var load: @MainActor @Sendable (String) async -> Void
+    var binding: @MainActor @Sendable (String) -> AssistantPlaceBindingID? = { _ in nil }
 
     /// Hosts without a signed-in account (scripted runs without a fixture).
     static let none = AssistantPlaces(place: { _ in nil }, load: { _ in })
@@ -23,7 +32,8 @@ extension LiveAppModel {
     /// The live reads behind every place icon.
     var assistantPlaceReads: AssistantPlaces {
         AssistantPlaces(place: { [weak self] in self?.assistantPlace(roomID: $0) },
-                        load: { [weak self] in await self?.loadAssistantPlace(roomID: $0) })
+                        load: { [weak self] in await self?.loadAssistantPlace(roomID: $0) },
+                        binding: { [weak self] in self?.assistantPlaceBindingID(roomID: $0) })
     }
 }
 
@@ -94,11 +104,17 @@ extension View {
 }
 
 private struct AgentPlaceRead: ViewModifier {
+    private struct Key: Equatable {
+        let roomID: String?
+        let binding: AssistantPlaceBindingID?
+    }
+
     let roomID: String?
     @Environment(\.assistantPlaces) private var places
 
     func body(content: Content) -> some View {
-        content.task(id: roomID) {
+        let key = Key(roomID: roomID, binding: roomID.flatMap { places.binding($0) })
+        return content.task(id: key) {
             guard let roomID else { return }
             await places.load(roomID)
         }

@@ -2183,18 +2183,8 @@ final class LiveAppModel {
                 guard let self else { return .failed }
                 return await self.renameAssistantDefinition(roomID: roomID,
                                                             snapshot: snapshot, name: name)
-            },
-            pet: AssistantPetActions(read: { [weak self] in
-                await self?.readAssistantPetName(roomID: roomID)
-            })
+            }
         )
-    }
-
-    private func readAssistantPetName(roomID: String) async -> String? {
-        guard let pet = assistantPet(roomID: roomID) else { return nil }
-        await pet.refresh()
-        guard !Task.isCancelled, assistantPet(roomID: roomID) === pet else { return nil }
-        return pet.value?.companion?.name
     }
 
     /// One observable companion reader per assistant, shared by the card and chat.
@@ -2215,14 +2205,29 @@ final class LiveAppModel {
                                              isCurrent: binding.isCurrent, refresh: refresh)
     }
 
-    private func assistantProjectionBinding(roomID: String) -> (
-        agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String, isCurrent: NativeDispatchGate
-    )? {
+    func assistantPlaceBindingID(roomID: String) -> AssistantPlaceBindingID? {
+        assistantProjectionBinding(roomID: roomID)?.id
+    }
+
+    private typealias AssistantProjectionBinding = (
+        agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String,
+        id: AssistantPlaceBindingID, isCurrent: NativeDispatchGate
+    )
+
+    private func assistantProjectionBinding(roomID: String) -> AssistantProjectionBinding? {
+        guard let agent = agentForRoom(roomID) else { return nil }
+        return assistantProjectionBinding(for: agent)
+    }
+
+    private func assistantProjectionBinding(for agent: AgentsResponse.Agent) -> AssistantProjectionBinding? {
         guard case .signedIn = stage, !signOutInProgress,
               let accountID = context?.runtime.ticket.session.userID,
-              let client = domainClient, let agent = agentForRoom(roomID) else { return nil }
+              let client = domainClient, agent.status == .active else { return nil }
         let generation = appAccountGeneration
-        return (agent, client, accountID, { [weak self] in
+        let id = AssistantPlaceBindingID(accountID: accountID, generation: generation,
+                                        client: ObjectIdentifier(client), agentID: agent.id,
+                                        principal: agent.principal)
+        return (agent, client, accountID, id, { [weak self] in
             guard let self, case .signedIn = self.stage, !self.signOutInProgress,
                   self.context?.runtime.ticket.session.userID == accountID, self.appAccountGeneration == generation,
                   self.domainClient === client else { return false }
@@ -2232,10 +2237,20 @@ final class LiveAppModel {
         })
     }
 
-    private func refreshAssistantPlaceIfLoaded(roomID: String) async {
-        guard let binding = assistantProjectionBinding(roomID: roomID) else { return }
-        await assistantProjections.refreshPlaceIfLoaded(for: binding.agent, client: binding.client,
-                                                        accountID: binding.accountID, isCurrent: binding.isCurrent)
+    private func refreshAssistantPlaceAfterChange(roomID: String, client: NativeDomainClient, principal: NativeID,
+                                                 update: LiveAssistantProjections.PlaceUpdate? = nil) {
+        guard let binding = assistantProjectionBinding(roomID: roomID), binding.client === client,
+              binding.agent.principal == principal else { return }
+        refreshAssistantPlace(binding, update: update)
+    }
+
+    private func refreshAssistantPlace(_ binding: AssistantProjectionBinding,
+                                       update: LiveAssistantProjections.PlaceUpdate? = nil) {
+        Task { [assistantProjections] in
+            await assistantProjections.loadPlace(for: binding.agent, client: binding.client,
+                                                 accountID: binding.accountID, isCurrent: binding.isCurrent,
+                                                 refresh: true, update: update)
+        }
     }
 
     func assistantModelActions(roomID: String) -> AssistantModelActions? {
@@ -2316,10 +2331,8 @@ final class LiveAppModel {
             makeWorkSelection: { [weak self] in
                 guard let self, current() else { return nil }
                 let calls = WorkSelectionCalls(client: client, didSave: { [weak self] in
-                    Task { [weak self] in
-                        guard current() else { return }
-                        await self?.refreshAssistantPlaceIfLoaded(roomID: roomID)
-                    }
+                    guard current() else { return }
+                    self?.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
                 })
                 let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent.principal, calls: calls,
                                                            isCurrent: current)
@@ -2656,7 +2669,10 @@ final class LiveAppModel {
             return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write)
         }
         switch result {
-        case let .saved(value): return .saved(value)
+        case let .saved(value):
+            refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                             update: .work(.init(revision: value.revision, selection: nil)))
+            return .saved(value)
         case let .refused(latest), let .preconditionChanged(latest): return .conflict(latest)
         case .failed, .cancelled: return .failed
         }
@@ -2753,6 +2769,10 @@ final class LiveAppModel {
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
             }
+            if case let .progress(progress) = result, progress.baseStatus == .committed {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                 update: .moved(progress))
+            }
             return .success(result)
         } catch { return .failure(error) }
     }
@@ -2769,6 +2789,10 @@ final class LiveAppModel {
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
             }
+            if case let .progress(progress) = result, progress.baseStatus == .committed {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                 update: .moved(progress))
+            }
             return .success(result)
         } catch { return .failure(error) }
     }
@@ -2783,6 +2807,10 @@ final class LiveAppModel {
                                                                 moveID: moveID)
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
+            }
+            if result.baseStatus == .committed {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                 update: .moved(result))
             }
             return .success(result)
         } catch { return .failure(error) }
@@ -2949,6 +2977,17 @@ final class LiveAppModel {
         ) { fence, id in
             try await write(client, agent.principal, fence, id) {
                 current() && isSelectionCurrent()
+            }
+        }
+        if case let .saved(value) = result {
+            let clearsWork: Bool = switch choice {
+            case .subscription: true
+            case let .destination(destination, _): destination.isCloud
+            case .offer: false
+            }
+            if clearsWork {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                 update: .work(.init(revision: value.revision, selection: nil)))
             }
         }
         return result
@@ -4637,9 +4676,9 @@ final class LiveAppModel {
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
         await refreshDomainReads()
-        if let roomID = conversation?.roomID {
-            Task { [weak self] in await self?.assistantPet(roomID: roomID)?.refresh() }
-            Task { [weak self] in await self?.refreshAssistantPlaceIfLoaded(roomID: roomID) }
+        assistantProjections.refreshVisiblePets()
+        for agent in agentsRead.value?.agents ?? [] where assistantProjections.didRequestPlace(for: agent) {
+            if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }
         if let phoneApprovals { Task { await phoneApprovals.refresh() } }
         await refreshCompanyWorkspace()
