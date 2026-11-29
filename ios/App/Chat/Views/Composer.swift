@@ -636,14 +636,21 @@ private struct ComposerModelChoiceButton: View {
     /// Every read of the first load has answered (or given up). Before that a
     /// cloud face is not drawn: the Work read after it may answer instead.
     @State private var readsSettled = false
+    /// Desktop #190's Work startup hold (`WorkStartupHold`): this assistant's
+    /// first Work plan read has landed in this app session, or the 60 s grace
+    /// has run out. Until then a Work assistant's chip pulses, unnamed.
+    @State private var workReadLanded = false
+    @State private var workGraceOver = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
-        let shown = self.shown
+        let held = holdsChip
+        let shown = held ? nil : self.shown
         let label = shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelList)
-        let warning = Self.cloudFace(shown)?.planUnavailable.map {
+        let warning = held ? nil : Self.cloudFace(shown)?.planUnavailable.map {
             PhoneModelPickerCopy(design: design).planWarning($0)
         }
         // The desktop's chip (model-picker-spec.json `trigger`, #119): a plain
@@ -661,7 +668,9 @@ private struct ComposerModelChoiceButton: View {
                                                                         connectionLabel: face.connectionLabel),
                                  size: 16)
                 }
-                if let shown {
+                if held {
+                    startupBar
+                } else if let shown {
                     Text(verbatim: shown.name)
                         .lineLimit(1)
                         .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
@@ -677,7 +686,21 @@ private struct ComposerModelChoiceButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(warning.map { "\(label) · \($0)" } ?? label)
+        // The hold has no words of its own: the label is the picker's name
+        // alone (desktop `aria-label={copy.modelPicker}`).
         .accessibilityIdentifier(AccessibilityID.composerModel)
+        #if DEBUG
+        .onChange(of: held, initial: true) { _, now in
+            UITestProbe.append("chip.startup \(now ? "held" : "released")", to: "model-chip.txt")
+        }
+        #endif
+        .task(id: workHoldKey) {
+            workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey)
+            workGraceOver = false
+            guard !workReadLanded else { return }
+            try? await Task.sleep(for: WorkStartupHold.grace)
+            if !Task.isCancelled { workGraceOver = true }
+        }
         .sheet(isPresented: $presented) {
             NavigationStack {
                 PhoneConversationModelPicker(
@@ -734,7 +757,11 @@ private struct ComposerModelChoiceButton: View {
         // A read only: the chip never writes a Work or cloud choice.
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
         await work?.reload()
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        // Landed, read or failed: the hold ends either way (desktop: a failed
+        // read, `null`, falls back as before).
+        landWorkRead()
+        guard !presented else { return }
         if work?.value?.readySnapshot?.selection != nil { picked = nil }
         // A saved subscription or Work model is named by the account's
         // catalog, as the list names it (desktop `relayCurrentName`). An Atum
@@ -775,7 +802,41 @@ private struct ComposerModelChoiceButton: View {
     private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
         work?.recordConfirmedSelection(saved)
+        landWorkRead()
         if work?.value?.readySnapshot?.selection != nil { picked = nil }
+    }
+
+    // MARK: Work startup hold (desktop #190)
+
+    /// This assistant's scope (account and agent), as `ModelNameMemory` keys it.
+    private var workHoldKey: String? {
+        modelFaceKey.map { $0.accountID + "\u{0}" + $0.principal }
+    }
+
+    private func landWorkRead() {
+        WorkStartupReads.shared.markLanded(workHoldKey)
+        workReadLanded = true
+    }
+
+    private var holdsChip: Bool {
+        WorkStartupHold.holdsChip(expectsWork: destinations?.makeWorkSelection != nil,
+                                  picked: picked != nil, firstReadLanded: workReadLanded,
+                                  graceOver: workGraceOver)
+    }
+
+    /// Desktop's `data-matrix-model-loading` bar: 64 × 10 pt, the Kit's
+    /// small radius, the chip's ink at 20 %, pulsing; still under Reduce Motion.
+    private var startupBar: some View {
+        RoundedRectangle(cornerRadius: design.kit.radius(.sm), style: .continuous)
+            .fill(atum.color(.soft, scheme: scheme).opacity(0.2))
+            .frame(width: 64, height: 10)
+            .phaseAnimator(reduceMotion ? [1.0] : [1.0, 0.5]) { bar, opacity in
+                bar.opacity(opacity)
+            } animation: { _ in
+                // Desktop Tailwind `animate-pulse`: a 2 s loop, half each way.
+                .timingCurve(0.4, 0, 0.6, 1, duration: 1) // design-lint: allow: a loop, no Motion token loops
+            }
+            .accessibilityHidden(true)
     }
 
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }

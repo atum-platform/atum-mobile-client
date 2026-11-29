@@ -19,11 +19,20 @@ struct HomeAccountFace: View {
     let name: String
     let art: AtumAvatarArt?
     let items: [AttentionBellPolicy.Kind]
+    /// Settings, which this face opens, is showing.
+    var settingsOpen = false
     let openSettings: () -> Void
     let open: (AttentionBellPolicy.Kind) -> Void
 
-    /// The face at r15's 44 pt size, its own tap target.
+    /// The face at r15's 44 pt size, its own tap target. Desktop #190's rail
+    /// foot draws the avatar and every utility control there as one circle
+    /// size (`rail-account.tsx:176`, `styles.css:4441`); on the phone the
+    /// face, the roster funnel and the plus are all this 44 pt circle.
     static let size: CGFloat = 44
+    /// Desktop's open face: `0 0 0 2px` of ink at 22 % outside the circle
+    /// (`.atum-rail-account[data-state='open']`, `styles.css:4472`).
+    static let ringWidth: CGFloat = 2
+    static let ringInkOpacity: Double = 0.22
 
     @Environment(\.colorScheme) private var scheme
     @State private var presented = false
@@ -37,6 +46,19 @@ struct HomeAccountFace: View {
             if items.isEmpty { openSettings() } else { presented = true }
         } label: {
             AtumAvatar(kind: .person, name: name, art: art, size: Self.size)
+                .overlay {
+                    // The soft ring while what the face opens is showing: it
+                    // sits just outside the circle, so the face's size and its
+                    // neighbours' spacing never change.
+                    if isOpen {
+                        Circle()
+                            .inset(by: -Self.ringWidth / 2)
+                            .stroke(atum.color(.ink, scheme: scheme).opacity(Self.ringInkOpacity),
+                                    lineWidth: Self.ringWidth)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if !items.isEmpty {
                         // Desktop's face badge: a red dot with a ground ring.
@@ -53,7 +75,7 @@ struct HomeAccountFace: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isOpen ? [.isButton, .isSelected] : [.isButton])
         .accessibilityLabel(Text(verbatim: spokenLabel))
         .accessibilityValue(Text(verbatim: items.isEmpty ? "" : String(items.count)))
         .accessibilityIdentifier("home.account")
@@ -61,6 +83,12 @@ struct HomeAccountFace: View {
             list
                 .presentationCompactAdaptation(.popover)
         }
+        .motion(.quick, value: isOpen)
+        #if DEBUG
+        .onChange(of: isOpen) { _, open in
+            UITestProbe.append("account.face ring=\(open)", to: "home-actions.txt")
+        }
+        #endif
         .onChange(of: items, initial: true) { _, current in
             let now = Set(current)
             defer { announced = now }
@@ -72,6 +100,9 @@ struct HomeAccountFace: View {
                 design.text(AttentionBellPolicy.prefixKey) + " " + label(added)).post()
         }
     }
+
+    /// Open: its attention list or Settings is up (desktop `data-state=open`).
+    private var isOpen: Bool { presented || settingsOpen }
 
     private var badgeColor: Color {
         kit.color(.danger, scheme: scheme)
