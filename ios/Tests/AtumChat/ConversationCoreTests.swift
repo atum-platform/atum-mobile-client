@@ -42,8 +42,8 @@ final class ConversationCoreTests: XCTestCase {
         return core
     }
 
-    private func geometry(top: Double, bottom: Double = 0) -> FollowInput {
-        .geometry(distanceFromBottom: bottom, distanceFromTop: top, viewportHeight: 800, motion: .idle)
+    private func geometry(top: Double, bottom: Double = 0, motion: ScrollMotion = .idle) -> FollowInput {
+        .geometry(distanceFromBottom: bottom, distanceFromTop: top, viewportHeight: 800, motion: motion)
     }
 
     // MARK: Send (B6, B21, B20)
@@ -365,10 +365,24 @@ final class ConversationCoreTests: XCTestCase {
 
     // MARK: Pagination (B5, §2.3 rule 7)
 
+    func testCachedOpenDefersPassiveGeometryButUserScrollStartsHistoryImmediately() {
+        var core = self.core()
+        _ = core.attached(now: now)
+        XCTAssertEqual(core.handle(geometry(top: 0), now: now), [], "wait for the cache projection")
+        XCTAssertEqual(core.receive(projection([F.mine("q")]), now: now), [])
+        let deadline = now.addingTimeInterval(PaginationPolicy.cachedOpenSettleSeconds)
+        XCTAssertEqual(core.handle(geometry(top: 0), now: now), [.wakePagination(at: deadline)])
+        XCTAssertEqual(core.paginationWakeDue(now: deadline), [.paginateBackwards(events: 20)])
+
+        var interactive = attachedCore([F.mine("q")])
+        XCTAssertEqual(interactive.handle(geometry(top: 0, motion: .user), now: now),
+                       [.paginateBackwards(events: 20)])
+    }
+
     func testGeometryNearTheTopLoadsOnePageAtATimeThrottled() {
         var core = attachedCore([F.mine("q")])
         XCTAssertEqual(core.handle(geometry(top: 5000), now: now), [], "far from the top")
-        XCTAssertEqual(core.handle(geometry(top: 100), now: now), [.paginateBackwards(events: 20)])
+        XCTAssertEqual(core.handle(geometry(top: 100, motion: .user), now: now), [.paginateBackwards(events: 20)])
         XCTAssertEqual(core.handle(geometry(top: 50), now: now), [], "one request in flight")
         let throttled = now.addingTimeInterval(PaginationPolicy.throttleSeconds)
         XCTAssertEqual(core.paginationFinished(hitTimelineStart: false, now: now), [.wakePagination(at: throttled)],
@@ -390,13 +404,14 @@ final class ConversationCoreTests: XCTestCase {
         var core = attachedCore([F.mine("q")])
         XCTAssertEqual(core.paginationChanged(.paginating, now: now), [])
         XCTAssertEqual(core.handle(geometry(top: 0), now: now), [])
-        XCTAssertEqual(core.paginationChanged(.idle(hitTimelineStart: false), now: now),
+        let settled = now.addingTimeInterval(PaginationPolicy.cachedOpenSettleSeconds)
+        XCTAssertEqual(core.paginationChanged(.idle(hitTimelineStart: false), now: settled),
                        [.paginateBackwards(events: 20)], "idle re-checks the last geometry")
     }
 
     func testAFailedScrollPageBacksOffThenResumesOnReconnect() {
         var core = attachedCore([F.mine("q")])
-        XCTAssertEqual(core.handle(geometry(top: 0), now: now), [.paginateBackwards(events: 20)])
+        XCTAssertEqual(core.handle(geometry(top: 0, motion: .user), now: now), [.paginateBackwards(events: 20)])
         var clock = now
         for delay in PaginationPolicy.failureRetrySeconds {
             let retryAt = clock.addingTimeInterval(delay)

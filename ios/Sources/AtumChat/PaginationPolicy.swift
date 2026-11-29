@@ -14,9 +14,8 @@ import Foundation
 ///   store calls `resume(now:)` (sync recovered, back in the foreground).
 ///   Offline, an open chat near its top asks at most four times, not ten
 ///   times a second.
-/// - A chat shorter than one screen sits inside the trigger, so the open's
-///   one background page (rule 7) needs no rule of its own, and pages keep
-///   coming until two screens are filled or the start is reached.
+/// - A warm open briefly defers automatic geometry requests while the
+///   transcript settles. User scrolling releases that delay immediately.
 ///
 /// The trigger, throttle and page size follow Element X at the Apache-2.0
 /// revision (`EX: TimelineTableViewController.swift:199-204, 387-399`),
@@ -27,6 +26,7 @@ public struct PaginationPolicy: Equatable, Sendable {
     public static let pageSize: UInt16 = 20
     public static let triggerScreens: Double = 2
     public static let throttleSeconds: TimeInterval = 0.1
+    public static let cachedOpenSettleSeconds: TimeInterval = 0.35
     /// The wait after each consecutive failed page (ReadPolicy's schedule).
     public static let failureRetrySeconds: [TimeInterval] = [1, 4, 15]
 
@@ -48,6 +48,7 @@ public struct PaginationPolicy: Equatable, Sendable {
     private var lastRequestAt: TimeInterval?
     private var distanceFromTop: Double?
     private var viewportHeight: Double = 0
+    private var initialPlacementUntil: TimeInterval?
     /// Consecutive failed pages.
     private var failures = 0
     /// No request before this time (the backoff after a failure).
@@ -62,6 +63,10 @@ public struct PaginationPolicy: Equatable, Sendable {
     /// The small static atom at the top (the projection's loading row).
     public var showsLoadingRow: Bool { requestInFlight || status == .paginating }
 
+    public mutating func deferForInitialPlacement(now: TimeInterval) {
+        initialPlacementUntil = now + Self.cachedOpenSettleSeconds
+    }
+
     /// `Timeline.subscribeToBackPaginationStatus` reported a status. A
     /// pagination the SDK ran on its own may end inside the trigger, so this
     /// re-checks the last geometry.
@@ -73,8 +78,9 @@ public struct PaginationPolicy: Equatable, Sendable {
     /// The view's `.geometry` input (`distanceFromTop`, `viewportHeight`).
     /// After every backoff step failed, a changed geometry (the person
     /// scrolled) tries again with a fresh backoff; during a backoff it waits.
-    public mutating func geometry(distanceFromTop: Double, viewportHeight: Double,
+    public mutating func geometry(distanceFromTop: Double, viewportHeight: Double, userScrolling: Bool = false,
                                   now: TimeInterval) -> Decision {
+        if userScrolling { initialPlacementUntil = nil }
         var changed = false
         if distanceFromTop.isFinite, distanceFromTop != self.distanceFromTop {
             self.distanceFromTop = distanceFromTop
@@ -101,7 +107,7 @@ public struct PaginationPolicy: Equatable, Sendable {
         guard !requestInFlight, status != .paginating, !hitTimelineStart, !suspended,
               viewportHeight > 0, let distanceFromTop,
               distanceFromTop <= Self.triggerScreens * viewportHeight else { return .none }
-        var earliest = -TimeInterval.infinity
+        var earliest = initialPlacementUntil ?? -.infinity
         if let lastRequestAt { earliest = lastRequestAt + Self.throttleSeconds }
         if let notBefore { earliest = max(earliest, notBefore) }
         if now < earliest { return .retry(at: earliest) }

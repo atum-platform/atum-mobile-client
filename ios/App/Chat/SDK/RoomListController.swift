@@ -124,7 +124,7 @@ actor RoomListController<Value: Sendable> {
 
     /// Returns IDs whose backing SDK values changed and therefore need a
     /// fresh read.  Removal-only operations intentionally return no IDs.
-    private static func apply(_ updates: [RoomListDiff], to roomIDs: inout [String]) throws -> [String] {
+    static func apply(_ updates: [RoomListDiff], to roomIDs: inout [String]) throws -> [String] {
         var rereadIDs = [String]()
         var seenRereadIDs = Set<String>()
 
@@ -180,5 +180,37 @@ actor RoomListController<Value: Sendable> {
             throw RoomListControllerError.invalidDiff
         }
         return rereadIDs
+    }
+}
+
+/// Owned by the serialization boundary applying the native room-list diffs.
+/// A result may cross a newer callback only when that callback left its room
+/// untouched. Removing and reinserting an ID never revives its old token.
+struct RoomListReadFence<Value> {
+    private var sequence: UInt64 = 0
+    private var pending = [String: UInt64]()
+    private(set) var values = [String: Value]()
+    var hasPendingReads: Bool { !pending.isEmpty }
+
+    mutating func retain(_ roomIDs: Set<String>) {
+        pending = pending.filter { roomIDs.contains($0.key) }
+        values = values.filter { roomIDs.contains($0.key) }
+    }
+
+    mutating func begin(_ roomID: String, invalidateValue: Bool = false) -> UInt64 {
+        sequence &+= 1
+        pending[roomID] = sequence
+        if invalidateValue { values[roomID] = nil }
+        return sequence
+    }
+
+    func isCurrent(_ roomID: String, token: UInt64) -> Bool { pending[roomID] == token }
+
+    @discardableResult
+    mutating func finish(_ roomID: String, token: UInt64, value: Value?) -> Bool {
+        guard isCurrent(roomID, token: token) else { return false }
+        pending[roomID] = nil
+        if let value { values[roomID] = value }
+        return true
     }
 }

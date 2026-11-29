@@ -4041,6 +4041,7 @@ final class LiveAppModel {
                 self.pendingRoomMutations[key]?.settleAfterRoomRevision = self.roomPublicationRevision
                 self.reconcileRoomMutations(with: liveMatrix.rooms,
                                             revision: self.roomPublicationRevision)
+                liveMatrix.refreshRoomAfterMutation(roomID)
             }
         }
     }
@@ -4300,6 +4301,7 @@ final class LiveAppModel {
             Task { @MainActor [weak self] in await self?.refreshFirstRunMarker() }
         }
         let ownUserID = info.context.ownUserID
+        let sessionEpoch = liveMatrix.sessionEpoch
         let localeIdentifier = appLanguage
         let roster = companyWorkspace.mentionRoster(roomID: roomID)
         conversationMembersTask = Task { @MainActor [weak self, weak liveMatrix, weak store] in
@@ -4321,7 +4323,8 @@ final class LiveAppModel {
                     return left.userID < right.userID
                 }
             }.value
-            guard !Task.isCancelled, self.liveMatrix === liveMatrix, self.conversation === store else { return }
+            guard !Task.isCancelled, self.liveMatrix === liveMatrix, liveMatrix.sessionEpoch == sessionEpoch,
+                  self.conversation === store, liveMatrix.roomMembership(roomID) == .joined else { return }
             // Seen faces and the mention picker also use these profiles in rooms without a Members panel.
             self.conversationMembers = ordered
             self.requestHandles(for: ordered.map(\.userID))
@@ -4427,14 +4430,20 @@ final class LiveAppModel {
     }
 
     /// `/agents` and room membership can arrive after a deep link opened the
-    /// chat. Desktop reprojects when its agent key changes; rebuild our SDK
-    /// mapper as well because old items were mapped before that identity existed.
+    /// chat. Rebuild only when that identity changes what the SDK mapped.
     @discardableResult
     private func refreshConversationIdentity() -> Bool {
-        guard let conversation, let current = context,
-              let info = conversationInfo(roomID: conversation.roomID, title: conversation.title,
-                                          ownUserID: current.runtime.ticket.session.userID),
-              conversation.updateRoomInfo(info, makeTyping: Self.typingFactory(for: info)) else { return false }
+        guard let conversation, let current = context else { return false }
+        guard let info = conversationInfo(roomID: conversation.roomID, title: conversation.title,
+                                          ownUserID: current.runtime.ticket.session.userID) else {
+            if privateCosTurnProof != nil {
+                privateCosTurnProof = nil
+                privateCosTurnLease.reset()
+                conversation.withdrawPrivateCosTurnBinding()
+            }
+            return false
+        }
+        guard conversation.updateRoomInfo(info, makeTyping: Self.typingFactory(for: info)) else { return false }
         stopConversationAttach()
         attachConversation()
         return true
@@ -4451,9 +4460,7 @@ final class LiveAppModel {
         for agent in agentsRead.value?.agents ?? [] where agent.status == .active {
             if let user = agent.matrixUser?.rawValue { agentByUser[user] = agent }
         }
-        let candidates = MobileAgentRoomPolicy.candidateUserIDs(memberCount: room.memberCount,
-                                                                heroes: room.memberUserIDs,
-                                                                latestSenderID: room.latestSenderID)
+        let candidates = room.conversationCandidates(ownUserID: ownUserID)
         var context: RoomContext
         if let conversation = companyWorkspace.conversationClaim(roomID: roomID) {
             // A company DM is a conversation between people (a group DM a group), whatever the
@@ -4464,7 +4471,10 @@ final class LiveAppModel {
             context.companyTurnScope = .channel(threadRoot: nil, binding: nil)
         } else if let agent = candidates.first(where: { agentByUser[$0] != nil }) {
             context = RoomContext(kind: .assistant, ownUserID: ownUserID, agentUserIDs: [agent])
-        } else if let bot = botUserID(for: room) ?? candidates.first(where: { catalogBotUserIDs.contains($0) }) {
+        } else if let bot = MobileAppBotRoomPolicy.botUserID(
+            heroes: room.memberUserIDs, latestSenderID: room.provisionalPeer(ownUserID: ownUserID),
+            isDirect: room.isDirect, catalogBotUserIDs: catalogBotUserIDs
+        ) ?? candidates.first(where: { catalogBotUserIDs.contains($0) }) {
             context = RoomContext(kind: .appBot, ownUserID: ownUserID, agentUserIDs: [bot])
         } else {
             context = RoomContext(kind: room.memberCount > 2 ? .group : .person, ownUserID: ownUserID)
@@ -4486,7 +4496,8 @@ final class LiveAppModel {
                                         languageCode: appLanguage,
                                         roomIsEncrypted: room.isEncrypted,
                                         isMarkedUnread: room.isMarkedUnread,
-                                        shareActivity: shareActivity)
+                                        shareActivity: shareActivity,
+                                        confirmedMemberUserIDs: room.membersConfirmed ? Set(room.memberUserIDs) : nil)
         if case .channel = context.companyTurnScope {
             info.roomMentionAuthority = companyWorkspace.viewerMayMentionChannel(roomID: roomID)
         }
@@ -4554,13 +4565,14 @@ final class LiveAppModel {
 
     func readCompanyChannelTurnBinding(_ claim: CompanyRoomClaim, session: LiveMatrixSession,
                                        ownUserID: String) async -> CompanyTurnBinding? {
+        let epoch = session.sessionEpoch
         guard liveMatrix === session, let client = domainClient, let companyID = try? NativeID(claim.companyID),
               let agent = try? await client.companyChannelAgent(companyID: companyID),
               agent.userID != ownUserID,
               let members = await session.members(roomID: claim.roomID),
               members.contains(where: { $0.userID == ownUserID }),
               members.contains(where: { $0.userID == agent.userID }),
-              !Task.isCancelled, domainClient === client, liveMatrix === session,
+              !Task.isCancelled, domainClient === client, liveMatrix === session, session.sessionEpoch == epoch,
               companyWorkspace.claim(roomID: claim.roomID) == claim else { return nil }
         return CompanyTurnBinding(companyID: claim.companyID, agentPrincipal: agent.principal.rawValue,
                                   agentUserID: agent.userID, roomID: claim.roomID,
@@ -5247,6 +5259,11 @@ final class LiveAppModel {
             self.reconcileFounderBindingFromKnownMarker()
             self.notesSelfRoomsChanged(rooms)
             self.refreshConversationIdentity()
+        }
+        matrix.onRoomMutationAcknowledged = { [weak self, weak matrix] id in
+            guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.roomPublicationRevision &+= 1
+            self.reconcileRoomMutations(with: matrix.rooms, revision: self.roomPublicationRevision, acknowledgedRoomID: id)
         }
         matrix.onSessionInvalid = { [weak self, weak matrix] in
             guard let self, let matrix else { return }
@@ -7962,8 +7979,9 @@ final class LiveAppModel {
             }
     }
 
-    private func reconcileRoomMutations(with rooms: [LiveMatrixRoomRow], revision: UInt64) {
-        guard liveMatrix?.roomRosterProvenance == .synced else { return }
+    private func reconcileRoomMutations(with rooms: [LiveMatrixRoomRow], revision: UInt64,
+                                        acknowledgedRoomID: String? = nil) {
+        guard acknowledgedRoomID != nil || liveMatrix?.roomRosterProvenance == .synced else { return }
         var byID = [String: LiveMatrixRoomRow]()
         for room in rooms where byID[room.roomID] == nil { byID[room.roomID] = room }
         var completed = [RoomMutationKey]()
@@ -7982,7 +8000,8 @@ final class LiveAppModel {
             case .lowPriority:
                 room.isLowPriority == mutation.desired
             }
-            if mutation.shouldRetire(actualMatches: matches, publicationRevision: revision) {
+            let confirmedRevision = key.roomID == acknowledgedRoomID ? revision : (mutation.settleAfterRoomRevision ?? revision)
+            if mutation.shouldRetire(actualMatches: matches, publicationRevision: confirmedRevision) {
                 completed.append(key)
             }
         }

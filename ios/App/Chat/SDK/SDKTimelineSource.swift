@@ -24,7 +24,7 @@ private enum SDKTimelineInput: Sendable {
     case outputBoundary(UUID)
 }
 
-actor SDKTimelineSource: ChatTimelineSource {
+actor SDKTimelineSource: UnreadFlagTimelineSource {
     /// §2.3 rule 1: live, with membership and profile changes filtered out
     /// before the SDK builds its list (so they never take an index), daily
     /// date dividers, read receipts on message-like events.
@@ -409,8 +409,11 @@ actor SDKTimelineSource: ChatTimelineSource {
             try await timeline.sendReadReceipt(receiptType: .fullyRead, eventId: eventID)
             return
         }
-        guard let info = try? await room.roomInfo(), info.isMarkedUnread else { return }
-        try? await room.setUnreadFlag(newValue: false)
+    }
+
+    func clearUnreadFlag() async throws {
+        guard threadRootID == nil, !isStopped, room.membership() == .joined else { throw CancellationError() }
+        try await room.setUnreadFlag(newValue: false)
     }
 
     func fetchReplyDetails(eventID: String) async {
