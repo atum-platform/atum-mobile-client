@@ -163,6 +163,68 @@ class TranscriptUITestCase: AtumUITestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
+    /// Team Space's company switcher: the open company's logo leading the bar,
+    /// named by the company (owner decision 4; it replaced the title menu when
+    /// screen titles left the phone, owner 29 Nov 2026).
+    @MainActor func companyTitle(_ app: XCUIApplication, _ company: String) -> XCUIElement {
+        // The open company's name is the switcher's label, so "Studio" does
+        // not match while Anka is open.
+        app.navigationBars.buttons.matching(NSPredicate(
+            format: "identifier == 'company.switcher' AND label BEGINSWITH %@", company)).firstMatch
+    }
+
+    /// The title menu's Companies entry ("Your companies"), which opens the
+    /// switcher sheet. The system menu drops SwiftUI identifiers from its
+    /// rows (the P6 locked run's recordings show the menu open with every
+    /// row while `company.header` matched nothing), so its exported name is
+    /// the fallback.
+    @MainActor func companiesMenuItem(_ app: XCUIApplication) -> XCUIElement {
+        let byID = app.buttons.matching(identifier: "company.header").firstMatch
+        if byID.exists { return byID }
+        let names = ["Your companies", "Công ty của bạn"]
+        return app.buttons.matching(NSPredicate(format: "label IN %@", names)).firstMatch
+    }
+
+    /// Opens the company title menu and waits for its Companies entry.
+    @MainActor @discardableResult
+    func openCompanyTitleMenu(_ app: XCUIApplication, _ company: String) -> Bool {
+        let title = companyTitle(app, company)
+        guard title.waitForExistence(timeout: 5) else { return false }
+        title.tap()
+        return waitFor(3) { self.companiesMenuItem(app).exists }
+    }
+
+    /// On screen and clear of the floating tab bar. XCUITest calls a row
+    /// hittable while the bar's glass covers its lower half, and a tap there
+    /// lands on the bar (P6's one-row Team Space header left #design's Try
+    /// again resting on the bar's edge). Same 8 pt margin as the audit's
+    /// tabbed-list bound.
+    @MainActor func clearOfTabBar(_ app: XCUIApplication, _ element: XCUIElement) -> Bool {
+        guard element.exists, element.isHittable else { return false }
+        let tabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'phone.tab.'"))
+            .allElementsBoundByIndex.map(\.frame).filter { !$0.isEmpty }
+        guard let top = tabs.map(\.minY).min() else { return true }
+        return element.frame.maxY <= top - 8
+    }
+
+    /// Team Space's view menu button (Chat · Board, Board · List, Mine). Its
+    /// value says what is chosen: the page, then the board's view and Mine.
+    @MainActor func companyViewMenu(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(identifier: "company.pages").firstMatch
+    }
+
+    /// Opens the view menu and returns its item, by identifier, else by name
+    /// (a menu row can lose a SwiftUI identifier).
+    @MainActor func companyViewMenuItem(_ app: XCUIApplication, id: String, name: String) -> XCUIElement {
+        let menu = companyViewMenu(app)
+        if menu.waitForExistence(timeout: 5) { menu.tap() }
+        let byID = app.buttons.matching(identifier: id).firstMatch
+        if byID.waitForExistence(timeout: 2) { return byID }
+        let switchByID = app.switches.matching(identifier: id).firstMatch
+        if switchByID.exists { return switchByID }
+        return app.switches[name].exists ? app.switches[name] : app.buttons[name]
+    }
+
     /// The chat panel's scrolling list (`ChatInfoHome`, a system inset-grouped
     /// `List` since UX polish P2): a collection view inside `info.sheet`. A list
     /// builds only the rows on screen, so a row below the fold exists only once
@@ -576,6 +638,25 @@ class TranscriptUITestCase: AtumUITestCase {
             // The system toolbar action is ink-tinted on the opaque sheet.
             // Xcode samples the dimmed presenter behind the medium detent.
             print("MEASURE audit.contrast ignored select-text system toolbar action \(frame)")
+            return true
+        }
+        if issue.auditType == .contrast,
+           issue.compactDescription.contains("UISearchBarTextField")
+            || issue.detailedDescription.contains("UISearchBarTextField") {
+            // The system `.searchable` field (UISearchBarTextField) in a
+            // root's bar drawer, adopted by P6 for Home as Drive, Store and
+            // Team Space already had it. Its placeholder and glyph colours
+            // are the system's own (as in Settings or Messages) and the app
+            // cannot set them through SwiftUI; the typed query is the
+            // system label colour. Only this system field is excused.
+            // Xcode reports it two ways: "Contrast failed for
+            // UISearchBarTextField" (class in the compact text), or
+            // "Contrast nearly passed" with the class only in the detailed
+            // text ("…not high enough for UISearchBarTextField unless font
+            // size is larger"). P6 fix r3 measured the light placeholder at
+            // 3.19:1 (rgb 121,125,129 on 224,226,228); the ink-tinted glyph
+            // is 16.2:1.
+            print("MEASURE audit.contrast ignored system search field \(label) \(frame)")
             return true
         }
         if issue.auditType == .elementDetection, element == nil,

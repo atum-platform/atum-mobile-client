@@ -110,15 +110,6 @@ struct CompanyInviteSheet: View {
                     .onChange(of: query) { _, _ in status = nil }
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("company.invite.search")
-                } header: {
-                    Text(verbatim: team.inviteSheetTitle(company: companyName))
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .textCase(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 4)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("company.invite.title")
                 }
 
                 if let handle {
@@ -148,11 +139,11 @@ struct CompanyInviteSheet: View {
                                               canRevoke: abilities.revokeInviteLink, actions: actions)
                 }
             }
-            .scrollContentBackground(.hidden)
             // At large text the keyboard covers the row and the link: scrolling puts it away.
             .scrollDismissesKeyboard(.immediately)
-            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
+            // P6: a sheet keeps the system sheet background, not a custom fill.
+            // No drawn title (owner, 29 Nov 2026): the sheet's name is spoken only.
+            .phoneScreenName(team.inviteSheetTitle(company: companyName))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }
@@ -478,13 +469,6 @@ struct CompanyInviteJoinSheet: View {
                         }
                         .accessibilityIdentifier("company.join.paste")
                     }
-                } header: {
-                    Text(verbatim: team.joinInviteTitle)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .textCase(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
                 } footer: {
                     if isEditing {
                         Text(verbatim: team.inviteLinkHint)
@@ -543,9 +527,9 @@ struct CompanyInviteJoinSheet: View {
 
                 Section { primaryButton }
             }
-            .scrollContentBackground(.hidden)
-            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
+            // P6: a sheet keeps the system sheet background, not a custom fill.
+            // No drawn title (owner, 29 Nov 2026): the sheet's name is spoken only.
+            .phoneScreenName(team.joinInviteTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(design.text("src.matrix.chat-copy.copies.cancel")) { close() }
@@ -673,18 +657,12 @@ struct CompanyChannelCreateSheet: View {
                     .accessibilityLabel(Text(verbatim: team.channelNameLabel))
                     .accessibilityIdentifier("company.channel.create.name")
                 } header: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: team.createChannelTitle)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(atum.color(.ink, scheme: scheme))
-                            .accessibilityAddTraits(.isHeader)
-                        Text(verbatim: team.createChannelBody)
-                            .font(.subheadline)
-                            .foregroundStyle(atum.color(.soft, scheme: scheme))
-                    }
-                    .textCase(nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.bottom, 4)
+                    Text(verbatim: team.createChannelBody)
+                        .font(.subheadline)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .textCase(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 4)
                 } footer: {
                     if let text = problem ?? failure {
                         Text(verbatim: text)
@@ -706,9 +684,9 @@ struct CompanyChannelCreateSheet: View {
                     .accessibilityIdentifier("company.channel.create.submit")
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
+            // P6: a sheet keeps the system sheet background, not a custom fill.
+            // No drawn title (owner, 29 Nov 2026): the sheet's name is spoken only.
+            .phoneScreenName(team.createChannelTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(design.text("src.matrix.chat-copy.copies.cancel")) { dismiss() }

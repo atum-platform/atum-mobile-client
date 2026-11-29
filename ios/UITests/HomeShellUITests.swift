@@ -118,7 +118,9 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(2) { teamSpaceTab.isSelected })
         XCTAssertTrue(element(app, "teamSpace.screen").waitForExistence(timeout: 3))
         XCTAssertTrue(element(app, "company.section").exists)
-        XCTAssertTrue(element(app, "company.header").exists, boundedHierarchy(app))
+        // The open company's logo leads the bar and switches company (no
+        // drawn title, owner 29 Nov 2026).
+        XCTAssertTrue(companyTitle(app, "Anka").exists, boundedHierarchy(app))
         XCTAssertTrue(app.buttons.matching(identifier: "company.channel.general").firstMatch.exists,
                       boundedHierarchy(app))
         homeTab.tap()
@@ -404,16 +406,24 @@ final class HomeShellUITests: TranscriptUITestCase {
         let create = app.buttons.matching(identifier: "home.create").firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 15), "Plus button did not appear beside search")
         create.tap()
-        XCTAssertTrue(app.staticTexts["Bắt đầu trò chuyện"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.addFriend").firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.addFriend").firstMatch
+            .waitForExistence(timeout: 3))
+        XCTAssertFalse(app.navigationBars.staticTexts["Bắt đầu trò chuyện"].exists,
+                       "Start chat draws no title (owner, 29 Nov 2026)")
         XCTAssertTrue(app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch.exists)
         // HC-5: New group is the People section's last row, as on desktop.
         XCTAssertTrue(revealStartChatNewGroup(app).exists, "no inline New group row")
 
-        // Any row still in view after the scroll opens its conversation.
+        // Any row still in view after the scroll opens its conversation: one
+        // wholly under the sheet's bar and search drawer, not a row the bar
+        // half covers (a tap there lands on the bar and scrolls to the top).
+        // The sheet's bar draws no title (owner, 29 Nov 2026), so it is found
+        // by its frame: the lowest navigation bar on screen is the sheet's.
+        let sheetBar = app.navigationBars.allElementsBoundByIndex.max { $0.frame.minY < $1.frame.minY }
+        let barBottom = sheetBar?.frame.maxY ?? 0
         let existing = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'home.startChat.row.'")
-        ).allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled }
+        ).allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled && $0.frame.minY >= barBottom }
         XCTAssertNotNil(existing, "Start chat has no existing conversation")
         existing?.tap()
         XCTAssertTrue(app.descendants(matching: .any)["home.scripted.destination"]

@@ -108,8 +108,7 @@ struct StoreItemSheet: View {
         .scrollBounceBehavior(.basedOnSize)
         .background(kit.color(.ground, scheme: scheme).ignoresSafeArea())
         .safeAreaInset(edge: .bottom) { actionBar }
-        .navigationTitle(copy(StoreCopyKey.detailTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(StoreCopyKey.detailTitle))
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button { dismiss() } label: { atum.barIcon(.close) }
@@ -600,8 +599,7 @@ private struct StoreReviewView: View {
         .scrollBounceBehavior(.basedOnSize)
         .background(kit.color(.ground, scheme: scheme).ignoresSafeArea())
         .safeAreaInset(edge: .bottom) { actions }
-        .navigationTitle(design.text(StoreCopyKey.reviewTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(design.text(StoreCopyKey.reviewTitle))
         .navigationBarBackButtonHidden(working || outcome != nil && outcome != .requote)
         .onChange(of: outcome) { _, value in
             guard value == .requote else { return }

@@ -495,8 +495,7 @@ struct ChatInfoHome: View {
             }
         }
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))
-        .navigationTitle(panelTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(panelTitle)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 ChatPanelCloseButton(design: design, close: close)

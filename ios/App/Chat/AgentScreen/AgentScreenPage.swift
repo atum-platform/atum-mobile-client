@@ -38,8 +38,7 @@ struct AgentScreenPage: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(kit.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationTitle(AgentScreenText.text(design, .tab))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(AgentScreenText.text(design, .tab))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(action: close) {

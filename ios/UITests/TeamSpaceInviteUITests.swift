@@ -43,7 +43,9 @@ final class TeamSpaceInviteUITests: TranscriptUITestCase {
     func testInviteSheetAddsAHandleAndShowsTheLinkOnce() {
         let app = launchWorkplace(Self.english + Self.largeText)
         let search = openInviteSheet(app)
-        XCTAssertTrue(element(app, "company.invite.title").label.contains("Anka"))
+        // No drawn sheet title (owner, 29 Nov 2026): the company's name is
+        // not painted over the search field.
+        XCTAssertFalse(element(app, "company.invite.title").exists, boundedHierarchy(app))
 
         // Someone already in says so, with no Add.
         search.typeText("minh")

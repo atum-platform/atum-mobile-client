@@ -57,9 +57,10 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         reveal(readings, in: app)
         XCTAssertTrue(readings.isEnabled)
         readings.tap()
-        XCTAssertTrue(app.navigationBars.staticTexts["Luận Giải"].waitForExistence(timeout: 3),
-                      "the page's bar does not name it: \(boundedHierarchy(app))")
         XCTAssertTrue(element(app, "info.app.page.failed").waitForExistence(timeout: 3), boundedHierarchy(app))
+        // The page's bar draws no title (owner, 29 Nov 2026: no screen titles
+        // on the phone); its name is spoken only.
+        XCTAssertFalse(app.navigationBars.staticTexts["Luận Giải"].exists, boundedHierarchy(app))
         XCTAssertTrue(app.staticTexts["Không mở được trang này."].exists)
         XCTAssertEqual(probeLines("app-panel.txt").map(\.text).filter { $0.hasPrefix("launch") }, ["launch readings"])
         keepScreenshot("as11-app-panel-page-failed-vi", of: app)

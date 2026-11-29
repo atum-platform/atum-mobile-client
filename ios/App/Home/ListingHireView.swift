@@ -127,8 +127,7 @@ struct ListingHireView: View {
         }
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(copy(ListingHireCopy.newAssistant))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(ListingHireCopy.newAssistant))
         .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
         .onReceive(StorePurchaseGate.checkoutUpdates(topUp)) { checkout = $0 }
         .onChange(of: hire.phase) { _, phase in

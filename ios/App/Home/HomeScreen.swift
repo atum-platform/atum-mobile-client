@@ -746,8 +746,10 @@ struct HomeScreen: View {
     private func exitText(_ action: ChatExitAction, delete: String, leave: String) -> String {
         design.text(action == .deleteChat ? delete : leave)
     }
-/** Preserve user-visible identity, state and recovery behavior across connection changes. */
-    /// the top centre): the account face (44 circle) leading, the Kit search
+    /// Home's one header row, in place of a navigation bar and its title (no
+    /// screen titles on the phone, owner 29 Nov 2026; no bell, desktop
+    /// 783600a7: the account face carries what waits). Left to right (desktop
+    /// keeps the search at the top centre): the account face (44 circle) leading, the Kit search
     /// field in the middle, the roster filter's glass funnel (44) beside it,
     /// the glass plus (44) trailing. While searching, Cancel replaces the face
     /// and the plus; the funnel stays. At accessibility sizes the face and plus
@@ -764,7 +766,6 @@ struct HomeScreen: View {
                 HStack(spacing: 10) {
                     accountButton
                     Spacer(minLength: 0)
-                    attentionBell
                     createButton
                 }
             }
@@ -783,7 +784,6 @@ struct HomeScreen: View {
                         .frame(minHeight: 44)
                         .accessibilityIdentifier("home.search.cancel")
                 } else if !accessible {
-                    attentionBell
                     createButton
                 }
             }
@@ -847,32 +847,23 @@ struct HomeScreen: View {
 
     private var searchWords: HomeSearchWords { HomeSearchWords(design: design) }
 
+    /// The account face: Settings, and what needs the person, as desktop's
+    /// rail account carries both since its bell went (desktop 783600a7,
+    /// `HomeAccountFace`). There is no separate bell on the phone.
     private var accountButton: some View {
-        Button { router.presentAccount() } label: {
-            AtumAvatar(kind: .person, name: accountName, art: accountArt, size: 44)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Circle())
-        }
-        .task(id: accountAvatarURL) {
-            accountArt = nil
-            guard let uri = accountAvatarURL, let load = actions.loadMatrixThumbnail else { return }
-            let side = AtumAvatar.thumbnailPixelSide(for: 44)
-            guard let data = await load(uri, side), !Task.isCancelled else { return }
-            accountArt = await AtumAvatarArt.load(data: data, pixelSide: side)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: copy(.settings)))
-        .accessibilityIdentifier("home.account")
-    }
-
-    /// Desktop #48's title-bar bell (W4-E3): what needs the person, from the
-    /// causes the phone itself knows (`AttentionBellPolicy`).
-    private var attentionBell: some View {
-        AttentionBell(design: design, items: attentionItems) { kind in
+        HomeAccountFace(design: design, name: accountName, art: accountArt, items: attentionItems,
+                        openSettings: { router.presentAccount() }) { kind in
             switch kind {
             case .signIn: actions.reauthenticateDomain?()
             case .protons: protonTopUpPresented = true
             }
+        }
+        .task(id: accountAvatarURL) {
+            accountArt = nil
+            guard let uri = accountAvatarURL, let load = actions.loadMatrixThumbnail else { return }
+            let side = AtumAvatar.thumbnailPixelSide(for: HomeAccountFace.size)
+            guard let data = await load(uri, side), !Task.isCancelled else { return }
+            accountArt = await AtumAvatarArt.load(data: data, pixelSide: side)
         }
     }
 
@@ -1605,8 +1596,7 @@ private struct HomeStartChatSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(atum.color(.ground, scheme: scheme))
-            .navigationTitle(copy(.startTitle))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy(.startTitle))
             .searchable(text: $queryText, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: Text(verbatim: copy(.startSearch)))
             // Return picks the first row, else finds the typed @name (desktop).
@@ -2004,8 +1994,7 @@ private struct HomeAddFriendView: View {
         .privateChatReadiness(privateChat, shown: $privateShown, isOn: $makePrivate)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(copy(.addFriendTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.addFriendTitle))
         .task(id: query) {
             matches = []
             directoryFailed = false
@@ -2178,8 +2167,7 @@ struct FounderDraftSheet: View {
                 .padding(.bottom, 12)
             }
             .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-            .navigationTitle(Text(verbatim: draft.name))
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(Text(verbatim: draft.name))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
@@ -2322,8 +2310,7 @@ private struct HomeNewGroupView: View {
         .privateChatReadiness(privateChat, shown: $privateShown, isOn: $makePrivate)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .navigationTitle(copy(.groupCreateTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.groupCreateTitle))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button { create() } label: {
                 HStack(spacing: 8) {

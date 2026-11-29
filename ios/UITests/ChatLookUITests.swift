@@ -58,7 +58,8 @@ final class ChatLookUITests: TranscriptUITestCase {
         XCTAssertEqual(element(app, "chat.more").label, "Tùy chọn cuộc trò chuyện")
 
         openPicker(app)
-        XCTAssertEqual(app.navigationBars.staticTexts.firstMatch.label, "Hình nền")
+        // No drawn "Hình nền" title (owner, 29 Nov 2026: no screen titles).
+        XCTAssertFalse(app.navigationBars.staticTexts["Hình nền"].exists, boundedHierarchy(app))
         XCTAssertTrue(app.staticTexts["Chỉ bạn thấy hình nền này trên các thiết bị của mình."].exists)
         XCTAssertTrue(app.staticTexts["Atum"].exists)
         XCTAssertTrue(app.staticTexts["Từ ứng dụng"].exists)

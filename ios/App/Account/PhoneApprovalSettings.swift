@@ -177,8 +177,7 @@ struct PhoneApprovalSettingsPage: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(copy(.settingsTitle))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy(.settingsTitle))
         .task { await model.refresh() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await model.refresh() } }

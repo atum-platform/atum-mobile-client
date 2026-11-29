@@ -59,11 +59,10 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             NavigationStack {
                 // The sheet is Settings; Account is its first destination, as
                 // on the desktop (2026-10-25 reorg).
-                // FlowPhone2 › Settings: a large title and a trailing glass
-                // check (Done), not a leading X over an inline title.
+                // FlowPhone2 › Settings: a trailing glass check (Done), not a
+                // leading X. No drawn "Settings" title (owner, 29 Nov 2026).
                 account()
-                    .navigationTitle(design.text("desktop.atum.settings.title"))
-                    .navigationBarTitleDisplayMode(.large)
+                    .phoneScreenName(design.text("desktop.atum.settings.title"))
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button { router.dismissAccount() } label: {
@@ -209,8 +208,11 @@ struct PhoneComingSoonView: View {
                 atum.color(.ground, scheme: scheme).ignoresSafeArea()
             }
         }
-        .navigationTitle(Text(verbatim: PhoneTabCopy.title(for: tab, design: design)))
-        .navigationBarTitleDisplayMode(.large)
+        // No drawn title (owner, 29 Nov 2026), and the bar holds nothing
+        // here, so it is hidden and its height goes to the page. The selected
+        // tab still says where VoiceOver is.
+        .phoneScreenName(Text(verbatim: PhoneTabCopy.title(for: tab, design: design)))
+        .toolbarVisibility(.hidden, for: .navigationBar)
         .accessibilityIdentifier("phone.comingSoon." + tab.rawValue)
     }
 }
@@ -298,5 +300,31 @@ private extension Router.Tab {
         case .store: "store"
         case .teamSpace: PhoneTab.teamSpace.rawValue
         }
+    }
+}
+
+// MARK: - No visible screen titles
+
+/// Owner, 29 Nov 2026: "no i don't want the screen titles on any screen on
+/// mobile; just takes up valuable space". Every phone screen names itself
+/// through this one modifier instead of a drawn title:
+/// - the name stays the screen's `navigationTitle`, which VoiceOver, the
+///   back button's history menu and the app switcher read;
+/// - the bar does not draw it (`toolbar(removing: .title)`), and the bar is
+///   the compact inline bar, never the large title. Back, Close, Done and the
+///   screen's own bar buttons are unchanged.
+/// A chat's face and name in its bar are the conversation's identity, not a
+/// screen title, and are drawn as before (`ChatScreen`).
+extension View {
+    func phoneScreenName<S: StringProtocol>(_ name: S) -> some View {
+        navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
+    }
+
+    func phoneScreenName(_ name: Text) -> some View {
+        navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
     }
 }

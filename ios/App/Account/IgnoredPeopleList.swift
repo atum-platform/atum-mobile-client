@@ -70,8 +70,7 @@ struct IgnoredPeopleList: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(design.text("src.matrix.moderation-copy.copies.ignoredPeople"))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(design.text("src.matrix.moderation-copy.copies.ignoredPeople"))
         .task { people = await actions.ignoredPeople?() ?? [] }
         .accessibilityIdentifier("account.ignored")
     }

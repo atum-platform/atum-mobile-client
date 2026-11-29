@@ -528,8 +528,7 @@ struct ChatLookPickerPage: View {
         }
         .background(atum.color(.ground, scheme: windowScheme).ignoresSafeArea())
         .environment(\.colorScheme, windowScheme)
-        .navigationTitle(ChatCopy.text(design, .background))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(ChatCopy.text(design, .background))
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(action: close) {

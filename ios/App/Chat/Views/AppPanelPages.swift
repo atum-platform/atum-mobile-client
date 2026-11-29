@@ -266,13 +266,8 @@ struct AppPanelPageView: View {
         .background(AtumVisualSystem(design: design).color(.ground, scheme: scheme).opacity(0.001))
         // W4-AH2: on a look the page's host is the declared page base.
         .modifier(AppPanelPageHost())
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                ChatPanelCloseButton(design: design, close: close)
-            }
-        }
+        .phoneScreenName(title)
+        // A page pushed inside the panel: the system Back only (P6 rule).
         .task(id: attempt) {
             guard launchedAttempt != attempt else { return }
             launchedAttempt = attempt

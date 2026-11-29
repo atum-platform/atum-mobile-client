@@ -169,8 +169,7 @@ struct CompanyThreadPanel: View {
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         .overlay { if threads == nil, !failed { ProgressView() } }
-        .navigationTitle(copy.threads)
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(copy.threads)
         // Every return to the list reads again: a thread just read or answered changes.
         .task { await reload() }
         .refreshable { await reload() }
@@ -489,8 +488,7 @@ struct TeamSpaceThreadsSheet: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+            // P6: a sheet keeps the system sheet background, not a custom fill.
             .overlay { if rows == nil, isLoading { ProgressView() } }
             .refreshable { await reload() }
             .onChange(of: filter) { _, _ in visible = CompanyThreads.pageSize }
@@ -498,8 +496,7 @@ struct TeamSpaceThreadsSheet: View {
             .onChange(of: rows) { _, value in
                 overrides = CompanyThreadOverride.reconcile(overrides, with: (value ?? []).map(\.thread))
             }
-            .navigationTitle(copy.companyTitle)
-            .navigationBarTitleDisplayMode(.inline)
+            .phoneScreenName(copy.companyTitle)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { atum.barIcon(.close) }

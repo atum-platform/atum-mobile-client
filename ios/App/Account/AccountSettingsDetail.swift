@@ -99,8 +99,7 @@ struct AccountSettingsDetail: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .navigationTitle(AccountSettingsCopy.sectionTitle(section, design: design))
-        .navigationBarTitleDisplayMode(.inline)
+        .phoneScreenName(AccountSettingsCopy.sectionTitle(section, design: design))
         .navigationDestination(item: $openedAssistant) { assistant in
             if let card = callbacks.assistantCard {
                 card(assistant)
