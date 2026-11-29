@@ -79,7 +79,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(driveTab.exists)
         XCTAssertTrue(storeTab.exists)
         XCTAssertTrue(teamSpaceTab.exists)
-        XCTAssertEqual(storeTab.label, "Cửa hàng")
+        XCTAssertEqual(storeTab.label, "Khám phá")
         XCTAssertEqual(teamSpaceTab.label, "Không gian nhóm")
         XCTAssertTrue(homeTab.isSelected)
         XCTAssertEqual(driveTab.value as? String, "Sắp có")
@@ -149,7 +149,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         openSettingsPage("protons", in: app)
         let store = element(app, "account.settings.protons.store")
         XCTAssertTrue(store.waitForExistence(timeout: 3), "Protons has no Store row")
-        XCTAssertEqual(store.label, "Cửa hàng")
+        XCTAssertEqual(store.label, "Khám phá")
         store.tap()
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 3),
                       "Store did not open from Settings")
@@ -848,16 +848,21 @@ final class HomeShellUITests: TranscriptUITestCase {
     /// landed (same query, same companies, so no new search): its message row
     /// goes, the others stay.
     @MainActor
-    func testHomeSearchHidesResultsOfARoomLeftWhileShown() {
+    func testHomeSearchHidesResultsOfARoomLeftWhileShown() throws {
         let app = launchPeopleSearch(language: "en",
                                      extraArguments: ["-AtumScriptedLeaveAfterSearch", "!launch-vn:atum.test"])
         element(app, "home.search").typeText("launch\n")
         let draft = element(app, "home.messages.$launch-draft")
-        XCTAssertTrue(draft.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "home.messages.$launch-review").waitForExistence(timeout: 15),
+                      boundedHierarchy(app))
+        let list = element(app, "home.list")
+        XCTAssertTrue(revealByScrolling(draft, in: list), boundedHierarchy(app))
+        try Data().write(to: probeFolder.appendingPathComponent("leave-search-room"), options: .atomic)
         XCTAssertTrue(waitFor(15) { self.probeLines("home-actions.txt").map(\.text).contains("left !launch-vn:atum.test") })
         XCTAssertTrue(waitFor(10) { !draft.exists }, "a left room's result stayed on screen")
-        XCTAssertTrue(element(app, "home.messages.$launch-review").exists)
-        XCTAssertTrue(element(app, "home.files.$launch-deck").exists)
+        XCTAssertTrue(revealByScrolling(element(app, "home.messages.$launch-review"), in: list, up: false),
+                      boundedHierarchy(app))
+        XCTAssertTrue(revealByScrolling(element(app, "home.files.$launch-deck"), in: list), boundedHierarchy(app))
         let searches = probeLines("home-actions.txt").map(\.text).filter { $0 == "companySearch messages launch" }
         XCTAssertEqual(searches.count, 1, "the row went by rendering, not by a new search")
     }

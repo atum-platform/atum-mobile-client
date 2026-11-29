@@ -26,6 +26,8 @@ struct AccountSettingsDetailCallbacks {
     /// routines), built by the app root from the chat's own assistant actions.
     /// Settings never implements a second editor. Nil: no card to open.
     var assistantCard: ((AccountAssistantSummary) -> AnyView)? = nil
+    /// Encrypted messages › Private chats (ML5 trust UI). Nil hides the row.
+    var openSecurity: (() -> Void)? = nil
 }
 
 struct AccountSettingsDetail: View {
@@ -34,6 +36,7 @@ struct AccountSettingsDetail: View {
     let presentation: AccountPresentation
     let actions: AccountActions
     let store: LiveProductStoreRead
+    let checkingSignOut: Bool
     let notificationState: AccountNotificationState
     let shareActivity: Bool
     let setShareActivity: @MainActor (Bool) async -> Bool
@@ -166,6 +169,7 @@ struct AccountSettingsDetail: View {
         case .recovery:
             Section {
                 recoveryRows
+                securityRow
             } header: {
                 Text(copy("src.matrix.settings-copy.copy.encryptedMessages"))
             }
@@ -723,6 +727,17 @@ struct AccountSettingsDetail: View {
         }
     }
 
+    /// The deliberate entry to verification, the recovery key and Private.
+    @ViewBuilder private var securityRow: some View {
+        if let openSecurity = callbacks.openSecurity {
+            settingsRow(glyph: .shield,
+                        title: SecurityCopy(design: design).text(.securityTitle),
+                        indicator: .push,
+                        identifier: "account.settings.privacy.security",
+                        action: openSecurity)
+        }
+    }
+
     private var recoveryStatusText: String {
         switch presentation.recoveryStatus {
         case .on: copy(SecurityCopyKey.recoveryOn)
@@ -743,7 +758,7 @@ struct AccountSettingsDetail: View {
                     .font(.body)
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
                 Spacer()
-                if presentation.signOutInProgress {
+                if checkingSignOut || presentation.signOutInProgress {
                     AtomWait().frame(width: 20, height: 20)
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
                         .accessibilityHidden(true)
@@ -753,7 +768,7 @@ struct AccountSettingsDetail: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(presentation.signOutInProgress)
+        .disabled(checkingSignOut || presentation.signOutInProgress)
         .accessibilityIdentifier("account.sign-out")
     }
 

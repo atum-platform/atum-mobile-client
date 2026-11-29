@@ -314,7 +314,7 @@ struct ScriptedHomeHost: View {
                         loadRecoveryKey: { .unavailable },
                         markRecoveryKeySaved: {},
                         restoreMessages: { _ in .failed },
-                        signOut: { _ in false },
+                        signOut: { _, _ in .failed },
                         openWebPage: { _ in }
                     ),
                     store: scriptedStore,
@@ -617,8 +617,7 @@ struct ScriptedHomeHost: View {
 
     private var scriptedGlobalSearch: HomeGlobalSearchActions {
         HomeGlobalSearchActions(
-            channels: Self.scriptedSearchChannels,
-            companyIDs: ["11111111-1111-4111-8111-111111111111"],
+            channels: Self.scriptedSearchChannels.filter { !scriptedLeftRooms.contains($0.roomID) },
             // Every scripted result's room is joined, unencrypted and listed.
             eligibility: CompanySearchEligibility(bindings: [
                 "11111111-1111-4111-8111-111111111111": Dictionary(
@@ -629,24 +628,35 @@ struct ScriptedHomeHost: View {
             ]),
             search: { term, tab in
                 UITestProbe.append("companySearch \(tab.rawValue) \(term)", to: "home-actions.txt")
-                // `-AtumScriptedLeaveAfterSearch <roomID>`: that room is left
-                // two seconds after the answer lands, with the answer on screen.
+                // The test signals the leave once it can see the message.
                 let arguments = ProcessInfo.processInfo.arguments
-                if let index = arguments.firstIndex(of: "-AtumScriptedLeaveAfterSearch"),
-                   arguments.indices.contains(index + 1) {
+                if tab == .messages,
+                   let index = arguments.firstIndex(of: "-AtumScriptedLeaveAfterSearch"),
+                   arguments.indices.contains(index + 1),
+                   let signal = UITestProbe.folder?.appendingPathComponent("leave-search-room") {
                     let room = arguments[index + 1]
                     Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(2))
-                        scriptedLeftRooms.insert(room)
-                        UITestProbe.append("left \(room)", to: "home-actions.txt")
+                        let deadline = ContinuousClock.now + .seconds(60)
+                        while ContinuousClock.now < deadline, !FileManager.default.fileExists(atPath: signal.path) {
+                            try? await Task.sleep(for: .milliseconds(100))
+                            guard !Task.isCancelled else { return }
+                        }
+                        if FileManager.default.fileExists(atPath: signal.path), scriptedLeftRooms.insert(room).inserted {
+                            UITestProbe.append("left \(room)", to: "home-actions.txt")
+                        }
                     }
                 }
                 let needle = HomeGlobalSearchPolicy.normalize(term)
-                return (Self.scriptedCompanyResults[tab] ?? []).filter {
+                let matches = (Self.scriptedCompanyResults[tab] ?? []).filter {
                     HomeGlobalSearchPolicy.normalize($0.text).contains(needle)
                 }
+                let rooms = Set(Self.scriptedCompanyResults.values.flatMap { $0 }.map(\.roomID))
+                    .subtracting(scriptedLeftRooms)
+                return CompanySearchBatch(results: matches,
+                                          searchedRoomsByCompany: ["11111111-1111-4111-8111-111111111111": rooms])
             },
-            open: { result in
+            open: { result, navigation, isCurrent in
+                guard navigation == router.navigationGeneration, isCurrent() else { return false }
                 UITestProbe.append("openResult \(result.eventID)", to: "home-actions.txt")
                 // "$launch-draft" stands for a room the phone can no longer
                 // open (left, or the router refused): Home says so.
@@ -656,9 +666,83 @@ struct ScriptedHomeHost: View {
             })
     }
 
+    /// `-AtumScriptedMessageSearch` (ML3, mockup M1 review): personal server
+    /// hits and device-only private hits for "launch" beside the company
+    /// ones above. Every ask and open is written to `home-actions.txt`.
+    private static let scriptedSearchSession = ScriptedSearchSession()
+
+    private static func scriptedHit(_ room: String, _ event: String, _ sender: String, _ body: String,
+                                    minutesAgo: Int) -> GlobalChatSearchHit {
+        GlobalChatSearchHit(target: ChatSearchEventTarget(roomID: room, eventID: event), roomName: nil,
+                            senderID: sender, snippet: body,
+                            timestamp: Int64(Date().addingTimeInterval(-Double(minutesAgo) * 60)
+                                .timeIntervalSince1970 * 1000))
+    }
+
+    private static var scriptedPersonalHits: [GlobalChatSearchHit] {
+        [scriptedHit("!luna-plain:atum.test", "$luna-budget", ScriptedCast.luna,
+                     "Can you check the launch budget before Friday? The total looks high.", minutesAgo: 30),
+         scriptedHit("!atum-plain:atum.test", "$atum-deck", ScriptedCast.atum,
+                     "Filed the launch deck under October in Drive.", minutesAgo: 60 * 26),
+         scriptedHit("!atum-plain:atum.test", "$atum-plan", ScriptedCast.me,
+                     "Remind me about the launch plan on Monday", minutesAgo: 60 * 24 * 6)]
+    }
+
+    private static var scriptedPrivateHits: [GlobalChatSearchHit] {
+        [scriptedHit("!lan:atum.test", "$lan-photos", "@lan:atum.test",
+                     "Sent you the launch photos from the florist", minutesAgo: 60 * 3),
+         scriptedHit("!gia-dinh:atum.test", "$family-dinner", ScriptedCast.minh,
+                     "Dinner after the launch on Saturday?", minutesAgo: 60 * 24 * 12)]
+    }
+
+    private var scriptedHomeMessageSearch: HomeMessageSearchActions? {
+        guard ProcessInfo.processInfo.arguments.contains("-AtumScriptedMessageSearch") else { return nil }
+        let names = [ScriptedCast.luna: "Luna", ScriptedCast.atum: "Atum", ScriptedCast.me: "Bạn", "@lan:atum.test": "Lan", ScriptedCast.minh: "Minh",
+                     "@thao:atum.test": "Thảo"]
+        let companyRooms = Set(Self.scriptedCompanyResults.values.flatMap { $0 }.map(\.roomID))
+        func matching(_ hits: [GlobalChatSearchHit], _ term: String) -> [GlobalChatSearchHit] {
+            hits.filter { ChatSearchText.matches($0.snippet, query: term) }
+        }
+        return HomeMessageSearchActions(
+            session: ObjectIdentifier(Self.scriptedSearchSession),
+            personal: { term, _ in
+                UITestProbe.append("personalSearch \(term)", to: "home-actions.txt")
+                let hits = matching(Self.scriptedPersonalHits, term)
+                return PersonalMessageSearch.Page(results: hits, coverage: .init(
+                    eligibleRooms: 11, searchedRooms: 4, encryptedRooms: 7, truncated: false))
+            },
+            personalRetained: { $0 },
+            companyRetained: { $0 },
+            companyLabel: { room, company in company != nil || companyRooms.contains(room) ? "Atum Studio" : nil },
+            senderName: { _, user in names[user] },
+            makeDevice: {
+                HomeSearchSources.Device(
+                    search: { term, _ in
+                        UITestProbe.append("deviceSearch \(term)", to: "home-actions.txt")
+                        let hits = matching(Self.scriptedPrivateHits, term)
+                        return LocalSearchSource.Page(results: hits, eligibleRooms: 7,
+                                                      roomsWithMatches: Set(hits.map(\.id.roomID)).count,
+                                                      oldestMatchTimestamp: hits.map(\.timestamp).min(),
+                                                      truncated: false)
+                    },
+                    retained: { $0 },
+                    startBackfill: { UITestProbe.append("backfill start", to: "home-actions.txt") },
+                    stopBackfill: { UITestProbe.append("backfill stop", to: "home-actions.txt") },
+                    observeRedactions: { _, _ in },
+                    stopObservingRedactions: {})
+            },
+            open: { hit, scope, navigation, isCurrent in
+                guard navigation == router.navigationGeneration, isCurrent() else { return false }
+                UITestProbe.append("openHit \(hit.target.eventID) \(scope)", to: "home-actions.txt")
+                router.open(roomId: hit.target.roomID)
+                return true
+            })
+    }
+
     private func personalMenu(_ base: HomeActions) -> HomeActions {
         var actions = base
         actions.globalSearch = scriptedGlobalSearch
+        actions.messageSearch = scriptedHomeMessageSearch
         actions.handles = ScriptedHandles.lookup
         actions.setLowPriority = { roomID, value in
             update(roomID) { $0.withRosterState(lowPriorityOverride: value) }
@@ -930,4 +1014,7 @@ enum ScriptedHandles {
         )
     }
 }
+
+/// The scripted host's one search "session" identity (`HomeSearchKey`).
+private final class ScriptedSearchSession {}
 #endif

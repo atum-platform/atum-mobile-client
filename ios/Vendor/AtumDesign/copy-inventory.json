@@ -315,6 +315,12 @@
       ]
     },
     {
+      "source": "apps/desktop/src/matrix/roster-message-results-copy.ts",
+      "tables": [
+        "copy"
+      ]
+    },
+    {
       "source": "apps/desktop/src/matrix/security-copy.ts",
       "tables": [
         "copies"
@@ -324,6 +330,12 @@
       "source": "apps/desktop/src/matrix/settings-copy.ts",
       "tables": [
         "copy"
+      ]
+    },
+    {
+      "source": "apps/desktop/src/matrix/settings-index-copy.ts",
+      "tables": [
+        "copies"
       ]
     },
     {
@@ -454,6 +466,12 @@
       "source": "apps/desktop/shared/matrix-agent-desk-copy.ts",
       "tables": [
         "matrixAgentDeskCopy"
+      ]
+    },
+    {
+      "source": "apps/desktop/shared/matrix-agent-screen-copy.ts",
+      "tables": [
+        "copy"
       ]
     },
     {
@@ -609,6 +627,12 @@
         "scanCopy",
         "archiveCopy",
         "updateCopy"
+      ]
+    },
+    {
+      "source": "apps/desktop/shared/matrix-phone-trust-copy.ts",
+      "tables": [
+        "copy"
       ]
     },
     {

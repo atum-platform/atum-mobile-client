@@ -3,6 +3,17 @@ import XCTest
 
 final class LocalSignOutTests: XCTestCase {
     @MainActor
+    func testConfirmedRecoverySaveReceiptIsStagedAndPurgedWithItsGeneration() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let value = fixture.value(domain: false, recovery: false, recoverySave: true)
+        let receipt = try fixture.coordinator.executePrepared(value)
+        XCTAssertFalse(receipt.purgePending)
+        XCTAssertTrue(fixture.operations.staged.contains(.recoverySave))
+        XCTAssertTrue(fixture.operations.purged.contains(.recoverySave))
+    }
+
+    @MainActor
     func testSuccessfulTransactionDeactivatesBeforePurgingAndClearsJournal() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -23,7 +34,7 @@ final class LocalSignOutTests: XCTestCase {
         for failed in LocalSignOutStep.allCases {
             let fixture = try Fixture()
             defer { fixture.remove() }
-            let value = fixture.value(domain: true, recovery: true)
+            let value = fixture.value(domain: true, recovery: true, recoverySave: true)
             fixture.operations.failStageOnce = failed
 
             XCTAssertThrowsError(try fixture.coordinator.executePrepared(value)) {
@@ -129,11 +140,12 @@ private extension LocalSignOutTests {
                                                    journalDirectory: journalDirectory)
         }
 
-        func value(domain: Bool, recovery: Bool) -> LocalSignOutJournal {
+        func value(domain: Bool, recovery: Bool, recoverySave: Bool = false) -> LocalSignOutJournal {
             let value = LocalSignOutJournal(transactionID: UUID(), installationID: UUID(),
                                             generation: UUID(),
                                             steps: LocalSignOutStep.plan(domainPresent: domain,
-                                                                         recoveryPresent: recovery))
+                                                                         recoveryPresent: recovery,
+                                                                         recoverySavePresent: recoverySave))
             operations.reset(value.steps)
             return value
         }
