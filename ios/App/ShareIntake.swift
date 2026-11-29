@@ -133,7 +133,7 @@ final class ShareIntake {
                 let second = $1.latestEventAt ?? .distantPast
                 return first == second ? $0.id < $1.id : first > second
             }
-            .lazy.compactMap { product -> ShareChat? in
+            .compactMap { product -> ShareChat? in
                 guard let row = rows[product.id], allows(row) else { return nil }
                 let home = HomeRow(product: product, locale: .current)
                 let face: ShareChat.Face = switch home.kind {
