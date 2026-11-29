@@ -36,7 +36,7 @@ struct ChatComposer: View {
     let haptics: ChatHaptics
     let modelActions: AssistantModelActions?
     let modelDestinations: AssistantModelDestinationActions?
-    let modelRefreshToken: UInt64
+    let modelVisible: Bool
     @Binding var modelPickerPresented: Bool
     /// Stop for my assistant's turn; nil where the stop route is not
     /// reachable, and then no Stop is drawn.
@@ -64,7 +64,7 @@ struct ChatComposer: View {
     init(store: LiveConversationStore, design: LiveDesign, haptics: ChatHaptics,
          modelActions: AssistantModelActions?,
          modelDestinations: AssistantModelDestinationActions? = nil,
-         modelRefreshToken: UInt64,
+         modelVisible: Bool,
          modelPickerPresented: Binding<Bool>,
          turnStopActions: AssistantTurnStopActions? = nil,
          placeholder: String? = nil) {
@@ -73,7 +73,7 @@ struct ChatComposer: View {
         self.haptics = haptics
         self.modelActions = modelActions
         self.modelDestinations = modelDestinations
-        self.modelRefreshToken = modelRefreshToken
+        self.modelVisible = modelVisible
         self._modelPickerPresented = modelPickerPresented
         self.turnStopActions = turnStopActions
         self.placeholder = placeholder
@@ -186,7 +186,7 @@ struct ChatComposer: View {
                         ComposerModelChoiceButton(
                             design: design, actions: modelActions,
                             destinations: modelDestinations,
-                            refreshToken: modelRefreshToken,
+                            isVisible: modelVisible,
                             presented: $modelPickerPresented
                         )
                     }
@@ -608,7 +608,7 @@ private struct ComposerModelChoiceButton: View {
     /// The 1.3/1.4 destination defaults: the authority for the cloud choice
     /// and the connected subscriptions. Either read alone keeps the chip.
     let destinations: AssistantModelDestinationActions?
-    let refreshToken: UInt64
+    let isVisible: Bool
     @Binding var presented: Bool
 
     @State private var snapshot: ManagedModelSnapshot?
@@ -620,14 +620,9 @@ private struct ComposerModelChoiceButton: View {
     /// The account's subscription status, last read here or by the picker:
     /// the catalog that names a subscription model as the list names it.
     @State private var accountState = PhoneModelPickerAccount()
-    /// W4-Y2: the assistant's Work selection, read (never written) so the
-    /// chip names the plan model that answers, as desktop #143 does.
+    /// The assistant's Work selection, including acknowledged picks from the sheet.
     @State private var work: PhoneModelPickerWorkSelection?
-    /// A Work pick the picker saved in this session, until a fresh read.
-    @State private var workPick: WorkModelSelection?
-    /// A cloud pick the picker saved in this session: the server cleared the
-    /// Work choice with it, so the last Work read no longer names the model.
-    @State private var cloudPicked = false
+    @State private var readLifetime = ModelPickerLifetime()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -669,19 +664,16 @@ private struct ComposerModelChoiceButton: View {
                     onSnapshot: { adopt(offer: $0) },
                     onDestination: { adopt(destination: $0) },
                     accountState: accountState,
-                    onPick: { row in
-                        // A cloud pick the owner made: it replaced any Work choice.
-                        workPick = nil
-                        cloudPicked = true
+                    onPick: { row, revision in
+                        adopt(workSelection: .init(revision: revision, selection: nil))
                         picked = row.map {
                             .init(row: $0, destinationRevision: destination?.revision,
                                   offerRevision: snapshot?.revision)
                         }
                     },
-                    onWorkPick: { choice in
+                    onWorkPick: { saved in
                         picked = nil
-                        cloudPicked = false
-                        workPick = choice
+                        adopt(workSelection: saved)
                     }
                 )
                 // KitPhone › Sheet: a trailing close circle, not a text button.
@@ -701,41 +693,39 @@ private struct ComposerModelChoiceButton: View {
             .presentationDragIndicator(.visible)
             .atumDesign(visual: atum)
         }
-        .task(id: refreshToken) { await read() }
+        .task { if isVisible { await read() } }
+        .onModelPickerRefresh(isVisible: isVisible) { await read() }
+        .onDisappear { readLifetime.retire() }
     }
 
     private func read() async {
-        if let actions, case let .value(value) = await actions.read() { adopt(offer: value) }
-        if let destinations, case let .value(value) = await destinations.read() { adopt(destination: value) }
+        guard !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
+        defer { readLifetime.endLoad(token) }
+        if let actions, case let .value(value) = await actions.read(), readLifetime.isCurrentLoad(token) {
+            adopt(offer: value)
+        }
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        if let destinations, case let .value(value) = await destinations.read(), readLifetime.isCurrentLoad(token) {
+            adopt(destination: value)
+        }
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
         // The Work selection answers ahead of the cloud choice (desktop #143).
         // A read only: the chip never writes a Work or cloud choice.
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
-        if !Task.isCancelled, !presented, let work {
-            await work.reload()
-            if work.value?.readState == .ready {
-                workPick = nil
-                cloudPicked = false
-                // The server clears the Work choice on every cloud write, so a
-                // fresh read naming one is newer than any cloud pick held here.
-                if work.value?.snapshot?.selection != nil { picked = nil }
-            }
-        }
+        await work?.reload()
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
+        if work?.value?.readySnapshot?.selection != nil { picked = nil }
         // A saved subscription or Work model is named by the account's
         // catalog, as the list names it (desktop `relayCurrentName`). An Atum
         // choice needs no read.
-        if !Task.isCancelled, !presented,
-           destination?.choice(for: Self.cloud)?.source.isSubscription == true || answeringWork != nil,
+        if destination?.choice(for: Self.cloud)?.source.isSubscription == true || answeringWork != nil,
            let readAccount = destinations?.subscriptions?.read {
             await accountState.reload(readAccount)
         }
     }
 
-    /// The Work model that answers: a pick just saved, else (unless a cloud
-    /// pick was made since) the last Work read.
     private var answeringWork: WorkModelSelection? {
-        if let workPick { return workPick }
-        if cloudPicked { return nil }
-        return PhoneModelPickerProjection.answeringWork(work?.value)
+        PhoneModelPickerProjection.answeringWork(work?.value)
     }
 
     private var workFace: PhoneModelPickerProjection.WorkFace? {
@@ -744,6 +734,7 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private func adopt(offer: ManagedModelSnapshot) {
+        guard offer.revision >= snapshot?.revision ?? .min else { return }
         snapshot = offer
         picked = PhoneModelPickerProjection.reconciled(picked, destination: destination, offer: offer)
     }
@@ -751,8 +742,14 @@ private struct ComposerModelChoiceButton: View {
     /// The destination is the authority for the cloud's saved choice: a newer
     /// one that saves something else ends the pick's hold on the chip.
     private func adopt(destination value: ManagedModelDestinationSnapshot) {
+        guard value.revision >= destination?.revision ?? .min else { return }
         destination = value
         picked = PhoneModelPickerProjection.reconciled(picked, destination: value, offer: snapshot)
+    }
+
+    private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
+        if work?.value == nil { work = destinations?.makeWorkSelection?() }
+        work?.recordSavedSelection(saved)
     }
 
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }

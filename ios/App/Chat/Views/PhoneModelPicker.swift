@@ -3,6 +3,26 @@ import AtumDesign
 import AtumNativeAPI
 import SwiftUI
 
+extension View {
+    func onModelPickerRefresh(isVisible: Bool = true,
+                              perform: @escaping @MainActor () async -> Void) -> some View {
+        modifier(ModelPickerRefreshModifier(isVisible: isVisible, refresh: perform))
+    }
+}
+
+private struct ModelPickerRefreshModifier: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    let isVisible: Bool
+    let refresh: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        let visibility = PhoneModelPickerRefresh(isActive: scenePhase == .active, isVisible: isVisible)
+        content.onChange(of: visibility) { previous, current in
+            if current.shouldRead(after: previous) { Task { await refresh() } }
+        }
+    }
+}
+
 /// The cloud's subscription models: the account status the desktop reads for a
 /// cloud assistant (relay and provider connections) and the 1.4 / 1.5 write
 /// it sends (`chooseRoute`, `model-picker.tsx`). No credential, device name or
@@ -49,9 +69,9 @@ struct PhoneConversationModelPicker: View {
     var onDestination: (ManagedModelDestinationSnapshot) -> Void = { _ in }
     /// The row a successful write made current. Nil clears the chip's
     /// cached pick so it follows the returned destination.
-    var onPick: (PhoneModelPickerProjection.Row?) -> Void = { _ in }
+    var onPick: (PhoneModelPickerProjection.Row?, Int64) -> Void = { _, _ in }
     /// A Work pick the server saved (W4-Y2): the chip names it at once.
-    var onWorkPick: (WorkModelSelection) -> Void = { _ in }
+    var onWorkPick: (WorkModelSelectionSnapshot) -> Void = { _ in }
 
     @State private var snapshot: ManagedModelSnapshot?
     @State private var destinationRead: PhoneModelPickerDestinationRead
@@ -84,9 +104,6 @@ struct PhoneConversationModelPicker: View {
     /// W4-Y2: this picker's Work selection, made when it opens and retired
     /// when it closes. Opening reads it; only a Work row's tap writes it.
     @State private var work: PhoneModelPickerWorkSelection?
-    /// A cloud pick landed after the last Work read: the server cleared the
-    /// Work choice, so the cloud rows stop yielding before the reread lands.
-    @State private var cloudPickedSinceWorkRead = false
 
     private struct ConversationModelWrite: Hashable, Sendable {
         let model: String
@@ -109,8 +126,8 @@ struct PhoneConversationModelPicker: View {
          onSnapshot: @escaping (ManagedModelSnapshot) -> Void = { _ in },
          onDestination: @escaping (ManagedModelDestinationSnapshot) -> Void = { _ in },
          accountState: PhoneModelPickerAccount? = nil,
-         onPick: @escaping (PhoneModelPickerProjection.Row?) -> Void = { _ in },
-         onWorkPick: @escaping (WorkModelSelection) -> Void = { _ in }) {
+         onPick: @escaping (PhoneModelPickerProjection.Row?, Int64) -> Void = { _, _ in },
+         onWorkPick: @escaping (WorkModelSelectionSnapshot) -> Void = { _ in }) {
         self.design = design
         self.actions = actions
         self.destinations = destinations
@@ -152,7 +169,7 @@ struct PhoneConversationModelPicker: View {
 
     /// The Work model that answers now, unless a cloud pick replaced it.
     private var answeringWork: WorkModelSelection? {
-        cloudPickedSinceWorkRead ? nil : PhoneModelPickerProjection.answeringWork(work?.value)
+        PhoneModelPickerProjection.answeringWork(work?.value)
     }
 
     private var workSaving: WorkModelSelection? {
@@ -171,7 +188,7 @@ struct PhoneConversationModelPicker: View {
     }
 
     private var workForThinking: WorkModelSelectionSnapshot? {
-        guard !cloudPickedSinceWorkRead, let work, work.agentPrincipal == snapshot?.agentPrincipal,
+        guard let work, work.agentPrincipal == snapshot?.agentPrincipal,
               let state = work.value else { return nil }
         if case .saving = state.saveState { return nil }
         return state.readySnapshot
@@ -186,6 +203,7 @@ struct PhoneConversationModelPicker: View {
         // the list giving way to the training card.
         ZStack { content }
             .task { await load() }
+            .onModelPickerRefresh { await loadWork() }
             .onDisappear(perform: retire)
     }
 
@@ -271,9 +289,7 @@ struct PhoneConversationModelPicker: View {
 
     /// A read only: opening the picker never writes a Work or cloud choice.
     private func loadWork(within budget: PhoneModelPickerRead = PhoneModelPickerRead()) async {
-        guard let work else { return }
-        await work.reload(within: budget)
-        if work.value?.readState == .ready { cloudPickedSinceWorkRead = false }
+        await work?.reload(within: budget)
     }
 
     /// A Work row's tap: `work_selection_set` for that plan and model, and
@@ -281,14 +297,13 @@ struct PhoneConversationModelPicker: View {
     private func chooseWork(_ choice: WorkModelSelection) {
         guard let work, savingRowID == nil, savingEffort == nil, workSaving == nil,
               let row = work.rows.first(where: { $0.id == choice }), row.selectable,
-              !(row.selected && !cloudPickedSinceWorkRead) else { return }
+              !row.selected else { return }
         saveFailed = false
         Task { @MainActor in
             await work.save(choice)
-            guard work.value?.readySnapshot?.selection == choice else { return }
-            cloudPickedSinceWorkRead = false
+            guard let saved = work.value?.readySnapshot, saved.selection == choice else { return }
             pickedAtum = nil
-            onWorkPick(choice)
+            onWorkPick(saved)
         }
     }
 
@@ -365,9 +380,9 @@ struct PhoneConversationModelPicker: View {
             switch result {
             case let .saved(value):
                 apply(value)
-                reportAtumPick(value.choice.model)
+                work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
+                reportAtumPick(value.choice.model, revision: value.revision)
                 writes.settled()
-                cloudPickedSinceWorkRead = true
                 await loadWork()
                 return
             case let .conflict(latest):
@@ -400,9 +415,9 @@ struct PhoneConversationModelPicker: View {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
-                onPick(nil)
+                work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
+                onPick(nil, value.revision)
                 destinationWrites.settled()
-                cloudPickedSinceWorkRead = true
                 // The initial offer may have been read before this write.
                 // Read again to recover thinking levels for the saved model.
                 let budget = PhoneModelPickerRead()
@@ -502,9 +517,9 @@ struct PhoneConversationModelPicker: View {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
-                onPick(PhoneModelPickerProjection.settledDestinationPick(row, destination: value))
+                work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
+                onPick(PhoneModelPickerProjection.settledDestinationPick(row, destination: value), value.revision)
                 subscriptionWrites.settled()
-                cloudPickedSinceWorkRead = true
                 await loadWork()
             case .cancelled: break
             case let .consentRequired(status, latest):
@@ -526,12 +541,11 @@ struct PhoneConversationModelPicker: View {
     }
 
     /// The chip's row for an Atum write: the line-up row the list now checks.
-    private func reportAtumPick(_ model: String) {
-        guard let row = rows.first(where: { $0.source == .atum && $0.model == model }) else { return }
-        let selected = row.selecting(true)
-        pickedAtum = .init(row: selected, destinationRevision: destination?.revision,
-                           offerRevision: snapshot?.revision)
-        onPick(selected)
+    private func reportAtumPick(_ model: String, revision: Int64) {
+        let selected = rows.first { $0.source == .atum && $0.model == model }?.selecting(true)
+        pickedAtum = selected.map { .init(row: $0, destinationRevision: destination?.revision,
+                                         offerRevision: revision) }
+        onPick(selected, revision)
     }
 
     private func apply(_ value: ManagedModelSnapshot) {
@@ -592,7 +606,6 @@ struct PhoneModelDestinationsPicker: View {
     @State private var lifetime = ModelPickerLifetime()
     /// W4-Y2: the same Work selection as the composer's picker.
     @State private var work: PhoneModelPickerWorkSelection?
-    @State private var cloudPickedSinceWorkRead = false
 
     private struct DestinationModelWrite: Hashable, Sendable {
         let destination: String
@@ -607,6 +620,7 @@ struct PhoneModelDestinationsPicker: View {
             .navigationTitle(design.text("desktop.atum.settings.model"))
             .navigationBarTitleDisplayMode(.inline)
             .task { await load() }
+            .onModelPickerRefresh { await loadWork() }
     }
 
     private var content: some View {
@@ -675,13 +689,11 @@ struct PhoneModelDestinationsPicker: View {
     }
 
     private func loadWork(within budget: PhoneModelPickerRead = PhoneModelPickerRead()) async {
-        guard let work else { return }
-        await work.reload(within: budget)
-        if work.value?.readState == .ready { cloudPickedSinceWorkRead = false }
+        await work?.reload(within: budget)
     }
 
     private var answeringWork: WorkModelSelection? {
-        cloudPickedSinceWorkRead ? nil : PhoneModelPickerProjection.answeringWork(work?.value)
+        PhoneModelPickerProjection.answeringWork(work?.value)
     }
 
     private var workSaving: WorkModelSelection? {
@@ -702,16 +714,15 @@ struct PhoneModelDestinationsPicker: View {
     private func chooseWork(_ choice: WorkModelSelection) {
         guard let work, savingRowID == nil, workSaving == nil,
               let row = work.rows.first(where: { $0.id == choice }), row.selectable,
-              !(row.selected && !cloudPickedSinceWorkRead) else { return }
+              !row.selected else { return }
         saveFailed = false
         Task { @MainActor in
             await work.save(choice)
-            if work.value?.readySnapshot?.selection == choice { cloudPickedSinceWorkRead = false }
         }
     }
 
-    private func cloudPickLanded() {
-        cloudPickedSinceWorkRead = true
+    private func cloudPickLanded(revision: Int64) {
+        work?.recordSavedSelection(.init(revision: revision, selection: nil))
         Task { @MainActor in await loadWork() }
     }
 
@@ -766,7 +777,7 @@ struct PhoneModelDestinationsPicker: View {
                 self.snapshot = snapshot
                 saveFailed = false
                 writes.settled()
-                cloudPickLanded()
+                cloudPickLanded(revision: snapshot.revision)
             case .cancelled: break
             case let .refused(latest), let .consentRequired(_, latest):
                 if let latest {
@@ -856,7 +867,7 @@ struct PhoneModelDestinationsPicker: View {
                 self.snapshot = snapshot
                 saveFailed = false
                 subscriptionWrites.settled()
-                cloudPickLanded()
+                cloudPickLanded(revision: snapshot.revision)
             case .cancelled: break
             case let .consentRequired(status, latest):
                 // The consent changed under the write: nothing was retried.

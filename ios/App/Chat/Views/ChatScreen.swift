@@ -91,7 +91,6 @@ struct ChatScreen: View {
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
     @State private var composerModelPresented = false
-    @State private var composerModelRefreshToken: UInt64 = 0
     @State private var addPeoplePresented = false
     /// HC-6: the chat's own search (desktop header search).
     @State private var search = ChatSearchSession()
@@ -190,7 +189,7 @@ struct ChatScreen: View {
                                     // Read-only is the platform's word: no composer, only the banner.
                                     ConversationReadOnlyBanner(text: banner, design: design)
                                 } else {
-                                    composer
+                                    composer(modelVisible: !covered)
                                 }
                             }
                         }
@@ -375,9 +374,6 @@ struct ChatScreen: View {
             .onChange(of: covered, initial: true) { _, isCovered in
                 onPresentationChanged(isCovered)
             }
-            .onChange(of: infoPresented) { wasPresented, isPresented in
-                if wasPresented, !isPresented { composerModelRefreshToken &+= 1 }
-            }
             .onChange(of: store.snapshot.generation) { _, _ in
                 search.rowsChanged(store.snapshot.rows)
             }
@@ -421,12 +417,12 @@ struct ChatScreen: View {
 
     /// The composer, split out of `body` so the type checker stays within its
     /// time limit (TS-6b's thread placeholder tipped the inline call over).
-    private var composer: some View {
+    private func composer(modelVisible: Bool) -> some View {
         let turnStop = store.kind == .assistant ? infoActions.assistantTurnStop : nil
         return ChatComposer(store: store, design: design, haptics: haptics,
                             modelActions: infoActions.assistantModels,
                             modelDestinations: infoActions.assistantModelDestinations,
-                            modelRefreshToken: composerModelRefreshToken,
+                            modelVisible: modelVisible,
                             modelPickerPresented: $composerModelPresented,
                             turnStopActions: turnStop,
                             placeholder: thread?.composerPlaceholder)
