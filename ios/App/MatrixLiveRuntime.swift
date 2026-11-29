@@ -50,6 +50,7 @@ final class MatrixLiveRuntime {
     private let sessionStore: MatrixSessionKeychain
     private let marker: OIDCInstallationMarker
     private let recoveryStore: MatrixRecoveryKeychain
+    private let recoverySaveStore: MatrixRecoverySaveStore
     private var securityPaused = false
     let recoveryOperations: MatrixRecoveryOperationGate
     private var pendingProvision: (id: UUID, progress: MatrixRecoverySetupProgress)?
@@ -66,6 +67,7 @@ final class MatrixLiveRuntime {
                  reader: MatrixSessionReader, delegate: MatrixLiveSessionDelegate,
                  sessionStore: MatrixSessionKeychain, marker: OIDCInstallationMarker,
                  recoveryStore: MatrixRecoveryKeychain,
+                 recoverySaveStore: MatrixRecoverySaveStore? = nil,
                  recoveryOperations: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate()) {
         self.client = client
         self.ticket = ticket
@@ -75,19 +77,22 @@ final class MatrixLiveRuntime {
         self.sessionStore = sessionStore
         self.marker = marker
         self.recoveryStore = recoveryStore
+        self.recoverySaveStore = recoverySaveStore ?? MatrixRecoverySaveStore(ticket: ticket)
         self.recoveryOperations = recoveryOperations
     }
 
     #if DEBUG
-    // Tests inject a loopback client because production custody pins the homeserver.
+    // Tests inject a loopback client and receipt storage for unsigned simulator runs.
     convenience init(loopbackClient: Client, ticket: MatrixCustodyTicket, reader: MatrixSessionReader,
-                     sessionStore: MatrixSessionKeychain, recoveryOperations: MatrixRecoveryOperationGate) throws {
+                     sessionStore: MatrixSessionKeychain, recoverySaveStore: MatrixRecoverySaveStore,
+                     recoveryOperations: MatrixRecoveryOperationGate) throws {
         let delegate = MatrixLiveSessionDelegate(session: try loopbackClient.session())
         try delegate.activate(reader: reader, ticket: ticket)
         self.init(client: loopbackClient, ticket: ticket, isLocalSearchAvailable: false, reader: reader,
                   delegate: delegate, sessionStore: sessionStore,
                   marker: OIDCInstallationMarker(probeID: ticket.generation),
-                  recoveryStore: MatrixRecoveryKeychain(), recoveryOperations: recoveryOperations)
+                  recoveryStore: MatrixRecoveryKeychain(), recoverySaveStore: recoverySaveStore,
+                  recoveryOperations: recoveryOperations)
     }
     #endif
 
@@ -564,7 +569,7 @@ final class MatrixLiveRuntime {
             try requireSecurityCurrent()
             // Existing restoration must still succeed if local receipt storage
             // is unavailable. Private creation remains unavailable in that case.
-            try? MatrixRecoverySaveStore(ticket: ticket).write(
+            try? recoverySaveStore.write(
                 id: UUID(), storageKeyID: keyID, pendingKey: nil
             )
         }
@@ -600,7 +605,7 @@ final class MatrixLiveRuntime {
         try requireSecurityCurrent()
         let keyID = try? await currentRecoveryStorageKeyID()
         try requireSecurityCurrent()
-        let receipt = try? MatrixRecoverySaveStore(ticket: ticket).read()
+        let receipt = try? recoverySaveStore.read()
         let encryption = client.encryption()
         return MatrixSecuritySnapshot(
             sessionVerified: encryption.verificationState() == .verified,
@@ -649,14 +654,13 @@ final class MatrixLiveRuntime {
     }
 
     private func recoverySignOutRecord() throws -> MatrixRecoverySaveStore.Record? {
-        let store = MatrixRecoverySaveStore(ticket: ticket)
-        let record = try store.read()
+        let record = try recoverySaveStore.read()
         // The SDK can report the key while its final readiness refresh is
         // still stuck. Give that key the same custody as a returned result.
         guard !securityPaused, record?.pendingSaveID == nil, let pendingProvision,
               let key = pendingProvision.progress.keyAfterPartialSetup() else { return record }
-        try store.write(id: pendingProvision.id, storageKeyID: nil, pendingKey: key)
-        return try store.read()
+        try recoverySaveStore.write(id: pendingProvision.id, storageKeyID: nil, pendingKey: key)
+        return try recoverySaveStore.read()
     }
 
     /// Explicit Security setup for an already cross-signed phone. The pinned
@@ -665,8 +669,9 @@ final class MatrixLiveRuntime {
     func setupRecovery() async throws -> UUID {
         try beginRecoveryOperation()
         defer { recoveryOperations.endOperation() }
-        let store = MatrixRecoverySaveStore(ticket: ticket)
-        if let id = try store.read()?.pendingSaveID { return id }
+        // A pending receipt can be saved again without consulting the server.
+        // An unreadable store still permits the server-side refusal checks.
+        if let id = try? recoverySaveStore.read()?.pendingSaveID { return id }
         let encryption = client.encryption()
         await encryption.waitForE2eeInitializationTasks()
         try requireSecurityCurrent()
@@ -698,6 +703,7 @@ final class MatrixLiveRuntime {
         // between the last negative response and the SDK's creation request.
         try await Self.requireNoServerBackup(encryption)
         try requireRecoveryProvisioning(encryption)
+        if let id = try recoverySaveStore.read()?.pendingSaveID { return id }
         let id = UUID()
         pendingProvision = (id, progress)
         defer { pendingProvision = nil }
@@ -720,7 +726,7 @@ final class MatrixLiveRuntime {
         guard !securityPaused else { throw MatrixSecurityFailure.sessionUnavailable }
         do { try requireCurrent() }
         catch { throw MatrixSecurityFailure.sessionUnavailable }
-        try store.write(id: id, storageKeyID: nil, pendingKey: key)
+        try recoverySaveStore.write(id: id, storageKeyID: nil, pendingKey: key)
         return id
     }
 
@@ -803,7 +809,7 @@ final class MatrixLiveRuntime {
     }
 
     private func pendingRecoveryKey(_ id: UUID) throws -> String {
-        let record = try MatrixRecoverySaveStore(ticket: ticket).read()
+        let record = try recoverySaveStore.read()
         guard record?.id == id, let key = record?.pendingKey else {
             throw MatrixSecurityFailure.recoveryKeyUnavailable
         }
@@ -840,10 +846,9 @@ final class MatrixLiveRuntime {
               client.encryption().backupState() == .enabled else {
             throw MatrixSecurityFailure.recoveryNotReady
         }
-        let store = MatrixRecoverySaveStore(ticket: ticket)
-        guard try store.read()?.id == id else { throw MatrixSecurityFailure.recoveryKeyUnavailable }
+        guard try recoverySaveStore.read()?.id == id else { throw MatrixSecurityFailure.recoveryKeyUnavailable }
         try requireSecurityCurrent()
-        try store.write(id: id, storageKeyID: keyID, pendingKey: nil)
+        try recoverySaveStore.write(id: id, storageKeyID: keyID, pendingKey: nil)
     }
 
     private func recoverAndPersist(

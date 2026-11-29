@@ -129,6 +129,12 @@ struct MatrixRecoverySaveStore {
     }
 
     let ticket: MatrixCustodyTicket
+    private let operations: any OIDCKeychainOperations
+
+    init(ticket: MatrixCustodyTicket, operations: any OIDCKeychainOperations = SystemOIDCKeychain()) {
+        self.ticket = ticket
+        self.operations = operations
+    }
 
     private var query: [String: Any] {
         [
@@ -143,8 +149,7 @@ struct MatrixRecoverySaveStore {
     func read() throws -> Record? {
         let lookup = query.merging([kSecReturnData as String: true,
                                     kSecMatchLimit as String: kSecMatchLimitOne]) { _, new in new }
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        let (status, result) = operations.copy(lookup)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data,
               let record = try? JSONDecoder().decode(Record.self, from: data),
@@ -163,12 +168,12 @@ struct MatrixRecoverySaveStore {
         let exists = try read() != nil
         let status: OSStatus
         if exists {
-            status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+            status = operations.update(query, attributes: value)
         } else {
             let attributes = query.merging(value) { _, new in new }.merging([
                 kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             ]) { _, new in new }
-            status = SecItemAdd(attributes as CFDictionary, nil)
+            status = operations.add(attributes)
         }
         guard status == errSecSuccess, try read() == entry else {
             throw MatrixSecurityFailure.secureStorageUnavailable
