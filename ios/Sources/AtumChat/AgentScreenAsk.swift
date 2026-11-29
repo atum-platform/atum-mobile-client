@@ -32,9 +32,9 @@ public enum AgentScreenAsk {
 }
 
 public enum AgentScreenPendingCopy {
-    /// Pending the desktop wave 4m export. Match the desktop owner's message
-    /// in the interim and prefer the exported value once present.
-    public static let exportKey = "src.matrix.agent-screen.continueMessage"
+    /// Desktop wave 4m's key (pinned since desktop `a0e27fd7`). The table
+    /// below is the same five values, kept only as a defensive fallback.
+    public static let exportKey = AgentScreenCopyKey.continueMessage.exportKey
 
     public static func continueMessage(locale: String, exported: String? = nil) -> String {
         if let exported, !exported.isEmpty { return exported }

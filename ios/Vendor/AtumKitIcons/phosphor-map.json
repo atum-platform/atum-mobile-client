@@ -61,6 +61,7 @@
     },
     "Info": "info",
     "KeyRound": "key",
+    "Keyboard": "keyboard",
     "Laptop": "desktop",
     "LayoutGallery": "image",
     "LayoutGroups": "files",
@@ -76,6 +77,7 @@
     },
     "Messages": "chats-circle",
     "Mic": "microphone",
+    "Monitor": "monitor",
     "MoreHorizontal": "dots-three",
     "Movie": "film-strip",
     "PawPrint": "paw-print",
@@ -90,6 +92,7 @@
     "PinOff": "push-pin-slash",
     "Plus": "plus",
     "Refresh": "arrow-clockwise",
+    "RefreshCw": "arrows-clockwise",
     "RosetteCheck": "seal-check",
     "RosetteCheckFilled": {
       "name": "seal-check",

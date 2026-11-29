@@ -7,8 +7,8 @@ import Observation
 @available(macOS 14.0, *)
 @MainActor @Observable
 public final class AgentScreen {
-    public enum Phase: Equatable { case idle, connecting, watching, controlling, handingBack }
-    public enum Problem: Equatable {
+    public enum Phase: Equatable, Sendable { case idle, connecting, watching, controlling, handingBack }
+    public enum Problem: Equatable, Sendable {
         case ownerOnly, unavailable, streamLost, evicted, controlMoved, continuationPending, continuationUnavailable
     }
 
@@ -38,6 +38,12 @@ public final class AgentScreen {
         if let pending { return pending.ask == ask }
         return status?.running == true && status?.viewerHasControl == true && sessionID != nil
     }
+
+    /// This chat can carry the continuation message (not a legacy encrypted room).
+    public var continuationSupported: Bool { supportsContinuation() }
+
+    /// The current exchange has an agent ask this phone could continue.
+    public var hasAsk: Bool { askEventID().map(AgentScreenAsk.isEventID) ?? false }
 
     private var hasPendingContinuation: Bool { pending.map { $0.ask == askEventID() } ?? false }
 
@@ -140,6 +146,18 @@ public final class AgentScreen {
             owner.wantsViewer = true
             owner.resumeControl = false
             owner.problem = nil
+            try await owner.refresh(epoch: epoch)
+        }
+    }
+
+    /// Desktop's Reconnect (`pane.tsx` `attach(true)`): drop the stream
+    /// without a clean close, so a confirmed lease survives, then dial again
+    /// from fresh status. Control resumes only when status still confirms it.
+    public func reconnect() async {
+        await run { owner, epoch in
+            owner.wantsViewer = true
+            owner.problem = nil
+            owner.detach(clean: false)
             try await owner.refresh(epoch: epoch)
         }
     }

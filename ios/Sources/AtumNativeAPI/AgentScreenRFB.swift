@@ -5,6 +5,14 @@ public struct AgentScreenFrame: Equatable, Sendable {
     public let height: Int
     /// Top-down, tightly packed rows of RGBX (8 bits per component).
     public let pixels: Data
+
+    /// Already decoded RGBX rows. Public for the UI fixtures' synthetic source;
+    /// the decoder and the page both expect `pixels.count == width * height * 4`.
+    public init(width: Int, height: Int, pixels: Data) {
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+    }
 }
 
 public enum AgentScreenInput: Sendable {

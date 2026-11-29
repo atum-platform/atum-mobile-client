@@ -389,6 +389,82 @@ final class AgentScreenEngineTests: XCTestCase {
         fixture.engine.stop()
     }
 
+    // MARK: W4-AG2 page glue
+
+    func testReconnectKeepsAConfirmedLeaseAndResumesControl() async {
+        let fixture = Fixture()
+        await connectControl(fixture)
+        await fixture.engine.reconnect()
+        XCTAssertEqual(fixture.control.closes, [false], "Reconnect never closes cleanly: that would hand back")
+        XCTAssertEqual(fixture.transport.opens.last, .control(session: Fixture.session, revision: 1))
+        XCTAssertTrue(fixture.transport.releases.isEmpty)
+        fixture.reconnectedWatch.push(.success(Fixture.frame))
+        await until { fixture.engine.inputEnabled }
+        XCTAssertEqual(fixture.engine.phase, .controlling)
+        fixture.engine.stop()
+    }
+
+    func testReconnectWhileWatchingDialsAFreshWatchTicket() async {
+        let fixture = Fixture()
+        await connectWatch(fixture)
+        await fixture.engine.reconnect()
+        XCTAssertEqual(fixture.watch.closes, [false])
+        XCTAssertEqual(fixture.transport.opens.last, .watch(session: Fixture.session))
+        XCTAssertEqual(fixture.engine.phase, .connecting)
+        XCTAssertEqual(AgentScreenPresentation(fixture.engine.snapshot).overlay, .connecting)
+        fixture.engine.stop()
+    }
+
+    func testSnapshotDrivesTheDesktopPaneStates() async {
+        let fixture = Fixture()
+        XCTAssertEqual(AgentScreenPresentation(fixture.engine.snapshot).line, nil, "No line before status")
+        await connectWatch(fixture)
+        var page = AgentScreenPresentation(fixture.engine.snapshot)
+        XCTAssertNil(page.card)
+        XCTAssertEqual(page.chip, .agentUsing)
+        XCTAssertEqual(page.primary, .takeOver)
+        XCTAssertTrue(page.primaryEnabled)
+        XCTAssertEqual(page.line, .watch)
+        XCTAssertNil(page.overlay)
+        XCTAssertFalse(page.inControl)
+
+        await fixture.engine.takeControl()
+        fixture.control.push(.success(Fixture.frame))
+        await until { fixture.engine.inputEnabled }
+        page = AgentScreenPresentation(fixture.engine.snapshot)
+        XCTAssertEqual(page.chip, .youControl)
+        XCTAssertEqual(page.primary, .handBackContinue)
+        XCTAssertEqual(page.line, .control)
+        XCTAssertTrue(page.inControl)
+        XCTAssertTrue(page.keyboard)
+
+        fixture.ask = nil
+        XCTAssertEqual(AgentScreenPresentation(fixture.engine.snapshot).primary, .handBack, "No ask: plain hand back")
+        fixture.engine.stop()
+    }
+
+    func testLegacyEncryptedRoomOffersPlainHandBackAndSaysHowToContinue() async {
+        let fixture = Fixture()
+        fixture.supportsContinuation = false
+        await connectControl(fixture)
+        let snapshot = fixture.engine.snapshot
+        XCTAssertFalse(snapshot.continuationSupported)
+        XCTAssertTrue(snapshot.hasAsk)
+        let page = AgentScreenPresentation(snapshot)
+        XCTAssertEqual(page.primary, .handBack)
+        XCTAssertEqual(page.line, .continueInChat)
+        fixture.engine.stop()
+    }
+
+    func testOwnerRefusalIsTheOwnerOnlyCard() async {
+        let fixture = Fixture()
+        fixture.transport.statusError = AgentScreenFailure.forbidden
+        await fixture.engine.discover(follow: false)
+        XCTAssertEqual(fixture.engine.problem, .ownerOnly)
+        XCTAssertEqual(AgentScreenPresentation(fixture.engine.snapshot).card, .ownerOnly)
+        fixture.engine.stop()
+    }
+
     private func connectControl(_ fixture: Fixture) async {
         await connectWatch(fixture)
         await fixture.engine.takeControl()

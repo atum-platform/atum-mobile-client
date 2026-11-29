@@ -392,7 +392,9 @@ struct ScriptedChatHost: View {
                             appBot: scriptedAppBot,
                             appBotCatalog: scriptedAppBotCatalog,
                             mediaAccess: ScriptedMediaAccess.access,
-                            loadMatrixThumbnail: Self.photoLoader
+                            loadMatrixThumbnail: Self.photoLoader,
+                            // W4-AG2 captures (`-AtumScriptedAgentScreen <mode>`).
+                            agentScreen: ScriptedAgentScreen.entry(scenario: script.name)
                         )
                         // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
                         .modifier(ScriptedGroupThreadsCapture(store: store, design: design,
