@@ -10,6 +10,7 @@ import SwiftUI
 struct QuoteView: View {
     let row: ChatRow
     let roomTitle: String
+    let onOwnBubble: Bool
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.chatRowInteractions) private var interactions
@@ -70,8 +71,8 @@ struct QuoteView: View {
     /// Inside your own ink bubble the quote reads in `on-bubble-own`, dimmed;
     /// everywhere else in the chat's quiet ink.
     private func quiet(_ theme: ChatTheme) -> Color {
-        row.item.isOwn ? theme.design.kit.color(.onBubbleOwn, scheme: scheme).opacity(0.72)
-                       : theme.quiet(scheme)
+        onOwnBubble ? theme.design.kit.color(.onBubbleOwn, scheme: scheme).opacity(0.72)
+                    : theme.quiet(scheme)
     }
 
     private func name(sender: String, senderName: String?, theme: ChatTheme) -> String {

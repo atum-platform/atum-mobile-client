@@ -3,7 +3,7 @@ import AtumNativeAPI
 import SwiftUI
 
 /// A bubble row (B16, B17, B19): my messages on the right in the Kit's
-/// `bubble-own` (ink in light, a lifted grey in dark) with `on-bubble-own`
+/// `bubble-own` (the theme's ink) with `on-bubble-own`
 /// text, people's on the left on `surface` with `shadow-1`, with
 /// first/middle/last corner shapes inside a sender run. A bubble hugs its
 /// content and grows with longer text up to the widest bubble (the row less a
@@ -17,8 +17,11 @@ import SwiftUI
 /// the last one, aligned to its bottom; the run's other bubbles keep an empty
 /// face-wide gutter so the run lines up (`RowGrouping.showsFace`).
 ///
-/// Under the bubble: reaction chips (B22) and my delivery mark (B7, B8) or
-/// the no-answer line (B10). A long press on the bubble opens the menu (B20).
+/// In the bubble's trailing corner: "đã sửa", the time and, while my
+/// message sends, the sending clock (`BubbleMeta`, Polish P7). Under the
+/// bubble: reaction chips (B22), and my failed mark or the readers' faces
+/// (B7, B8, `DeliveryLine`). A long press on the bubble opens the menu (B20), whose
+/// Copy is the only one.
 ///
 /// VoiceOver reads the bubble as one element: sender, time, content and
 /// delivery (B16), with an action per link. A reply's quote is its own
@@ -28,8 +31,6 @@ struct MessageBubbleRow: View {
     let kind: RoomKind
     let roomTitle: String
     let parsedBody: AttributedString?
-    /// The newest answer in an assistant or app chat: copy sits under it.
-    var isLatestAnswer = false
     /// HC-6: the open search's matches in this message.
     var searchHighlight: ChatSearchHighlight? = nil
     /// The agent may still be writing this message: it never folds.
@@ -102,8 +103,8 @@ struct MessageBubbleRow: View {
                 // Chat parity S4 (M2): the thread summary under a root in an
                 // eligible group, on the root's side; nothing elsewhere.
                 ThreadSummaryAttachment(row: row, leading: avatarSlot)
-                if DeliveryLine.shows(row, isLatestAnswer: isLatestAnswer && !trailing, flat: false) {
-                    DeliveryLine(row: row, kind: kind, isLatestAnswer: isLatestAnswer && !trailing)
+                if DeliveryLine.shows(row, flat: false) {
+                    DeliveryLine(row: row, kind: kind)
                         .padding(.leading, avatarSlot)
                 }
             }
@@ -147,7 +148,7 @@ struct MessageBubbleRow: View {
                 if !row.item.reactions.isEmpty {
                     ReactionChips(row: row, trailing: false)
                 }
-                if DeliveryLine.shows(row, isLatestAnswer: false, flat: true) {
+                if DeliveryLine.shows(row, flat: true) {
                     DeliveryLine(row: row, kind: kind)
                 }
             }
@@ -171,7 +172,7 @@ struct MessageBubbleRow: View {
         case .message:
             VStack(alignment: .leading, spacing: 6) {
                 if row.showsQuote {
-                    QuoteView(row: row, roomTitle: roomTitle)
+                    QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: false)
                 }
                 let fold = foldState()
                 messageText(theme)
@@ -206,12 +207,24 @@ struct MessageBubbleRow: View {
                     MediaImageContent(row: row, width: size.width, height: size.height,
                                       fill: fill, shape: AnyShape(shape),
                                       roomTitle: roomTitle, kind: kind)
+                        .overlay(alignment: .bottomTrailing) {
+                            if row.item.body.isEmpty, showsMeta {
+                                BubbleMeta(row: row, onMedia: true)
+                            }
+                        }
                     if !row.item.body.isEmpty {
-                        mediaCaption(theme)
-                            .accessibilityHidden(true)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 8)
-                            .padding(.bottom, 10)
+                        // The caption spans the card, so the meta sits in
+                        // the card's corner, over the room the caption's
+                        // last line ends in.
+                        let corner = cornerPlacement(endsInText: true, text: row.item.body)
+                        withMeta(theme, placement: corner, bottomPad: 10) {
+                            mediaCaption(theme, room: room(theme, corner))
+                                .accessibilityHidden(true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 8)
+                                .padding(.bottom, 10)
+                        }
                     }
                     botAPIKeyboard(theme)
                 }
@@ -220,6 +233,9 @@ struct MessageBubbleRow: View {
                 .clipShape(shape)
             } else {
                 ImageBox(width: width, height: height, fill: fill, shape: shape)
+                    .overlay(alignment: .bottomTrailing) {
+                        if showsMeta { BubbleMeta(row: row, onMedia: true) }
+                    }
                     .rowSpeech(speech)
             }
         case let .file(name):
@@ -227,73 +243,146 @@ struct MessageBubbleRow: View {
             // side, a 40 pt `fill-quiet` tile; never the ink bubble.
             let card = kit.color(.surface, scheme: scheme)
             if row.item.media != nil {
-                MediaFileContent(row: row, fill: card,
+                // Desktop `MatrixFileCard`: the time sits at the far end of
+                // the card's second (kind or size) line, as Telegram draws a
+                // file.
+                MediaFileContent(row: row, fill: .clear,
                                  tileFill: kit.color(.fillQuiet, scheme: scheme),
-                                 shape: AnyShape(shape), roomTitle: roomTitle, roomKind: kind)
-                    .atumKitElevation(.one, in: shape)
+                                 shape: AnyShape(shape), roomTitle: roomTitle, roomKind: kind,
+                                 meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+                .background(card, in: shape)
+                .atumKitElevation(.one, in: shape)
             } else {
-                FileCard(name: name)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(card, in: shape)
-                    .atumKitElevation(.one, in: shape)
-                    .rowSpeech(speech)
+                withMeta(theme, placement: cornerPlacement(endsInText: false, text: ""), bottomPad: 10,
+                         onOwnFill: false) {
+                    FileCard(name: name)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .rowSpeech(speech)
+                }
+                .background(card, in: shape)
+                .atumKitElevation(.one, in: shape)
             }
         case let .placeholder(reason):
             // Never cut short: at the largest text sizes the line wraps and
             // keeps its meaning (B19).
-            Text(ChatRowText.placeholder(reason, copy: theme.copy))
-                .font(.body.italic())
-                .foregroundStyle(theme.quiet(scheme))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .overlay(shape.strokeBorder(theme.color("frame", scheme), lineWidth: 1))
-                .rowSpeech(speech)
+            let placeholder = ChatRowText.placeholder(reason, copy: theme.copy)
+            let corner = cornerPlacement(endsInText: true, text: placeholder)
+            withMeta(theme, placement: corner, bottomPad: 9, onOwnFill: false) {
+                CornerRoomText(AttributedString(placeholder), room: room(theme, corner))
+                    .font(.body.italic())
+                    .foregroundStyle(theme.quiet(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .rowSpeech(speech)
+            }
+            .overlay(shape.strokeBorder(theme.color("frame", scheme), lineWidth: 1))
         default:
             if row.showsQuote {
                 // The quote and the message are two elements in one bubble;
                 // the message is read first (B16), then the quote (B21).
                 let fold = foldState()
-                BubbleStack(tightens: true) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        QuoteView(row: row, roomTitle: roomTitle)
-                        messageText(theme)
-                            .messageFold(fold.folded, lineHeight: foldLineHeight)
-                            .spokenMessage(speech, links: links, actions: actions)
-                            .accessibilityIdentifier("message.body.\(row.id)")
-                            .accessibilitySortPriority(1)
+                let corner = textPlacement(fold)
+                withMeta(theme, placement: corner, bottomPad: textBottom(fold)) {
+                    BubbleStack(tightens: true) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: trailing)
+                            messageText(theme, room: room(theme, corner))
+                                .messageFold(fold.folded, lineHeight: foldLineHeight)
+                                .spokenMessage(speech, links: links, actions: actions)
+                                .accessibilityIdentifier("message.body.\(row.id)")
+                                .accessibilitySortPriority(1)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 9)
+                        .padding(.bottom, fold.showsToggle ? 0 : 9)
+                        if fold.showsToggle {
+                            foldToggle(theme, folded: fold.folded)
+                                .padding(.horizontal, 14)
+                        }
+                        botAPIKeyboard(theme)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 9)
-                    .padding(.bottom, fold.showsToggle ? 0 : 9)
-                    if fold.showsToggle {
-                        foldToggle(theme, folded: fold.folded)
-                            .padding(.horizontal, 14)
-                    }
-                    botAPIKeyboard(theme)
                 }
                 .background(fill, in: shape)
                 .modifier(IncomingElevation(trailing: trailing, shape: shape))
                 .accessibilityElement(children: .contain)
             } else {
                 let fold = foldState()
-                BubbleStack(tightens: true) {
-                    messageText(theme)
-                        .messageFold(fold.folded, lineHeight: foldLineHeight)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 9)
-                        .padding(.bottom, fold.showsToggle ? 0 : 9)
-                        .spokenMessage(speech, links: links, actions: actions)
-                        .accessibilityIdentifier("message.body.\(row.id)")
-                    if fold.showsToggle {
-                        foldToggle(theme, folded: fold.folded)
+                let corner = textPlacement(fold)
+                withMeta(theme, placement: corner, bottomPad: textBottom(fold)) {
+                    BubbleStack(tightens: true) {
+                        messageText(theme, room: room(theme, corner))
+                            .messageFold(fold.folded, lineHeight: foldLineHeight)
                             .padding(.horizontal, 14)
+                            .padding(.top, 9)
+                            .padding(.bottom, fold.showsToggle ? 0 : 9)
+                            .spokenMessage(speech, links: links, actions: actions)
+                            .accessibilityIdentifier("message.body.\(row.id)")
+                        if fold.showsToggle {
+                            foldToggle(theme, folded: fold.folded)
+                                .padding(.horizontal, 14)
+                        }
+                        botAPIKeyboard(theme)
                     }
-                    botAPIKeyboard(theme)
                 }
                 .background(fill, in: shape)
                 .modifier(IncomingElevation(trailing: trailing, shape: shape))
+            }
+        }
+    }
+
+    // MARK: The corner time (`BubbleMeta`, Polish P7)
+
+    /// A bubble has its corner time or edit mark; a team space's flat runs
+    /// keep theirs in the run's header and the line under it.
+    private var showsMeta: Bool { !flat && BubbleMeta.shows(row) }
+
+    /// Desktop `data-matrix-meta-flow`: text that ends in a paragraph, a
+    /// heading or a list item ends in the corner's room; a code block, a
+    /// table, a quote or a rule last, a fold toggle or Bot API buttons put
+    /// the corner on its own row.
+    private func textPlacement(_ fold: FoldState) -> BubbleCornerPlacement {
+        let endsInText = !fold.showsToggle && !hasKeyboard
+            && (row.item.isOwn || NativeRichText.endsInText(parsedBody ?? MessageMarkup.parse(row.item.markdownBody)))
+        return cornerPlacement(endsInText: endsInText, text: row.item.body)
+    }
+
+    private func cornerPlacement(endsInText: Bool, text: String) -> BubbleCornerPlacement {
+        guard showsMeta else { return .hidden }
+        return endsInText ? .inline(rightToLeft: BubbleMeta.endsRightToLeft(text)) : .row
+    }
+
+    /// The room the corner keeps at the end of the last line, when it sits
+    /// there.
+    private func room(_ theme: ChatTheme, _ placement: BubbleCornerPlacement) -> AttributedString? {
+        guard case .inline = placement else { return nil }
+        return BubbleMeta.room(row, theme: theme)
+    }
+
+    /// What sits under the bubble's last part, for the meta's own row:
+    /// the buttons' 8 pt, the toggle's none, or the text's 9 pt.
+    private func textBottom(_ fold: FoldState) -> CGFloat {
+        hasKeyboard ? 8 : fold.showsToggle ? 0 : 9
+    }
+
+    private var hasKeyboard: Bool { !(row.item.botAPI?.keyboard?.isEmpty ?? true) }
+
+    /// The content with the meta in its corner. The layout is always there,
+    /// so the content keeps its identity when the corner changes.
+    /// `onOwnFill` is true only when the bubble really is filled with
+    /// `bubble-own`: a placeholder (a stroke over `ground`) and a file card
+    /// (`surface`) are not, even when mine, so their corner takes the
+    /// people's ink. `on-bubble-own` there measured about 1.05:1 in light.
+    private func withMeta<Content: View>(_ theme: ChatTheme, placement: BubbleCornerPlacement,
+                                         bottomPad: CGFloat, onOwnFill: Bool? = nil,
+                                         @ViewBuilder content: () -> Content) -> some View {
+        let kit = theme.design.kit
+        return BubbleCornerLayout(placement: placement, contentBottom: bottomPad,
+                                  edge: kit.space(.s3), bottom: kit.space(.s2)) {
+            content()
+            if placement != .hidden {
+                BubbleMeta(row: row, onOwnBubble: onOwnFill ?? trailing)
             }
         }
     }
@@ -365,39 +454,40 @@ struct MessageBubbleRow: View {
         }
     }
 
-    @ViewBuilder private func mediaCaption(_ theme: ChatTheme) -> some View {
+    @ViewBuilder private func mediaCaption(_ theme: ChatTheme, room: AttributedString?) -> some View {
         if trailing {
-            Text(verbatim: row.item.body)
+            CornerRoomText(AttributedString(row.item.body), room: room)
                 .font(.body)
                 .foregroundStyle(theme.design.kit.color(.onBubbleOwn, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            NativeRichText(bodyText: row.item.markdownBody, parsed: parsedBody)
+            NativeRichText(bodyText: row.item.markdownBody, parsed: parsedBody, metaRoom: room)
         }
     }
 
-    /// The text. Its "đã sửa" is in the line under the bubble (TL-5,
-    /// `DeliveryLine`), as on desktop.
-    private func messageText(_ theme: ChatTheme) -> some View {
+    /// The text. Its time and "đã sửa" are in the bubble's corner
+    /// (`BubbleMeta`); `room` ends its last line with the corner's room.
+    private func messageText(_ theme: ChatTheme, room: AttributedString? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if row.item.isOwn {
                 // B6: what I type is sent and shown as plain text.
                 if let searchHighlight {
-                    Text(searchPainted(AttributedString(row.item.body), searchHighlight, theme))
+                    CornerRoomText(searchPainted(AttributedString(row.item.body), searchHighlight, theme), room: room)
                         .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(verbatim: row.item.body)
+                    CornerRoomText(AttributedString(row.item.body), room: room)
                         .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if let searchHighlight {
                 NativeRichText(bodyText: row.item.markdownBody,
                                parsed: searchPainted(parsedBody ?? MessageMarkup.parse(row.item.markdownBody),
-                                                     searchHighlight, theme))
+                                                     searchHighlight, theme),
+                               metaRoom: room)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                NativeRichText(bodyText: row.item.markdownBody, parsed: parsedBody)
+                NativeRichText(bodyText: row.item.markdownBody, parsed: parsedBody, metaRoom: room)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

@@ -83,7 +83,7 @@
 		39A922753E262216AF812CEC /* AtumDrive in Frameworks */ = {isa = PBXBuildFile; productRef = 89B9DA19F322B197BD0E760B /* AtumDrive */; };
 		3A69DCB4FBC201C221AF073B /* StoreItemSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9AE23583FF6BB2E20023C0C /* StoreItemSheet.swift */; };
 		3CF3F1745E408086C8828604 /* AtumSettingsRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11F7F7D5D559C9A6AFE29481 /* AtumSettingsRow.swift */; };
-		3DEEAF9931270A36FEC490EC /* AnswerActionsRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FF3F6825E15A2AA3D445E08 /* AnswerActionsRow.swift */; };
+		3DEEAF9931270A36FEC490EC /* BubbleMeta.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FF3F6825E15A2AA3D445E08 /* BubbleMeta.swift */; };
 		3E61CE0DF718650931A7CB11 /* AttachmentTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4744C01F6EFBF653B13ABC5 /* AttachmentTray.swift */; };
 		3FD20A59C6577F5FF863C190 /* PersonalChatRestore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C336DA088A3F436B02C52A2C /* PersonalChatRestore.swift */; };
 		42728286CEB33BE9B2329D25 /* ChatActionsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32136597FCE858D984033C07 /* ChatActionsViews.swift */; };
@@ -521,7 +521,7 @@
 		4DDCD2F0B5EE63445F020A46 /* RoomUpgradeMatrix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomUpgradeMatrix.swift; sourceTree = "<group>"; };
 		4EA192043DCF2945396A080F /* SafariView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafariView.swift; sourceTree = "<group>"; };
 		4FA7D84EF28A8812D98C3FF2 /* Router.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Router.swift; sourceTree = "<group>"; };
-		4FF3F6825E15A2AA3D445E08 /* AnswerActionsRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerActionsRow.swift; sourceTree = "<group>"; };
+		4FF3F6825E15A2AA3D445E08 /* BubbleMeta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BubbleMeta.swift; sourceTree = "<group>"; };
 		500A588601B2984113B22779 /* AccountProfileHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountProfileHeader.swift; sourceTree = "<group>"; };
 		51C2D9FC5D01277C21A2F680 /* ChatThreadChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatThreadChrome.swift; sourceTree = "<group>"; };
 		523B6735496FE99530C9F618 /* ChatActionsSDKTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatActionsSDKTests.swift; sourceTree = "<group>"; };
@@ -1396,8 +1396,8 @@
 			isa = PBXGroup;
 			children = (
 				D9470CFB7F7B6AB54CBD31E1 /* AgentDeskPage.swift */,
-				4FF3F6825E15A2AA3D445E08 /* AnswerActionsRow.swift */,
 				A8E28A78D35C95FA4D9D23F1 /* AppPanelPages.swift */,
+				4FF3F6825E15A2AA3D445E08 /* BubbleMeta.swift */,
 				CCD5AAA5DB301D749DE40E08 /* AssistantCard.swift */,
 				81EE1ADB09752658386AF07F /* AssistantHandleEditor.swift */,
 				271735A94A42C3A31E7A200F /* AssistantHomeSheet.swift */,
@@ -1827,7 +1827,7 @@
 				204EC04D424AFB5286C8D444 /* AgentDeskLive.swift in Sources */,
 				1606B3B7D16C9CC28D07B44E /* AgentDeskModel.swift in Sources */,
 				2DB9A8F7189DC2537CFFC71B /* AgentDeskPage.swift in Sources */,
-				3DEEAF9931270A36FEC490EC /* AnswerActionsRow.swift in Sources */,
+				3DEEAF9931270A36FEC490EC /* BubbleMeta.swift in Sources */,
 				93832330B2B256E36B524D10 /* AppBotNoticeProjection.swift in Sources */,
 				129103B104A95793D09EC8E0 /* AppBotPresentation.swift in Sources */,
 				CDA96F8E430A0FABA545FFE5 /* AppBotViews.swift in Sources */,

@@ -20,11 +20,13 @@ struct ScriptedSendReceipt {
         XCTAssertFalse(unread.label.contains(sent), "the settled bubble has a Sent mark")
 
         let displayID = String(unread.identifier.dropFirst(prefix.count))
+        // Polish P7: a settled message nobody has read draws no line under
+        // it at all (the time is in the bubble's corner), so no failed mark
+        // and no reader's face either. The face is looked up again once the
+        // receipt lands and the line appears.
         let line = transcript.descendants(matching: .any)["delivery.line.\(displayID)"].firstMatch
         let face = line.descendants(matching: .any)["delivery.seen"].firstMatch
-        XCTAssertFalse(line.descendants(matching: .any)["send.failed"].firstMatch.exists,
-                       "the settled bubble has a failed mark")
-        XCTAssertFalse(face.exists, "the reader's face appeared before the receipt")
+        XCTAssertFalse(line.exists, "the settled unread bubble still draws a line (a mark or a face) under it")
         let bubble = transcript.descendants(matching: .any).matching(identifier: prefix + displayID).firstMatch
         return (bubble, face)
     }
@@ -515,6 +517,20 @@ class TranscriptUITestCase: AtumUITestCase {
         if issue.auditType == .dynamicType,
            bars.contains(where: { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }) {
             print("MEASURE audit.dynamicType ignored navigation-bar \(label) \(frame)")
+            return true
+        }
+        if issue.auditType == .dynamicType, frame == .zero, label.isEmpty,
+           (element?.identifier ?? "").isEmpty,
+           issue.detailedDescription.hasSuffix("this UILabel") {
+            // A system UIKit label (the app draws no UILabel: its text is
+            // SwiftUI, reported as `SwiftUI.AccessibilityNode`) that is gone
+            // by the time the finding is read. The audit changes the text
+            // size while it runs and the system bars rebuild their labels,
+            // so the target no longer resolves: no frame, label or
+            // identifier. Seen on the Home roster audit with and without the
+            // 80c6be06 repin (9f7ef84, ab4fbbc). Targeted findings, including
+            // every SwiftUI text node, still fail below.
+            print("MEASURE audit.dynamicType ignored unresolvable system UILabel")
             return true
         }
         if issue.auditType == .dynamicType,
