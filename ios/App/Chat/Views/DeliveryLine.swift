@@ -38,6 +38,36 @@ struct DeliveryLine: View {
         hasMark(row, flat: flat) || (flat && row.grouping.showsEdited)
     }
 
+    /// R16 L4-C (blip diagnosis 4a): the Seen line's height, kept empty
+    /// under my newest message in my assistant's chat until the agent's
+    /// receipt fills it (`seenSlotRowID`). Desktop draws the agent's face
+    /// under the message its receipt names (`send-state.tsx`); here a receipt
+    /// that lands seconds later on that message (the +30 s case) no longer
+    /// adds the line's height and moves every row above the bottom.
+    struct ReservedSeenSlot: View {
+        var body: some View {
+            Color.clear
+                .frame(height: ReaderAvatarMarks.lineHeight)
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// The row that keeps an empty Seen slot: in my assistant's chat (whose
+    /// agent reads every message it answers), my newest settled message,
+    /// image or file in a bubble. Nil anywhere else, so a person's or
+    /// group chat draws exactly as before.
+    static func seenSlotRowID(in rows: [ChatRow], kind: RoomKind, flat: Bool) -> String? {
+        guard kind == .assistant, !flat else { return nil }
+        guard let row = rows.last(where: { row in
+            guard row.item.isOwn else { return false }
+            switch row.item.kind {
+            case .message, .image, .file: return true
+            default: return false
+            }
+        }) else { return nil }
+        return shows(row, flat: false) ? nil : row.id
+    }
+
     /// A bubble's sending clock is in its corner; a flat run's is here.
     static func hasMark(_ row: ChatRow, flat: Bool) -> Bool {
         switch row.delivery {
@@ -143,6 +173,8 @@ struct ReaderAvatarMarks: View {
     /// Desktop `SEEN_AVATARS`.
     static let shownFaces = 3
     static let faceSize: CGFloat = 16
+    /// The line's height in the row (`ReservedSeenSlot` keeps it).
+    static let lineHeight: CGFloat = 20
     static let overlap: CGFloat = 6
     /// The smallest hit region the accessibility audit accepts.
     static let minHit: CGFloat = 44
@@ -171,7 +203,10 @@ struct ReaderAvatarMarks: View {
             HStack(spacing: 4) {
                 HStack(spacing: -Self.overlap) {
                     ForEach(shown) { entry in
+                        // One frame for the placeholder and the loaded photo,
+                        // so art arriving later never resizes the line.
                         ChatFaceView(face: entry.face, size: Self.faceSize)
+                            .frame(width: Self.faceSize, height: Self.faceSize)
                     }
                 }
                 if extra > 0 {
@@ -180,7 +215,7 @@ struct ReaderAvatarMarks: View {
                         .foregroundStyle(theme.quiet(scheme))
                 }
             }
-            .frame(minHeight: 20)
+            .frame(minHeight: Self.lineHeight)
             .padding(Self.hitSlop)
             .frame(minWidth: Self.minHit, minHeight: Self.minHit)
             .contentShape(Rectangle())
@@ -218,4 +253,10 @@ struct ReaderAvatarMarks: View {
 
 private extension EdgeInsets {
     var negated: EdgeInsets { EdgeInsets(top: -top, leading: -leading, bottom: -bottom, trailing: -trailing) }
+}
+
+extension EnvironmentValues {
+    /// R16 L4-C: the one row that keeps an empty Seen slot
+    /// (`DeliveryLine.seenSlotRowID`), set by the transcript.
+    @Entry var chatSeenSlotRowID: String? = nil
 }

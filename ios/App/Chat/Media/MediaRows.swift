@@ -29,9 +29,16 @@ struct MediaImageContent: View {
     @State private var activeLoadID: LoadID?
 
     private var loadID: LoadID {
-        LoadID(rowID: row.id, media: row.item.media, localFileURL: localMediaFiles[row.id],
-               width: Int(width * 3), height: Int(height * 3), retry: retryGeneration,
-               reconnect: reconnectGeneration, scope: AtumAvatarArtMemo.shared.scope)
+        var identity = LoadID(rowID: row.id, media: row.item.media, localFileURL: localMediaFiles[row.id],
+                              width: Int(width * 3), height: Int(height * 3), retry: retryGeneration,
+                              reconnect: reconnectGeneration, scope: AtumAvatarArtMemo.shared.scope)
+        // R16 L4-C (blip diagnosis, media): a reconnect retries what failed
+        // or is still loading. Art this load already shows keeps its load,
+        // so the bump never puts a loaded photo back to its placeholder.
+        if case .loaded = phase, let active = activeLoadID, active.isSameAsset(as: identity) {
+            identity.reconnect = active.reconnect
+        }
+        return identity
     }
 
     /// A row may be reused while its event/media changes. Until the task for the
@@ -216,9 +223,16 @@ struct MediaImageContent: View {
         let width: Int
         let height: Int
         let retry: Int
-        let reconnect: UInt64
+        var reconnect: UInt64
         /// The account scope the load began under (`AtumAvatarArtMemo`).
         let scope: AtumAvatarArtMemo.Scope
+
+        /// The same image request but for the reconnect generation.
+        func isSameAsset(as other: LoadID) -> Bool {
+            var other = other
+            other.reconnect = reconnect
+            return other == self
+        }
     }
 }
 

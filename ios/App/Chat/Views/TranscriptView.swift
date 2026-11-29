@@ -39,6 +39,7 @@ struct TranscriptView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.chatFlatRuns) private var flatRuns
 
     @State private var position = ScrollPosition(edge: .bottom)
     /// The follow state, mirrored from the store only when it changes, so the
@@ -53,16 +54,29 @@ struct TranscriptView: View {
     @State private var tuning = TranscriptTuning.current
     @State private var routedHighlightRowID: String?
     @State private var routeFocusFailed = 0
+    /// R16 L4-C: the store whose transcript has painted real rows. From then
+    /// on the positioned scroll view stays mounted, even for a pass with no
+    /// rows, so it is never torn down and rebuilt mid-open.
+    @State private var mountedStore: ObjectIdentifier?
+    /// R16 L4-C: the content's top is in view, where the older-history atom
+    /// used to sit as a row. Changes only when it flips.
+    @State private var nearTop = false
 
     var body: some View {
-        let rows = heldRows ?? store.snapshot.rows
+        // R16 L4-C (blip diagnosis 2): the "loading earlier" atom is not a
+        // content row. As a row it added ~38 pt above the anchored content
+        // and took it away again, around every page; it is drawn in a fixed
+        // overlay instead (`loadingEarlierOverlay`).
+        let all = heldRows ?? store.snapshot.rows
+        let rows = TranscriptRows.content(all)
         let target = store.searchTargetEventID
         // The scroll view is made when the first rows arrive, so its initial
         // offset is the bottom of real content (B1). Made earlier, it would
         // lay out empty, show the top of the first batch for a frame, and ask
-        // for older history it does not need.
+        // for older history it does not need. The atom alone no longer counts
+        // as content, so a cold open still waits for real rows.
         Group {
-            if rows.isEmpty {
+            if rows.isEmpty, mountedStore != ObjectIdentifier(store) {
                 ZStack {
                     Color.clear
                         .accessibilityElement()
@@ -77,7 +91,13 @@ struct TranscriptView: View {
                     }
                 }
             } else {
-                transcript(rows)
+                transcript(rows, loadingEarlier: rows.count != all.count)
+                    .overlay {
+                        if rows.isEmpty, TranscriptColdOpen.waits(rows: rows, pagination: store.pagination,
+                                                                  availability: availability) {
+                            TranscriptColdLoadingMark()
+                        }
+                    }
             }
         }
         .task(id: target) { await focusRoutedMessage(target) }
@@ -85,13 +105,15 @@ struct TranscriptView: View {
         .sensoryFeedback(.error, trigger: routeFocusFailed)
     }
 
-    @ViewBuilder private func transcript(_ rows: [ChatRow]) -> some View {
+    @ViewBuilder private func transcript(_ rows: [ChatRow], loadingEarlier: Bool) -> some View {
         let following = followState == .following
         // Messages the agent may still be writing never fold (`MessageFold`).
         let growing = MessageFold.growingIDs(in: rows)
         let scroll = scrollBody(rows, following: following, growing: growing)
+            .overlay(alignment: .top) { loadingEarlierOverlay(loadingEarlier && nearTop) }
         let observed = observingChanges(scroll, rows: rows, growing: growing)
         withRowInteractions(observed)
+            .environment(\.chatSeenSlotRowID, DeliveryLine.seenSlotRowID(in: rows, kind: store.kind, flat: flatRuns))
     }
 
     // The transcript's modifier chain is split into three functions so each
@@ -113,6 +135,23 @@ struct TranscriptView: View {
             }
     }
 
+    /// B5's atom in a fixed slot at the top of the visible transcript, out of
+    /// the content: it draws where the row drew (the content's top padding
+    /// and the row's own spacing) whenever the content's top is in view, and
+    /// never changes the height the anchors measure. Off the top it is not
+    /// drawn, as the row was off screen then.
+    @ViewBuilder private func loadingEarlierOverlay(_ shows: Bool) -> some View {
+        if shows {
+            LoadingEarlierRow()
+                .padding(.top, TranscriptRows.contentTopPadding + LoadingEarlierRow.topSpacing)
+                .allowsHitTesting(false)
+                #if DEBUG
+                .onAppear { ChatBlipProbe.record("loading-indicator shown=true slot=overlay") }
+                .onDisappear { ChatBlipProbe.record("loading-indicator shown=false slot=overlay") }
+                #endif
+        }
+    }
+
     private func scrollBody(_ rows: [ChatRow], following: Bool, growing: Set<String>) -> some View {
         return ScrollView {
             // An eager stack: every loaded row is laid out. A lazy stack
@@ -127,7 +166,7 @@ struct TranscriptView: View {
             }
             .scrollTargetLayout()
             .padding(.horizontal, ChatLayout.sideMargin)
-            .padding(.top, 8)
+            .padding(.top, TranscriptRows.contentTopPadding)
             .padding(.bottom, 12)
             .coordinateSpace(.named(Self.contentSpace))
         }
@@ -202,7 +241,13 @@ struct TranscriptView: View {
             scratch.rowOrder = rows.map(\.id)
             scratch.isOnScreen = true
             updateBottomVisible()
-            if !scratch.placingSearchMatch { store.handle(.opened) }
+            mountedStore = ObjectIdentifier(store)
+            // The open's own bottom command is applied even where the first
+            // layout already measures pinned (B1).
+            if !scratch.placingSearchMatch {
+                scratch.forcesNextBottom = true
+                store.handle(.opened)
+            }
             syncFollowState()
             scheduleSearchPlacement()
             markMemory("chat.open")
@@ -243,7 +288,25 @@ struct TranscriptView: View {
         #if DEBUG
         scratch.holdProbe?.observe(new, contentChanged: contentChanged)
         scratch.holdProbe?.inset(new.insetTop)
+        if ChatBlipProbe.enabled, contentChanged, old.contentHeight > 0 {
+            let laidOut = TranscriptRows.content(heldRows ?? store.snapshot.rows).count
+            ChatBlipProbe.record("content h=\(Int(new.contentHeight.rounded())) rows=\(laidOut)")
+        }
         #endif
+        let near = new.viewportHeight > 0 && new.distanceFromTop < TranscriptRows.loadingSlotHeight
+        if near != nearTop { nearTop = near }
+        // A bottom command skipped as already pinned (`apply`) is honoured
+        // after all if the layout it anticipated did not stay pinned.
+        if let until = scratch.deferredBottomUntil {
+            scratch.deferredBottomUntil = nil
+            if Date() < until, store.follow.isFollowing, !scratch.placingSearchMatch, scratch.motion != .user,
+               new.distanceFromBottom > TranscriptRows.pinnedTolerance {
+                position.scrollTo(edge: .bottom)
+                #if DEBUG
+                ChatBlipProbe.record("scroll-applied reason=deferred")
+                #endif
+            }
+        }
         if scratch.placingSearchMatch {
             // The first layout can still be at the bottom after search has
             // detached it. Feeding that transient pass to FollowPolicy would
@@ -290,7 +353,7 @@ struct TranscriptView: View {
         let bottom = top + geometry.viewportHeight
         var covering: (id: String, minY: Double)?
         var chosen: (id: String, minY: Double)?
-        for id in scratch.rowOrder {
+        for id in scratch.rowOrder where TranscriptRows.canAnchor(id) {
             guard let minY = scratch.rowMinY[id] else { continue }
             if minY >= top - 0.5 {
                 chosen = minY < bottom ? (id, minY) : (covering ?? (id, minY))
@@ -417,11 +480,46 @@ struct TranscriptView: View {
                 guard store.follow.isFollowing else { return }
                 stopSearchPlacement()
             }
+            let forced = scratch.forcesNextBottom
+            scratch.forcesNextBottom = false
+            if !animated, !forced, skipsPinnedBottom() {
+                // R16 L4-C (blip diagnosis 1): an automatic follow command
+                // (typing, an in-place edit, a receipt, an incoming row) while
+                // the measured bottom is already pinned. The bottom size
+                // anchor keeps it pinned through the change; a second
+                // scroll mid-layout only nudges the rows. Checked once more
+                // when the change's geometry lands.
+                scratch.deferredBottomUntil = Date().addingTimeInterval(TranscriptRows.deferredBottomSeconds)
+                #if DEBUG
+                ChatBlipProbe.record("scroll-skipped reason=pinned")
+                #endif
+                return
+            }
+            #if DEBUG
+            ChatBlipProbe.record("scroll-applied reason=\(animated ? "jump" : forced ? "open" : "follow")")
+            #endif
             if animated {
                 withAnimation(.smooth(duration: 0.3)) { position.scrollTo(edge: .bottom) }
             } else {
                 position.scrollTo(edge: .bottom)
             }
+        }
+    }
+
+    /// Whether an automatic, unanimated bottom command can be left to the
+    /// bottom size anchor: only with the decided mechanism (a), while
+    /// following and still, with the bottom measured pinned, and with no
+    /// message of mine on its way (a send scrolls as it always did). An open
+    /// (`forcesNextBottom`) and the pill's jump (animated) always scroll;
+    /// a detached chat gets no automatic command at all (`FollowPolicy`).
+    private func skipsPinnedBottom() -> Bool {
+        let geometry = scratch.geometry
+        guard tuning.mechanism == .switchingAnchor, store.follow.isFollowing, scratch.motion == .idle,
+              geometry.viewportHeight > 0, geometry.distanceFromBottom <= TranscriptRows.pinnedTolerance
+        else { return false }
+        return !store.snapshot.rows.contains { row in
+            guard row.item.isOwn, case .sending = row.item.delivery else { return false }
+            return true
         }
     }
 
@@ -464,7 +562,7 @@ struct TranscriptView: View {
            let index = old.firstIndex(of: anchor.id) {
             scratch.anchor = old[(index + 1)...].lazy
                 .compactMap { id -> TranscriptAnchor? in
-                    guard ids.contains(id), let minY = scratch.rowMinY[id] else { return nil }
+                    guard ids.contains(id), TranscriptRows.canAnchor(id), let minY = scratch.rowMinY[id] else { return nil }
                     return TranscriptAnchor(id: id, minY: minY, viewportY: anchor.viewportY + (minY - anchor.minY))
                 }
                 .first
@@ -877,6 +975,12 @@ private final class TranscriptScratch {
                           completion: AsyncThrowingStream<Void, Error>.Continuation)?
     var searchAttempts = 0
     var searchHasScrolled = false
+    /// R16 L4-C: the next bottom command is the open's and always scrolls.
+    var forcesNextBottom = false
+    /// R16 L4-C: a bottom command was skipped as pinned; the next geometry
+    /// pass before this time applies it after all if the bottom did not
+    /// stay pinned.
+    var deferredBottomUntil: Date?
     var searchTickScheduled = false
     /// The latest `showSearchMatch` (older ones stop).
     var searchGeneration: UInt64 = 0
@@ -1068,6 +1172,35 @@ enum TranscriptKeyboardDismissal {
 
 /// R16 lane C: when the empty transcript is still waiting for its first rows
 /// (Element X's cold-room skeleton delay, matched in behaviour only).
+/// R16 L4-C: which projected rows the transcript lays out as content, and
+/// the fixed measures around them.
+enum TranscriptRows {
+    /// The content's top padding.
+    static let contentTopPadding: CGFloat = 8
+    /// Where the older-history atom used to take height: the content's top
+    /// padding, the row's spacing and the atom's 22 + 2 × 6 pt.
+    static let loadingSlotHeight: Double = Double(contentTopPadding + LoadingEarlierRow.topSpacing
+                                                  + LoadingEarlierRow.height)
+    /// "At the bottom" for skipping a redundant bottom command: the
+    /// geometry's half-point rounding and nothing more.
+    static let pinnedTolerance: Double = 0.5
+    /// How long a skipped bottom command waits for the change's layout.
+    static let deferredBottomSeconds: TimeInterval = 0.5
+
+    /// Every row but the older-history atom, which draws in an overlay.
+    static func content(_ rows: [ChatRow]) -> [ChatRow] {
+        guard rows.contains(where: { $0.id == Projection.loadingEarlierRowID }) else { return rows }
+        return rows.filter { $0.id != Projection.loadingEarlierRowID }
+    }
+
+    /// The row being read is never a virtual row the SDK moves on its own
+    /// (blip diagnosis 5): holding the unread marker would scroll the reader
+    /// along with it. The event row next to it is held instead.
+    static func canAnchor(_ id: String) -> Bool {
+        id != DisplayIdentityTable.readMarkerID && id != Projection.loadingEarlierRowID
+    }
+}
+
 enum TranscriptColdOpen {
     /// Element X waits half a second before it shows anything for a room
     /// whose cached items have not arrived.

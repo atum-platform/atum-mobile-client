@@ -42,6 +42,7 @@ struct MessageBubbleRow: View {
     @Environment(\.chatRoomFace) private var roomFace
     @Environment(\.chatMembers) private var members
     @Environment(\.chatFlatRuns) private var flat
+    @Environment(\.chatSeenSlotRowID) private var seenSlotRowID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.chatRowInteractions) private var interactions
     /// W4-AH2: a look's bubbles (desktop PR #188); nil keeps the phone's own.
@@ -108,6 +109,11 @@ struct MessageBubbleRow: View {
                 if DeliveryLine.shows(row, flat: false) {
                     DeliveryLine(row: row, kind: kind)
                         .padding(.leading, avatarSlot)
+                } else if seenSlotRowID == row.id {
+                    // R16 L4-C (blip diagnosis 4a): my newest message in my
+                    // assistant's chat keeps the Seen line's place, so the
+                    // agent's face lands in it without moving the transcript.
+                    DeliveryLine.ReservedSeenSlot()
                 }
             }
             .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
