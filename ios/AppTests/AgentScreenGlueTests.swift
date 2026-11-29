@@ -88,7 +88,7 @@ final class AgentScreenGlueTests: XCTestCase {
 
     private static let roomID = "!agent:example.test"
 
-    @Observable private final class Dismissal {
+    @Observable final class Dismissal {
         var request: UInt64 = 0
     }
 

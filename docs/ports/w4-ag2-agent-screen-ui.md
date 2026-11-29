@@ -139,3 +139,5 @@ Verified locally without `xcodebuild`. AtumChat, AtumNativeAPI and AtumDesign we
 | P2 · The cover could outlive its viewer | Discovery and the presented page share an identity covering the conversation, account, Matrix device and custody generation, and agent. A stopped viewer dismisses the cover even in the same room. The chat's router dismissal closes it on navigation. | App tests open the cover and exercise a same-room scope stop and a router request for the current room. |
 
 The package test, app and test source parsing, and the copy, design and project-source Python suites passed locally. Hosted app-test classes are `AgentScreenGlueTests S2StateTests`. The Swift filter is `AgentScreen`, and the UI test classes are `AgentScreenUITests AgentDeskBellUITests`. The coordinator runs the app and UI tests. The two pending copy keys remain a follow-up.
+
+- 30 Nov 2026 (coordinator): hosted lane check 46284420337 failed to compile: `@Observable private final class Dismissal` in `AgentScreenGlueTests`. The test helper is now internal; no app change.
