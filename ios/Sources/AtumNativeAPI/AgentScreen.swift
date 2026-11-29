@@ -4,6 +4,7 @@ import Observation
 
 /// One foreground, private assistant conversation. The desk may discover
 /// status before presenting a viewer. Only an explicit action acquires input.
+@available(macOS 14.0, *)
 @MainActor @Observable
 public final class AgentScreen {
     public enum Phase: Equatable { case idle, connecting, watching, controlling, handingBack }

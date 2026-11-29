@@ -25,6 +25,6 @@ The native RFB adapter implements the small [RFC 6143](https://www.rfc-editor.or
 
 ## Verification
 
-The focused suites are `AgentScreenEngineTests`, `AgentScreenWireTests` and `AgentScreenAskTests`. The filter is `AgentScreen` under the shared build lock, with SwiftPM scratch under `/Volumes/AtumTestFlight/w4-ag1/`. Tests use scripted gateway, RFB and Matrix fixtures. The app adapter is outside the standalone Swift package.
+The focused suites are `AgentScreenEngineTests`, `AgentScreenWireTests` and `AgentScreenAskTests`. The filter is `AgentScreen` under the shared build lock, with SwiftPM scratch under `/Volumes/AtumTestFlight/w4-ag1/`. Tests use scripted gateway, RFB and Matrix fixtures. The app adapter is outside the standalone Swift package. The observable engine and its fixtures declare macOS 14 availability, consistent with the package’s other Observation models.
 
 The owner/device check requires a deployed controller with cloud-execution 2.3 and a private, opted-in agent. Verify real pixels and resize, latency and bandwidth over mobile data, touch and keyboard, takeover between phone and desktop, background teardown, and one visible localized continuation after a lost or retried request. Live credentials and pixels were outside this lane.

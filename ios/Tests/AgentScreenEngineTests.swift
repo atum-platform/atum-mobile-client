@@ -2,6 +2,7 @@ import AtumChat
 @testable import AtumNativeAPI
 import XCTest
 
+@available(macOS 14.0, *)
 @MainActor
 final class AgentScreenEngineTests: XCTestCase {
     func testWatchToControlRequiresFrameAndConfirmedRevision() async throws {
@@ -271,6 +272,7 @@ final class AgentScreenEngineTests: XCTestCase {
     }
 }
 
+@available(macOS 14.0, *)
 @MainActor
 private final class Fixture {
     static let scope = AgentScreenScope(
@@ -328,6 +330,7 @@ private final class Fixture {
     }
 }
 
+@available(macOS 14.0, *)
 @MainActor
 private final class TestTransport: AgentScreenTransport {
     var currentStatus = Fixture.agent(0)
