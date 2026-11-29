@@ -90,6 +90,12 @@
       ]
     },
     {
+      "source": "apps/desktop/src/matrix/agent-place-copy.ts",
+      "tables": [
+        "COPY"
+      ]
+    },
+    {
       "source": "apps/desktop/src/matrix/app-bots/bot-api-copy.ts",
       "tables": [
         "copy"
