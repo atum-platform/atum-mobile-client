@@ -519,6 +519,20 @@ class TranscriptUITestCase: AtumUITestCase {
             print("MEASURE audit.dynamicType ignored navigation-bar \(label) \(frame)")
             return true
         }
+        if issue.auditType == .dynamicType, frame == .zero, label.isEmpty,
+           (element?.identifier ?? "").isEmpty,
+           issue.detailedDescription.hasSuffix("this UILabel") {
+            // A system UIKit label (the app draws no UILabel: its text is
+            // SwiftUI, reported as `SwiftUI.AccessibilityNode`) that is gone
+            // by the time the finding is read. The audit changes the text
+            // size while it runs and the system bars rebuild their labels,
+            // so the target no longer resolves: no frame, label or
+            // identifier. Seen on the Home roster audit with and without the
+            // 80c6be06 repin (9f7ef84, ab4fbbc). Targeted findings, including
+            // every SwiftUI text node, still fail below.
+            print("MEASURE audit.dynamicType ignored unresolvable system UILabel")
+            return true
+        }
         if issue.auditType == .dynamicType,
            element?.identifier == "welcome.title" {
             // S6's type register deliberately caps the 40 pt Cormorant
