@@ -79,7 +79,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(driveTab.exists)
         XCTAssertTrue(storeTab.exists)
         XCTAssertTrue(teamSpaceTab.exists)
-        XCTAssertEqual(storeTab.label, "Cửa hàng")
+        XCTAssertEqual(storeTab.label, "Khám phá")
         XCTAssertEqual(teamSpaceTab.label, "Không gian nhóm")
         XCTAssertTrue(homeTab.isSelected)
         XCTAssertEqual(driveTab.value as? String, "Sắp có")
@@ -149,7 +149,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         openSettingsPage("protons", in: app)
         let store = element(app, "account.settings.protons.store")
         XCTAssertTrue(store.waitForExistence(timeout: 3), "Protons has no Store row")
-        XCTAssertEqual(store.label, "Cửa hàng")
+        XCTAssertEqual(store.label, "Khám phá")
         store.tap()
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 3),
                       "Store did not open from Settings")
@@ -417,6 +417,31 @@ final class HomeShellUITests: TranscriptUITestCase {
         let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 15), "Home list did not appear")
         try auditIgnoringScrollEdges(app)
+    }
+
+    /// Evidence for the tab bar's Liquid Glass: the long roster scrolled so
+    /// rows pass beneath the bar, in light and dark. The bar's bottom scroll
+    /// edge is the system default soft edge (no hard line above the bar).
+    @MainActor
+    func testRosterUnderTabBarGlassAppearances() {
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            XCUIDevice.shared.appearance = appearance
+            let app = XCUIApplication()
+            app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+                + ["-AtumDebugLongRoster", "-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN"]
+            app.launch()
+            let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 15), "Home list did not appear")
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+                .press(forDuration: 0.05,
+                       thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)),
+                       withVelocity: .slow, thenHoldForDuration: 0.5)
+            keepScreenshot("roster-under-tabbar-\(appearance == .dark ? "dark" : "light")", of: app)
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+        }
+        XCUIDevice.shared.appearance = .light
     }
 
     @MainActor
@@ -823,16 +848,21 @@ final class HomeShellUITests: TranscriptUITestCase {
     /// landed (same query, same companies, so no new search): its message row
     /// goes, the others stay.
     @MainActor
-    func testHomeSearchHidesResultsOfARoomLeftWhileShown() {
+    func testHomeSearchHidesResultsOfARoomLeftWhileShown() throws {
         let app = launchPeopleSearch(language: "en",
                                      extraArguments: ["-AtumScriptedLeaveAfterSearch", "!launch-vn:atum.test"])
         element(app, "home.search").typeText("launch\n")
         let draft = element(app, "home.messages.$launch-draft")
-        XCTAssertTrue(draft.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "home.messages.$launch-review").waitForExistence(timeout: 15),
+                      boundedHierarchy(app))
+        let list = element(app, "home.list")
+        XCTAssertTrue(revealByScrolling(draft, in: list), boundedHierarchy(app))
+        try Data().write(to: probeFolder.appendingPathComponent("leave-search-room"), options: .atomic)
         XCTAssertTrue(waitFor(15) { self.probeLines("home-actions.txt").map(\.text).contains("left !launch-vn:atum.test") })
         XCTAssertTrue(waitFor(10) { !draft.exists }, "a left room's result stayed on screen")
-        XCTAssertTrue(element(app, "home.messages.$launch-review").exists)
-        XCTAssertTrue(element(app, "home.files.$launch-deck").exists)
+        XCTAssertTrue(revealByScrolling(element(app, "home.messages.$launch-review"), in: list, up: false),
+                      boundedHierarchy(app))
+        XCTAssertTrue(revealByScrolling(element(app, "home.files.$launch-deck"), in: list), boundedHierarchy(app))
         let searches = probeLines("home-actions.txt").map(\.text).filter { $0 == "companySearch messages launch" }
         XCTAssertEqual(searches.count, 1, "the row went by rendering, not by a new search")
     }

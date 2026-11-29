@@ -29,6 +29,9 @@ actor SDKTimelineSource: ChatTimelineSource {
     /// before the SDK builds its list (so they never take an index), daily
     /// date dividers, read receipts on message-like events.
     static let configuration = TimelineConfiguration(
+        // Native hiding drops every m.thread reply, including historical Atum
+        // results. Keep the SDK indices intact and let Projection make the
+        // one compatibility exception for group main transcripts.
         focus: .live(hideThreadedEvents: false),
         filter: .eventFilter(filter: .exclude([.membershipChange(.any), .profileChange])),
         internalIdPrefix: nil,
@@ -37,7 +40,7 @@ actor SDKTimelineSource: ChatTimelineSource {
         reportUtds: false
     )
 
-    /// TS-6b: one thread of a Team Space room, root first, then its replies.
+    /// One Matrix thread, root first, then its replies.
     /// The SDK sends from it in the thread (`m.thread` with the reply
     /// fallback) and reads it with a threaded receipt.
     static func threadConfiguration(rootEventID: String) -> TimelineConfiguration {
@@ -85,11 +88,25 @@ actor SDKTimelineSource: ChatTimelineSource {
     /// timeline's `echoAliases`.
     static func make(room: Room, mapperRoom: ItemMapperRoom, aliases: [String: String],
                      calendar: Calendar = .current, threadRootID: String? = nil) async throws -> SDKTimelineSource {
+        if let threadRootID {
+            return try await makeThread(room: room, mapperRoom: mapperRoom, aliases: aliases,
+                                        calendar: calendar, rootEventID: threadRootID)
+        }
+        let timeline = try await room.timelineWithConfiguration(configuration: configuration)
+        return SDKTimelineSource(roomID: mapperRoom.roomID, room: room, timeline: timeline,
+                                 mapper: ItemMapper(room: mapperRoom, aliases: aliases, calendar: calendar))
+    }
+
+    static func makeThread(room: Room, mapperRoom: ItemMapperRoom, aliases: [String: String],
+                           calendar: Calendar, rootEventID: String) async throws -> SDKTimelineSource {
+        guard CompanyThreadAttention.isRootID(rootEventID), room.membership() == .joined else {
+            throw RoomThreadsFailure.unavailable
+        }
         let timeline = try await room.timelineWithConfiguration(
-            configuration: threadRootID.map { threadConfiguration(rootEventID: $0) } ?? configuration)
+            configuration: threadConfiguration(rootEventID: rootEventID))
         return SDKTimelineSource(roomID: mapperRoom.roomID, room: room, timeline: timeline,
                                  mapper: ItemMapper(room: mapperRoom, aliases: aliases, calendar: calendar),
-                                 threadRootID: threadRootID)
+                                 threadRootID: rootEventID)
     }
 
     /// The room's encryption state for the mapper (rule 10).
@@ -258,7 +275,7 @@ actor SDKTimelineSource: ChatTimelineSource {
     /// body and `m.mentions.user_ids` (Matrix 1.7), so the mentioned people
     /// are notified even when their client ignores the HTML.
     func send(text: String, replyTo eventID: String?, mentions: OutgoingMentions) async throws {
-        let content = try Self.message(text, mentions: mentions)
+        let content = try await RoomMentionMatrix.message(text, mentions: mentions, in: room)
         if let eventID {
             _ = try await timeline.sendReply(msg: content, eventId: eventID)
         } else {
@@ -364,15 +381,19 @@ actor SDKTimelineSource: ChatTimelineSource {
         switch receipt {
         case .readPublic:
             try await timeline.markAsRead(receiptType: .read)
-            guard let info = try? await room.roomInfo(), info.isMarkedUnread else { return }
-            try? await room.setUnreadFlag(newValue: false)
         case .readPrivate:
             try await timeline.markAsRead(receiptType: .readPrivate)
-            guard let info = try? await room.roomInfo(), info.isMarkedUnread else { return }
-            try? await room.setUnreadFlag(newValue: false)
+        case let .readMain(eventID, isPrivate):
+            // A flat SDK focus would send an unthreaded receipt and clear
+            // unread replies that the group transcript never showed.
+            try await room.sendSingleReceipt(receiptType: isPrivate ? .readPrivate : .read,
+                                             thread: .main, eventId: eventID)
         case let .fullyRead(eventID):
             try await timeline.sendReadReceipt(receiptType: .fullyRead, eventId: eventID)
+            return
         }
+        guard let info = try? await room.roomInfo(), info.isMarkedUnread else { return }
+        try? await room.setUnreadFlag(newValue: false)
     }
 
     func fetchReplyDetails(eventID: String) async {
@@ -381,15 +402,6 @@ actor SDKTimelineSource: ChatTimelineSource {
 
     private static func plainText(_ text: String) throws -> RoomMessageEventContentWithoutRelation {
         try messageEventContentNew(msgtype: .text(content: TextMessageContent(body: text, formatted: nil)))
-    }
-
-    private static func message(_ text: String,
-                                mentions: OutgoingMentions) throws -> RoomMessageEventContentWithoutRelation {
-        guard !mentions.isEmpty else { return try plainText(text) }
-        let formatted = mentions.formattedHTML.map { FormattedBody(format: .html, body: $0) }
-        let content = try messageEventContentNew(msgtype: .text(
-            content: TextMessageContent(body: text, formatted: formatted)))
-        return content.withMentions(mentions: Mentions(userIds: mentions.userIDs, room: false))
     }
 }
 

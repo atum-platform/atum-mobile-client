@@ -210,6 +210,21 @@ same iterator) and `LiveCompanySearchTransport`'s network request.
 - **First-run empty Home.** Same as People: with no chats at all, Home shows
   its empty state, and search does not reach the global block.
 
+## ML3 hosted UI follow-up
+
+Home applies company eligibility changes to the settled Messages and Files
+page even when the roster rows are unchanged. The scripted leave waits for
+XCTest to see the room's hit before it changes eligibility. The test checks
+that the hit disappears and the existing query and other results survive.
+
+The M1 capture walks the scrollable results to the coverage footer in both
+scopes and verifies the company label, device-only routing and isolation
+from remote sources in light and dark appearance.
+
+Home's roster filters wrap as the labels grow with Dynamic Type. This keeps
+the Unread control reachable at accessibility sizes and the full roster audit
+continues to exercise it.
+
 ## Verification
 
 All heavy runs went through the shared `lockf` lock, with derived data on the

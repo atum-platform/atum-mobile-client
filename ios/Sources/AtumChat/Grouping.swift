@@ -34,16 +34,19 @@ public struct RowGrouping: Equatable, Hashable, Sendable {
     /// The other bubbles of the run keep an empty face-wide gutter, so the
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
     public var showsFace: Bool
-    /// TL-4, desktop's run time (`src/matrix/app.tsx`, `runEnd`,
-    /// `MatrixSendState`'s `time`): the clock sits in the quiet line under
-    /// this bubble. Under the last bubble of every run (mine share the line
-    /// with readers' faces once seen), and under every answer of my agent (desktop's
-    /// answer toolbar). Never on a message still sending, failed, or
-    /// undecryptable, never on notices.
+    /// The clock in this bubble's trailing corner (Polish P7, UX audit issue
+    /// 4, owner 2026-11-28). Desktop draws it on every settled bubble since
+    /// 1b035c601 (2026-11-18, `timeEligible` in `src/matrix/app.tsx`), so the
+    /// phone does too: every bubble of a run carries its own time, mine and
+    /// my agent's answers included. Never on a message still sending (its
+    /// corner draws the time with the sending clock instead, `BubbleMeta`),
+    /// failed, or undecryptable, never on notices. A team space's flat runs
+    /// ignore it and keep the run header's time. Every bubble's
+    /// accessibility label carries its time either way.
     public var showsTime: Bool
-    /// TL-5: "đã sửa" sits in that same line (desktop `personEdited`):
-    /// people's edits, mine included; an agent's or bot's edits (a streamed
-    /// answer) say nothing.
+    /// TL-5: "đã sửa" sits beside that clock in the bubble (desktop
+    /// `personEdited`), on every edited bubble: people's edits, mine
+    /// included; an agent's or bot's edits (a streamed answer) say nothing.
     public var showsEdited: Bool
 
     public init(position: RunPosition? = nil, showsSender: Bool = false, showsFace: Bool = false,
@@ -75,9 +78,10 @@ public struct RowGrouping: Equatable, Hashable, Sendable {
 /// - Notices are quiet centred lines, not bubbles: they are not in a run and,
 ///   as in S0, they do not break one either (a working line between two
 ///   answers does not repeat the agent's name).
-/// - The clock sits under the last bubble of each run and under every answer
-///   of my agent, as on desktop (TL-4, 2026-11-11). It replaced the centred
-///   label the phone drew after a 60-minute gap.
+/// - Every settled bubble carries its clock in its corner (desktop
+///   `timeEligible`, Polish P7, 2026-11-28). It replaced the run-end time
+///   under the bubble (TL-4, 2026-11-11), which replaced the centred label
+///   the phone drew after a 60-minute gap.
 /// - In a group, the sender's name opens a run and the sender's face closes
 ///   it (beside the last bubble, as in Messages and WhatsApp). A 1:1 chat
 // Preserve user-visible identity, state and recovery behavior across connection changes.
@@ -143,13 +147,12 @@ public enum Grouping {
             }
         }
 
-        // Run times (TL-4) and edits (TL-5), on bubbles only.
+        // Corner times (Polish P7) and edits (TL-5), on bubbles only. For the
+        // run-end rule instead, append `&& result[index].position?.endsRun == true`.
         for (index, row) in rows.enumerated() {
-            guard let position = result[index].position else { continue }
+            guard result[index].position != nil else { continue }
             let item = row.item
-            if showsTime(item) {
-                result[index].showsTime = position.endsRun || isAnswer(item, context: context)
-            }
+            result[index].showsTime = showsTime(item)
             result[index].showsEdited = showsEdited(item, context: context)
         }
         return result
@@ -183,30 +186,16 @@ public enum Grouping {
     }
 
     /// Desktop `timeEligible`: settled (not sending, not failed, not
-    /// undecryptable). My deleted message has no line (desktop draws no
-    /// send state for it).
+    /// undecryptable). A deleted message keeps its time, mine included
+    /// (desktop draws the corner after `MatrixDeletedMessage`).
     static func showsTime(_ item: ChatItem) -> Bool {
         switch item.kind {
         case .placeholder(.undecryptable), .placeholder(.undecryptableOldHistory): return false
-        case .placeholder(.redacted) where item.isOwn: return false
         default: break
         }
         switch item.delivery {
         case .sending, .failed: return false
         case .remote, .sent: return true
-        }
-    }
-
-    /// Desktop's `answer`: my agent's message (not an interim remark). Only
-    /// my assistant's chat knows its agent (`RoomContext.agentUserIDs`; an
-    /// app's chat lists its bot there, which desktop does not count, and a
-    /// live group lists nobody). Every answer carries its time.
-    public static func isAnswer(_ item: ChatItem, context: RoomContext) -> Bool {
-        guard !item.isOwn, context.kind == .assistant, !item.interim,
-              context.agentUserIDs.contains(item.sender) else { return false }
-        switch item.kind {
-        case .message, .image, .file: return true
-        default: return false
         }
     }
 
