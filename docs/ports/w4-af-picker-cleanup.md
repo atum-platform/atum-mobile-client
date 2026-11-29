@@ -106,7 +106,10 @@ carries no moniker string, so no exported key has to be removed for the phone.
   app build, AppTests and UI tests (including the new
   `PhoneModelPickerShortlistUITests` captures) run on hosted CI after client
   #122 merges.
-- Run 2: the SwiftPM suite only (`swift-rerun.sh`, `swift-r2.log`).
+- Run 2 (the SwiftPM suite only, `swift-rerun.sh`) never got the lock. It was
+  stopped by owner decision: no more local builds on the external drive. The
+  fix for run 1's failing cases is therefore unverified locally. All of it,
+  the SwiftPM suite included, is verified on hosted CI.
 
 ## Follow-ups
 
