@@ -307,6 +307,75 @@ import XCTest
                        [agent.rawValue, otherAgent.rawValue])
     }
 
+    func testReturningToActiveAndVisibleReloadsSelectionAndModels() async {
+        let active = PhoneModelPickerRefresh(isActive: true, isVisible: true)
+        let inactive = PhoneModelPickerRefresh(isActive: false, isVisible: true)
+        let hidden = PhoneModelPickerRefresh(isActive: true, isVisible: false)
+        XCTAssertFalse(inactive.shouldRead(after: active))
+        XCTAssertFalse(hidden.shouldRead(after: active))
+        XCTAssertFalse(active.shouldRead(after: active))
+        XCTAssertTrue(active.shouldRead(after: inactive))
+        XCTAssertTrue(active.shouldRead(after: hidden))
+
+        let client = client([
+            .init(200, #"{"revision":4,"selection":{"provider":"atum-work","plan":"codex","model":"gpt-5.4"}}"#),
+            .init(200, #"{"revision":5,"selection":{"provider":"atum-work","plan":"claude","model":"claude-opus-5-5"}}"#),
+            .init(200, #"{"revision":6,"selection":null}"#)
+        ], eligibility: [eligibility([pick]), eligibility([otherPick]), eligibility([pick, otherPick])])
+        let state = PhoneModelPickerWorkSelection(agentPrincipal: agent, client: client, isCurrent: { true })
+        await state.reload()
+        XCTAssertEqual(state.value?.readySnapshot?.selection, pick)
+        if active.shouldRead(after: inactive) { await state.reload() }
+        XCTAssertEqual(state.value?.readySnapshot?.selection, otherPick)
+        XCTAssertEqual(state.rows.filter(\.selectable).map(\.id), [otherPick])
+        if active.shouldRead(after: hidden) { await state.reload() }
+        XCTAssertEqual(state.value?.readySnapshot, .init(revision: 6, selection: nil))
+        XCTAssertEqual(Set(state.rows.filter(\.selectable).map(\.id)), [pick, otherPick])
+    }
+
+    func testConcurrentRefreshesShareOneReadOfSelectionAndEligibility() async {
+        let pending = HeldWorkReply(arrived: expectation(description: "refresh started"))
+        let state = picker([.init(200, #"{"revision":4,"selection":null}"#, held: pending)], plans: [pick])
+        let first = Task { await state.reload() }
+        await fulfillment(of: [pending.arrived], timeout: 2)
+        let secondStarted = expectation(description: "overlapping refresh started")
+        let second = Task {
+            secondStarted.fulfill()
+            await state.reload()
+        }
+        await fulfillment(of: [secondStarted], timeout: 2)
+        pending.deliver()
+        await first.value
+        await second.value
+
+        XCTAssertEqual(operations, ["work_selection_read"])
+        XCTAssertEqual(WorkSelectionFixture.requests.count, 2)
+        XCTAssertEqual(state.value?.readySnapshot?.revision, 4)
+        XCTAssertEqual(state.rows.filter(\.selectable).map(\.id), [pick])
+    }
+
+    func testRefreshCannotOverwriteAnAcknowledgedChoiceWithAnOlderRevision() async {
+        let pending = HeldWorkReply(arrived: expectation(description: "pre-pick refresh started"))
+        let older = #"{"revision":4,"selection":{"provider":"atum-work","plan":"codex","model":"gpt-5.4"}}"#
+        let state = picker([
+            .init(200, older, held: pending), .init(200, older),
+            .init(200, #"{"revision":6,"selection":null}"#)
+        ], plans: [pick, otherPick])
+        let refresh = Task { await state.reload() }
+        await fulfillment(of: [pending.arrived], timeout: 2)
+        let saved = WorkModelSelectionSnapshot(revision: 5, selection: otherPick)
+        state.recordSavedSelection(saved)
+        pending.deliver()
+        await refresh.value
+        XCTAssertEqual(state.value?.readySnapshot, saved)
+
+        await state.reload()
+        XCTAssertEqual(state.value?.readySnapshot, saved)
+
+        await state.reload()
+        XCTAssertEqual(state.value?.readySnapshot, .init(revision: 6, selection: nil))
+    }
+
     func testPickerUsesAssistantEligibilityAndKeepsASavedIneligibleModelCurrent() async {
         let client = client([
             .init(200, #"{"revision":6,"selection":{"provider":"atum-work","plan":"claude","model":"claude-opus-5-5"}}"#),

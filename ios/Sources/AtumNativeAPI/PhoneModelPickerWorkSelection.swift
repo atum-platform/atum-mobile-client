@@ -2,6 +2,20 @@ import Foundation
 import Observation
 import os
 
+public struct PhoneModelPickerRefresh: Equatable, Sendable {
+    private let isActive: Bool
+    private let isVisible: Bool
+
+    public init(isActive: Bool, isVisible: Bool) {
+        self.isActive = isActive
+        self.isVisible = isVisible
+    }
+
+    private var canRead: Bool { isActive && isVisible }
+
+    public func shouldRead(after previous: Self) -> Bool { canRead && !previous.canRead }
+}
+
 public enum WorkModelEligibility: Equatable, Sendable {
     case unknown
     case known(Set<WorkModelSelection>)
@@ -133,6 +147,7 @@ public final class PhoneModelPickerWorkSelection {
     private var state = PhoneModelPickerWorkSelectionState()
     private var retired = false
     @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var reloadTask: (generation: UInt64, task: Task<Void, Never>)?
 
     private var scopeIsCurrent: Bool { !retired && isCurrent() }
 
@@ -163,14 +178,40 @@ public final class PhoneModelPickerWorkSelection {
     }
 
     public func reload(within budget: PhoneModelPickerRead = .init()) async {
-        guard scopeIsCurrent, !Task.isCancelled else { return }
-        if case .saving = state.saveState { return }
+        while scopeIsCurrent, !Task.isCancelled {
+            if case .saving = state.saveState { return }
+            if let running = reloadTask {
+                await running.task.value
+                if generation == running.generation { return }
+                // A pick superseded this read. A post-write reload needs a fresh read.
+                continue
+            }
+            generation &+= 1
+            let mine = generation
+            let current: NativeDispatchGate = { self.owns(mine) }
+            let task = Task {
+                defer { reloadTask = nil }
+                guard current() else { return }
+                state.planEligibility = nil
+                async let selection = refreshSelection(within: budget, isCurrent: current)
+                async let eligibility: Void = refreshEligibility(within: budget, isCurrent: current)
+                _ = await (selection, eligibility)
+            }
+            reloadTask = (mine, task)
+            await task.value
+            return
+        }
+    }
+
+    /// A choice acknowledged by the server in another picker, or a cloud
+    /// write that cleared Work at the same managed choice revision.
+    public func recordSavedSelection(_ snapshot: WorkModelSelectionSnapshot) {
+        guard scopeIsCurrent, accepts(snapshot) else { return }
         generation &+= 1
-        let current: NativeDispatchGate = { [mine = generation] in self.owns(mine) }
-        state.planEligibility = nil
-        async let selection = refreshSelection(within: budget, isCurrent: current)
-        async let eligibility: Void = refreshEligibility(within: budget, isCurrent: current)
-        _ = await (selection, eligibility)
+        state.snapshot = snapshot
+        // Cloud Thinking still waits for a Work read at the acknowledged revision.
+        state.readState = snapshot.selection == nil ? .unavailable : .ready
+        state.saveState = .idle
     }
 
     public func save(_ choice: WorkModelSelection) async {
@@ -262,15 +303,24 @@ public final class PhoneModelPickerWorkSelection {
         }
     }
 
-    public func retire() { retired = true }
+    public func retire() {
+        retired = true
+        reloadTask?.task.cancel()
+    }
 
     private func owns(_ operation: UInt64) -> Bool {
         generation == operation && scopeIsCurrent
     }
 
+    private func accepts(_ snapshot: WorkModelSelectionSnapshot) -> Bool {
+        guard let previous = state.snapshot else { return true }
+        return snapshot == previous || snapshot.revision > previous.revision
+    }
+
     private func refreshSelection(within budget: PhoneModelPickerRead, isCurrent: @escaping NativeDispatchGate) async
         -> WorkModelSelectionSnapshot? {
         guard isCurrent(), !Task.isCancelled else { return nil }
+        let previousReadState = state.readState
         state.readState = .loading
         let answer = await budget.withinSource {
             try? await self.readSelection(isCurrent)
@@ -282,6 +332,10 @@ public final class PhoneModelPickerWorkSelection {
         }
         guard let snapshot = answer else {
             state.readState = .failed
+            return nil
+        }
+        guard accepts(snapshot) else {
+            state.readState = previousReadState == .ready ? .ready : .failed
             return nil
         }
         state.snapshot = snapshot
