@@ -70,7 +70,7 @@ public enum AssistantRoutinePendingCopy {
     }
 
     /// Desktop's `routineCount`: the value beside "Routines" on the card.
-    /// Zero reads as words ("No routines", "Chưa có"), never "0".
+    /// Zero reads as words ("None yet", "Chưa có"), never "0".
     public static func count(_ count: Int, locale: String) -> String {
         let value = max(0, count)
         switch locale {
@@ -78,7 +78,7 @@ public enum AssistantRoutinePendingCopy {
         case "ja": return value == 0 ? "まだありません" : "\(value)件"
         case "zh": return value == 0 ? "还没有" : "\(value) 项"
         case "zh-Hant": return value == 0 ? "還沒有" : "\(value) 項"
-        default: return value == 0 ? "No routines" : value == 1 ? "1 routine" : "\(value) routines"
+        default: return value == 0 ? "None yet" : value == 1 ? "1 routine" : "\(value) routines"
         }
     }
 }

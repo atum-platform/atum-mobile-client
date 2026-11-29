@@ -172,3 +172,63 @@ restyles, and their scenarios pass no look flag, so they must stay unchanged.
 ## Lane check fix (29 Nov, coordinator)
 
 Hosted lane check 46265481272 failed to compile: `textBubble(speech:)` still took a `String` after P7 moved row speech to `RowSpeech`. The parameter now takes `RowSpeech`. Main (`2f25e94b`, chat parity #119) merged in afterwards.
+
+## Merge of main `2f25e94b` (29 Nov)
+
+Main brought chat parity #119, P7 bubble-corner times #116, the tab bar #124
+and the hosted lane check #122. Six files conflicted. In each, main's
+behaviour wins and the look styling goes back on top of it:
+
+- `MessageBubbleRow.swift`: main's text bubble structure stays as it is:
+  `withMeta` corner time, `CornerRoomText` room, `QuoteView(onOwnBubble:)`
+  and `RowSpeech`. `textBubble` keeps applying `bubbleStyle` (fill, shape,
+  border, inner scheme) around it. `messageText` now takes both `room:`
+  and `ink:`. Main drew a pack bubble's corner time and quote with
+  `on-bubble-own` on my side, and that colour is not made for a pack fill.
+  So `BubbleStyle` gets `onOwnFill`, which is true only when the fill really
+  is `bubble-own` (no look, or the opaque look on my side), and `metaInk`.
+  On my pack bubble, `BubbleMeta` takes the pack's text at desktop's 0.66
+  own-bubble opacity (`.composer-human-message .matrix-bubble-meta` is
+  `currentColor` at 0.66), through a new optional `BubbleMeta.ink`. On a
+  person's pack bubble it keeps `ink-3`, re-scoped by the pack's inner
+  scheme. Bubbles with no look, or with the opaque look, draw exactly as on
+  main.
+- `ChatInfoSheet.swift`: `ChatInfoActions` keeps main's `groupThreads` and
+  `roomPins` and this lane's `look`. The `ChatNotificationActions` type
+  comes from main unchanged.
+- `ChatPanelPolicy.swift`: `Page` keeps both new cases, `.pinnedMessages`
+  (S5) and `.background` (W4-AH2). `ChatPanelHost` already switched on
+  both after the auto-merge.
+- `AppRoot.swift`: `openThreads` uses main's company-or-group-threads
+  closure, and `lookActions:` is still passed.
+- `Package.swift`: the test target copies both fixtures,
+  `plan-readiness` (main) and `look-pack-v1` (W4-AH2).
+- `project.pbxproj`: main regenerated the file with new object IDs, so the
+  HEAD side of each hunk would have put back stale duplicates of files
+  that main already lists (AppPanelPages, AgentDeskPage, ScriptedAppPanel
+  and others). The resolution starts from main's file and adds back only
+  the lane's four app-side files (`ChatLookViews`, `ScriptedLook`,
+  `ChatLookStateTests`, `ChatLookUITests`): a build file, a file reference,
+  a group child and a Sources phase entry for each, with their existing
+  `A4A2C0DE10F…` IDs. Main itself had an exact duplicate of
+  `TranscriptKeyboardAndFoldUITests` (the same two IDs on four lines). The
+  second copies were dropped, so all 800 object IDs are unique.
+  `xcodegen generate` was tried and rejected: it drops entries that main
+  added by hand (for example `ChatGPTTrainingUITests` and
+  `PhoneModelPickerSettledReadsUITests`), and it renames the LICENSE group
+  after the worktree folder.
+
+Checks: `swiftc -parse` on each conflicted or edited Swift file,
+`plutil -lint`, `scripts/design_lint.py`,
+`tests.test_copy_keys_in_pin`, `tests.test_design_lint`,
+`tests.test_ios_project_sources` (23 tests) and
+`swift build --package-path ios -j 2` all exited 0, and so did
+`scripts/public_guard.py --base origin/main --head HEAD`. The app target
+was not compiled locally; the hosted lane is the gate.
+
+Lane-check inputs after the merge:
+
+```sh
+-f app_tests="ChatLookStateTests AppSidePanelStateTests S6PresentationTests GroupTranscriptSDKTests"
+-f swift_filter="LookPresentationTests|LookPackTests|LookAssetTests|RoomLookTests|ChatPanelPolicyTests|ChatCopyContractTests|BubbleGroupingTests|GroupTranscriptTests|WorkPlanReadinessTests"
+```

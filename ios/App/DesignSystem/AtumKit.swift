@@ -53,7 +53,7 @@ struct AtumKit: Sendable {
         case scrim, focus, knob
         case frame, panel
         case panelRim = "panel-rim"
-        /// Your own chat bubble: ink in light, a lifted grey in dark (STYLE §10).
+        /// Your own chat bubble uses the theme's ink in both appearances (STYLE §10).
         case bubbleOwn = "bubble-own"
         case onBubbleOwn = "on-bubble-own"
     }

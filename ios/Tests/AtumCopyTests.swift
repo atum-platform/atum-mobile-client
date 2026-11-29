@@ -50,6 +50,14 @@ final class AtumCopyTests: XCTestCase {
         }
     }
 
+    func testEmptyRoutineCountUsesRefreshedDesktopCopy() throws {
+        let copy = try AtumCopy()
+        let key = "src.matrix.assistant-card.copy.assistantCardCopies.routineCount"
+        XCTAssertEqual(try copy.text(key, locale: "en", arguments: [.number(0)]), "None yet")
+        XCTAssertEqual(try copy.text(key, locale: "en", arguments: [.number(1)]), "1 routine")
+        XCTAssertEqual(try copy.text(key, locale: "vi", arguments: [.number(0)]), "Chưa có")
+    }
+
     func testTeamSpaceInviteCountsUsePinnedPluralRoots() throws {
         let copy = try AtumCopy()
         let cases = [
@@ -197,6 +205,32 @@ final class AtumCopyTests: XCTestCase {
         XCTAssertEqual(copy.locales, Set(locales))
         for (name, values) in cases {
             let key = prefix + name
+            XCTAssertEqual(copy.parameterKinds(key), [], key)
+            for (locale, value) in zip(locales, values) {
+                XCTAssertEqual(try copy.text(key, locale: locale), value, "\(locale): \(key)")
+            }
+        }
+    }
+
+    func testBetaGateAndGoogleWriteCardsUseDesktopCopyInAllLocales() throws {
+        let copy = try AtumCopy()
+        let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+        let cases = [
+            ("desktop.surfaces.comingSoon",
+             ["Coming soon", "Sắp có", "近日公開", "即将推出", "即將推出"]),
+            ("desktop.surfaces.comingSoonHelp",
+             ["This place is not ready yet.", "Chỗ này chưa sẵn sàng.", "この場所はまだ利用できません。",
+              "此处尚未就绪。", "此處尚未就緒。"]),
+            ("src.matrix.google-write-card-copy.copies.approve",
+             ["Approve", "Duyệt", "Approve", "Approve", "Approve"]),
+            ("src.matrix.google-write-card-copy.copies.question.create_draft",
+             ["Save this draft in Gmail?", "Lưu thư nháp này trong Gmail?", "Save this draft in Gmail?",
+              "Save this draft in Gmail?", "Save this draft in Gmail?"]),
+            ("shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.labels.subject",
+             ["Subject", "Tiêu đề", "件名", "主题", "主旨"]),
+        ]
+        XCTAssertEqual(copy.locales, Set(locales))
+        for (key, values) in cases {
             XCTAssertEqual(copy.parameterKinds(key), [], key)
             for (locale, value) in zip(locales, values) {
                 XCTAssertEqual(try copy.text(key, locale: locale), value, "\(locale): \(key)")

@@ -185,6 +185,12 @@ enum PeopleNameWords {
     }
 }
 
+enum AccountSignOutResult {
+    case signedOut
+    case interrupted(RecoverySignOutInterruption)
+    case failed
+}
+
 struct AccountActions {
     var readNotificationState: @MainActor @Sendable () async -> AccountNotificationState
     var requestNotifications: @MainActor @Sendable () async -> AccountNotificationState
@@ -193,7 +199,8 @@ struct AccountActions {
     var loadRecoveryKey: @MainActor @Sendable () async -> RecoveryKeyLoadResult
     var markRecoveryKeySaved: @MainActor () -> Void
     var restoreMessages: @MainActor @Sendable (String) async -> RecoveryRestoreResult
-    var signOut: @MainActor @Sendable (_ confirmedRecoverySaved: Bool) async -> Bool
+    var signOut: @MainActor @Sendable (_ confirmedRecoverySaved: Bool, _ allowUnfinishedRecovery: Bool)
+        async -> AccountSignOutResult
     var openWebPage: @MainActor (URL) -> Void
     /// The person's own Matrix profile (display name and avatar), written with
     /// the SDK's account calls exactly as the desktop's profile editor does.
@@ -219,6 +226,9 @@ struct AccountActions {
     /// Settings › Connections: the account's plans, OpenCode Go and data and
     /// tools (`account_connections_read`). Nil keeps the "Not available yet" row.
     var accountConnections: AccountConnectionsActions? = nil
+    /// Settings › Encrypted messages › Private chats (ML5). Nil hides the row
+    /// and keeps sign-out exactly as before.
+    var security: SecurityActions? = nil
 }
 
 /// The desktop's display-name rule (`matrixProfileDisplayName`,

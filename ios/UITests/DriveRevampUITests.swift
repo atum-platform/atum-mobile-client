@@ -62,23 +62,42 @@ final class DriveRevampUITests: AtumUITestCase {
     }
 
     @MainActor private func chooseGroup(_ app: XCUIApplication, _ label: String, words: Words) {
-        openViewOptions(app)
         // iOS 27 exposes the submenu as a button with its localized title.
-        let group = menuItem(app, words.group)
-        XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable Group menu")
-        let submenuItem = menuItem(app, words.none)
-        group.tap()
-        if !submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8),
-           group.exists, group.isHittable {
-            // The parent menu is still open. A slow menu can miss this tap.
-            group.tap()
-        }
         // None is unique to the submenu. Size also exists in the parent menu.
-        XCTAssertTrue(submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 15),
-                      "Group menu did not open")
+        let submenuItem = menuItem(app, words.none)
         let button = menuItem(app, label)
-        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable group choice \(label)")
-        button.tap()
+        var opened = false
+        var chosen = false
+        // Hosted runners sometimes drop the submenu tap or close the parent
+        // menu (#116 and #118 shard 2, 29 Nov). The menu can also close by
+        // itself after it opened: on #118 `ab4fbbc` "Không nhóm" was hittable
+        // and the whole menu was gone a second later. Retapping can't recover
+        // a closed menu, so each attempt runs the full path (open, Group,
+        // choice) and a miss anywhere dismisses and starts again, up to three
+        // times.
+        for attempt in 1...3 where !chosen {
+            openViewOptions(app)
+            let group = menuItem(app, words.group)
+            XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 15), "no tappable Group menu")
+            group.tap()
+            var open = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
+            if !open, group.exists, group.isHittable {
+                group.tap()
+                open = submenuItem.wait(for: \.isHittable, toEqual: true, timeout: 8)
+            }
+            opened = opened || open
+            if open, button.wait(for: \.isHittable, toEqual: true, timeout: 5) {
+                button.tap()
+                chosen = true
+            } else if attempt < 3 {
+                // Close whatever menu is left before reopening.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+                _ = app.buttons["drive.viewOptions"].firstMatch
+                    .wait(for: \.isHittable, toEqual: true, timeout: 5)
+            }
+        }
+        XCTAssertTrue(opened, "Group menu did not open")
+        XCTAssertTrue(chosen, "no tappable group choice \(label)")
     }
 
     @MainActor private func above(_ first: XCUIElement, _ second: XCUIElement,
@@ -296,6 +315,8 @@ final class DriveRevampUITests: AtumUITestCase {
                                                      ["Close", "Đóng", "Cancel", "Hủy"])).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 2), "no search close")
         close.tap()
+        // Let search end (the listing comes back) before the menu opens over it.
+        XCTAssertTrue(element(app, "drive.search.scope").waitForNonExistence(timeout: 5), "search did not end")
 
         chooseGroup(app, words.none, words: words)
         item(app, "Photos").tap()

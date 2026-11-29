@@ -260,21 +260,25 @@ public struct OIDCRestoredAccount: Sendable, Equatable, CustomStringConvertible,
     public nonisolated var debugDescription: String { description }
 }
 
-// Narrow seam for exercising Security query attributes and failure ordering.
-// Production always selects Apple's APIs; no alternate storage implementation.
-@MainActor protocol OIDCKeychainOperations {
+// Shared by the native credential stores and the app's recovery receipt store.
+// Production uses Apple's APIs. Tests inject operations to exercise queries and failures.
+@MainActor public protocol OIDCKeychainOperations {
     func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?)
     func add(_ attributes: [String: Any]) -> OSStatus
     func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus
     func delete(_ query: [String: Any]) -> OSStatus
 }
-@MainActor final class SystemOIDCKeychain: OIDCKeychainOperations {
-    func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
+@MainActor public final class SystemOIDCKeychain: OIDCKeychainOperations {
+    public init() {}
+
+    public func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         return (status, result)
     }
-    func add(_ attributes: [String: Any]) -> OSStatus { SecItemAdd(attributes as CFDictionary, nil) }
-    func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus { SecItemUpdate(query as CFDictionary, attributes as CFDictionary) }
-    func delete(_ query: [String: Any]) -> OSStatus { SecItemDelete(query as CFDictionary) }
+    public func add(_ attributes: [String: Any]) -> OSStatus { SecItemAdd(attributes as CFDictionary, nil) }
+    public func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+        SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    }
+    public func delete(_ query: [String: Any]) -> OSStatus { SecItemDelete(query as CFDictionary) }
 }

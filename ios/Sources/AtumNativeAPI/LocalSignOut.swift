@@ -21,6 +21,8 @@ public struct LocalSignOutReceipt: Equatable, Sendable {
 /// never broad Keychain state, and journals only non-secret identifiers.
 @MainActor
 public final class LocalSignOutCoordinator {
+    public static let recoverySaveService = "com.atum.mobile.recovery.save.v1"
+
     private let marker: OIDCInstallationMarker
     private let directories: MatrixStoreDirectory
     private let operations: any LocalSignOutOperations
@@ -56,7 +58,8 @@ public final class LocalSignOutCoordinator {
         sessionStore: MatrixSessionKeychain,
         domainStore: OIDCDomainKeychain,
         recoveryStore: MatrixRecoveryKeychain,
-        confirmedRecoverySaved: Bool
+        confirmedRecoverySaved: Bool,
+        recoverySavePresent: Bool = false
     ) throws -> LocalSignOutReceipt {
         do {
             try sessionStore.recheck(session, marker: marker)
@@ -74,7 +77,8 @@ public final class LocalSignOutCoordinator {
                 transactionID: UUID(), installationID: installation.id,
                 generation: installation.generation,
                 steps: LocalSignOutStep.plan(domainPresent: domainPresent,
-                                             recoveryPresent: recoveryPresent)
+                                             recoveryPresent: recoveryPresent,
+                                             recoverySavePresent: recoverySavePresent)
             )
             try operations.preflight(value)
             try journalStore.save(value)
@@ -172,12 +176,14 @@ enum LocalSignOutStep: String, Codable, CaseIterable, Hashable, Sendable {
     case matrix
     case domain
     case recovery
+    case recoverySave
     case store
     case marker
 
-    static func plan(domainPresent: Bool, recoveryPresent: Bool) -> [Self] {
+    static func plan(domainPresent: Bool, recoveryPresent: Bool, recoverySavePresent: Bool = false) -> [Self] {
         [.matrix] + (domainPresent ? [.domain] : [])
-            + (recoveryPresent ? [.recovery] : []) + [.store, .marker]
+            + (recoveryPresent ? [.recovery] : []) + (recoverySavePresent ? [.recoverySave] : [])
+            + [.store, .marker]
     }
 }
 
@@ -210,7 +216,8 @@ struct LocalSignOutJournal: Codable, Equatable, Sendable {
     func validate() throws {
         guard version == 1,
               steps == LocalSignOutStep.plan(domainPresent: steps.contains(.domain),
-                                             recoveryPresent: steps.contains(.recovery)),
+                                             recoveryPresent: steps.contains(.recovery),
+                                             recoverySavePresent: steps.contains(.recoverySave)),
               Set(completed).count == completed.count,
               completed.allSatisfy(steps.contains) else {
             throw LocalSignOutFailure.storageUnavailable
@@ -253,7 +260,8 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
                 == (value.steps.contains(.domain) ? 1 : 0),
               try inventoryCount(service: MatrixRecoveryKeychain.service,
                                  accessGroup: MatrixRecoveryKeychain.accessGroup)
-                == (value.steps.contains(.recovery) ? 1 : 0) else {
+                == (value.steps.contains(.recovery) ? 1 : 0),
+              try exists(LocalSignOutStep.recoverySave.originalRecord(value)) == value.steps.contains(.recoverySave) else {
             throw LocalSignOutFailure.identityChanged
         }
         for step in value.steps where step.isKeychain {
@@ -268,7 +276,7 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 
     func stage(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws {
         switch step {
-        case .matrix, .domain, .recovery:
+        case .matrix, .domain, .recovery, .recoverySave:
             try move(from: step.originalRecord(value), to: step.quarantineRecord(value))
         case .store:
             try directories.quarantineForSignOut(generation: value.generation,
@@ -281,7 +289,7 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 
     func rollback(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws {
         switch step {
-        case .matrix, .domain, .recovery:
+        case .matrix, .domain, .recovery, .recoverySave:
             try move(from: step.quarantineRecord(value), to: step.originalRecord(value))
         case .store:
             try directories.restoreAfterFailedSignOut(generation: value.generation,
@@ -294,7 +302,7 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 
     func purge(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws {
         switch step {
-        case .matrix, .domain, .recovery:
+        case .matrix, .domain, .recovery, .recoverySave:
             let status = keychain.delete(step.quarantineRecord(value).query)
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw LocalSignOutFailure.storageUnavailable
@@ -381,7 +389,7 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 
 @MainActor private extension LocalSignOutStep {
     var isKeychain: Bool {
-        self == .matrix || self == .domain || self == .recovery
+        self != .store && self != .marker
     }
 
     func originalRecord(_ value: LocalSignOutJournal) -> SystemLocalSignOutOperations.Record {
@@ -394,6 +402,9 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
                   accessGroup: OIDCDomainKeychain.accessGroup, synchronizable: false)
         case .recovery:
             .init(service: MatrixRecoveryKeychain.service, account: MatrixRecoveryKeychain.account,
+                  accessGroup: MatrixRecoveryKeychain.accessGroup, synchronizable: false)
+        case .recoverySave:
+            .init(service: LocalSignOutCoordinator.recoverySaveService, account: value.generation.uuidString,
                   accessGroup: MatrixRecoveryKeychain.accessGroup, synchronizable: false)
         case .store, .marker:
             preconditionFailure("not a Keychain step")
