@@ -563,7 +563,7 @@ struct AppRoot: View {
                             model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
                         }),
                     openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) },
-                    settingsRequestShown: { router.teamSpaceSettingsShown() }
+                    settingsRequestShown: { router.teamSpaceSettingsShown($0) }
                 )
             )
             .navigationDestination(for: String.self) { roomID in
@@ -652,7 +652,10 @@ struct AppRoot: View {
                                   .first(where: \.isActive)?.title,
                               menu: model.companyWorkspace.menuAllowed(
                                   companyID: model.companyWorkspace.activeCompanyID)),
-                          openTeamSpace: { router.openTeamSpaceSettings($0) },
+                          // The hand-off is bound to the company the section shows.
+                          openTeamSpace: { tab in
+                              router.openTeamSpaceSettings(tab, companyID: model.companyWorkspace.activeCompanyID)
+                          },
                           openStorePurchased: StoreScreen.showsPurchasedEntry(model.storeCommerce)
                               ? { router.openStorePurchasedFromSettings() } : nil)
         }

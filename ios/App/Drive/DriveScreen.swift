@@ -138,10 +138,11 @@ private struct DriveDirectoryView: View {
         // name inline with native back.
         .navigationTitle(Text(verbatim: route?.current.name ?? copy.title))
         .navigationBarTitleDisplayMode(route == nil ? .large : .inline)
+        // The "…" stays mounted on an empty Drive too, so its Settings
+        // entrance is always there; with nothing to arrange it holds only
+        // Settings (review r1).
         .toolbar {
-            if !presentation.items.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { viewMenu }
-            }
+            ToolbarItem(placement: .topBarTrailing) { viewMenu }
         }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: Text(copy.search))
@@ -271,43 +272,7 @@ private struct DriveDirectoryView: View {
     /// chosen column again to flip it) and Group By.
     private var viewMenu: some View {
         Menu {
-            Section(copy.viewMode) {
-                Picker(copy.viewMode, selection: $storedLayout) {
-                    Text(copy.gridView).tag(DriveLayout.icons.rawValue)
-                    Text(copy.listView).tag(DriveLayout.list.rawValue)
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            Section {
-                ForEach(DriveSortKey.allCases, id: \.self) { key in
-                    Button { setSort(sort.next(key)) } label: {
-                        if sort.key == key {
-                            // A bitmap icon: a custom symbol does not draw in a system menu.
-                            Label {
-                                Text(copy.sortLabel(key))
-                            } icon: {
-                                design.barIcon(sort.ascending ? "ArrowUp" : "ArrowDown")
-                            }
-                        } else {
-                            Text(copy.sortLabel(key))
-                        }
-                    }
-                    .accessibilityIdentifier("drive.sort." + key.rawValue)
-                    .accessibilityValue(sort.key == key ? Text(verbatim: sort.ascending ? "↑" : "↓") : Text(""))
-                }
-            }
-            Section {
-                Picker(selection: $storedGroupBy) {
-                    ForEach(DriveGroupBy.allCases, id: \.self) { choice in
-                        Text(copy.groupChoice(choice)).tag(choice.rawValue)
-                    }
-                } label: {
-                    Text(copy.groupTitle)
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("drive.group")
-            }
+            if !presentation.items.isEmpty { arrangementSections }
             // Desktop's Drive gear (`SETTINGS_ENTRANCES.driveGear`): the same
             // View and Group by in Settings › Drive, within P6's "…" item.
             Section {
@@ -325,6 +290,47 @@ private struct DriveDirectoryView: View {
                 .accessibilityLabel(copy.viewMode)
         }
         .accessibilityIdentifier("drive.viewOptions")
+    }
+
+    /// The view, the sort and Group By: only when there is something to arrange.
+    @ViewBuilder private var arrangementSections: some View {
+        Section(copy.viewMode) {
+            Picker(copy.viewMode, selection: $storedLayout) {
+                Text(copy.gridView).tag(DriveLayout.icons.rawValue)
+                Text(copy.listView).tag(DriveLayout.list.rawValue)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        Section {
+            ForEach(DriveSortKey.allCases, id: \.self) { key in
+                Button { setSort(sort.next(key)) } label: {
+                    if sort.key == key {
+                        // A bitmap icon: a custom symbol does not draw in a system menu.
+                        Label {
+                            Text(copy.sortLabel(key))
+                        } icon: {
+                            design.barIcon(sort.ascending ? "ArrowUp" : "ArrowDown")
+                        }
+                    } else {
+                        Text(copy.sortLabel(key))
+                    }
+                }
+                .accessibilityIdentifier("drive.sort." + key.rawValue)
+                .accessibilityValue(sort.key == key ? Text(verbatim: sort.ascending ? "↑" : "↓") : Text(""))
+            }
+        }
+        Section {
+            Picker(selection: $storedGroupBy) {
+                ForEach(DriveGroupBy.allCases, id: \.self) { choice in
+                    Text(copy.groupChoice(choice)).tag(choice.rawValue)
+                }
+            } label: {
+                Text(copy.groupTitle)
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("drive.group")
+        }
     }
 
     private func setSort(_ next: DriveSort) {

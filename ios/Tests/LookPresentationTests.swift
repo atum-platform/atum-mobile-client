@@ -93,7 +93,15 @@ final class LookPresentationTests: XCTestCase {
         let pack = RoomLookSelection.pack("00000000-0000-4000-8000-0000000000a1")
         XCTAssertTrue(session.begin(pack, current: .default))
         session.reset()
-        XCTAssertEqual(session, LookSelectionSession())
+        // Everything but the save count, which carries over on purpose
+        // (review r1: an old room's echo bound never matches a new save).
+        XCTAssertNil(session.preview)
+        XCTAssertFalse(session.pending)
+        XCTAssertFalse(session.failed)
+        XCTAssertFalse(session.awaitingEcho)
+        XCTAssertEqual(session.save, 1)
+        XCTAssertEqual(session.effective(current: .none), .none)
+        XCTAssertTrue(session.begin(pack, current: .default), "a reset session saves again")
     }
 
     func testPreviewIsNotClearedByAnEchoWhileStillPending() {
@@ -107,6 +115,111 @@ final class LookPresentationTests: XCTestCase {
     }
 
     // MARK: Layer placement
+
+    /// Review r1: a desktop write that conflicts with ours wins. With the
+    /// save confirmed by an authoritative read, the preview ends on the
+    /// server's value, not ours.
+    func testAConfirmedSaveShowsTheServersValueEvenWhenDesktopWroteOverIt() {
+        var session = LookSelectionSession()
+        let dusk = RoomLookSelection.pack("dusk")
+        let moon = RoomLookSelection.pack("moon")
+        XCTAssertTrue(session.begin(dusk, current: .default))
+        session.finish(saved: true, current: moon, confirmed: true)
+        XCTAssertNil(session.preview)
+        XCTAssertFalse(session.awaitingEcho)
+        XCTAssertEqual(session.effective(current: moon), moon)
+    }
+
+    /// Review r1: without a confirmation the next sync change decides, even
+    /// one that is not the value we wrote (the poll missed our echo).
+    func testAnUnconfirmedSaveYieldsToTheNextSyncChange() {
+        var session = LookSelectionSession()
+        let dusk = RoomLookSelection.pack("dusk")
+        let moon = RoomLookSelection.pack("moon")
+        XCTAssertTrue(session.begin(dusk, current: .default))
+        session.finish(saved: true, current: .default)
+        XCTAssertEqual(session.preview, dusk, "the preview holds until sync speaks")
+        XCTAssertTrue(session.awaitingEcho)
+        session.observe(current: .default)
+        XCTAssertEqual(session.preview, dusk, "no change yet")
+        session.observe(current: moon)
+        XCTAssertNil(session.preview, "desktop's conflicting write stayed hidden")
+        XCTAssertEqual(session.effective(current: moon), moon)
+    }
+
+    /// Review r1: a desktop write that puts back the value sync already held
+    /// is never reported as a change; the bound then ends the preview. A
+    /// bound from an older save leaves a newer one alone.
+    func testTheEchoBoundEndsAnUnconfirmedPreviewOfItsOwnSaveOnly() {
+        var session = LookSelectionSession()
+        let dusk = RoomLookSelection.pack("dusk")
+        let moon = RoomLookSelection.pack("moon")
+        XCTAssertTrue(session.begin(dusk, current: .default))
+        let first = session.save
+        session.finish(saved: true, current: .default)
+        XCTAssertTrue(session.begin(moon, current: .default))
+        session.finish(saved: true, current: .default)
+        session.echoExpired(save: first)
+        XCTAssertEqual(session.preview, moon, "an old bound ended a newer save")
+        session.echoExpired(save: session.save)
+        XCTAssertNil(session.preview)
+        XCTAssertEqual(session.effective(current: .default), .default)
+
+        // A new room keeps counting, so the old room's bound cannot match.
+        session.reset()
+        XCTAssertTrue(session.begin(dusk, current: .default))
+        session.finish(saved: true, current: .default)
+        session.echoExpired(save: first)
+        XCTAssertEqual(session.preview, dusk)
+    }
+
+    /// Review r1: secondary ink is measured against each side's own fill. A
+    /// near-threshold pack (black on `#777777`, 4.69:1, which publication
+    /// accepts) drops the time's 0.66 and the quote's 0.72 to full strength;
+    /// a white fill keeps both dimmed. Each side is decided on its own.
+    func testSecondaryInkKeepsItsDimOnlyWhereItStillReads() throws {
+        let black = try XCTUnwrap(LookColorComponents(hex: "#000000"))
+        let grey = try XCTUnwrap(LookColorComponents(hex: "#777777"))
+        XCTAssertEqual(LookColorComponents.contrast(black, grey), 4.69, accuracy: 0.01)
+        XCTAssertEqual(LookSecondaryInk.contrast(black, at: 0.66, over: grey), 3.29, accuracy: 0.05)
+        XCTAssertLessThan(LookSecondaryInk.contrast(black, at: 0.72, over: grey), 4.5)
+
+        // Owner side: the near-threshold fill. App side: white.
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "#000000", fill: "#777777", dimmed: 0.66), 1)
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "#000000", fill: "#777777", dimmed: 0.72), 1)
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "#000000", fill: "#FFFFFF", dimmed: 0.66), 0.66)
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "#000000", fill: "#FFFFFF", dimmed: 0.72), 0.72)
+        // Moon's own tokens keep the desktop dim: #151515 on #F7F6F2 and #FFFFFF.
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "#151515", fill: "#F7F6F2", dimmed: 0.66), 0.66)
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "#151515", fill: "#FFFFFF", dimmed: 0.66), 0.66)
+        // White text on a dark fill is measured the same way.
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "#FFFFFF", fill: "#767676", dimmed: 0.66), 1)
+        // A colour that does not parse keeps what the view draws.
+        XCTAssertEqual(LookSecondaryInk.opacity(foreground: "ink", fill: "#777777", dimmed: 0.66), 0.66)
+    }
+
+    /// Review r1: a pack accent picks its fill and ink together through the
+    /// app accent policy. Moon's `#D8612F` takes the dark label at 4.55:1
+    /// (white was 3.70:1), and its pressed fill only gains contrast. An
+    /// accent no label reads on falls back to the Kit primary (nil).
+    func testAccentFillPicksItsInkAndAPressedFillThatStillReads() throws {
+        let moon = try XCTUnwrap(LookAccentFill(accentHex: "#D8612F"))
+        XCTAssertEqual(moon.fill, "#D8612F")
+        XCTAssertEqual(moon.ink, "#1B1D22")
+        let fill = try XCTUnwrap(LookColorComponents(hex: moon.fill))
+        let ink = try XCTUnwrap(LookColorComponents(hex: moon.ink))
+        let white = try XCTUnwrap(LookColorComponents(hex: "#FFFFFF"))
+        let pressed = try XCTUnwrap(LookColorComponents(hex: moon.pressedFill))
+        XCTAssertEqual(LookColorComponents.contrast(ink, fill), 4.55, accuracy: 0.01)
+        XCTAssertEqual(LookColorComponents.contrast(white, fill), 3.70, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(LookColorComponents.contrast(ink, pressed), LookColorComponents.contrast(ink, fill),
+                                    "pressing must not lower the glyph's contrast")
+        XCTAssertNotEqual(moon.pressedFill, moon.fill, "pressed still shows")
+        XCTAssertNil(LookAccentFill(accentHex: "#0E1D60"), "no label reads on it: the Kit primary draws")
+        XCTAssertNil(LookAccentFill(accentHex: nil))
+        XCTAssertNil(LookAccentFill(accentHex: "#D8612F80"), "only an opaque catalog colour")
+        XCTAssertEqual(LookColorComponents(red: 1, green: 0.5, blue: 0).hex, "#FF8000")
+    }
 
     func testCoverAndContainScaleAndAnchorLikeCSSBackgrounds() {
         let viewport = CGSize(width: 390, height: 844)

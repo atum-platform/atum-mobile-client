@@ -73,6 +73,10 @@ public final class RoomLookObservation {
 
     deinit { task?.cancel() }
 
+    /// How many times a failed subscription is tried before the observation
+    /// gives the room up (review r1).
+    public static let subscribeAttempts = 4
+
     public func start(
         roomID: String,
         interval: Duration = .seconds(2),
@@ -84,14 +88,34 @@ public final class RoomLookObservation {
         guard self.roomID != roomID else { return }
         stop()
         self.roomID = roomID
+        generation &+= 1
+        let current = generation
         let previous = task
-        task = Task { @MainActor in
+        task = Task { @MainActor [weak self] in
             // A rapid close/reopen of the same room must finish the old
             // remove before adding the subscription again.
             await previous?.value
             guard !Task.isCancelled else { return }
             defer { release() }
-            do { try await subscribe() } catch { return }
+            // A failed subscription is tried again after the poll interval. If
+            // it still fails, the room is no longer marked observed, so the
+            // next `start` for it (a reopen, a new session) starts over
+            // instead of being taken for a live observation.
+            var attempt = 0
+            while true {
+                do {
+                    try await subscribe()
+                    break
+                } catch {
+                    attempt += 1
+                    guard !Task.isCancelled else { return }
+                    guard attempt < Self.subscribeAttempts else {
+                        if let self, self.generation == current { self.roomID = nil }
+                        return
+                    }
+                    do { try await Task.sleep(for: interval) } catch { return }
+                }
+            }
             await Self.follow(interval: interval, read: read, onChange: onChange)
         }
     }
@@ -100,6 +124,11 @@ public final class RoomLookObservation {
         roomID = nil
         task?.cancel()
     }
+
+    /// The room this observation follows, nil when none (or given up).
+    public var observedRoomID: String? { roomID }
+
+    private var generation: UInt64 = 0
 
     private static func follow(
         interval: Duration = .seconds(2),

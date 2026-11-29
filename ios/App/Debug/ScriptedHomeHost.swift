@@ -283,7 +283,7 @@ struct ScriptedHomeHost: View {
                             router.openTeamSpace(roomId: roomID)
                             return .opened
                         },
-                        settingsRequestShown: { router.teamSpaceSettingsShown() }
+                        settingsRequestShown: { router.teamSpaceSettingsShown($0) }
                     )
                 )
                 .navigationDestination(for: String.self) { roomID in
@@ -333,7 +333,7 @@ struct ScriptedHomeHost: View {
                     teamSpace: AccountTeamSpaceSummary.make(
                         companyName: scriptedTeamSpace.switcher.first(where: \.isActive)?.title,
                         menu: scriptedTeamSpace.menu),
-                    openTeamSpace: { router.openTeamSpaceSettings($0) }
+                    openTeamSpace: { router.openTeamSpaceSettings($0, companyID: scriptedCompany) }
                 )
             }
         }
@@ -358,6 +358,7 @@ struct ScriptedHomeHost: View {
     /// Release and only chooses a destination the same Router actions reach.
     private func applyDebugSurface() {
         let arguments = ProcessInfo.processInfo.arguments
+        if Self.retainedChannel { retainTeamSpaceChannel() }
         if arguments.contains("-AtumDebugAccount") {
             router.presentAccount()
         } else if let flag = arguments.firstIndex(of: "-AtumDebugSettings"),
@@ -371,6 +372,29 @@ struct ScriptedHomeHost: View {
         } else if arguments.contains("-AtumDebugTeamSpace") {
             router.select(tab: .teamSpace)
         }
+    }
+
+    /// `-AtumScriptedRetainedChannel` (review r1): Team Space keeps #general
+    /// open behind Home, as after a notification moved the person to Home
+    /// (`prepareRoot` → `showHomeRoot`), and the user tab callback behaves as
+    /// the live shell's (`AppRoot.configureRouter`): a tab return claims the
+    /// route and reopens that tab's retained room on the next turn.
+    static var retainedChannel: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AtumScriptedRetainedChannel")
+    }
+
+    private func retainTeamSpaceChannel() {
+        router.onUserSelectedTab = { [router] tab in
+            guard let roomID = router.retainedRoomID(for: tab) else { return }
+            let request = router.claimNavigation()
+            Task { @MainActor in
+                guard request == router.navigationGeneration else { return }
+                UITestProbe.append("tab-return \(roomID)", to: "team-actions.txt")
+                if tab == .teamSpace { router.openTeamSpace(roomId: roomID) } else { router.open(roomId: roomID) }
+            }
+        }
+        router.openTeamSpace(roomId: "!general:atum.test")
+        router.showHomeRoot()
     }
 
     private static let accountName = "Bạn"
@@ -453,7 +477,10 @@ struct ScriptedHomeHost: View {
             // Studio has a logo (served by the scripted media below); Anka has
             // none and shows the Kit monogram.
             logos: ["studio": Self.scriptedLogoURI],
-            menu: CompanyMenuAllowed(overview: true, invite: true, create: true, leave: true),
+            // `-AtumScriptedRetainedChannel` also reads the member snapshot, so
+            // Settings › Team Space offers both People and AI (review r1).
+            menu: CompanyMenuAllowed(overview: true, invite: true, members: Self.retainedChannel,
+                                     create: true, leave: true),
             inviteAbilities: CompanyInviteAbilities(invite: true, method: .admin, inviteLink: true,
                                                     revokeInviteLink: true),
             canCreateChannel: true,

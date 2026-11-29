@@ -71,10 +71,12 @@ final class ChatLookStateTests: XCTestCase {
         var selection: RoomLookSelection = .default
         var saves: [RoomLookSelection] = []
         var accepts = true
+        /// What the post-save read answers; nil leaves `confirm` unwired.
+        var server: RoomLookSelection?
     }
 
     private func context(_ room: Room, dusk: LookPack) -> ChatLookContext {
-        let actions = ChatLookActions(
+        var actions = ChatLookActions(
             resolve: { appearance, selection in
                 LookResolver.conversation(selection: selection ?? room.selection, identity: nil,
                                           available: [dusk], appearance: appearance)
@@ -85,7 +87,45 @@ final class ChatLookStateTests: XCTestCase {
                 room.saves.append(selection)
                 return room.accepts
             })
+        if room.server != nil {
+            actions.confirm = {
+                // The live read applies the server's value as the room's own.
+                room.selection = room.server ?? room.selection
+                return room.server
+            }
+        }
         return ChatLookContext(actions: actions, model: ChatLookModel())
+    }
+
+    /// Review r1: desktop wrote "none" over the phone's Dusk before the echo.
+    /// The post-save read ends the preview on desktop's choice.
+    func testAConflictingDesktopWriteWinsThroughThePostSaveRead() async throws {
+        let (_, dusk) = try packs()
+        let room = Room()
+        room.server = RoomLookSelection.none
+        let look = context(room, dusk: dusk)
+        look.model.enter(scope: "a")
+        await look.choose(.pack(dusk.id), appearance: .light)
+        XCTAssertEqual(room.saves, [.pack(dusk.id)])
+        XCTAssertNil(look.model.session.preview, "the phone's preview hid desktop's choice")
+        XCTAssertFalse(look.model.session.awaitingEcho)
+        XCTAssertEqual(look.shown(.light)?.selection, RoomLookSelection.none)
+    }
+
+    /// Review r1: an unconfirmed save yields to the next sync change, even
+    /// one that is not the value we wrote.
+    func testAnUnconfirmedSaveYieldsToAConflictingSyncChange() async throws {
+        let (_, dusk) = try packs()
+        let room = Room()
+        let look = context(room, dusk: dusk)
+        look.model.enter(scope: "a")
+        await look.choose(.pack(dusk.id), appearance: .light)
+        XCTAssertTrue(look.model.session.awaitingEcho)
+        XCTAssertEqual(look.shown(.light)?.selection, .pack(dusk.id))
+        room.selection = RoomLookSelection.none
+        look.model.observe(current: look.current(.light))
+        XCTAssertNil(look.model.session.preview)
+        XCTAssertEqual(look.shown(.light)?.selection, RoomLookSelection.none)
     }
 
     func testChoosingShowsAtOnceSavesOnceAndYieldsToSync() async throws {

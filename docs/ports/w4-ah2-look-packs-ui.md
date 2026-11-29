@@ -234,3 +234,94 @@ Lane-check inputs after the merge:
 ```
 
 - Lane check 46274812061 (merge head `7f21653f`): `ChatScreen.swift:128` could not find `LookAppearance`; the file now imports `AtumNativeAPI` (coordinator, 29 Nov).
+
+## Review r1 fixes
+
+Branch `fix/r15-settings-roster-looks-r1` (from the r15 integration head
+`cccb35fb`).
+
+7. **P2 · Valid packs could draw unreadable timestamps and quotes.**
+   Publication proves only that `bubble_foreground` reads on each fill at
+   full strength. Black on `#777777` is 4.69:1 there, but the own corner
+   time at 0.66 measured about 3.29:1. A person's corner time in Kit `ink-3`
+   measured about 1.33:1, and the quote was dimmed too. The new pure
+   `LookSecondaryInk` (`LookPresentation.swift`) composites the foreground at
+   the dimmed strength over each side's own fill in sRGB, as CSS does, and
+   measures the result against that fill. When it stays at 4.5:1 or above,
+   the dim stays (0.66 for the time, 0.72 for the quote). Otherwise the
+   declared foreground draws at full strength. `MessageBubbleRow` resolves
+   both for each side of a pack bubble and passes them to `BubbleMeta`
+   (`ink`) and to `QuoteView` (new optional `ink`). **Decision:** a person's
+   pack bubble now uses the pack's ink at the same dims as mine, not Kit
+   `ink-3`. Desktop re-scopes the meta ink to the bubble ink in the same
+   way. Kit and opaque-look bubbles are unchanged. Test:
+   `LookPresentationTests.testSecondaryInkKeepsItsDimOnlyWhereItStillReads`.
+   It covers the owner side on `#777777`, the app side on white, Moon's own
+   tokens keeping the dim, white text on a dark fill, and an unparsable
+   colour.
+8. **P2 · Pack accents bypassed the contrast policy.** The new
+   `LookAccentFill` chooses the fill and ink together through
+   `AppBrand.resolve`. An accent stands only when the fixed dark label reads
+   at 4.5:1 on it: Moon's `#D8612F` takes `#1B1D22` at 4.55:1, where the old
+   forced white was 3.70:1. Otherwise the Kit primary draws. Pressed, the
+   fill moves 12 % away from the label (towards white under the dark
+   label), so pressing never lowers the contrast. The panel primary
+   (`LookPanelButtonStyle`) takes the ink and the pressed fill. The
+   composer's live Send takes the ink, and its fill is drawn by
+   `LookSendButtonStyle`: the pressed fill at full strength instead of the
+   plain style's fade. With no accent the plain style is unchanged, and the
+   idle Send keeps desktop's 12 % tint. Test:
+   `LookPresentationTests.testAccentFillPicksItsInkAndAPressedFillThatStillReads`.
+9. **P2 · A missed sync echo could mask desktop changes indefinitely.** Three
+   changes:
+   - **Bounded authoritative read.** After each successful save,
+     `ChatLookActions.confirm` reads the room's look once from the homeserver:
+     `LiveMatrixSession.readRoomLookFromServer`, a GET on the same room
+     account-data path with a 5 s timeout, where 404 means Default.
+     `LiveAppModel.confirmConversationLook` applies the answer as the open
+     chat's look. The session then ends the preview on that value, even when
+     desktop wrote over ours.
+   - **Without a confirmation**, the session waits for the next sync change,
+     and any change is authoritative (`awaitingEcho`). Past
+     `ChatLookContext.echoBound` (6 s, three polls) the room's own selection
+     shows again. A save serial keeps an old bound from ending a newer save,
+     and it carries over a room reset.
+   - **A failed initial subscription** no longer leaves the room marked
+     observed. `RoomLookObservation` tries the subscription
+     `subscribeAttempts` (4) times, one poll interval apart. It then gives
+     the room up (`observedRoomID == nil`), so the next `start` for it
+     restarts.
+
+   Tests:
+   - `LookPresentationTests`: confirmed conflicting write, unconfirmed save
+     yielding to a conflicting sync change, and the echo bound and its serial.
+   - `RoomLookTests`: a failed subscription tried again, and one that keeps
+     failing letting the same room start again.
+   - AppTests `ChatLookStateTests`: the conflicting write through the
+     post-save read, and an unconfirmed save yielding.
+   - UI: the scripted look's new `conflict` mode. Desktop writes Moon over
+     the phone's Dusk and sync never reports it.
+     `ChatLookUITests.testAConflictingDesktopWriteWinsOverThePhonesPreview`
+     asserts Moon chosen and Moon's ground, so a preview-only phone fails.
+     `testMoonChatGroundAndPickerSaveInLight` now also requires the
+     `confirm pack <dusk>` and `room pack <dusk>` probe lines, so its
+     selection assertion no longer passes on a preview alone.
+10. **P3 · Turning Reduce Transparency off left the art absent.** The
+    ground's load task identity (`LookGroundView.Request`) now includes the
+    setting, so turning it off loads the skipped layers.
+
+No new copy, and no visual change outside these findings. Fonts, grounds,
+bubbles without a pack and the idle Send are untouched.
+
+### Verification (r1, no local app build)
+
+Recorded in the session's final report and the coordinator's lane check.
+`swift test --filter 'Look|RoomLook'` ran locally (46 tests, 0 failures).
+
+### Hosted lane-check inputs (r1)
+
+- `app_tests`: `ChatLookStateTests AppSidePanelStateTests`
+- `swift_filter`: `LookPresentationTests|LookPackTests|LookAssetTests|RoomLookTests|ChatPanelPolicyTests|ChatCopyContractTests`
+- UI classes: `ChatLookUITests AppSidePanelUITests ChatPanelUITests ComposerAndMenuUITests`
+
+- 30 Nov 2026 (coordinator): hosted lane check 46285854226 failed to compile. `LookSendButtonStyle` forwarded to `PlainButtonStyle().makeBody`, which takes a primitive-style configuration. The call site now picks `.plain` when no look accent is set (unchanged visuals) and `LookSendButtonStyle` only with an accent. `testTheBalanceLineCarriesOnlyTheTotal` is `@MainActor` because `AccountSettingsCopy` is main-actor isolated.

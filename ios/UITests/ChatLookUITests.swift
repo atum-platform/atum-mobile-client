@@ -83,6 +83,12 @@ final class ChatLookUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(5) { self.groundLines("chat").contains { $0.contains("#F4EFE6 light layers=1") } },
                       "the chat did not move to Dusk: \(probeLines("look.txt"))")
         // After the sync echo the choice stays chosen and nothing is re-sent.
+        // Review r1: the room's own selection is Dusk (not only the preview),
+        // confirmed by the post-save read.
+        XCTAssertTrue(waitFor(3) {
+            let lines = self.probeLines("look.txt").map(\.text)
+            return lines.contains("confirm pack \(Self.duskID)") && lines.contains("room pack \(Self.duskID)")
+        }, "the room's own selection is not Dusk: \(probeLines("look.txt"))")
         XCTAssertTrue(waitFor(2) { dusk.isSelected && !defaultTile.isSelected })
         XCTAssertEqual(probeLines("look.txt").map(\.text).filter { $0.hasPrefix("save") }.count, 1)
         XCTAssertFalse(element(app, "look.saveFailed").exists)
@@ -92,6 +98,32 @@ final class ChatLookUITests: TranscriptUITestCase {
         element(app, "look.close").tap()
         XCTAssertTrue(waitFor(3) { !self.element(app, "info.sheet").exists }, "Close did not close the panel")
         keepScreenshot("ah2-moon-bubbles-dusk-ground-light-vi", of: app)
+    }
+
+    /// Review r1: desktop writes Moon over the phone's Dusk and sync never
+    /// reports it. The post-save read shows desktop's choice: Moon is chosen
+    /// and the chat stands on Moon's ground. A preview-only phone would keep
+    /// Dusk chosen and fail here.
+    @MainActor
+    func testAConflictingDesktopWriteWinsOverThePhonesPreview() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launch(.botMoonNotice, look: "conflict")
+        openPicker(app)
+        let defaultTile = element(app, "look.tile.default")
+        let dusk = element(app, "look.tile.atum:" + Self.duskID)
+        let moon = element(app, "look.tile.app:" + Self.moonID)
+        XCTAssertTrue(dusk.waitForExistence(timeout: 3))
+        dusk.tap()
+        XCTAssertTrue(waitFor(3) { dusk.isSelected }, "the choice did not show at once")
+        XCTAssertTrue(waitFor(5) {
+            self.probeLines("look.txt").map(\.text).contains("confirm pack \(Self.moonID)")
+        }, "no post-save read: \(probeLines("look.txt"))")
+        XCTAssertTrue(waitFor(5) { moon.isSelected && !dusk.isSelected && !defaultTile.isSelected },
+                      "the phone's preview hid desktop's choice")
+        XCTAssertTrue(waitFor(5) {
+            self.groundLines("chat").last?.contains("#0E1D60 dark layers=1") == true
+        }, "the chat did not return to Moon's ground: \(probeLines("look.txt"))")
+        XCTAssertFalse(element(app, "look.saveFailed").exists)
     }
 
     /// A refused save shows the failure band and the room's own choice again.

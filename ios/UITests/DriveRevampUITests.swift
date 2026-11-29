@@ -19,7 +19,7 @@ final class DriveRevampUITests: AtumUITestCase {
 
     @MainActor
     private func launchDrive(language: String = "en", dark: Bool = false,
-                             keep: Bool = false) -> XCUIApplication {
+                             keep: Bool = false, empty: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = AtumLaunchArguments.arguments(scenario: .homeRoster)
             + ["-AtumDebugDrive", "-AtumScriptedDrive",
@@ -27,9 +27,16 @@ final class DriveRevampUITests: AtumUITestCase {
                "-AppleLocale", language == "vi" ? "vi_VN" : "en_US",
                "-atum.appearance", dark ? "dark" : "light"]
             + (keep ? ["-AtumScriptedDriveKeep"] : [])
+            + (empty ? ["-AtumScriptedDriveEmpty"] : [])
         app.launch()
-        // The "…" appears once the listing has items, whatever view was remembered.
-        XCTAssertTrue(element(app, "drive.viewOptions").waitForExistence(timeout: 15), "Drive did not list")
+        XCTAssertTrue(element(app, "drive.viewOptions").waitForExistence(timeout: 15), "Drive has no \u{2026}")
+        // The "…" is mounted from the start (review r1), so a listing test
+        // waits for the listing itself, whatever view was remembered.
+        if !empty {
+            let listed = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier IN %@", ["drive.grid", "drive.list"])).firstMatch
+            XCTAssertTrue(listed.waitForExistence(timeout: 15), "Drive did not list")
+        }
         return app
     }
 
@@ -136,6 +143,25 @@ final class DriveRevampUITests: AtumUITestCase {
         app.buttons["account.close"].firstMatch.tap()
         XCTAssertTrue(element(app, "drive.list").waitForExistence(timeout: 5),
                       "List chosen in Settings is not Drive's view")
+    }
+
+    /// Review r1: an empty Drive keeps its Settings entrance. The "…" holds
+    /// only Settings there (nothing to arrange), and it opens Settings › Drive.
+    @MainActor
+    func testEmptyDriveKeepsItsSettingsEntrance() {
+        let app = launchDrive(empty: true)
+        let words = Self.words["en"]!
+        XCTAssertFalse(element(app, "drive.grid").exists, "the fixture Drive is empty")
+        XCTAssertFalse(element(app, "drive.list").exists, "the fixture Drive is empty")
+        openViewOptions(app)
+        let settings = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                        "drive.settings", "Settings"))
+            .allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(settings, "the empty Drive's \u{2026} has no Settings item")
+        XCTAssertFalse(menuItem(app, words.list).exists, "an empty Drive offers nothing to arrange")
+        settings?.tap()
+        XCTAssertTrue(element(app, "account.settings.drive").waitForExistence(timeout: 5),
+                      "Settings did not open on Drive")
     }
 
     /// Icons by default; List, Size and Kind from the "…" menu; the view and

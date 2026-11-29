@@ -1,3 +1,4 @@
+import AtumChat
 import CoreGraphics
 import Foundation
 
@@ -67,6 +68,11 @@ public struct LookSelectionSession: Equatable, Sendable {
     public private(set) var preview: RoomLookSelection?
     public private(set) var pending = false
     public private(set) var failed = false
+    /// A save went through but its value was not confirmed: the next sync
+    /// change is authoritative, whatever it says (review r1).
+    public private(set) var awaitingEcho = false
+    /// Bumped by every save, so a late bound never ends a newer one.
+    public private(set) var save: UInt64 = 0
 
     public init() {}
 
@@ -80,34 +86,67 @@ public struct LookSelectionSession: Equatable, Sendable {
         guard !pending, selection != shown else { return false }
         pending = true
         failed = false
+        awaitingEcho = false
+        save &+= 1
         preview = selection
         previous = shown
         return true
     }
 
-    /// The save answered. A refusal shows the previous choice again.
-    public mutating func finish(saved: Bool, current: RoomLookSelection) {
+    /// The save answered. A refusal shows the previous choice again. A save
+    /// whose value was `confirmed` by an authoritative read ends the preview:
+    /// `current` is then the room's value, even when another device wrote
+    /// over ours. An unconfirmed save waits for the next sync change.
+    public mutating func finish(saved: Bool, current: RoomLookSelection, confirmed: Bool = false) {
         pending = false
         if !saved {
             preview = previous
             failed = true
+        } else if confirmed {
+            preview = nil
+        } else {
+            awaitingEcho = true
+            echoBaseline = current
         }
         previous = nil
         observe(current: current)
     }
 
-    /// The room's selection as sync reports it: a preview it now equals is done.
+    /// The room's selection as sync reports it: a preview it now equals is
+    /// done; while an unconfirmed save waits, any change is authoritative (a
+    /// desktop write that lands before our echo is seen must not stay hidden).
     public mutating func observe(current: RoomLookSelection) {
-        if !pending, preview == current { preview = nil }
+        guard !pending else { return }
+        if preview == current || (awaitingEcho && current != echoBaseline) {
+            preview = nil
+            awaitingEcho = false
+            echoBaseline = nil
+        }
+    }
+
+    /// An unconfirmed save's bound passed with no sync change: the room's
+    /// own selection shows again. A newer save is left alone.
+    public mutating func echoExpired(save: UInt64) {
+        guard !pending, awaitingEcho, save == self.save else { return }
+        preview = nil
+        awaitingEcho = false
+        echoBaseline = nil
     }
 
     /// The picker closed: its failure band goes with it (desktop `onOpenChange`).
     public mutating func dismissed() { failed = false }
 
     /// Another room or account: nothing carries over.
-    public mutating func reset() { self = LookSelectionSession() }
+    public mutating func reset() {
+        // The save count carries over, so a bound from the old room never
+        // ends a save made in the new one.
+        let save = self.save
+        self = LookSelectionSession()
+        self.save = save
+    }
 
     private var previous: RoomLookSelection?
+    private var echoBaseline: RoomLookSelection?
 }
 
 /// Where one decoded layer draws in a viewport, the way the desktop's CSS
@@ -219,5 +258,84 @@ public struct LookColorComponents: Equatable, Sendable {
     public static func contrast(_ a: Self, _ b: Self) -> Double {
         let (high, low) = a.luminance >= b.luminance ? (a.luminance, b.luminance) : (b.luminance, a.luminance)
         return (high + 0.05) / (low + 0.05)
+    }
+}
+
+/// Secondary ink on a look pack bubble: the corner time and the quote
+/// (review r1). Publication only proves the declared `bubble_foreground`
+/// reads on each fill at full strength (4.5:1, platform `look-pack.ts`
+/// `validateTokenContrast`). Dimmed, it can fall below: black on `#777777`
+/// is 4.69:1, but at the own corner time's 0.66 it is about 3.3:1. So each
+/// side's fill is measured with the foreground composited at the dimmed
+/// strength, and the foreground is drawn at full strength whenever dimming
+/// would fall below 4.5:1.
+public enum LookSecondaryInk {
+    public static let minimumContrast = 4.5
+
+    /// The opacity to draw `foreground` at over `fill`: `dimmed` when the
+    /// composited ink still reaches 4.5:1, else 1 (the declared strength).
+    /// Colours that do not parse keep `dimmed`, as the views draw them.
+    public static func opacity(foreground: String, fill: String, dimmed: Double) -> Double {
+        guard let ink = LookColorComponents(hex: foreground),
+              let ground = LookColorComponents(hex: fill) else { return dimmed }
+        return contrast(ink, at: dimmed, over: ground) >= minimumContrast ? dimmed : 1
+    }
+
+    /// The WCAG ratio of `ink` composited at `opacity` over the opaque
+    /// `fill`, against that fill. Blending is in sRGB, as CSS composites.
+    public static func contrast(_ ink: LookColorComponents, at opacity: Double,
+                                over fill: LookColorComponents) -> Double {
+        let alpha = max(0, min(1, opacity * ink.alpha))
+        func mix(_ a: Double, _ b: Double) -> Double { a * alpha + b * (1 - alpha) }
+        let blended = LookColorComponents(red: mix(ink.red, fill.red), green: mix(ink.green, fill.green),
+                                          blue: mix(ink.blue, fill.blue))
+        let opaqueFill = LookColorComponents(red: fill.red, green: fill.green, blue: fill.blue)
+        return LookColorComponents.contrast(blended, opaqueFill)
+    }
+}
+
+extension LookColorComponents {
+    /// An opaque colour from sRGB components in 0...1.
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+        alpha = 1
+    }
+}
+
+/// A look pack's accent as a button fill with the ink that reads on it
+/// (review r1): the app accent policy (`AppBrand.resolve`), so fill and
+/// foreground are chosen together. An accent only stands when the fixed
+/// dark label meets 4.5:1 on it (Moon's `#D8612F` gives 4.55:1, where white
+/// gave 3.70:1); otherwise nil and the Kit primary draws. Pressed, the fill
+/// moves away from the label (towards white under the dark label), so the
+/// pressed state only gains contrast.
+public struct LookAccentFill: Equatable, Sendable {
+    public let fill: String
+    public let ink: String
+    public let pressedFill: String
+
+    /// How far a press moves the fill (desktop's 12 % press mix).
+    public static let pressMix = 0.12
+
+    public init?(accentHex: String?) {
+        guard case let .accent(fill, label) = AppBrand.resolve(accentHex: accentHex).buttonFill,
+              let fillColor = LookColorComponents(hex: fill),
+              let labelColor = LookColorComponents(hex: label) else { return nil }
+        self.fill = fill
+        ink = label
+        // A dark label (the policy's) presses towards white, a light one towards black.
+        let toward = labelColor.tone == .dark ? 1.0 : 0.0
+        func mix(_ value: Double) -> Double { value * (1 - Self.pressMix) + toward * Self.pressMix }
+        pressedFill = LookColorComponents(red: mix(fillColor.red), green: mix(fillColor.green),
+                                          blue: mix(fillColor.blue)).hex
+    }
+}
+
+extension LookColorComponents {
+    /// `#RRGGBB` of the opaque colour.
+    public var hex: String {
+        "#" + [red, green, blue].map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
     }
 }

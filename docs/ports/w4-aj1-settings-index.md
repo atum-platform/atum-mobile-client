@@ -257,3 +257,73 @@ No pbxproj change: no file was added. The new test class shares
   `sections.store` to Discover.
 - P6 / header owner: if a visible gear is approved for Chat, Team Space or
   Discover, wire it to `router.presentSettings(entrance:)`.
+
+## Review r1 fixes
+
+Branch `fix/r15-settings-roster-looks-r1`, from the r15 integration head
+`cccb35fb` (`feat/r15-phone-parity`). These are the cross-family review r1
+findings for this lane.
+
+1. **P1 · Settings → Team Space could land on a retained channel.**
+   `Router.openTeamSpaceSettings` called the user tab callback
+   (`onUserSelectedTab`). Live, that reopens Team Space's retained room, and it
+   did so after the root had been cleared. It now goes through
+   `showTeamSpaceRoot()`, the programmatic path, and never calls the callback.
+   Tests: AppTests `SettingsRouteTests.testTeamSpaceSettingsFromHomeNeverReopensTheRetainedChannel`
+   (a retained channel, then Home, with a live-style callback). UI
+   `HomeShellUITests.testTeamSpaceSettingsFromHomeLeavesTheRetainedChannelForTheCompanySheet`
+   runs on the new Debug flag `-AtumScriptedRetainedChannel`. The flag keeps
+   `#general` open behind Home, as a notification would, and installs the
+   live shell's tab callback: claim the route, reopen on the next turn.
+2. **P1 · The company sheet raced the Settings dismissal.** The 450 ms task
+   is gone. `openTeamSpaceSettings(_:companyID:)` holds a
+   `Router.TeamSpaceSettingsIntent`. The intent carries the tab, the company,
+   the account-scope generation and the navigation generation, plus a serial.
+   It is armed only from the Settings sheet's `onDismiss`
+   (`RootTabs` → `Router.accountSheetDismissed()`), and only while still
+   current: the same account, no navigation since, and Team Space still
+   selected. Team Space then revalidates it: the open company must be the
+   intent's, and the tab must still be one this member may open. If so, it
+   presents at once; if not, it drops the intent. It clears the request by
+   serial. `presentSettings` and `resetAccountScope` drop a pending intent.
+   Tests: `SettingsRouteTests.testTeamSpaceLinkClosesSettingsAndAsksTheCompanySheetOnceSettingsHasDismissed`
+   and `testTeamSpaceHandOffIsDroppedWhenItIsNoLongerCurrent` (navigation,
+   tab switch, sign-out, no company, stale serial). The UI fixture now seeds
+   People and AI (`members` under the flag). Both UI tests assert which tab
+   opened: People draws `company.overview.members`, AI draws
+   `company.settings.hiringPreparing`, and neither draws the other's.
+3. **P2 · Row routes reported success without reaching a row.**
+   `AccountSettingsRow.plans` is now on the first row of Connections'
+   Subscriptions in every state: loading, failed, the first plan, OpenCode Go
+   alone, and the unwired-read fallback. `signedInDevices` is on the first
+   row of the devices section in every state: loading, failed, the first
+   device, and the unavailable-reader row. The section header carries it for
+   an empty device list. Since a target now always exists, the 150 ms scroll
+   lands. UI `HomeShellUITests.testRowRoutesLandOnARowWithoutTheirReaders`
+   (`aiPlans`, `signedInDevices` at accessibility L) asserts each row is on
+   screen.
+4. **P2 · An empty Drive lost its Settings entrance.** The "…" is now always
+   mounted. With nothing to arrange it holds only Settings: View, Sort and
+   Group by appear once Drive has items, as before. Fixture: the Debug flag
+   `-AtumScriptedDriveEmpty` (an empty root). Test:
+   `DriveRevampUITests.testEmptyDriveKeepsItsSettingsEntrance`. The listing
+   tests now wait for `drive.grid`/`drive.list` rather than for the "…".
+   **Decision:** the menu keeps the `copy.viewMode` label even when it holds
+   only Settings, so VoiceOver names one "…" the same way in every state.
+5. **P2 · Billing said "Store" beside "Discover".** The balance line reads
+   `desktop.atum.protons.balance` ("1,240 Protons" / "1.240 Proton"), the
+   desktop's whole-Proton words. That is the total only: no split and no
+   rate. The stale `protonsLeft` phone key ("… and the Store") and its
+   five-locale fallback are removed. Test:
+   `AccountSettingsStateTests.testTheBalanceLineCarriesOnlyTheTotal`, which
+   checks that no locale names the Store. The key is also in
+   `testEveryExportKeyThePagesReadExistsInAllFiveLocales`.
+
+Copy: no new keys. `desktop.atum.protons.balance` is already pinned. No
+PENDING keys were added. The retired moniker is not rendered.
+
+### Hosted lane-check inputs (r1)
+
+- `app_tests`: `AccountSettingsStateTests SettingsRouteTests S2StateTests`
+- `swift_filter`: `TeamSpaceRevampPolicyTests|DriveArrangementTests`
+- UI classes: `HomeShellUITests DriveRevampUITests AccountConnectionsUITests`

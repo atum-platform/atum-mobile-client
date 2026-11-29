@@ -11,6 +11,13 @@ struct QuoteView: View {
     let row: ChatRow
     let roomTitle: String
     let onOwnBubble: Bool
+    /// A look pack bubble's resolved secondary ink (`LookSecondaryInk`):
+    /// the pack's text at a strength that reads on its fill. Nil keeps the
+    /// Kit inks.
+    var ink: Color? = nil
+
+    /// The quote's strength inside your own ink bubble.
+    static let ownOpacity = 0.72
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.chatRowInteractions) private var interactions
@@ -71,8 +78,9 @@ struct QuoteView: View {
     /// Inside your own ink bubble the quote reads in `on-bubble-own`, dimmed;
     /// everywhere else in the chat's quiet ink.
     private func quiet(_ theme: ChatTheme) -> Color {
-        onOwnBubble ? theme.design.kit.color(.onBubbleOwn, scheme: scheme).opacity(0.72)
-                    : theme.quiet(scheme)
+        if let ink { return ink }
+        return onOwnBubble ? theme.design.kit.color(.onBubbleOwn, scheme: scheme).opacity(Self.ownOpacity)
+                           : theme.quiet(scheme)
     }
 
     private func name(sender: String, senderName: String?, theme: ChatTheme) -> String {

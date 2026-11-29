@@ -125,7 +125,29 @@ final class HomeSearchM1CaptureUITests: TranscriptUITestCase {
         XCTAssertTrue(cancel.waitForExistence(timeout: 5), "choosing the private scope opens the search")
         XCTAssertTrue(waitFor(5) { (funnel.value as? String) == "Private · This device" }, funnel.debugDescription)
         XCTAssertEqual(search.placeholderValue, "Search private messages on this device")
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        XCTAssertTrue(waitFor(5) { focused.evaluate(with: search) }, "the private scope did not focus the field")
         keepScreenshot("w4-aj2-funnel-private", of: app)
+
+        // Review r1: a submitted private search (field unfocused), then Plain
+        // chats keeps the search open: field cleared, focused, Cancel shown.
+        search.typeText("photos\n")
+        XCTAssertTrue(waitFor(5) { !focused.evaluate(with: search) }, "Return did not submit the search")
+        XCTAssertTrue(cancel.exists, "a submitted private search is still a search")
+        funnel.tap()
+        menuItem(app, "Plain chats").tap()
+        XCTAssertTrue(waitFor(5) { (funnel.value as? String ?? "").isEmpty }, funnel.debugDescription)
+        XCTAssertTrue(waitFor(5) { focused.evaluate(with: search) }, "Plain chats did not focus the field")
+        XCTAssertTrue(cancel.exists, "Plain chats ended the search session")
+        XCTAssertNotEqual(search.value as? String, "photos", "the private query stayed in the plain scope")
+
+        // And back to the private scope: open, focused, the private prompt.
+        funnel.tap()
+        menuItem(app, "Private · This device").tap()
+        XCTAssertTrue(waitFor(5) { (funnel.value as? String) == "Private · This device" }, funnel.debugDescription)
+        XCTAssertTrue(waitFor(5) { focused.evaluate(with: search) }, "the private scope did not focus the field")
+        XCTAssertEqual(search.placeholderValue, "Search private messages on this device")
+        XCTAssertTrue(cancel.exists)
 
         funnel.tap()
         menuItem(app, "Plain chats").tap()

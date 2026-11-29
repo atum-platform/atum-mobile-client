@@ -33,6 +33,18 @@ final class Router: RouterOpening {
         let generation: UInt64
     }
 
+    /// Settings › Team Space › a company tab (desktop `requestTeamSpaceSettings`).
+    /// It is bound to the account scope, the company the link named and the
+    /// navigation generation it was asked under, so a later account, company
+    /// or navigation never inherits it (review r1).
+    struct TeamSpaceSettingsIntent: Equatable {
+        let serial: UInt64
+        let tab: CompanySettingsSection
+        let companyID: String
+        let accountGeneration: UInt64
+        let navigationGeneration: UInt64
+    }
+
     /// How long Chats keeps its root covered while a restore intent can
     /// still apply. Past it the roster shows and the intent ends, so a late
     /// restore never replaces a roster the person is reading.
@@ -62,9 +74,18 @@ final class Router: RouterOpening {
     /// the same route from a stale one.
     private(set) var settingsRoute = AccountSettingsRoute.index
     private(set) var settingsRouteGeneration: UInt64 = 0
-    /// Settings › Team Space asked the company sheet for this tab. Team Space
-    /// opens its company sheet on it once and clears it.
-    private(set) var teamSpaceSettingsRequest: CompanySettingsSection?
+    /// Settings › Team Space asked the company sheet for a tab. It waits here
+    /// while the Settings sheet is still dismissing: both sheets present from
+    /// the same root, so the company sheet may only present after Settings'
+    /// `onDismiss` (`accountSheetDismissed`).
+    private(set) var pendingTeamSpaceSettings: TeamSpaceSettingsIntent?
+    /// The hand-off, armed once Settings has dismissed. Team Space revalidates
+    /// it (company, tab), opens its company sheet on it once and clears it.
+    private(set) var teamSpaceSettingsRequest: TeamSpaceSettingsIntent?
+    private var teamSpaceSettingsSerial: UInt64 = 0
+    /// Bumped by every account-scope reset; an intent from another account
+    /// never applies.
+    private(set) var accountScopeGeneration: UInt64 = 0
 
     /// The account face: the whole index, every time.
     func presentAccount() {
@@ -76,6 +97,7 @@ final class Router: RouterOpening {
     /// `AccountSettingsRoute.legacy`.
     func presentSettings(_ route: AccountSettingsRoute) {
         claimNavigation()
+        pendingTeamSpaceSettings = nil
         settingsRoute = route
         settingsRouteGeneration &+= 1
         isAccountPresented = true
@@ -90,23 +112,44 @@ final class Router: RouterOpening {
     }
 
     /// Settings › Team Space › a company tab: Settings closes, Team Space is
-    /// shown, and its company sheet opens on `tab` (desktop
-    /// `requestTeamSpaceSettings`). Nil only shows Team Space.
-    func openTeamSpaceSettings(_ tab: CompanySettingsSection?) {
-        claimNavigation()
+    /// shown at its root, and once Settings has dismissed its company sheet
+    /// opens on `tab` for `companyID` (desktop `requestTeamSpaceSettings`).
+    /// Nil only shows Team Space.
+    ///
+    /// The transition is programmatic, so it goes through `showTeamSpaceRoot`
+    /// and never the user tab callback: that callback reopens Team Space's
+    /// retained channel, which would land the person on that channel instead
+    /// of the root (review r1).
+    func openTeamSpaceSettings(_ tab: CompanySettingsSection?, companyID: String?) {
         isAccountPresented = false
-        teamSpaceSettingsRequest = tab
-        if selectedTab != .teamSpace {
-            selectedTab = .teamSpace
-            onUserSelectedTab(.teamSpace)
+        teamSpaceSettingsRequest = nil
+        showTeamSpaceRoot()
+        guard let tab, let companyID, !companyID.isEmpty else {
+            pendingTeamSpaceSettings = nil
+            return
         }
-        if teamSpaceRoomID != nil || !teamSpacePath.isEmpty {
-            teamSpacePath = NavigationPath()
-            teamSpaceRoomID = nil
-        }
+        teamSpaceSettingsSerial &+= 1
+        pendingTeamSpaceSettings = TeamSpaceSettingsIntent(
+            serial: teamSpaceSettingsSerial, tab: tab, companyID: companyID,
+            accountGeneration: accountScopeGeneration, navigationGeneration: navigationGeneration)
     }
 
-    func teamSpaceSettingsShown() {
+    /// The Settings sheet finished dismissing (its `onDismiss`). A pending
+    /// Team Space hand-off is armed only while it is still current: the same
+    /// account, no navigation since, and Team Space still the selected tab.
+    func accountSheetDismissed() {
+        guard let intent = pendingTeamSpaceSettings else { return }
+        pendingTeamSpaceSettings = nil
+        guard intent.accountGeneration == accountScopeGeneration,
+              intent.navigationGeneration == navigationGeneration,
+              selectedTab == .teamSpace else { return }
+        teamSpaceSettingsRequest = intent
+    }
+
+    /// Team Space answered (or dropped) the hand-off. A stale serial leaves a
+    /// newer request alone.
+    func teamSpaceSettingsShown(_ serial: UInt64) {
+        guard teamSpaceSettingsRequest?.serial == serial else { return }
         teamSpaceSettingsRequest = nil
     }
 
@@ -335,6 +378,8 @@ final class Router: RouterOpening {
         teamSpaceRoomID = nil
         isAccountPresented = false
         settingsRoute = .index
+        accountScopeGeneration &+= 1
+        pendingTeamSpaceSettings = nil
         teamSpaceSettingsRequest = nil
         pendingDeepLinkRoomID = nil
         pendingDeepLinkIsCold = false

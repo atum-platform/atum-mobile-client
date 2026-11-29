@@ -298,8 +298,11 @@ struct AccountSettingsDetail: View {
     }
 
     private var protonsHelp: String {
+        // The whole-Proton total in desktop's own balance words
+        // (`protons.balance`): the old "left · … and the Store" line named
+        // Store beside the Discover row (review r1).
         if let value = store.walletText(locale: design.locale) {
-            return AccountSettingsCopy.text(.protonsLeft, argument: value, design: design)
+            return copy(AccountSettingsCopy.balanceKey, [.text(value)])
         }
         // Desktop's Protons wording while the wallet is read (`protons.checking`),
         // then its wallet-unavailable line. Totals only: never a paid, earned or
@@ -335,21 +338,32 @@ struct AccountSettingsDetail: View {
     /// (desktop `PrivacyPane`, row route `signedInDevices`).
     @ViewBuilder private var signedInDevicesContent: some View {
         Section {
+            // `signedInDevices` lands on this section's first row in every
+            // state, the unavailable reader's row included (review r1).
             if actions.loadDevices != nil {
-                Group { otherDeviceRows }.id(AccountSettingsRow.signedInDevices)
+                otherDeviceRows
             } else {
                 capabilityRow(capability: presentation.settingsCapabilities.pairedDevices,
                               glyph: .users,
                               title: text(.otherDevices),
                               identifier: "account.settings.privacy.devices.others")
+                    .id(AccountSettingsRow.signedInDevices)
             }
         } header: {
+            // With no rows (an empty device list) the header is the target.
             Text(copy("src.matrix.security-copy.copies.devicesTitle"))
+                .id(devicesHaveNoRow ? AnyHashable(AccountSettingsRow.signedInDevices)
+                                     : AnyHashable("account.settings.privacy.devices.header"))
         } footer: {
             if showsDeviceSignOutHelp {
                 footer(copy(SecurityCopyKey.manageHelp))
             }
         }
+    }
+
+    private var devicesHaveNoRow: Bool {
+        guard actions.loadDevices != nil, case let .loaded(devices) = deviceLoad else { return false }
+        return devices.isEmpty
     }
 
     private var offersDeviceSignOut: Bool { actions.deviceSignOutURL != nil }
@@ -379,6 +393,7 @@ struct AccountSettingsDetail: View {
             .frame(minHeight: 52)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("account.settings.privacy.devices.loading")
+            .id(AccountSettingsRow.signedInDevices)
         case .failed:
             let layout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s2)))
@@ -400,9 +415,11 @@ struct AccountSettingsDetail: View {
             .padding(.leading, Self.glyphColumn + kit.space(.s3))
             .padding(.vertical, kit.space(.s2))
             .frame(minHeight: 52)
+            .id(AccountSettingsRow.signedInDevices)
         case let .loaded(devices):
             ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
                 deviceRow(device, index: index)
+                    .id(index == 0 ? AnyHashable(AccountSettingsRow.signedInDevices) : AnyHashable(device.id))
             }
             if deviceSignOutFailed {
                 Text(copy(SecurityCopyKey.error))
@@ -917,6 +934,8 @@ struct AccountSettingsDetail: View {
                         help: text(.subscriptionHelp),
                         value: text(.notAvailableYet),
                         identifier: "account.settings.connections.subscription")
+                    // `aiPlans` lands here while the account read is not wired.
+                    .id(AccountSettingsRow.plans)
             } header: {
                 Text(copy("src.matrix.model-picker-copy.COPY.subscriptions"))
             }
@@ -1426,16 +1445,9 @@ enum AccountSettingsCopy {
         }
     }
 
-    /// A key whose words carry one value (`%1$@`), such as the balance line.
-    static func text(_ key: AccountSettingsText, argument: String,
-                     design: LiveDesign) -> String {
-        if !AccountSettingsText.staleInPinnedExport.contains(key),
-           design.copy.contains(key.exportKey) {
-            return design.text(key.exportKey, arguments: [.text(argument)])
-        }
-        return key.fallback(locale: design.locale)
-            .replacingOccurrences(of: "%1$@", with: argument)
-    }
+    /// Billing & Protons' balance line: desktop's whole-Proton balance words
+    /// (`%1$@` is the formatted total). Never a split and never a rate.
+    static let balanceKey = "desktop.atum.protons.balance"
 
     static func sectionTitle(_ section: AccountSettingsSectionID,
                              design: LiveDesign) -> String {
