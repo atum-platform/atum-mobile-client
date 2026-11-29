@@ -113,8 +113,39 @@ TMPDIR=/Volumes/AtumTestFlight/w4-ah1-r3/tmp \
 ```
 
 `lockf` exited 75 after 120 minutes with `already locked`. SwiftPM never
-started, so there is no round 3 suite result. The standalone public guard
+started locally. The standalone public guard
 exited 0 for the implementation and test changes.
+
+### Review round 4
+
+The hosted macOS 26 package run on `a313bd7a` reported three failed assertions
+in `testManifestRateLimitStopsPrefetchUntilRetryAfter`. The 429 stub supplied
+only `Retry-After`, replacing the protocol fixture's default JSON headers. The
+bounded transport requires `Content-Type: application/json` before it passes a
+response to the typed error decoder. The stub therefore raised `invalidResponse`
+and the reader had no retry deadline. Two catalog apps were attempted on each
+prefetch pass, and the direct panel read brought the total at 899 seconds to
+five. [NativeDomainClient.swift:2171](../../ios/Sources/AtumNativeAPI/NativeDomainClient.swift#L2171)
+
+The fixture now returns both headers and checks the exact Moon manifest path.
+The injected clock and awaited prefetch tasks make the request counts
+independent of runner speed. The test checks one request on the first pass, no
+new requests from a prefetch or panel read at 899 seconds, and a second Moon
+request at 900 seconds. The typed 429 sets the shared deadline before the
+prefetch loop advances. The implementation keeps one-hour reuse, the 100-read
+hourly budget, and the awaited selected-app workspace during onboarding.
+[NativeDomainClientTests.swift:2606](../../ios/Tests/NativeDomainClientTests.swift#L2606) ·
+[AppWorkspaceReads.swift:151](../../ios/Sources/AtumNativeAPI/AppWorkspaceReads.swift#L151)
+
+The other round 3 tests were read-checked. Freshness and quota use injected
+time. The in-flight cases use a request-start expectation and an explicit
+release gate. Their expectation timeouts bound the wait for progress.
+Swift syntax parsing of the changed test and `python3 scripts/design_lint.py`
+both exited 0. Runtime verification is on the hosted lane.
+
+```sh
+swift test --package-path ios --filter 'NativeDomainClientTests[./]test(CatalogPrefetch|PanelJoinsPrefetch|ManifestRateLimit|RepeatedPrefetchFailures|FailedCatalogRefresh|CatalogWithdrawal|WorkspaceFlight|HTTPFailurePreservesRetryAfter)'
+```
 
 The physical iPhone path remains unverified. It needs a signed-in desktop/phone
 pair to confirm how quickly the selected room's sync cache reflects updates in

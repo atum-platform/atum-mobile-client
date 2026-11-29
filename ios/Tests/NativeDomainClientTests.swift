@@ -2606,9 +2606,10 @@ import AtumChat
     func testManifestRateLimitStopsPrefetchUntilRetryAfter() async throws {
         let catalog = try workspaceCatalog(includingSecondApp: true)
         let app = try XCTUnwrap(catalog.apps.first)
+        let manifestPath = "/api/matrix/v1/apps/moon/manifest"
         let client = client(TestAuthorization(first: "phone-domain-token"))
         NativeDomainProtocol.state.handler = { _ in
-            .init(status: 429, headers: ["retry-after": "900"],
+            .init(status: 429, headers: ["Content-Type": "application/json", "Retry-After": "900"],
                   chunks: [Data("{\"error\":\"matrix_429\"}".utf8)])
         }
         var now = Date(timeIntervalSince1970: 0)
@@ -2616,7 +2617,7 @@ import AtumChat
         reads.updateCatalog(catalog)
         reads.prefetch(catalog, fetch: client.appWorkspace(slug:))
         await reads.prefetchTask?.value
-        XCTAssertEqual(NativeDomainProtocol.state.requests.map { $0.url?.lastPathComponent }, ["manifest"])
+        XCTAssertEqual(NativeDomainProtocol.state.requests.map { $0.url?.path }, [manifestPath])
 
         now.addTimeInterval(899)
         reads.updateCatalog(catalog)
@@ -2629,9 +2630,7 @@ import AtumChat
         now.addTimeInterval(1)
         reads.prefetch(catalog, fetch: client.appWorkspace(slug:))
         await reads.prefetchTask?.value
-        XCTAssertEqual(NativeDomainProtocol.state.requests.map { $0.url?.path }, [
-            "/api/matrix/v1/apps/moon/manifest", "/api/matrix/v1/apps/moon/manifest",
-        ])
+        XCTAssertEqual(NativeDomainProtocol.state.requests.map { $0.url?.path }, [manifestPath, manifestPath])
     }
 
     @available(macOS 14.0, *)
