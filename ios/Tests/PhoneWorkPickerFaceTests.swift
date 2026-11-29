@@ -16,7 +16,6 @@ import XCTest
         let face = PhoneModelPickerProjection.workFace(opus, reported: reported)
         XCTAssertEqual(face?.name, "Claude Opus 5.5")
         XCTAssertEqual(face?.plan, .claude)
-        XCTAssertNotEqual(face?.name, ManagedModelLineup.productName(for: ManagedModelLineup.defaultAlias))
         XCTAssertNil(PhoneModelPickerProjection.workFace(nil, reported: reported))
     }
 
@@ -31,7 +30,7 @@ import XCTest
     func testCloudRowsYieldWhileAWorkModelAnswers() {
         let atum = PhoneModelPickerProjection.Row(favoriteID: "atum", source: .atum,
                                                   model: ManagedModelLineup.defaultAlias,
-                                                  displayName: "Nguyệt Thực 1.3", selected: true, selectable: true)
+                                                  displayName: "GPT-6 Luna", selected: true, selectable: true)
         let yielded = PhoneModelPickerProjection.yieldingToWork([atum], answering: opus)
         XCTAssertEqual(yielded.map(\.selected), [false])
         XCTAssertEqual(yielded.map(\.selectable), [true], "an explicit cloud pick stays possible")

@@ -32,7 +32,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
-        XCTAssertFalse(chip.label.contains("Nguyệt Thực"), chip.label)
+        XCTAssertFalse(chip.label.contains("GPT-6 Luna"), "never the cloud default: \(chip.label)")
         keepScreenshot("chip-\(tag)", of: app)
 
         chip.tap()
@@ -90,7 +90,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         if !model.waitForExistence(timeout: 8) { app.swipeUp() }
         XCTAssertTrue(model.waitForExistence(timeout: 10))
         XCTAssertTrue(waitFor(10) { model.label.contains("Claude Opus 5.5") }, "card: \(model.label)")
-        XCTAssertFalse(model.label.contains("Nguyệt Thực"), model.label)
+        XCTAssertFalse(model.label.contains("GPT-6 Luna"), "never the cloud default: \(model.label)")
         keepScreenshot("card-\(tag)", of: app)
         model.tap()
         let saved = reveal(app, opus)

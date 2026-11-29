@@ -2206,7 +2206,8 @@ final class LiveAppModel {
                 return await self.saveAssistantModel(roomID: roomID, snapshot: snapshot,
                                                      model: model, effort: effort, requestID: requestID,
                                                      work: work, selectionIsCurrent: selectionIsCurrent)
-            }
+            },
+            faceKey: ModelNameMemory.scopeKey(accountID: accountID, principal: agent.principal)
         )
     }
 
@@ -2271,7 +2272,8 @@ final class LiveAppModel {
                                                            isCurrent: current)
                 self.workModelPickers.add(picker)
                 return picker
-            }
+            },
+            faceKey: ModelNameMemory.scopeKey(accountID: accountID, principal: agent.principal)
         )
     }
 

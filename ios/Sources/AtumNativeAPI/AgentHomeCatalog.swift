@@ -216,42 +216,60 @@ public struct AgentHomeModelApplication: Decodable, Equatable, Sendable {
 /// connections that offer the same model never collapse into one row.
 public enum AgentHomeModelRows {
     public static func mac(_ catalog: AgentHomeMacCatalog,
-                           selected: AgentHomeModelChoice?) -> [PhoneModelPickerProjection.Row] {
+                           selected: AgentHomeModelChoice?,
+                           names: ManagedModelNames = .init()) -> [PhoneModelPickerProjection.Row] {
         catalog.connections.flatMap { connection in
             connection.models.map { model in
                 let exact = selected?.connectionRef == connection.connectionRef
                     && selected?.model == model.model
+                let name = modelName(source: connection.source, model: model.model,
+                                     peerLabel: model.label, names: names)
                 return PhoneModelPickerProjection.Row(
                     favoriteID: connection.connectionRef + ":" + model.model,
                     source: connection.source.managedDestinationSource,
                     model: model.model,
-                    displayName: model.label,
+                    displayName: name ?? "",
                     selected: exact,
                     selectable: catalog.freshness == .fresh && connection.state == .available,
                     connectionID: connection.connectionRef,
-                    connectionLabel: connection.providerLabel.rawValue
+                    connectionLabel: connection.providerLabel.rawValue,
+                    namePending: name == nil
                 )
             }
         }
     }
 
     public static func cloud(_ snapshot: ManagedModelSnapshot,
-                             selected: AgentHomeModelChoice?) -> [PhoneModelPickerProjection.Row] {
-        snapshot.models.compactMap { offer in
+                             selected: AgentHomeModelChoice?,
+                             names cached: ManagedModelNames = .init()) -> [PhoneModelPickerProjection.Row] {
+        let names = ManagedModelNames(offer: snapshot, cached: cached.all)
+        return snapshot.models.compactMap { offer in
             guard ManagedModelLineup.servedAliases.contains(offer.alias) else { return nil }
             let ready = cloudChoice(for: offer) != nil
+            let name = names[offer.alias]
             return PhoneModelPickerProjection.Row(
                 favoriteID: offer.alias,
                 source: .atum,
                 model: offer.alias,
-                displayName: offer.displayName,
-                selected: selected?.source == .atum && selected?.model == offer.alias,
+                displayName: name ?? "",
+                selected: selected?.source == .atum
+                    && selected.map { ManagedModelLineup.displayAlias(for: $0.model) } == offer.alias,
                 selectable: ready,
                 badges: ready && offer.alias == ManagedModelLineup.defaultAlias ? [.default] : [],
                 connectionID: AgentHomeContract.managedConnectionRef,
-                connectionLabel: AgentHomeConnectionLabel.atum.rawValue
+                connectionLabel: AgentHomeConnectionLabel.atum.rawValue,
+                namePending: name == nil
             )
         }
+    }
+
+    public static func modelName(source: AgentHomeModelSource, model: String, peerLabel: String?,
+                                 names: ManagedModelNames) -> String? {
+        if source == .atum {
+            let label = ModelDisplayName.showable(peerLabel)
+            return names[model] ?? (label == ModelDisplayName.pending ? nil : label)
+        }
+        return ModelDisplayName.resolved(model: model, displayName: peerLabel)
     }
 
     public static func cloudChoice(for offer: ManagedModelOffer) -> AgentHomeModelChoice? {

@@ -52,6 +52,15 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case taglineHard = "src.matrix.model-picker-copy.COPY.taglineHard"
     case taglineFlagship = "src.matrix.model-picker-copy.COPY.taglineFlagship"
     case subscriptions = "src.matrix.model-picker-copy.COPY.subscriptions"
+
+    // The short list's control (owner, 2026-11-29). Phone-first: the desktop
+    // export needs these two keys in the next wave; until then the pending
+    // table below carries every shipped locale's words.
+    case showAllModels = "src.matrix.model-picker-copy.COPY.showAllModels"
+    case showFewerModels = "src.matrix.model-picker-copy.COPY.showFewerModels"
+    /// One model whose name is not known yet (the chip, the card's Model row,
+    /// an Atum row): desktop #186 `COPY.modelLoading`, not in the export yet.
+    case modelLoading = "src.matrix.model-picker-copy.COPY.modelLoading"
 }
 
 enum PhoneModelPickerStateCopyKey: String, CaseIterable {
@@ -116,7 +125,7 @@ struct PhoneModelPickerCopy {
         switch tagline {
         case .everyday: text(.taglineEveryday)
         case .hard: text(.taglineHard)
-        case .flagship: text(.taglineFlagship)
+        case .flagship: text(.taglineFlagship) + " · " + design.text("desktop.surfaces.comingSoon")
         }
     }
 
@@ -146,6 +155,7 @@ enum PhoneModelPickerPendingCopy {
     static let keys: [PhonePickerCopyKey] = [
         .allConnections, .badgeDefault, .defaultsAndFavorites, .favoritesOnly, .filter, .filterWith,
         .taglineEveryday, .taglineHard, .taglineFlagship, .subscriptions,
+        .showAllModels, .showFewerModels, .modelLoading,
     ]
 
     private static let tables: [String: [PhonePickerCopyKey: String]] = [
@@ -160,6 +170,9 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "Good for hard tasks",
             .taglineFlagship: "The most powerful model",
             .subscriptions: "Subscriptions",
+            .showAllModels: "Show all models",
+            .showFewerModels: "Show fewer models",
+            .modelLoading: "Loading model…",
         ],
         "vi": [
             .allConnections: "Mọi kết nối",
@@ -172,6 +185,9 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "Phù hợp với tác vụ khó khăn",
             .taglineFlagship: "Mô hình quyền năng nhất",
             .subscriptions: "Gói đăng ký",
+            .showAllModels: "Hiện tất cả mô hình",
+            .showFewerModels: "Ẩn bớt mô hình",
+            .modelLoading: "Đang tải mô hình…",
         ],
         "ja": [
             .allConnections: "すべての接続",
@@ -184,6 +200,9 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "難しいタスクに適しています",
             .taglineFlagship: "最も強力なモデル",
             .subscriptions: "サブスクリプション",
+            .showAllModels: "すべてのモデルを表示",
+            .showFewerModels: "表示するモデルを減らす",
+            .modelLoading: "モデルを読み込んでいます…",
         ],
         "zh": [
             .allConnections: "所有连接",
@@ -196,6 +215,9 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "适合困难任务",
             .taglineFlagship: "最强大的模型",
             .subscriptions: "订阅",
+            .showAllModels: "显示所有模型",
+            .showFewerModels: "收起部分模型",
+            .modelLoading: "正在加载模型…",
         ],
         "zh-Hant": [
             .allConnections: "所有連接",
@@ -208,6 +230,9 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "適合困難任務",
             .taglineFlagship: "最強大的模型",
             .subscriptions: "訂閱",
+            .showAllModels: "顯示所有模型",
+            .showFewerModels: "收起部分模型",
+            .modelLoading: "正在載入模型…",
         ],
     ]
 

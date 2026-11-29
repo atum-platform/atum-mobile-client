@@ -7,6 +7,32 @@ import Foundation
 /// raw id. The table keeps the brands whose spelling is not title case. These are
 /// product names, not translated copy.
 public enum ModelDisplayName {
+    /// Neutral label for catalog rows whose model name cannot be shown.
+    static let pending = "Atum"
+
+    private static let retiredMonikers = ["nguyetthuc", "nhatthuc", "binhminh", "thaicuc"]
+
+    static func isRetiredMoniker(_ text: String) -> Bool {
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                  locale: Locale(identifier: "en_US_POSIX"))
+        let lettersAndDigits = folded.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        return retiredMonikers.contains { lettersAndDigits.contains($0) }
+    }
+
+    /// Check peer and cached labels after folding case, accents and separators.
+    public static func showable(_ value: String?) -> String? {
+        guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              text.utf16.count <= 120, text.rangeOfCharacter(from: .controlCharacters) == nil,
+              text.rangeOfCharacter(from: .alphanumerics) != nil, !isRetiredMoniker(text) else { return nil }
+        return text
+    }
+
+    /// A real name or an identifier-derived name for a known model.
+    static func resolved(model: String, displayName: String? = nil) -> String? {
+        guard !isRetiredMoniker(model) else { return nil }
+        return showable(name(model: model, displayName: displayName))
+    }
+
     private static let words: [String: String] = [
         "claude": "Claude",
         "deepseek": "DeepSeek",
@@ -25,9 +51,9 @@ public enum ModelDisplayName {
 
     public static func name(model: String, displayName: String? = nil) -> String {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isRetiredMoniker(trimmed) else { return pending }
         // A catalog that repeats the id has no display name of its own; derive one instead.
-        if let named = displayName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !named.isEmpty, named != trimmed {
+        if let named = showable(displayName), named != trimmed {
             return named
         }
         let separators = CharacterSet(charactersIn: "-_/").union(.whitespacesAndNewlines)
@@ -57,7 +83,8 @@ public enum ModelDisplayName {
     /// "openai/gpt-6.1-sol" reads "Openai GPT 6.1 Sol", as the desktop draws it.
     /// A catalog row's own label wins when one is given.
     public static func destinationLabel(model: String, displayName: String? = nil) -> String {
-        if let named = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !named.isEmpty {
+        guard !isRetiredMoniker(model) else { return pending }
+        if let named = showable(displayName) {
             return named
         }
         let lowercase = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz")

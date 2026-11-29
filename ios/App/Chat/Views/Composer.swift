@@ -623,13 +623,18 @@ private struct ComposerModelChoiceButton: View {
     /// The assistant's Work selection, including acknowledged picks from the sheet.
     @State private var work: PhoneModelPickerWorkSelection?
     @State private var readLifetime = ModelPickerLifetime()
+    /// Every read of the first load has answered (or given up). Before that a
+    /// cloud face is not drawn: the Work read after it may answer instead.
+    @State private var readsSettled = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
-        let warning = workFace == nil
-            ? face?.planUnavailable.map { PhoneModelPickerCopy(design: design).planWarning($0) } : nil
+        let shown = self.shown
+        let warning = Self.cloudFace(shown)?.planUnavailable.map {
+            PhoneModelPickerCopy(design: design).planWarning($0)
+        }
         // The desktop's chip (model-picker-spec.json `trigger`, #119): a plain
         // capsule, the answering model's mark before its name, weight 500,
         // no chevron. The name is `.subheadline` ink-2.
@@ -638,10 +643,12 @@ private struct ComposerModelChoiceButton: View {
                 if warning != nil {
                     ProviderMark(design: design, art: .template(asset: atum.symbol(.alertCircle),
                                                                 color: atum.color(.danger, scheme: scheme)))
-                } else if let workFace {
-                    AccountPlanMark(design: design, plan: workFace.plan, size: 16)
-                } else if let markArt {
-                    ProviderMark(design: design, art: markArt, size: 16)
+                } else if case let .work(face)? = shown {
+                    AccountPlanMark(design: design, plan: face.plan, size: 16)
+                } else if case let .cloud(face)? = shown {
+                    ProviderMark(design: design, art: ProviderMark.art(source: face.source,
+                                                                        connectionLabel: face.connectionLabel),
+                                 size: 16)
                 }
                 Text(verbatim: label)
                     .lineLimit(1)
@@ -693,20 +700,29 @@ private struct ComposerModelChoiceButton: View {
             .presentationDragIndicator(.visible)
             .atumDesign(visual: atum)
         }
+        .onChange(of: shown) { _, next in
+            if let next { ModelNameMemory.remember(next, for: modelFaceKey) }
+        }
         .task { if isVisible { await read() } }
-        .onModelPickerRefresh(isVisible: isVisible) { await read() }
+        .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
         .onDisappear { readLifetime.retire() }
     }
 
     private func read() async {
         guard !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
         defer { readLifetime.endLoad(token) }
-        if let actions, case let .value(value) = await actions.read(), readLifetime.isCurrentLoad(token) {
+        readsSettled = false
+        if let actions, case let .value(value) = await actions.read(),
+           readLifetime.isCurrentLoad(token), !Task.isCancelled {
             adopt(offer: value)
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-        if let destinations, case let .value(value) = await destinations.read(), readLifetime.isCurrentLoad(token) {
-            adopt(destination: value)
+        var destinationAnswered = true
+        if let destinations {
+            let result = await destinations.read()
+            guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+            if case let .value(value) = result { adopt(destination: value) }
+            destinationAnswered = result.state != .failed
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
         // The Work selection answers ahead of the cloud choice (desktop #143).
@@ -722,6 +738,8 @@ private struct ComposerModelChoiceButton: View {
            let readAccount = destinations?.subscriptions?.read {
             await accountState.reload(readAccount)
         }
+        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        readsSettled = destinationAnswered && work?.value?.readState != .failed
     }
 
     private var answeringWork: WorkModelSelection? {
@@ -735,6 +753,7 @@ private struct ComposerModelChoiceButton: View {
 
     private func adopt(offer: ManagedModelSnapshot) {
         guard offer.revision >= snapshot?.revision ?? .min else { return }
+        ModelNameMemory.remember(offer, for: modelFaceKey)
         snapshot = offer
         picked = PhoneModelPickerProjection.reconciled(picked, destination: destination, offer: offer)
     }
@@ -753,21 +772,33 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }
+    private var modelFaceKey: String? { destinations?.faceKey ?? actions?.faceKey }
 
     /// The chip's name and mark facts (`PhoneModelPickerProjection.chip`):
     /// a pick still current, else the saved choice's, never a raw id.
     private var face: PhoneModelPickerProjection.ChipFace? {
         PhoneModelPickerProjection.chip(pick: picked, destination: destination,
-                                        offer: snapshot, account: accountState.value)
+                                        offer: snapshot, account: accountState.value,
+                                        names: ModelNameMemory.names(for: modelFaceKey))
     }
 
-    private var label: String { workFace?.name ?? face?.name ?? design.text("desktop.atum.settings.model") }
-
-    /// The same mark the picker row draws, its connection label included.
-    /// Nil (no mark) only while nothing names the choice yet.
-    private var markArt: ProviderMark.Art? {
-        face.map { ProviderMark.art(source: $0.source, connectionLabel: $0.connectionLabel) }
+    /// The face drawn now (`PhoneModelPickerProjection.shownChip`): never a
+    /// guess while the reads are in flight. Its mark is the one the picker
+    /// row draws, its connection label included.
+    private var shown: PhoneModelPickerProjection.ChipShown? {
+        PhoneModelPickerProjection.shownChip(
+            settled: readsSettled && answeringWork == nil, picked: picked != nil, work: workFace, cloud: face,
+            remembered: ModelNameMemory.face(for: modelFaceKey))
     }
+
+    private static func cloudFace(_ shown: PhoneModelPickerProjection.ChipShown?)
+        -> PhoneModelPickerProjection.ChipFace? {
+        if case let .cloud(face)? = shown { return face }
+        return nil
+    }
+
+    /// "Loading model…" until a real model is known (desktop #186 `modelLoading`).
+    private var label: String { shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelLoading) }
 }
 
 /// B11: "X đang soạn tin…" above the pill in every chat but my assistant's

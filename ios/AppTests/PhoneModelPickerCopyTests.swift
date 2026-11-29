@@ -84,13 +84,29 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.filter, locale: "vi"), "Lọc")
     }
 
+    /// The short list's control is phone-first: every shipped locale carries
+    /// its words until the desktop export does (next wave).
+    func testTheShowAllControlIsLocalizedInEveryShippedLocale() {
+        let expected: [String: (String, String, String)] = [
+            "en": ("Show all models", "Show fewer models", "Loading model…"),
+            "vi": ("Hiện tất cả mô hình", "Ẩn bớt mô hình", "Đang tải mô hình…"),
+            "ja": ("すべてのモデルを表示", "表示するモデルを減らす", "モデルを読み込んでいます…"),
+            "zh": ("显示所有模型", "收起部分模型", "正在加载模型…"),
+            "zh-Hant": ("顯示所有模型", "收起部分模型", "正在載入模型…"),
+        ]
+        XCTAssertEqual(Set(PhoneModelPickerPendingCopy.locales), Set(expected.keys))
+        for (locale, words) in expected {
+            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.showAllModels, locale: locale), words.0, locale)
+            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.showFewerModels, locale: locale), words.1, locale)
+            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.modelLoading, locale: locale), words.2, locale)
+        }
+    }
+
     func testTheLineUpTaglinesAreTheDesktopWords() {
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.taglineEveryday, locale: "vi"),
                        "Phù hợp tác vụ hàng ngày")
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.taglineHard, locale: "vi"),
                        "Phù hợp với tác vụ khó khăn")
-        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.taglineFlagship, locale: "vi"),
-                       "Mô hình quyền năng nhất")
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.subscriptions, locale: "vi"),
                        "Gói đăng ký")
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.taglineEveryday, locale: "en"),

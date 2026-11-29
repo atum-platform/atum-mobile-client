@@ -65,6 +65,9 @@ struct PhoneModelPickerList: View {
     @State private var query = ""
     @State private var filter = PhoneModelPickerFilter.none
     @State private var disclosure = PhoneModelPickerDisclosure()
+    /// The short list's "Show all models" (owner, 2026-11-29): off when the
+    /// picker opens, so it opens on the current choice and each provider's top models.
+    @State private var showsAll = false
     @State private var preferences: ModelPickerPreferences
     @State private var connecting: AccountPlanConnectRequest?
     /// The sources whose failed line VoiceOver has been told about, so each
@@ -132,7 +135,9 @@ struct PhoneModelPickerList: View {
     private var scope: String { matrixAccountID + "\u{0}" + destinationID }
 
     var body: some View {
-        let layout = sections
+        let shortlist = shortlisted
+        let layout = shortlist.sections
+        let workShown = shownWork
         List {
             if let destinationStatus {
                 Section { statusRow(destinationStatus) }
@@ -154,11 +159,14 @@ struct PhoneModelPickerList: View {
                 }
             }
             if work != nil {
-                ForEach(shownWorkPlans, id: \.self) { workSection($0) }
+                ForEach(plans(in: workShown.rows), id: \.self) { workSection($0, rows: workShown.rows) }
             } else if !browsing {
                 ForEach(shownHandoffs) { handoffSection($0) }
             }
-            if layout.isEmpty, (work == nil ? (shownHandoffs.isEmpty || browsing) : shownWorkPlans.isEmpty) {
+            if !browsing, showsAll || shortlist.hidden + workShown.hidden > 0 {
+                showAllSection
+            }
+            if layout.isEmpty, (work == nil ? (shownHandoffs.isEmpty || browsing) : workShown.rows.isEmpty) {
                 Section {
                     Text(verbatim: emptyCopy)
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -409,7 +417,8 @@ struct PhoneModelPickerList: View {
         let reason = AccountConnectionsWords.text(AccountConnectionsCopy.pickerInWork, design: design)
         let handoffID = "phone.model.handoff." + handoff.plan.pickerID
         return Section {
-            ForEach(handoff.models, id: \.id) { model in
+            ForEach(handoff.models.filter { SubscriptionModelListing.isListed($0.id, plan: handoff.plan) },
+                    id: \.id) { model in
                 let name = ModelDisplayName.name(model: model.id, displayName: model.displayName)
                 HStack(spacing: design.kit.space(.s3)) {
                     AccountPlanMark(design: design, plan: handoff.plan, size: 20)
@@ -481,20 +490,54 @@ struct PhoneModelPickerList: View {
         }
     }
 
+    /// The Work rows as drawn: the short list per plan unless a search, a
+    /// filter or "Show all models" is looking at every one.
+    private var shownWork: (rows: [PhoneModelPickerProjection.WorkRow], hidden: Int) {
+        PhoneModelPickerShortlist.work(shownWorkRows, showAll: showsAll || browsing) { $0.id == work?.saving }
+    }
+
     /// Plans in the order their first Work row appears.
-    private var shownWorkPlans: [AccountPlan] {
+    private func plans(in rows: [PhoneModelPickerProjection.WorkRow]) -> [AccountPlan] {
         var seen = Set<AccountPlan>()
-        return shownWorkRows.compactMap { seen.insert($0.id.plan).inserted ? $0.id.plan : nil }
+        return rows.compactMap { seen.insert($0.id.plan).inserted ? $0.id.plan : nil }
+    }
+
+    /// "Show all models" under the short list, and "Show fewer models" once
+    /// open. A search or a filter always lists every model, so it is not drawn then.
+    private var showAllSection: some View {
+        Section {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { // design-lint: allow: matches picker disclosure timing and disables animation under Reduce Motion
+                    showsAll.toggle()
+                }
+            } label: {
+                HStack(spacing: design.kit.space(.s3)) {
+                    Text(verbatim: copy.text(showsAll ? .showFewerModels : .showAllModels))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(atum.symbol(.chevronDown))
+                        .rotationEffect(.degrees(showsAll ? 180 : 0))
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: design.kit.phoneControlHeight(.regular))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(atum.color(.cell, scheme: scheme))
+            .accessibilityIdentifier("phone.model.show-all")
+        }
     }
 
     /// One connected plan's Work models (desktop `relayRoutes`): the plan's
     /// mark and "{Plan} plan" over its models, the saved one checked and
     /// Current. A pick here writes the Work selection only; it never writes
     /// a cloud choice. A row the catalog cannot offer now is drawn dimmed.
-    private func workSection(_ plan: AccountPlan) -> some View {
+    private func workSection(_ plan: AccountPlan, rows: [PhoneModelPickerProjection.WorkRow]) -> some View {
         let planName = copy.text(.planAccount, [.text(plan.productName)])
         return Section {
-            ForEach(shownWorkRows.filter { $0.id.plan == plan }) { row in
+            ForEach(rows.filter { $0.id.plan == plan }) { row in
                 workRow(row)
             }
         } header: {
@@ -547,9 +590,25 @@ struct PhoneModelPickerList: View {
     // MARK: Layout
 
     private var sections: [PhoneModelPickerSection] {
-        PhoneModelPickerSections.make(rows: rows, favorites: preferences.favorites, query: query,
+        PhoneModelPickerSections.make(rows: listedRows, favorites: preferences.favorites, query: query,
                                       filter: filter, locale: Locale(identifier: design.locale),
                                       searchText: searchWords)
+    }
+
+    /// The sections as drawn: the short list unless a search, a filter or
+    /// "Show all models" is looking at every model.
+    private var shortlisted: (sections: [PhoneModelPickerSection], hidden: Int) {
+        PhoneModelPickerShortlist.sections(sections, showAll: showsAll || browsing) { $0.stableID == savingRowID }
+    }
+
+    /// The cloud rows, each model once: a ChatGPT relay model the Work plan
+    /// lists too is drawn only as its Work row. A connection filter looks at
+    /// the relay's own list, where Work rows are not drawn, so it keeps them.
+    private var listedRows: [Row] {
+        guard let work, filter.connection == nil else { return rows }
+        let relayLine = providerStatuses.contains(where: { $0.source == .chatGPT })
+        let drawn = work.rows.filter { !relayLine || $0.id.plan != .codex || $0.selected }
+        return PhoneModelPickerProjection.withoutWorkDuplicates(rows, work: drawn)
     }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -698,7 +757,13 @@ struct PhoneModelPickerList: View {
     private func markArt(_ row: Row) -> ProviderMark.Art { ProviderMark.art(for: row) }
 
     private func name(_ row: Row) -> some View {
-        Text(verbatim: row.displayName).foregroundStyle(atum.color(.ink, scheme: scheme))
+        Text(verbatim: shownName(row)).foregroundStyle(atum.color(.ink, scheme: scheme))
+    }
+
+    /// An Atum row whose offer has not named its model yet reads "Loading
+    /// model…" (desktop #186), with its line under it; never a built-in name.
+    private func shownName(_ row: Row) -> String {
+        row.namePending ? copy.text(.modelLoading) : row.displayName
     }
 
     private func badges(_ words: [String]) -> some View {
@@ -721,10 +786,6 @@ struct PhoneModelPickerList: View {
         } else if row.selected {
             // The check is beside the name.
             EmptyView()
-        } else if row.announced {
-            Text(verbatim: design.text("desktop.atum.discover.comingSoon"))
-                .font(.caption)
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
         } else if row.unavailable != nil {
             // The line under the name says why; "view only" would say something else.
             EmptyView()
@@ -748,7 +809,7 @@ struct PhoneModelPickerList: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(copy.text(favorite ? .unfavorite : .favorite) + ": " + row.displayName)
+        .accessibilityLabel(copy.text(favorite ? .unfavorite : .favorite) + ": " + shownName(row))
         .accessibilityAddTraits(favorite ? .isSelected : [])
         .accessibilityIdentifier("phone.model.favorite.\(favoriteID)")
     }

@@ -11,6 +11,7 @@ and stays the job of its own Swift test or `copy.contains` guard.
 from pathlib import Path
 import json
 import re
+import unicodedata
 import unittest
 
 
@@ -41,6 +42,9 @@ PENDING = {
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
     "src.matrix.model-picker-copy.COPY.taglineFlagship",
+    "src.matrix.model-picker-copy.COPY.showAllModels",
+    "src.matrix.model-picker-copy.COPY.showFewerModels",
+    "src.matrix.model-picker-copy.COPY.modelLoading",
 
     # Recovery sign-out timeout
     "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait",
@@ -159,6 +163,18 @@ def missing(pinned, literals):
 
 
 class CopyKeysInPinTests(unittest.TestCase):
+    def test_retired_model_display_labels_stay_out_of_phone_sources_and_fixtures(self):
+        # Keep the exact hyphenated wire identifiers available to the decoders.
+        retired = re.compile(r"\b(?:nguyet thuc|nhat thuc|binh minh|thai cuc)\b", re.IGNORECASE)
+        paths = [path for source in SOURCES for path in source.rglob("*.swift")]
+        paths += list((ROOT / "ios/Tests/Fixtures").rglob("*.json"))
+        paths += list((ROOT / "ios/Sources/AtumPrototype/Fixtures").rglob("*.json"))
+        paths += [VENDOR / "Localizable.xcstrings"]
+        for path in paths:
+            decomposed = unicodedata.normalize("NFD", path.read_text(encoding="utf-8"))
+            plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+            self.assertIsNone(retired.search(plain), str(path.relative_to(ROOT)))
+
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()

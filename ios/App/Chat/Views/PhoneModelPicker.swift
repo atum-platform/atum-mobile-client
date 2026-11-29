@@ -23,6 +23,53 @@ private struct ModelPickerRefreshModifier: ViewModifier {
     }
 }
 
+/// What the phone last read about model names: each Atum alias's plain name
+/// from its offer, and the last real face each assistant's chip and Model row
+/// showed. Kept across launches as desktop does (atum-desktop #186,
+/// `atum.matrix.model-names.v1` / `agent-model-labels.v1`), in this device's
+/// defaults: model names only, keyed by account and assistant, no credential.
+/// A new chip, picker or card starts from these instead of a built-in name,
+/// so nothing draws a retired moniker or a default while its reads are in flight.
+@MainActor
+enum ModelNameMemory {
+    private static let aliasKey = "atum.model-picker.model-names.v2"
+    private static let faceKey = "atum.model-picker.assistant-model-labels.v1"
+    private static var store: UserDefaults { .standard }
+    private static var aliases = store.dictionary(forKey: aliasKey) as? [String: [String: String]] ?? [:]
+    private static var labels: [String: String] = store.dictionary(forKey: faceKey) as? [String: String] ?? [:]
+
+    static func scopeKey(accountID: String, principal: NativeID) -> String {
+        accountID + "\u{0}" + principal.rawValue
+    }
+
+    static func names(for key: String?) -> ManagedModelNames {
+        ManagedModelNames(cached: key.flatMap { aliases[$0] } ?? [:])
+    }
+
+    static func remember(_ offer: ManagedModelSnapshot, for key: String?) {
+        guard let key else { return }
+        let cached = aliases[key] ?? [:]
+        let next = ManagedModelNames(offer: offer, cached: cached).all
+        guard next != cached else { return }
+        aliases[key] = next
+        store.set(aliases, forKey: aliasKey)
+    }
+
+    /// The last confirmed name is drawn without a mark until a read answers.
+    static func face(for key: String?) -> PhoneModelPickerProjection.ChipShown? {
+        guard let key, let name = labels[key], PhoneModelPickerProjection.isKnownChipName(name) else { return nil }
+        return .remembered(name)
+    }
+
+    static func remember(_ face: PhoneModelPickerProjection.ChipShown, for key: String?) {
+        guard let key, PhoneModelPickerProjection.isKnownChipName(face.name) else { return }
+        if case .remembered = face { return }
+        guard labels[key] != face.name else { return }
+        labels[key] = face.name
+        store.set(labels, forKey: faceKey)
+    }
+}
+
 /// The cloud's subscription models: the account status the desktop reads for a
 /// cloud assistant (relay and provider connections) and the 1.4 / 1.5 write
 /// it sends (`chooseRoute`, `model-picker.tsx`). No credential, device name or
@@ -158,7 +205,8 @@ struct PhoneConversationModelPicker: View {
     private var rows: [PhoneModelPickerProjection.Row] {
         let atum = PhoneModelPickerProjection.conversation(
             offer: snapshot, destination: destination, destinationID: cloudDestination,
-            selectedAtumModel: pickedAtumModel, destinationReady: atumWritable
+            selectedAtumModel: pickedAtumModel, destinationReady: atumWritable,
+            names: ModelNameMemory.names(for: modelFaceKey)
         )
         let subscriptions = PhoneModelPickerProjection.subscriptions(
             destination, destination: cloudDestination, account: account,
@@ -166,6 +214,8 @@ struct PhoneConversationModelPicker: View {
         ).map { pickedAtumModel == nil ? $0 : $0.selecting(false) }
         return PhoneModelPickerProjection.yieldingToWork(atum + subscriptions, answering: answeringWork)
     }
+
+    private var modelFaceKey: String? { destinations?.faceKey ?? actions?.faceKey }
 
     /// The Work model that answers now, unless a cloud pick replaced it.
     private var answeringWork: WorkModelSelection? {
@@ -549,6 +599,7 @@ struct PhoneConversationModelPicker: View {
     }
 
     private func apply(_ value: ManagedModelSnapshot) {
+        ModelNameMemory.remember(value, for: modelFaceKey)
         snapshot = value
         pickedAtum = PhoneModelPickerProjection.reconciled(pickedAtum, destination: destination, offer: value)
         unavailable = false
@@ -728,7 +779,9 @@ struct PhoneModelDestinationsPicker: View {
 
     private func loadOffer(within budget: PhoneModelPickerRead, token: ModelPickerLifetime.Token) async {
         let result = await budget.scoped(isCurrent: actions.isCurrent) { await actions.readOffer() }
-        if lifetime.isCurrentLoad(token) { offer = result }
+        guard lifetime.isCurrentLoad(token) else { return }
+        if case let .value(value) = result { ModelNameMemory.remember(value, for: actions.faceKey) }
+        offer = result
     }
 
     private func loadAccount(within budget: PhoneModelPickerRead) async {
@@ -741,12 +794,20 @@ struct PhoneModelDestinationsPicker: View {
         let atum = snapshot.map {
             PhoneModelPickerProjection.destination($0, destination: destination,
                                                    cloudEligibleAliases: cloudEligibleAliases,
-                                                   destinationReady: destinationReadState == .ready)
+                                                   destinationReady: destinationReadState == .ready,
+                                                   names: names)
         } ?? []
         return PhoneModelPickerProjection.yieldingToWork(atum + PhoneModelPickerProjection.subscriptions(
             snapshot, destination: destination, account: account,
             destinationReady: destinationReadState == .ready
         ), answering: answeringWork)
+    }
+
+    /// The offer's names over the ones an earlier read left (never built-in ones).
+    private var names: ManagedModelNames {
+        let cached = ModelNameMemory.names(for: actions.faceKey)
+        guard case let .value(value)? = offer else { return cached }
+        return ManagedModelNames(offer: value, cached: cached.all)
     }
 
     private var cloudEligibleAliases: Set<String> {

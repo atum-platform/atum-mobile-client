@@ -272,8 +272,7 @@ private struct AssistantHomeMoveSheet: View {
             if let choice = value.currentChoice {
                 LabeledContent(copy.text(.model),
                                value: copy.provider(choice.source) + " · "
-                                   + copy.modelName(choice, cloudModels: value.cloudModels,
-                                                    catalog: catalog))
+                                   + copy.modelName(choice, names: modelNames(value), catalog: catalog))
             }
             LabeledContent(copy.text(.status),
                            value: copy.reachability(value.snapshot.currentHomeReachability))
@@ -341,7 +340,7 @@ private struct AssistantHomeMoveSheet: View {
                         Spacer()
                         Text(verbatim: selectedChoice.map {
                             copy.provider($0.source) + " · "
-                                + copy.modelName($0, cloudModels: value.cloudModels, catalog: catalog)
+                                + copy.modelName($0, names: modelNames(value), catalog: catalog)
                         } ?? copy.text(.notSelected))
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
                         .multilineTextAlignment(.trailing)
@@ -375,8 +374,10 @@ private struct AssistantHomeMoveSheet: View {
 
     private func modelPicker(_ value: AssistantHomeValue, home: AgentHomeLocation) -> some View {
         let rows = home == .cloud
-            ? AgentHomeModelRows.cloud(value.cloudModels, selected: selectedChoice)
-            : catalog.map { AgentHomeModelRows.mac($0, selected: selectedChoice) } ?? []
+            ? AgentHomeModelRows.cloud(value.cloudModels, selected: selectedChoice, names: modelNames(value))
+            : catalog.map {
+                AgentHomeModelRows.mac($0, selected: selectedChoice, names: modelNames(value))
+            } ?? []
         return PhoneModelPickerList(
             design: design, matrixAccountID: actions.matrixAccountID,
             destinationID: home.destinationID, rows: rows,
@@ -385,6 +386,11 @@ private struct AssistantHomeMoveSheet: View {
         ) { row in choose(row, home: home, value: value) }
         .navigationTitle(copy.text(.chooseModel))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func modelNames(_ value: AssistantHomeValue) -> ManagedModelNames {
+        let key = ModelNameMemory.scopeKey(accountID: actions.matrixAccountID, principal: value.snapshot.agentPrincipal)
+        return ManagedModelNames(offer: value.cloudModels, cached: ModelNameMemory.names(for: key).all)
     }
 
     private func disclosureSection(_ preflight: AgentHomeMovePreflight) -> some View {
@@ -845,12 +851,13 @@ struct AgentHomeCopy {
         }
     }
 
-    func modelName(_ choice: AgentHomeModelChoice, cloudModels: ManagedModelSnapshot,
+    func modelName(_ choice: AgentHomeModelChoice, names: ManagedModelNames,
                    catalog: AgentHomeMacCatalog?) -> String {
-        if choice.source == .atum,
-           let offer = cloudModels.models.first(where: { $0.alias == choice.model }) { return offer.displayName }
-        return catalog?.connections.first(where: { $0.connectionRef == choice.connectionRef })?
-            .models.first(where: { $0.model == choice.model })?.label ?? choice.model
+        let peerLabel = catalog?.connections.first(where: { $0.connectionRef == choice.connectionRef })?
+            .models.first(where: { $0.model == choice.model })?.label
+        return AgentHomeModelRows.modelName(source: choice.source, model: choice.model,
+                                            peerLabel: peerLabel, names: names)
+            ?? PhoneModelPickerCopy(design: design).text(.modelLoading)
     }
 
     func application(_ value: AgentHomeModelApplication, home: String) -> String {
