@@ -69,6 +69,29 @@ enum ScriptedChats {
                               steps: steps, replies: atumReplies, names: Cast.names)
     }
 
+    /// A cached unread answer with a short viewport, older history, and a
+    /// late read receipt on the previous message. No live services are used.
+    static func chatOpenBlip(_ env: ScriptedEnvironment) -> ScriptedScript {
+        let name = ScriptedScenario.chatOpenBlip.rawValue
+        let timestamp = env.ago(minutes: 2)
+        let day = env.calendar.startOfDay(for: timestamp)
+        let divider = ChatItem(id: name + ".day", kind: .dayDivider(day), timestamp: day)
+        var previous = mine(name + ".question", "Tóm tắt giúp mình nhé.")
+        previous.timestamp = timestamp
+        var unread = answer(name + ".answer", "Mình đã chuẩn bị bản tóm tắt.", replyTo: previous.eventID)
+        unread.timestamp = timestamp
+        var older = answer(name + ".older", "Mình đã nhận được tài liệu.")
+        older.timestamp = timestamp
+        let marker = ChatItem(id: DisplayIdentityTable.readMarkerID, kind: .readMarker)
+        return ScriptedScript(name: name, title: "Atum", context: assistant,
+                              initial: [divider, previous, marker, unread], olderPages: [[older]], steps: [
+                                ScriptedStep(at: 0.1, .typing([Cast.atum])),
+                                ScriptedStep(at: 0.3, .typing([])),
+                                ScriptedStep(at: 30, .receipt(userID: Cast.atum, onItemID: previous.id)),
+                                ScriptedStep(at: 32, .typing([]))
+                              ], names: Cast.names)
+    }
+
     // MARK: Building blocks
 
     static let atumReplies = ScriptedReplies(

@@ -269,6 +269,7 @@ public struct ConversationCore: Sendable {
     /// for a chat with nothing cached (§2.3 rule 7), pages until a handover
     /// caught up, and the `whileFollowing` depth.
     public mutating func receive(_ projection: ProjectedTimeline, now: Date) -> [ConversationEffect] {
+        let previousRows = displayRows
         projected = projection
         if replacesIdentityProjection {
             handoverRows = nil
@@ -293,7 +294,12 @@ public struct ConversationCore: Sendable {
             }
         }
         settleHanding(rows, now: now)
-        apply(follow.handle(FollowInput.from(projection.snapshot.change)))
+        let followInput = FollowInput.from(projection.snapshot.change)
+        // An SDK metadata batch or duplicate typing projection can be in-place
+        // without changing what the transcript displays.
+        if followInput != .inPlaceEdit || previousRows != displayRows {
+            apply(follow.handle(followInput))
+        }
 
         var effects = readStep(now: now)
         for eventID in ChatReplyDetails.fetchRequests(rows: rows, alreadyRequested: requestedReplyFetches) {

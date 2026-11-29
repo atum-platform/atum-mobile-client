@@ -54,6 +54,7 @@ public struct AtumLaunchArguments: Equatable, Sendable {
 /// and `chat.kinds` joined in the S1 day-1 contract amendment.
 public enum ScriptedScenario: String, CaseIterable, Sendable {
     case chatLong = "chat.long"
+    case chatOpenBlip = "chat.open-blip"
     case chatLongAnswer = "chat.long-answer"
     case chatReplyAtBottom = "chat.reply-at-bottom"
     case chatReplyScrolledUp = "chat.reply-scrolled-up"
