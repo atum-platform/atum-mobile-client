@@ -16,11 +16,14 @@ struct TypingRow: View {
 
     var body: some View {
         if let theme {
-            AgentWorkingLayout(text: WorkingLineText(current: nil, steps: []))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(theme.copy.text(.typingOne, .text(names.first ?? "")))
-                .accessibilityAddTraits(.updatesFrequently)
-                .accessibilityIdentifier(AccessibilityID.rowTyping)
+            HStack(alignment: .top, spacing: 0) {
+                AgentWorkingLayout(text: WorkingLineText(current: nil, steps: []))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(theme.copy.text(.typingOne, .text(names.first ?? "")))
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .accessibilityIdentifier(AccessibilityID.rowTyping)
+                AgentScreenWatchButton()
+            }
         }
     }
 }

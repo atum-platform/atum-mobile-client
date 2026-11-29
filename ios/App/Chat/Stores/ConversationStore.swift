@@ -142,6 +142,7 @@ final class LiveConversationStore: ConversationStore {
     // MARK: Published state (mirrors of the core, set only on change)
 
     private(set) var snapshot = Snapshot.empty
+    private(set) var agentScreenAskEventID: String?
     /// Set only when its state or pill changes (`publishFollow()`).
     private(set) var follow = FollowPolicy()
     private(set) var scrollRequest = ScrollRequest.initial
@@ -794,6 +795,7 @@ final class LiveConversationStore: ConversationStore {
     /// typing listener goes with the session's room: the dots clear rather
     /// than linger on a signal nobody is listening to (never faked, B10).
     func detach() {
+        agentScreenAskEventID = nil
         generation &+= 1
         canMentionRoom = false
         roomMentionPowerTask?.cancel()
@@ -854,6 +856,9 @@ final class LiveConversationStore: ConversationStore {
         let projected = publication.projected
         guard projected.snapshot.generation == generation, projected.sequence > lastSequence else { return }
         lastSequence = projected.sequence
+        if agentScreenAskEventID != publication.agentScreenAskEventID {
+            agentScreenAskEventID = publication.agentScreenAskEventID
+        }
         identityAliases = publication.echoAliases
         rebuildsAfterFailure = 0
         if parsedBodies.mapValues(\.body) != publication.parsedBodies.mapValues(\.body) {

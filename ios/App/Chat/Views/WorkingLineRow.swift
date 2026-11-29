@@ -19,9 +19,14 @@ struct WorkingLineRow: View {
             guard let design = theme?.design, design.copy.contains(key) else { return nil }
             return design.text(key, arguments: minutes.map { [.number(Int64($0))] } ?? [])
         }
-        AgentWorkingLayout(text: text)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.updatesFrequently)
-            .accessibilityIdentifier(row.accessibilityID)
+        // Watch sits at the line's end, outside the combined status element
+        // (desktop `typing-indicator.tsx:73-77`).
+        HStack(alignment: .top, spacing: 0) {
+            AgentWorkingLayout(text: text)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.updatesFrequently)
+                .accessibilityIdentifier(row.accessibilityID)
+            AgentScreenWatchButton()
+        }
     }
 }

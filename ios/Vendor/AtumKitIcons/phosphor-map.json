@@ -67,6 +67,7 @@
     },
     "Info": "info",
     "KeyRound": "key",
+    "Keyboard": "keyboard",
     "Laptop": "desktop",
     "LayoutGallery": "image",
     "LayoutGroups": "files",
@@ -97,6 +98,7 @@
     "PinOff": "push-pin-slash",
     "Plus": "plus",
     "Refresh": "arrow-clockwise",
+    "RefreshCw": "arrows-clockwise",
     "RosetteCheck": "seal-check",
     "RosetteCheckFilled": {
       "name": "seal-check",

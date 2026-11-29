@@ -81,6 +81,8 @@ struct ChatScreen: View {
     /// W4-AH2: the room's look (background, bubbles, app panel) and its
     /// picker. Nil draws the plain phone chat.
     var lookActions: ChatLookActions? = nil
+    /// W4-AG2: my private chat with a native agent offers its Screen.
+    var agentScreen: AgentScreenEntry? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -97,6 +99,7 @@ struct ChatScreen: View {
     @State private var infoPresented = false
     @State private var composerModelPresented = false
     @State private var addPeoplePresented = false
+    @State private var agentScreenPresented = false
     /// HC-6: the chat's own search (desktop header search).
     @State private var search = ChatSearchSession()
     /// W4-AH2: the picker's preview, shared by the panel and the transcript.
@@ -113,7 +116,7 @@ struct ChatScreen: View {
         let covered = links.presented != nil || links.showsHeld || presenter.covers || infoPresented
             || composerModelPresented
             || appBotPresenter.covers || appOnboardingPresented || mediaPresenter.covers
-            || threadPanelPresented
+            || threadPanelPresented || agentScreenPresented
         let appBotProjection = AppBotNoticeProjectionInput(rows: store.snapshot.rows,
                                                            catalog: appBotCatalog,
                                                            roomID: store.roomID,
@@ -329,6 +332,10 @@ struct ChatScreen: View {
             .environment(\.chatReducesMotion, reduceMotion || ChatMotion.disabledForUITests)
             .environment(\.chatFlatRuns, info?.company != nil || conversationChat != nil || teamSpaceChat
                          || thread?.flatRuns == true)
+            // W4-AG2: Watch on the working line, and the agent's Screen.
+            .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
+                                      working: Self.agentWorking(store.snapshot.rows),
+                                      presented: $agentScreenPresented))
             .messageActionSheets(presenter, design: design, actions: actions)
             .sheet(isPresented: $addPeoplePresented) {
                 if let conversation = conversationChat {
@@ -576,6 +583,15 @@ struct ChatScreen: View {
     static func isEmptyChat(rows: [ChatRow], pagination: PaginationState) -> Bool {
         guard !rows.contains(where: { $0.item.kind.isEventContent }) else { return false }
         return pagination == .idle(hitTimelineStart: true) || rows.contains { $0.item.kind == .timelineStart }
+    }
+
+    /// W4-AG2: the agent is typing or has a live working line (the synthetic
+    /// typing footer), so the Screen's discovery follows the run (desktop `screenBusy`).
+    static func agentWorking(_ rows: [ChatRow]) -> Bool {
+        rows.contains { row in
+            if case .typing = row.item.kind { return true }
+            return false
+        }
     }
 }
 

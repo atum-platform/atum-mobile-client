@@ -270,6 +270,7 @@ final class LiveAppModel {
     /// Set on entering the background; the next activation is a return.
     @ObservationIgnored private var returningFromBackground = false
     @ObservationIgnored private var scenePhaseToken: LiveScenePhaseRelay.Token?
+    private(set) var activeAgentScreen: AgentScreen?
 
     private let marker = OIDCInstallationMarker()
     private let recovery = MatrixRecoveryKeychain()
@@ -809,7 +810,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
-        signOutInProgress = true
+        beginSignOutPreflight()
         do {
             try await current.runtime.beginRecoverySignOut(allowUnfinishedRecovery: allowUnfinishedRecovery)
         } catch let interruption as RecoverySignOutInterruption {
@@ -957,7 +958,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
-        signOutInProgress = true
+        beginSignOutPreflight()
         do {
             let recoveryState = try contextlessRecoveryState()
             guard StatusRecoverySignOutPolicy.authorizesArchive(
@@ -4065,6 +4066,7 @@ final class LiveAppModel {
     func closeConversation() {
         liveMatrix?.stopObservingRoomLook()
         openRoomLook = .default
+        stopAgentScreen()
         conversationMembersTask?.cancel()
         conversationMembersTask = nil
         conversationMembers = []
@@ -4457,6 +4459,7 @@ final class LiveAppModel {
     func sceneBecameActive() {
         Task { [weak self] in await self?.applePurchases.replayUnfinished() }
         isSceneActive = true
+        activeAgentScreen?.resume()
         startSessionKeepAlive()
         if returningFromBackground {
             returningFromBackground = false
@@ -4473,6 +4476,13 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
+        if let cleanup = activeAgentScreen?.suspend() {
+            let assertion = LiveBackgroundAssertion(name: "atum.screen-release")
+            Task {
+                await cleanup.value
+                assertion.end()
+            }
+        }
         returningFromBackground = true
         // B13: nothing is marked read in the background.
         conversation?.bottomVisible = false
@@ -5740,6 +5750,7 @@ final class LiveAppModel {
 
     private func invalidateAppAccount(nextInstallationID: UUID? = nil) {
         assistantProjections.retire()
+        stopAgentScreen()
         handleStore.bind(owner: nil)
         roomTurnStops.removeAll()
         cancelAppOnboarding()
@@ -8007,5 +8018,104 @@ struct LiveAssistantLifecycleStore {
     func clear(_ requestID: NativeID) {
         guard pending() == requestID else { return }
         defaults.removeObject(forKey: key)
+    }
+}
+
+extension LiveAppModel {
+    /// Non-visual desk entry point. One viewer engine survives panel changes
+    /// within the same foreground conversation and Matrix device.
+    func agentScreen(roomID: String) async -> AgentScreen? {
+        guard !signOutInProgress, let activeChat = conversation, activeChat.roomID == roomID,
+              let matrix = liveMatrix, let current = context,
+              let desk = agentDeskContext(roomID: roomID), desk.agent.runsOnHermes,
+              let agentUserID = desk.agent.matrixUser?.rawValue else { return nil }
+        if let engine = activeAgentScreen, !engine.isStopped, engine.scope.roomID == roomID,
+           screenScopeIsCurrent(engine.scope, agentUserID: agentUserID, store: activeChat) {
+            return engine
+        }
+        guard let owner = try? current.domainStore.resume(installation: marker).account,
+              (try? owner.reconcile(matrix: matrix.runtime.ticket)) != nil else { return nil }
+        let session = matrix.runtime.ticket.session
+        let scope = AgentScreenScope(ownerPrincipal: owner.principal, ownerUserID: session.userID,
+                                     deviceID: session.deviceID, roomID: roomID, agentPrincipal: desk.agent.principal)
+        let accountGeneration = appAccountGeneration
+        let isCurrent: @MainActor () -> Bool = { [weak self, weak activeChat] in
+            guard let self, let activeChat, self.appAccountGeneration == accountGeneration else { return false }
+            return self.screenScopeIsCurrent(scope, agentUserID: agentUserID, store: activeChat)
+        }
+        guard isCurrent(), (try? await matrix.requireAgentScreenRoom(scope, agentUserID: agentUserID)) != nil,
+              !Task.isCancelled, isCurrent(), liveMatrix === matrix else { return nil }
+        if let engine = activeAgentScreen, !engine.isStopped, engine.scope == scope { return engine }
+        let engine = AgentScreen(
+            scope: scope, isCurrent: isCurrent,
+            accessToken: { [weak self] in
+                guard let self, isCurrent(), let runtime = self.liveMatrix?.runtime else {
+                    throw AgentScreenFailure.forbidden
+                }
+                try runtime.requireCurrent()
+                let session = try runtime.client.session()
+                guard session.userId == scope.ownerUserID, session.deviceId == scope.deviceID else {
+                    throw AgentScreenFailure.forbidden
+                }
+                return session.accessToken
+            },
+            askEventID: { [weak activeChat] in activeChat?.agentScreenAskEventID },
+            supportsContinuation: { [weak self] in
+                self?.liveMatrix?.rooms.first { $0.roomID == scope.roomID }?.isEncrypted == false
+            },
+            continuationText: { [weak self] in
+                let locale = self?.appLanguage ?? "en"
+                let key = AgentScreenPendingCopy.exportKey
+                let exported = try? self?.copyCatalog?.text(key, locale: locale)
+                return AgentScreenPendingCopy.continueMessage(locale: locale, exported: exported)
+            },
+            sendContinuation: { [weak self, weak activeChat] ask, body, transactionID in
+                guard let self, let matrix = self.liveMatrix, let activeChat, isCurrent(),
+                      activeChat.agentScreenAskEventID == ask else { throw AgentScreenFailure.forbidden }
+                try await matrix.sendAgentScreenContinuation(
+                    scope: scope, agentUserID: agentUserID, body: body, transactionID: transactionID,
+                    canSend: { [weak self, weak activeChat] in
+                        isCurrent() && self?.liveMatrix === matrix && activeChat?.agentScreenAskEventID == ask
+                    })
+            })
+        return installAgentScreen(engine)
+    }
+
+    private func screenScopeIsCurrent(_ scope: AgentScreenScope, agentUserID: String,
+                                      store: LiveConversationStore) -> Bool {
+        guard isSceneActive, !signOutInProgress, case .signedIn = stage, conversation === store,
+              store.roomID == scope.roomID, store.kind == .assistant,
+              let session = liveMatrix?.runtime.ticket.session,
+              session.userID == scope.ownerUserID, session.deviceID == scope.deviceID,
+              let room = liveMatrix?.rooms.first(where: { $0.roomID == scope.roomID }),
+              room.roomType == "io.atum.assistant", room.memberCount == 2, room.memberUserIDs == [agentUserID],
+              let desk = agentDeskContext(roomID: scope.roomID), desk.agent.runsOnHermes,
+              desk.agent.principal == scope.agentPrincipal, desk.agent.matrixUser?.rawValue == agentUserID
+        else { return false }
+        switch companyWorkspace.roomClassification(scope.roomID) {
+        case .personal, .unknown: return true
+        default: return false
+        }
+    }
+
+    func beginSignOutPreflight() {
+        signOutInProgress = true
+        stopAgentScreen()
+    }
+
+    @discardableResult
+    func installAgentScreen(_ engine: AgentScreen) -> AgentScreen? {
+        guard !signOutInProgress else {
+            engine.stop()
+            return nil
+        }
+        stopAgentScreen()
+        activeAgentScreen = engine
+        return engine
+    }
+
+    private func stopAgentScreen() {
+        activeAgentScreen?.stop()
+        activeAgentScreen = nil
     }
 }

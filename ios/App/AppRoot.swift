@@ -1062,7 +1062,8 @@ struct AppRoot: View {
                             ?? .list(roomID: roomID))
                     },
                 threadPanelPresented: companyThreads.panel?.roomID == roomID,
-                lookActions: model.chatLookActions(roomID: roomID)
+                lookActions: model.chatLookActions(roomID: roomID),
+                agentScreen: model.agentScreenEntry(roomID: roomID)
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
