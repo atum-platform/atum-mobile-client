@@ -25,20 +25,28 @@ enum HomeSearchOutcome<Value: Sendable>: Sendable {
 /// Every remote Home search source for one query in the plain scope.
 struct HomePlainSearchResults: Sendable {
     var people: HomeSearchOutcome<[HomeGroupCandidate]> = .missing
-    var companyMessages: HomeSearchOutcome<[CompanySearchResult]> = .missing
-    var companyFiles: HomeSearchOutcome<[CompanySearchResult]> = .missing
+    var companyMessages: HomeSearchOutcome<CompanySearchBatch> = .missing
+    var companyFiles: HomeSearchOutcome<CompanySearchBatch> = .missing
     var personal: HomeSearchOutcome<PersonalMessageSearch.Page> = .missing
-    /// Company rooms eligible when the company requests were dispatched.
-    var companyRooms = 0
 }
 
 typealias HomeDeviceSearchResults = HomeSearchOutcome<LocalSearchSource.Page>
+
+final class CompanySearchMembershipObservation {
+    private let cancel: () -> Void
+
+    init(cancel: @escaping () -> Void) { self.cancel = cancel }
+    deinit { cancel() }
+}
 
 /// What Home's search controller may call. `HomeScreen` builds it once per
 /// live session from `HomeActions`. Every closure is main-actor isolated;
 /// the device closures are the only ones that ever see a device-scope term.
 struct HomeSearchSources {
     typealias IsCurrent = GlobalChatSearch<HomePlainSearchResults, HomeDeviceSearchResults>.IsCurrent
+    typealias ObserveCompanyMembership = @MainActor (
+        Set<String>, @escaping @MainActor @Sendable () -> Void
+    ) -> CompanySearchMembershipObservation?
 
     struct Device {
         var search: @MainActor (String, @escaping IsCurrent) async throws -> LocalSearchSource.Page
@@ -50,11 +58,10 @@ struct HomeSearchSources {
     }
 
     var people: (@MainActor (String) async -> [HomeGroupCandidate]?)?
-    var company: (@MainActor (String, CompanySearchTab) async -> [CompanySearchResult])?
-    /// The company rooms a company request covers right now (0: none asked).
-    var companyRooms: @MainActor () -> Int = { 0 }
+    var company: (@MainActor (String, CompanySearchTab) async -> CompanySearchBatch)?
     /// Company hits still eligible now (joined, unencrypted, same binding).
     var companyRetained: @MainActor ([CompanySearchResult]) -> [CompanySearchResult] = { $0 }
+    var observeCompanyMembership: ObserveCompanyMembership?
     var personal: (@MainActor (String, @escaping IsCurrent) async throws -> PersonalMessageSearch.Page)?
     var personalRetained: @MainActor ([GlobalChatSearchHit]) -> [GlobalChatSearchHit] = { _ in [] }
     var device: Device?
@@ -118,6 +125,8 @@ final class HomeSearchController {
     @ObservationIgnored private let engine: Engine
     @ObservationIgnored private let sources: HomeSearchSources
     @ObservationIgnored private var companyEligibility: CompanySearchEligibility?
+    @ObservationIgnored private var companyMembershipObservation: CompanySearchMembershipObservation?
+    @ObservationIgnored private var observedCompanyRooms = Set<String>()
     @ObservationIgnored private var isForeground = true
     @ObservationIgnored private var backfilling = false
     @ObservationIgnored private var namesInFlight = Set<String>()
@@ -231,6 +240,7 @@ final class HomeSearchController {
         isClosed = true
         stopDevice()
         engine.onChange = nil
+        companyMembershipObservation = nil
         shown = .empty
     }
 
@@ -264,6 +274,7 @@ final class HomeSearchController {
         }
         var next = HomeSearchShown()
         var hits = [HomeMessageHit]()
+        var companyRooms = Set<String>()
         switch engine.result {
         case .idle, .pending:
             break
@@ -272,7 +283,10 @@ final class HomeSearchController {
             for hit in sources.personalRetained(plain.personal.value?.results ?? []) {
                 hits.append(message(hit, origin: .personal(hit), companyID: nil))
             }
-            for result in retainedCompanyResults(plain.companyMessages.value ?? []) {
+            let messages = plain.companyMessages.value
+            let files = plain.companyFiles.value
+            for result in retainedCompanyResults(messages?.results ?? []) {
+                companyRooms.insert(result.roomID)
                 hits.append(HomeMessageHit(
                     origin: .company(result),
                     target: ChatSearchEventTarget(roomID: result.roomID, eventID: result.eventID,
@@ -282,14 +296,17 @@ final class HomeSearchController {
                     snippet: result.snippet, timestamp: result.at,
                     companyLabel: sources.companyLabel(result.roomID, result.companyID)))
             }
-            next.files = retainedCompanyResults(plain.companyFiles.value ?? [])
+            next.files = retainedCompanyResults(files?.results ?? [])
+            companyRooms.formUnion(next.files.map(\.roomID))
             let personal = plain.personal.value?.coverage
+            let covered = (messages?.searchedRoomIDs ?? []).intersection(files?.searchedRoomIDs ?? [])
             next.coverage = .plain(
                 personalSearched: personal?.searchedRooms, personalEncrypted: personal?.encryptedRooms ?? 0,
-                personalTruncated: personal?.truncated ?? false, companyRooms: plain.companyRooms,
+                personalTruncated: personal?.truncated ?? false, companyRooms: covered.count,
                 // People is a directory, not a chat: its failure stays silent
                 // as on desktop (`.catch(() => [])`).
-                failed: plain.personal.failed || plain.companyMessages.failed || plain.companyFiles.failed)
+                failed: plain.personal.failed || plain.companyMessages.failed || plain.companyFiles.failed
+                    || messages?.failedCompanyIDs.isEmpty == false || files?.failedCompanyIDs.isEmpty == false)
         case let .device(outcome):
             switch outcome {
             case .missing, .failed:
@@ -305,6 +322,12 @@ final class HomeSearchController {
         next.messages = ChatSearchResultGrouping.groups(hits, roomID: \.target.roomID, eventID: \.target.eventID,
                                                         timestamp: \.timestamp)
         shown = next
+        if observedCompanyRooms != companyRooms {
+            observedCompanyRooms = companyRooms
+            companyMembershipObservation = sources.observeCompanyMembership?(companyRooms) { [weak self] in
+                self?.revalidate()
+            }
+        }
         resolveSenderNames(hits)
     }
 
@@ -383,14 +406,13 @@ final class HomeSearchController {
     /// again before its answer is used.
     private static func plain(_ term: String, sources: HomeSearchSources,
                               isCurrent: @escaping HomeSearchSources.IsCurrent) async -> HomePlainSearchResults {
-        let companyRooms = sources.company == nil ? 0 : sources.companyRooms()
         let query = PlainQuery(term: term, sources: sources, isCurrent: isCurrent)
         async let people = people(query)
-        async let messages = company(query, tab: .messages, rooms: companyRooms)
-        async let files = company(query, tab: .files, rooms: companyRooms)
+        async let messages = company(query, tab: .messages)
+        async let files = company(query, tab: .files)
         async let personal = personal(query)
         return await HomePlainSearchResults(people: people, companyMessages: messages, companyFiles: files,
-                                            personal: personal, companyRooms: companyRooms)
+                                            personal: personal)
     }
 
     private static func people(_ query: PlainQuery) async -> HomeSearchOutcome<[HomeGroupCandidate]> {
@@ -411,9 +433,8 @@ final class HomeSearchController {
         }
     }
 
-    private static func company(_ query: PlainQuery, tab: CompanySearchTab, rooms: Int)
-        async -> HomeSearchOutcome<[CompanySearchResult]> {
-        guard let search = query.sources.company, rooms > 0 else { return .missing }
+    private static func company(_ query: PlainQuery, tab: CompanySearchTab) async -> HomeSearchOutcome<CompanySearchBatch> {
+        guard let search = query.sources.company else { return .missing }
         guard query.isCurrent() else { return .failed }
         let found = await search(query.term, tab)
         return query.isCurrent() ? .value(found) : .failed

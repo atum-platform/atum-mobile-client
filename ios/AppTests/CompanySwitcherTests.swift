@@ -216,6 +216,19 @@ final class CompanySwitcherTests: XCTestCase {
         XCTAssertFalse(opened)
         XCTAssertEqual(workspace.activeCompanyID, companyA)
 
+        let search = HomeSearchController(sources: HomeSearchSources())
+        search.text.wrappedValue = "launch"
+        let generation = search.generation
+        opened = await HomeSearchRoute.open(fromB, workspace: workspace,
+                                            isCurrent: { search.isCurrent(generation) },
+                                            confirm: {
+            search.dismiss()
+            return true
+        }, route: route)
+        XCTAssertFalse(opened, "a dismissed search cannot activate another company")
+        XCTAssertEqual(workspace.activeCompanyID, companyA)
+        XCTAssertNil(router.teamSpaceRoomID)
+
         // The confirmed result from B: B active, B's room open in Workplace.
         opened = await HomeSearchRoute.open(fromB, workspace: workspace, confirm: { true }, route: route)
         XCTAssertTrue(opened, "a valid result from another company did not open")

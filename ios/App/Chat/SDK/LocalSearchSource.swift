@@ -40,7 +40,7 @@ final class LocalSearchSource {
     /// independently of typing. SDK backfill covers joined rooms and fetches
     /// history, with its own pacing and time bounds.
     func startBackfill() {
-        guard backfill == nil, !eligibleRooms().isEmpty else { return }
+        guard session.runtime.isLocalSearchAvailable, backfill == nil, !eligibleRooms().isEmpty else { return }
         backfill = session.runtime.client.runSearchBackfill(strategy: .foreground)
     }
 
@@ -70,6 +70,7 @@ final class LocalSearchSource {
     }
 
     func search(_ term: String, isCurrent: @MainActor () -> Bool) async throws -> Page {
+        guard session.runtime.isLocalSearchAvailable else { throw CocoaError(.fileReadUnknown) }
         try check(isCurrent)
         let query = term.trimmingCharacters(in: .whitespacesAndNewlines)
         let initial = eligibleRooms()
@@ -192,6 +193,22 @@ private final class SearchRedactionListener: RoomMessageLikeEventsListener {
 }
 
 enum MatrixLocalSearchStore {
+    /// The pinned FFI exposes directory creation errors as `Generic`, with
+    /// no index-specific case. Retry with just the optional index removed.
+    /// If that also fails, keep the original builder error.
+    static func build(_ builder: ClientBuilder, cacheDirectory: URL,
+                      sessionSecret: String) async throws -> (client: Client, searchAvailable: Bool) {
+        do {
+            let client = try await configure(builder, cacheDirectory: cacheDirectory,
+                                             sessionSecret: sessionSecret).build()
+            return (client, true)
+        } catch let error as ClientBuildError {
+            guard case .Generic = error, !Task.isCancelled,
+                  let client = try? await builder.build() else { throw error }
+            return (client, false)
+        }
+    }
+
     static func configure(_ builder: ClientBuilder, cacheDirectory: URL,
                           sessionSecret: String) -> ClientBuilder {
         let path = cacheDirectory.appendingPathComponent("search-index-v1", isDirectory: true).path

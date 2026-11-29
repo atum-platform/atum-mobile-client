@@ -1,6 +1,7 @@
 @testable import AtumMobile
 import AtumChat
 import AtumNativeAPI
+import MatrixRustSDK
 import XCTest
 
 /// ML3 S1/S2/S16 Home search controller and filter rows (mockup M1).
@@ -32,8 +33,10 @@ final class HomeSearchControllerTests: XCTestCase {
                 coverage: .init(eligibleRooms: 43, searchedRooms: 40, encryptedRooms: 3, truncated: false))
         }
         sources.personalRetained = { $0 }
-        sources.company = { _, tab in tab == .messages ? [self.company("!finance", "$f", 45)] : [] }
-        sources.companyRooms = { 2 }
+        sources.company = { _, tab in
+            CompanySearchBatch(results: tab == .messages ? [self.company("!finance", "$f", 45)] : [],
+                               searchedRoomsByCompany: ["studio": ["!finance", "!other"]])
+        }
         sources.companyLabel = { room, company in company == nil ? nil : "Atum Studio \(room)" }
         let controller = HomeSearchController(sources: sources, debounce: .zero)
         controller.text.wrappedValue = "invoice"
@@ -56,8 +59,10 @@ final class HomeSearchControllerTests: XCTestCase {
         var backfill = [String]()
         var sources = HomeSearchSources()
         sources.people = { remote.append("people \($0)"); return [] }
-        sources.company = { term, _ in remote.append("company \(term)"); return [] }
-        sources.companyRooms = { 1 }
+        sources.company = { term, _ in
+            remote.append("company \(term)")
+            return CompanySearchBatch()
+        }
         sources.personal = { term, _ in
             remote.append("personal \(term)")
             return PersonalMessageSearch.Page(results: [], coverage: .init(eligibleRooms: 0, searchedRooms: 0,
@@ -100,8 +105,9 @@ final class HomeSearchControllerTests: XCTestCase {
     func testFailuresAreDistinctFromEmptyResults() async {
         var sources = HomeSearchSources()
         sources.personal = { _, _ in throw URLError(.timedOut) }
-        sources.company = { _, _ in [] }
-        sources.companyRooms = { 4 }
+        sources.company = { _, _ in
+            CompanySearchBatch(searchedRoomsByCompany: ["studio": ["!one", "!two", "!three", "!four"]])
+        }
         sources.device = HomeSearchSources.Device(
             search: { _, _ in throw URLError(.cannotOpenFile) }, retained: { $0 }, startBackfill: {},
             stopBackfill: {}, observeRedactions: { _, _ in }, stopObservingRedactions: {})
@@ -145,10 +151,10 @@ final class HomeSearchControllerTests: XCTestCase {
         let left = company("!other", "$left", 4)
         var asked = [CompanySearchTab]()
         var sources = HomeSearchSources()
-        sources.companyRooms = { 2 }
         sources.company = { _, tab in
             asked.append(tab)
-            return [kept, left]
+            return CompanySearchBatch(results: [kept, left],
+                                      searchedRoomsByCompany: ["studio": [kept.roomID, left.roomID]])
         }
         let controller = HomeSearchController(
             sources: sources,
@@ -168,6 +174,75 @@ final class HomeSearchControllerTests: XCTestCase {
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(controller.query, "invoice")
         XCTAssertEqual(controller.shown.coverage, .plain(searched: 2, privateSkipped: 0, partial: false))
+    }
+
+    func testSDKLeaveInvalidatesSettledHitsAndOpenBeforeRosterPublication() async {
+        let hit = company("!finance", "$reply", 5)
+        let target = CompanySearchTarget(channelID: hit.channelID, roomID: hit.roomID, channelName: "finance")
+        let roster = CompanySearchEligibility(bindings: [hit.companyID: [hit.roomID: hit.channelID]])
+        var membership = Membership.joined
+        var encryption: EncryptionState? = .encrypted
+        func eligibility() -> CompanySearchEligibility {
+            LiveMatrixSession.companySearchEligibility(targets: [hit.companyID: [target]],
+                                                       membership: { _ in membership }, encryption: { _ in encryption })
+        }
+        XCTAssertFalse(eligibility().allows(hit))
+        encryption = nil
+        XCTAssertFalse(eligibility().allows(hit))
+        encryption = .notEncrypted
+        var membershipChanged: (@MainActor @Sendable () -> Void)?
+        var sources = HomeSearchSources()
+        sources.company = { _, _ in CompanySearchBatch(results: [hit]) }
+        sources.companyRetained = { eligibility().retained($0) }
+        sources.observeCompanyMembership = { roomIDs, onChange in
+            guard roomIDs.contains(hit.roomID) else { return nil }
+            membershipChanged = onChange
+            return CompanySearchMembershipObservation {}
+        }
+        let controller = HomeSearchController(sources: sources, companyEligibility: roster, debounce: .zero)
+        controller.text.wrappedValue = "invoice"
+        await settle(controller) { controller.shown.messages.count == 1 }
+        XCTAssertEqual(controller.shown.files, [hit])
+
+        let opened = await CompanyMessageSearch.confirmOpen(hit, eligibility: eligibility, read: {
+            membership = .left
+            membershipChanged?()
+            return (hit.sender, hit.threadRootID)
+        })
+        XCTAssertFalse(opened)
+        XCTAssertTrue(roster.allows(hit), "the roster still advertises the room")
+        XCTAssertTrue(controller.shown.messages.isEmpty)
+        XCTAssertTrue(controller.shown.files.isEmpty)
+    }
+
+    func testPrivateGroupSearchReplyWaitsForItsChatAndOpensAtTheExactReply() {
+        let coordinator = GroupThreadsCoordinator()
+        let roomID = "!private-group:example.org"
+        let target = ChatSearchEventTarget(roomID: roomID, eventID: "$reply", threadRootID: "$root")
+        let session = ObjectIdentifier(coordinator)
+        coordinator.routeSearchReply(target, session: session)
+        XCTAssertNil(coordinator.destination, "the group chat has not attached yet")
+
+        let key = GroupRoomLive.Key(roomID: roomID, session: session, scope: .peopleGroup)
+        coordinator.ensure(key) { GroupRoomLive(key: key, list: nil, pins: nil) }
+        XCTAssertEqual(coordinator.destination, .thread(roomID: roomID, rootID: "$root", focusEventID: "$reply"))
+    }
+
+    func testFailedCompanyRoomDoesNotCountTowardCoverage() async {
+        var sources = HomeSearchSources()
+        sources.company = { _, tab in
+            let results = [self.company("!finance", "$hit", 1)]
+            if tab == .messages {
+                return CompanySearchBatch(results: results,
+                                          searchedRoomsByCompany: ["studio": ["!finance"], "other": ["!other"]])
+            }
+            return CompanySearchBatch(searchedRoomsByCompany: ["studio": ["!finance"]], failedCompanyIDs: ["other"])
+        }
+        let controller = HomeSearchController(sources: sources, debounce: .zero)
+        controller.text.wrappedValue = "invoice"
+        await settle(controller) { controller.shown.coverage != nil }
+        XCTAssertEqual(controller.shown.coverage, .plainFailed(searched: 1))
+        XCTAssertEqual(controller.shown.messages.map(\.roomID), ["!finance"])
     }
 
     /// Sender names come from the member cache after the page lands.

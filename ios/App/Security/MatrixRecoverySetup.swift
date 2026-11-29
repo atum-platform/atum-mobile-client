@@ -19,6 +19,48 @@ enum MatrixSecurityFailure: Error, Equatable {
     case roomUnavailable
 }
 
+/// Sign-out takes the recovery lane before checking Keychain. An operation
+/// that already started gets to finish persisting its receipt first.
+@MainActor
+final class MatrixRecoveryOperationGate {
+    private(set) var operationInFlight = false
+    private var signingOut = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func beginOperation() throws {
+        guard !signingOut, !operationInFlight else { throw MatrixSecurityFailure.busy }
+        operationInFlight = true
+    }
+
+    func endOperation() {
+        operationInFlight = false
+        let finished = waiters
+        waiters.removeAll()
+        finished.forEach { $0.resume() }
+    }
+
+    func waitForOperation() async {
+        while operationInFlight {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+    }
+
+    func beginSignOut() async throws {
+        guard !signingOut else { throw MatrixSecurityFailure.busy }
+        signingOut = true
+        await waitForOperation()
+    }
+
+    func endSignOut() { signingOut = false }
+
+    func requireSignOutReceipt(_ read: () throws -> MatrixRecoverySaveStore.Record?) throws -> Bool {
+        guard signingOut, !operationInFlight else { throw MatrixSecurityFailure.busy }
+        let record = try read()
+        guard record?.pendingSaveID == nil else { throw LocalSignOutFailure.confirmationRequired }
+        return record != nil
+    }
+}
+
 struct MatrixSecuritySnapshot: Equatable, Sendable {
     let sessionVerified: Bool
     let recoveryEnabled: Bool
@@ -54,7 +96,7 @@ struct MatrixRecoverySaveStore {
     private var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.atum.mobile.recovery.save.v1",
+            kSecAttrService as String: LocalSignOutCoordinator.recoverySaveService,
             kSecAttrAccount as String: ticket.generation.uuidString,
             kSecAttrAccessGroup as String: MatrixRecoveryKeychain.accessGroup,
             kSecUseDataProtectionKeychain as String: true

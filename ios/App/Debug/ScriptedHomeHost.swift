@@ -618,7 +618,6 @@ struct ScriptedHomeHost: View {
     private var scriptedGlobalSearch: HomeGlobalSearchActions {
         HomeGlobalSearchActions(
             channels: Self.scriptedSearchChannels.filter { !scriptedLeftRooms.contains($0.roomID) },
-            companyIDs: ["11111111-1111-4111-8111-111111111111"],
             // Every scripted result's room is joined, unencrypted and listed.
             eligibility: CompanySearchEligibility(bindings: [
                 "11111111-1111-4111-8111-111111111111": Dictionary(
@@ -648,11 +647,16 @@ struct ScriptedHomeHost: View {
                     }
                 }
                 let needle = HomeGlobalSearchPolicy.normalize(term)
-                return (Self.scriptedCompanyResults[tab] ?? []).filter {
+                let matches = (Self.scriptedCompanyResults[tab] ?? []).filter {
                     HomeGlobalSearchPolicy.normalize($0.text).contains(needle)
                 }
+                let rooms = Set(Self.scriptedCompanyResults.values.flatMap { $0 }.map(\.roomID))
+                    .subtracting(scriptedLeftRooms)
+                return CompanySearchBatch(results: matches,
+                                          searchedRoomsByCompany: ["11111111-1111-4111-8111-111111111111": rooms])
             },
-            open: { result in
+            open: { result, isCurrent in
+                guard isCurrent() else { return false }
                 UITestProbe.append("openResult \(result.eventID)", to: "home-actions.txt")
                 // "$launch-draft" stands for a room the phone can no longer
                 // open (left, or the router refused): Home says so.
@@ -708,7 +712,6 @@ struct ScriptedHomeHost: View {
                     eligibleRooms: 11, searchedRooms: 4, encryptedRooms: 7, truncated: false))
             },
             personalRetained: { $0 },
-            companyRooms: { companyRooms.count },
             companyRetained: { $0 },
             companyLabel: { room, company in company != nil || companyRooms.contains(room) ? "Atum Studio" : nil },
             senderName: { _, user in names[user] },

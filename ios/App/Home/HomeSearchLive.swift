@@ -17,8 +17,8 @@ struct HomeMessageSearchActions {
     var personal: @MainActor (String, @escaping HomeSearchSources.IsCurrent) async throws
         -> PersonalMessageSearch.Page
     var personalRetained: @MainActor ([GlobalChatSearchHit]) -> [GlobalChatSearchHit]
-    var companyRooms: @MainActor () -> Int
     var companyRetained: @MainActor ([CompanySearchResult]) -> [CompanySearchResult]
+    var observeCompanyMembership: HomeSearchSources.ObserveCompanyMembership? = nil
     var companyLabel: @MainActor (_ roomID: String, _ companyID: String?) -> String?
     var senderName: @MainActor (_ roomID: String, _ userID: String) async -> String?
     /// Built once per controller: the device source owns backfill and
@@ -35,11 +35,12 @@ struct HomeMessageSearchActions {
 extension LiveAppModel {
     /// `route` is AppRoot's room route with exact event placement.
     func homeMessageSearchActions(
-        route: @escaping @MainActor (ChatSearchEventTarget, _ requiringCompany: String?) async -> Bool
+        route: @escaping @MainActor (ChatSearchEventTarget, _ requiringCompany: String?,
+                                     @escaping HomeSearchSources.IsCurrent) async -> Bool
     ) -> HomeMessageSearchActions? {
         guard let session = liveMatrix else { return nil }
         let id = ObjectIdentifier(session)
-        let current: @MainActor () -> LiveMatrixSession? = { [weak self] in
+        let current: @MainActor @Sendable () -> LiveMatrixSession? = { [weak self] in
             guard let live = self?.liveMatrix, ObjectIdentifier(live) == id else { return nil }
             return live
         }
@@ -56,16 +57,12 @@ extension LiveAppModel {
                 let allowed = homePersonalSearchRoomIDs()
                 return live.personalMessageSearch(allowsRoom: { allowed.contains($0) }).retained(hits)
             },
-            companyRooms: { [weak self] in
-                guard let self, let live = current() else { return 0 }
-                let rows = Dictionary(live.rooms.map { ($0.roomID, $0) }, uniquingKeysWith: { first, _ in first })
-                return Set(homeSearchTargets().values.flatMap { $0 }.map(\.roomID)).count {
-                    rows[$0]?.isEncrypted == false
-                }
-            },
             companyRetained: { [weak self] results in
                 guard let self, current() != nil else { return [] }
                 return homeSearchEligibility().retained(results)
+            },
+            observeCompanyMembership: { roomIDs, onChange in
+                current()?.observeCompanySearchMembership(roomIDs, onChange: onChange)
             },
             companyLabel: { [weak self] roomID, companyID in
                 guard let self else { return nil }
@@ -92,21 +89,25 @@ extension LiveAppModel {
                 guard let self, let live = current() else { return false }
                 switch hit.origin {
                 case let .company(result):
+                    let eligible: HomeSearchSources.IsCurrent = {
+                        isCurrent() && current() != nil && self.homeSearchEligibility().allows(result)
+                    }
                     // Desktop `openGlobalEvent`: the existing company check,
                     // then the company's own route, placed at the event.
                     return await HomeSearchRoute.open(
                         result, workspace: companyWorkspace,
+                        isCurrent: eligible,
                         confirm: { await self.openHomeSearchResult(result) },
                         route: { roomID, company in
                             await route(ChatSearchEventTarget(roomID: roomID, eventID: result.eventID,
-                                                              threadRootID: result.threadRootID), company)
+                                                              threadRootID: result.threadRootID), company, eligible)
                         })
                 case let .personal(found), let .device(found):
                     let visible = scope == .plain ? homePersonalSearchRoomIDs() : homeDeviceSearchRoomIDs()
                     guard let target = await live.confirmSearchTarget(
                         found, scope: scope, isVisible: { visible.contains($0) }, isCurrent: isCurrent),
                         isCurrent() else { return false }
-                    return await route(target, nil)
+                    return await route(target, nil) { isCurrent() && current() != nil }
                 }
             })
     }
@@ -151,15 +152,13 @@ extension HomeActions {
         }
         if let global = globalSearch {
             sources.company = global.search
-            let rooms = global.companyIDs.isEmpty ? 0 : global.channels.count
-            sources.companyRooms = { rooms }
         }
         if let messages = messageSearch {
             sources.personal = messages.personal
             sources.personalRetained = messages.personalRetained
             if globalSearch != nil {
-                sources.companyRooms = messages.companyRooms
                 sources.companyRetained = messages.companyRetained
+                sources.observeCompanyMembership = messages.observeCompanyMembership
             }
             sources.companyLabel = messages.companyLabel
             sources.senderName = messages.senderName

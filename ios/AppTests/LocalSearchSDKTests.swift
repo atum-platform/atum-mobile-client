@@ -57,4 +57,49 @@ final class LocalSearchSDKTests: XCTestCase {
         XCTAssertTrue(hits.isEmpty)
         XCTAssertEqual(search.paginationState(), .idle(endReached: true))
     }
+
+    func testIndexDirectoryCollisionDoesNotPreventFirstRestoreOrResume() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let collision = root.appendingPathComponent("search-index-v1")
+        let contents = Data("fixture collision".utf8)
+        try contents.write(to: collision)
+        let local = "http://127.0.0.1:9/"
+        let secret = UUID().uuidString
+        let session = Session(accessToken: "fixture", refreshToken: nil, userId: "@search:localhost",
+                              deviceId: "FIXTURE", homeserverUrl: local, oauthData: nil, slidingSyncVersion: .native)
+        func builder() -> ClientBuilder {
+            ClientBuilder()
+                .homeserverUrl(url: local)
+                .disableWellKnownLookup(disableWellKnownLookup: true)
+                .disableAutomaticTokenRefresh()
+                .autoEnableCrossSigning(autoEnableCrossSigning: false)
+                .autoEnableBackups(autoEnableBackups: false)
+                .slidingSyncVersionBuilder(versionBuilder: .native)
+                .sqliteStore(config: SqliteStoreBuilder(dataPath: root.path, cachePath: root.path)
+                    .passphrase(passphrase: secret))
+        }
+
+        do {
+            _ = try await MatrixLocalSearchStore.configure(builder(), cacheDirectory: root, sessionSecret: secret)
+                .build()
+            XCTFail("the SDK should reject a file at its index directory")
+        } catch ClientBuildError.Generic {}
+
+        func restore() async throws -> String {
+            let built = try await MatrixLocalSearchStore.build(builder(), cacheDirectory: root, sessionSecret: secret)
+            XCTAssertFalse(built.searchAvailable)
+            try await built.client.restoreSession(session: session)
+            XCTAssertEqual(try built.client.session(), session)
+            let key = await built.client.encryption().ed25519Key()
+            try await built.client.pause()
+            return try XCTUnwrap(key)
+        }
+
+        let first = try await restore()
+        let resumed = try await restore()
+        XCTAssertEqual(first, resumed, "resume kept the same encrypted session store")
+        XCTAssertEqual(try Data(contentsOf: collision), contents)
+    }
 }

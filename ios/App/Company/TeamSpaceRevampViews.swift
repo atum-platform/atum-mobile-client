@@ -13,6 +13,7 @@ struct TeamSpaceMessageSearchActions {
     var eligibility: @MainActor (_ companyID: String) -> CompanySearchEligibility
     /// The message is checked again and its room opened (desktop `onOpenSearchResult`).
     var open: @MainActor (CompanySearchResult) async -> RoomOpenResult
+    var observeMembership: HomeSearchSources.ObserveCompanyMembership? = nil
 }
 
 // MARK: Header search
@@ -68,6 +69,8 @@ struct TeamSpaceMessageSearchSheet: View {
     /// Tied to the sheet so dismissing it also cancels the open.
     @State private var opening: CompanySearchResult?
     @State private var openFailed = 0
+    @State private var membershipRevision = 0
+    @State private var membershipObservation: CompanySearchMembershipObservation?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -86,6 +89,7 @@ struct TeamSpaceMessageSearchSheet: View {
     }
 
     var body: some View {
+        let _ = membershipRevision
         let request = searchState.request
         let openingResult = opening
         let results = searchState.visibleResults(eligibility: actions.eligibility(companyID))
@@ -148,6 +152,10 @@ struct TeamSpaceMessageSearchSheet: View {
         }
         .task(id: request) { await search(request) }
         .task(id: openingResult) { await open(openingResult) }
+        .onChange(of: Set(results.map(\.roomID)), initial: true) { _, rooms in
+            membershipObservation = actions.observeMembership?(rooms) { membershipRevision &+= 1 }
+        }
+        .onDisappear { membershipObservation = nil }
         .sensoryFeedback(.error, trigger: openFailed)
         .accessibilityIdentifier("company.search.sheet")
     }

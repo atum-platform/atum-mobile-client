@@ -19,20 +19,16 @@ struct HomeGlobalSearchActions {
     /// The joined Team Space rooms, channels and conversations, in the room
     /// list's order (desktop `snapshot.rooms` with `isTeamSpaceRoom`).
     var channels: [HomeSearchChannel]
-    /// The companies Messages and Files ask. Empty: both complete at once
-    /// with nothing, without asking (desktop `completeWithoutRequest`).
-    var companyIDs: [String]
     /// The company rooms whose results may show right now (joined, known
     /// unencrypted, listed with the same binding). Results outside it are
     /// hidden at once: a leave, encryption or directory change removes them.
     var eligibility: CompanySearchEligibility
-    /// Desktop `searchCompanies`: one tab, every company, companies in id
-    /// order. A failure answers nothing.
-    var search: @MainActor (String, CompanySearchTab) async -> [CompanySearchResult]
+    /// One tab across eligible companies, with actual coverage and failures.
+    var search: @MainActor (String, CompanySearchTab) async -> CompanySearchBatch
     /// Desktop `openGlobalEvent`: the message is checked again and its room
     /// opened. False when the check or the navigation fails; Home then posts
     /// the generic error.
-    var open: @MainActor (CompanySearchResult) async -> Bool
+    var open: @MainActor (CompanySearchResult, @escaping HomeSearchSources.IsCurrent) async -> Bool
 }
 
 /// Desktop `openGlobalEvent`, end to end: the result is confirmed (message
@@ -43,9 +39,11 @@ struct HomeGlobalSearchActions {
 enum HomeSearchRoute {
     @MainActor
     static func open(_ result: CompanySearchResult, workspace: CompanyWorkspaceModel,
+                     isCurrent: HomeSearchSources.IsCurrent = { true },
                      confirm: () async -> Bool,
                      route: (_ roomID: String, _ requiringCompany: String) async -> Bool) async -> Bool {
-        guard await confirm(), workspace.activateCompany(result.companyID, owning: result.roomID) else { return false }
+        guard !Task.isCancelled, isCurrent(), await confirm(), !Task.isCancelled, isCurrent(),
+              workspace.activateCompany(result.companyID, owning: result.roomID) else { return false }
         return await route(result.roomID, result.companyID)
     }
 }

@@ -517,7 +517,10 @@ struct AppRoot: View {
                     messageSearch: model.liveMatrix == nil ? nil : TeamSpaceMessageSearchActions(
                         search: { await model.teamSpaceCompanySearch(companyID: $0, term: $1, continuation: $2) },
                         eligibility: { _ in model.homeSearchEligibility() },
-                        open: { await openTeamSpaceSearchResult($0) }),
+                        open: { await openTeamSpaceSearchResult($0) },
+                        observeMembership: { rooms, onChange in
+                            model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
+                        }),
                     openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) }
                 )
             )
@@ -1096,29 +1099,36 @@ struct AppRoot: View {
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
         // Home search's Channels, Messages and Files (desktop roster global search).
-        if model.liveMatrix != nil {
+        if let matrix = model.liveMatrix {
             actions.globalSearch = HomeGlobalSearchActions(
                 channels: model.homeSearchChannels(),
-                companyIDs: Array(model.homeSearchTargets().keys),
                 eligibility: model.homeSearchEligibility(),
-                search: { await model.homeCompanySearch($0, tab: $1) },
-                open: { result in
+                search: { term, tab in
+                    guard model.liveMatrix === matrix else { return CompanySearchBatch() }
+                    return await model.homeCompanySearch(term, tab: tab)
+                },
+                open: { result, isCurrent in
+                    let eligible: HomeSearchSources.IsCurrent = {
+                        isCurrent() && model.liveMatrix === matrix && model.homeSearchEligibility().allows(result)
+                    }
                     // ML3: placed at the exact event, as Team Space search does.
-                    await HomeSearchRoute.open(
+                    return await HomeSearchRoute.open(
                         result, workspace: model.companyWorkspace,
+                        isCurrent: eligible,
                         confirm: { await model.openHomeSearchResult(result) },
                         route: { roomID, company in
                             await routeRoom(roomID, requiringCompany: company,
                                             message: ChatSearchEventTarget(roomID: roomID, eventID: result.eventID,
-                                                                           threadRootID: result.threadRootID))
+                                                                           threadRootID: result.threadRootID),
+                                            isCurrent: eligible)
                                 == .opened
                         })
                 })
         }
         // ML3 S1/S2 hook (`HomeSearchLive.swift`): personal and device-only
         // message search, routed to the exact event.
-        actions.messageSearch = model.homeMessageSearchActions { target, company in
-            await routeRoom(target.roomID, requiringCompany: company, message: target) == .opened
+        actions.messageSearch = model.homeMessageSearchActions { target, company, isCurrent in
+            await routeRoom(target.roomID, requiringCompany: company, message: target, isCurrent: isCurrent) == .opened
         }
         // S9 Private at creation (ML5): hidden until this phone is ready.
         if model.liveMatrix != nil {
@@ -1238,13 +1248,15 @@ struct AppRoot: View {
 
     private func openTeamSpaceSearchResult(_ result: CompanySearchResult) async -> RoomOpenResult {
         let generation = openRequestGeneration
+        guard let matrix = model.liveMatrix else { return .failed }
         let confirmed = await model.openHomeSearchResult(result)
         guard !Task.isCancelled, generation == openRequestGeneration, router.selectedTab == .teamSpace,
               model.companyWorkspace.activeCompanyID == result.companyID else { return .superseded }
         guard confirmed else { return .failed }
         return await routeRoom(result.roomID, requiringCompany: result.companyID,
                                message: ChatSearchEventTarget(roomID: result.roomID, eventID: result.eventID,
-                                                              threadRootID: result.threadRootID))
+                                                              threadRootID: result.threadRootID),
+                               isCurrent: { model.liveMatrix === matrix && model.homeSearchEligibility().allows(result) })
     }
 
     private func routeFromRootDestination(_ roomID: String) {
@@ -1273,19 +1285,22 @@ struct AppRoot: View {
     /// before staging, during the open and at navigation.
     private func routeRoom(_ roomID: String, stagedCold: Bool = false,
                            requiringCompany: String? = nil,
-                           message: ChatSearchEventTarget? = nil) async -> RoomOpenResult {
+                           message: ChatSearchEventTarget? = nil,
+                           isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) async -> RoomOpenResult {
         func fenceHolds() -> Bool {
+            guard isCurrent() else { return false }
             guard let requiringCompany else { return true }
             return model.companyWorkspace.isSelected(companyID: requiringCompany, owning: roomID)
         }
+        guard !Task.isCancelled, fenceHolds() else { return .superseded }
         // A roster row for an app with no chat yet starts that app's flow (not a company room).
         if let slug = model.startableAppSlug(forRowID: roomID) {
             startAppChat(slug)
             return .failed
         }
-        guard !Task.isCancelled, fenceHolds() else { return .superseded }
         guard let requestedDestination = roomDestination(for: roomID) else { return .failed }
         if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
+        groupThreads.clearPendingSearchReply()
         if requestedDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: roomID) }
         prepareRoot(requestedDestination, roomID: roomID, stagedCold: stagedCold)
         openRequestGeneration &+= 1
@@ -1321,9 +1336,13 @@ struct AppRoot: View {
         }
         if authoritativeDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: openedRoomID) }
         if let message, message.roomID == openedRoomID {
-            if let rootID = message.threadRootID {
+            if let rootID = message.threadRootID, authoritativeDestination == .teamSpace {
                 companyThreads.pending = CompanyThreadRoute(roomID: openedRoomID, rootID: rootID,
                                                             focusEventID: message.eventID)
+            } else if message.threadRootID != nil,
+                      model.sharedChatActions(roomID: openedRoomID) == .peopleGroup,
+                      let live = model.liveMatrix {
+                groupThreads.routeSearchReply(message, session: ObjectIdentifier(live))
             } else {
                 model.conversation?.searchTargetEventID = message.eventID
             }

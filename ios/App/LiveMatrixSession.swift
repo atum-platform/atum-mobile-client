@@ -869,6 +869,49 @@ final class LiveMatrixSession {
         return (try? runtime.client.getRoom(roomId: roomID))?.membership()
     }
 
+    static func companySearchEligibility(targets: [String: [CompanySearchTarget]],
+                                         membership: (String) -> Membership?,
+                                         encryption: (String) -> EncryptionState?) -> CompanySearchEligibility {
+        CompanySearchEligibility(targets: targets, isJoined: { membership($0) == .joined },
+                                 encryption: { id in
+            switch encryption(id) {
+            case .notEncrypted: false
+            case .encrypted: true
+            default: nil
+            }
+        })
+    }
+
+    func companySearchEligibility(targets: [String: [CompanySearchTarget]]) -> CompanySearchEligibility {
+        guard (try? runtime.requireCurrent()) != nil else { return CompanySearchEligibility() }
+        let ids = Set(targets.values.joined().map(\.roomID))
+        var rooms = [String: Room]()
+        for id in ids { rooms[id] = try? runtime.client.getRoom(roomId: id) }
+        return Self.companySearchEligibility(targets: targets, membership: { rooms[$0]?.membership() },
+                                             encryption: { rooms[$0]?.encryptionState() })
+    }
+
+    /// SDK room info changes before the asynchronously built roster does.
+    /// Observe only the joined rooms named by the settled search results.
+    func observeCompanySearchMembership(_ roomIDs: Set<String>,
+                                        onChange: @escaping @MainActor @Sendable () -> Void)
+        -> CompanySearchMembershipObservation? {
+        guard !roomIDs.isEmpty else { return nil }
+        var lostMembership = false
+        let handles = roomIDs.compactMap { roomID -> TaskHandle? in
+            guard let room = try? room(id: roomID) else {
+                lostMembership = true
+                return nil
+            }
+            let handle = room.subscribeToRoomInfoUpdates(listener: CompanySearchMembershipListener(onChange: onChange))
+            // Close the gap between projecting the page and subscribing.
+            if room.membership() != .joined { lostMembership = true }
+            return handle
+        }
+        if lostMembership { Task { @MainActor in onChange() } }
+        return CompanySearchMembershipObservation { handles.forEach { $0.cancel() } }
+    }
+
     func beginPersonalChatClaimChecks(intentID: UUID) {
         personalChatClaimChecks.begin(intentID: intentID)
     }
@@ -1525,6 +1568,17 @@ private final class LiveMatrixSyncStateObserver: SyncServiceStateObserver, @unch
 
 /// FFI list batches are applied on one serial queue before exactly one immutable
 /// snapshot is handed back to the main actor.
+private final class CompanySearchMembershipListener: RoomInfoListener {
+    private let onChange: @MainActor @Sendable () -> Void
+
+    init(onChange: @escaping @MainActor @Sendable () -> Void) { self.onChange = onChange }
+
+    func call(roomInfo: RoomInfo) {
+        guard roomInfo.membership != .joined else { return }
+        Task { @MainActor in onChange() }
+    }
+}
+
 private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.atum.live.matrix.room-list-diffs")
     private weak var session: LiveMatrixSession?

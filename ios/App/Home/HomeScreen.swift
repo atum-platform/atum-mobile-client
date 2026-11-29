@@ -1289,7 +1289,7 @@ struct HomeScreen: View {
             if let messages = actions.messageSearch {
                 opened = await messages.open(hit, scope) { search.isCurrent(generation) }
             } else if case let .company(result) = hit.origin, let global = actions.globalSearch {
-                opened = await global.open(result)
+                opened = await global.open(result) { search.isCurrent(generation) }
             } else {
                 opened = false
             }
@@ -1320,12 +1320,13 @@ struct HomeScreen: View {
     /// Desktop `openGlobalEvent`: the message is checked again, then its room
     /// opens. A failure is the generic error, as there.
     private func openResult(_ result: CompanySearchResult) {
-        guard let global = actions.globalSearch, openingResultID == nil else { return }
+        guard let global = actions.globalSearch, let search, openingResultID == nil else { return }
+        let generation = search.generation
         openingResultID = result.id
         Task { @MainActor in
-            let opened = await global.open(result)
+            let opened = await global.open(result) { search.isCurrent(generation) }
             openingResultID = nil
-            if !opened {
+            if !opened, search.isCurrent(generation) {
                 actionFailure &+= 1
                 AccessibilityNotification.Announcement(copy(.errorGeneric)).post()
             }

@@ -799,6 +799,24 @@ final class LiveAppModel {
             return false
         }
         signOutInProgress = true
+        do {
+            try await current.runtime.beginRecoverySignOut()
+        } catch {
+            signOutInProgress = false
+            signOutFailureToken &+= 1
+            return false
+        }
+        defer { current.runtime.endRecoverySignOut() }
+        do {
+            guard !Task.isCancelled, context?.runtime === current.runtime else {
+                throw LocalSignOutFailure.identityChanged
+            }
+            _ = try current.runtime.requireRecoverySignOutReceipt()
+        } catch {
+            signOutInProgress = false
+            signOutFailureToken &+= 1
+            return false
+        }
         personalChatRestoreSession.beginSignOut()
         liveMatrix?.clearPersonalChatClaimChecks()
         // Phone approvals: fence any in-flight set-up, revoke this iPhone's
@@ -839,13 +857,16 @@ final class LiveAppModel {
         await current.runtime.pause()
 
         do {
+            guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
+            let recoverySavePresent = try current.runtime.requireRecoverySignOutReceipt()
             _ = try localSignOut.signOut(
                 installation: current.installation,
                 session: current.runtime.ticket,
                 sessionStore: current.sessionStore,
                 domainStore: current.domainStore,
                 recoveryStore: recovery,
-                confirmedRecoverySaved: confirmedRecoverySaved || recoveryKeySavedOnThisPhone
+                confirmedRecoverySaved: confirmedRecoverySaved || recoveryKeySavedOnThisPhone,
+                recoverySavePresent: recoverySavePresent
             )
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -886,11 +907,12 @@ final class LiveAppModel {
         } catch {
             // A staging failure rolls the active namespace back. Recompose the
             // current product instead of pretending sign-out succeeded.
-            context = current
-            personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
+            let remaining = context ?? current
+            context = remaining
+            personalChatRestoreSession.abortSignOut(installationID: remaining.installation.id)
             signOutInProgress = false
             signOutFailureToken &+= 1
-            publishSignedIn(current)
+            publishSignedIn(remaining)
             return false
         }
     }
@@ -6892,7 +6914,8 @@ final class LiveAppModel {
                 marker: marker,
                 recoveryStore: recovery,
                 directories: MatrixStoreDirectory(),
-                reader: reader
+                reader: reader,
+                recoveryOperations: current.runtime.recoveryOperations
             )
             builtRuntime = runtime
             resumeRecoveryJournal(session: ticket, sessionStore: current.sessionStore)

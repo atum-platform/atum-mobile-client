@@ -338,6 +338,7 @@ extension GroupRoomLive {
 final class GroupThreadsCoordinator {
     /// The screen pushed over the open chat, if any.
     private(set) var destination: GroupThreadDestination?
+    @ObservationIgnored private var pendingSearchReply: (GroupThreadDestination, ObjectIdentifier)?
 
     /// The navigation binding's write: a pop to the chat or further.
     func setDestination(_ next: GroupThreadDestination?) {
@@ -398,10 +399,29 @@ final class GroupThreadsCoordinator {
         self.destination = destination
     }
 
+    /// The room opens before its SwiftUI host attaches the thread reader.
+    /// Keep the exact reply with the room and session until that reader is ready.
+    func routeSearchReply(_ target: ChatSearchEventTarget, session: ObjectIdentifier) {
+        guard let rootID = target.threadRootID else { return }
+        pendingSearchReply = (.thread(roomID: target.roomID, rootID: rootID,
+                                      focusEventID: target.eventID), session)
+        openPendingSearchReply()
+    }
+
+    func clearPendingSearchReply() { pendingSearchReply = nil }
+
+    private func openPendingSearchReply() {
+        guard let (reply, session) = pendingSearchReply, let live = live(for: reply.roomID),
+              live.key.session == session, live.offersThreads else { return }
+        pendingSearchReply = nil
+        open(reply)
+    }
+
     /// Ensures one live reader for this chat and key, replacing any other.
     func ensure(_ key: GroupRoomLive.Key, make: () -> GroupRoomLive?) {
         if let live, live.key == key {
             live.start()
+            openPendingSearchReply()
             return
         }
         live?.stop()
@@ -410,6 +430,7 @@ final class GroupThreadsCoordinator {
         }
         live = make()
         live?.start()
+        openPendingSearchReply()
     }
 
     /// The chat left (or lost eligibility): close its reads and pushed screen.

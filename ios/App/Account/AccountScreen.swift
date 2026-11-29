@@ -45,6 +45,7 @@ struct AccountScreen: View {
     @State private var recoverySheet: RecoverySheet?
     @State private var securityPresented = false
     @State private var unsavedKeyBeforeSignOut: PendingRecoverySave?
+    @State private var checkLegacyKeyAfterSave = false
     @State private var founderDraftPresented = false
     @State private var confirmsSignOut = false
     @State private var signOutError = false
@@ -238,13 +239,21 @@ struct AccountScreen: View {
                 SecuritySheet(design: design, actions: security)
             }
         }
-        .sheet(item: $unsavedKeyBeforeSignOut) { pending in
+        .sheet(item: $unsavedKeyBeforeSignOut, onDismiss: {
+            guard checkLegacyKeyAfterSave else { return }
+            checkLegacyKeyAfterSave = false
+            beginExistingSignOut()
+        }) { pending in
             if let security = actions.security {
                 NavigationStack {
                     RecoveryKeySaveView(
                         design: design, id: pending.id, actions: security,
                         mode: .beforeSignOut(signOut: {
-                            let result = await actions.signOut(true)
+                            if presentation.holdsRecoveryKey && !presentation.recoveryKeySavedOnThisPhone {
+                                checkLegacyKeyAfterSave = true
+                                return true
+                            }
+                            let result = await actions.signOut(false)
                             if !result { signOutError = true }
                             return result
                         }),
@@ -325,14 +334,22 @@ struct AccountScreen: View {
 
     private func beginSignOut() {
         guard let security = actions.security else { return beginExistingSignOut() }
-        // A key generated on this phone whose save is unconfirmed would be
-        // stranded by signing out: offer it first (ML5 contract). Any read
-        // failure keeps today's sign-out path.
+        // The live path waits for key setup and reads the local receipt.
         Task {
-            if let id = await security.snapshot()?.pendingSaveID {
-                unsavedKeyBeforeSignOut = PendingRecoverySave(id: id)
-            } else {
-                beginExistingSignOut()
+            do {
+                let id: UUID?
+                if let pending = security.pendingSaveForSignOut {
+                    id = try await pending()
+                } else {
+                    id = await security.snapshot()?.pendingSaveID
+                }
+                if let id {
+                    unsavedKeyBeforeSignOut = PendingRecoverySave(id: id)
+                } else {
+                    beginExistingSignOut()
+                }
+            } catch {
+                signOutError = true
             }
         }
     }

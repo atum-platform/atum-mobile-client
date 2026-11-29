@@ -347,8 +347,8 @@ final class MatrixSecurityTests: XCTestCase {
         try await phone.pause()
     }
 
-    func testPinnedBinaryCanSupersedeBackupCreatedAfterAbsenceCheck() async throws {
-        let server = try SecurityFixtureHomeserver(insertCompetingBackupBeforeCreate: true)
+    func testExplicitSetupPreservesBackupCreatedAfterAbsenceCheck() async throws {
+        let server = try SecurityFixtureHomeserver()
         defer { server.stop() }
         let endpoint = try await server.start()
         let phone = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: true, oauth: true)
@@ -356,13 +356,72 @@ final class MatrixSecurityTests: XCTestCase {
         await sdk.waitForE2eeInitializationTasks()
         let backupExists = try await sdk.backupExistsOnServer()
         XCTAssertFalse(backupExists)
-        _ = try await sdk.enableRecovery(
+        do {
+            try await MatrixLiveRuntime.requireSafeRecoveryCreation { try await sdk.backupExistsOnServer() }
+        } catch {
+            XCTAssertEqual(error as? MatrixSecurityFailure, .recoveryNotReady)
+        }
+        XCTAssertTrue(server.recoveryWrites.isEmpty)
+
+        let other = try await fixtureClient(endpoint, device: "OTHER", autoCrossSigning: false, oauth: true)
+        await other.encryption().waitForE2eeInitializationTasks()
+        _ = try await other.encryption().enableRecovery(
             waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
         )
-        XCTAssertEqual(server.activeBackupVersion, "2")
-        XCTAssertEqual(server.recoveryWrites.filter { $0.contains("backup") },
-                       ["create competing backup", "create backup"])
+        let established = try server.recoveryFingerprint()
+        do {
+            try await MatrixLiveRuntime.requireSafeRecoveryCreation { try await sdk.backupExistsOnServer() }
+        } catch {
+            XCTAssertEqual(error as? MatrixSecurityFailure, .existingRecovery)
+        }
+        XCTAssertEqual(try server.recoveryFingerprint(), established)
+        XCTAssertEqual(server.activeBackupVersion, "1")
+        XCTAssertEqual(server.recoveryWrites.filter { $0.contains("backup") }, ["create backup"])
+        try await other.pause()
         try await phone.pause()
+    }
+
+    func testSignOutWaitsForSuspendedSetupAndRequiresItsNewReceiptToBeSaved() async throws {
+        let gate = MatrixRecoveryOperationGate()
+        let id = UUID()
+        var receipt: MatrixRecoverySaveStore.Record?
+        var finishSetup: CheckedContinuation<Void, Never>?
+        let setup = Task { @MainActor in
+            try gate.beginOperation()
+            defer { gate.endOperation() }
+            await withCheckedContinuation { finishSetup = $0 }
+            receipt = .init(userID: "@me:example.org", deviceID: "PHONE", id: id,
+                            storageKeyID: nil, pendingKey: "fixture-recovery-key")
+        }
+        await waitFor { finishSetup != nil }
+        XCTAssertNil(receipt, "the sign-out prompt would see no pending key yet")
+
+        var signOutStarted = false
+        var reachedDestructiveBoundary = false
+        let signOut = Task { @MainActor in
+            signOutStarted = true
+            try await gate.beginSignOut()
+            defer { gate.endSignOut() }
+            _ = try gate.requireSignOutReceipt { receipt }
+            reachedDestructiveBoundary = true
+        }
+        await waitFor { signOutStarted }
+        XCTAssertFalse(reachedDestructiveBoundary)
+        finishSetup?.resume()
+        try await setup.value
+        do {
+            try await signOut.value
+            XCTFail("sign-out authorized a newly generated unsaved key")
+        } catch {
+            XCTAssertEqual(error as? LocalSignOutFailure, .confirmationRequired)
+        }
+        XCTAssertFalse(reachedDestructiveBoundary)
+        XCTAssertEqual(receipt?.pendingSaveID, id)
+        receipt = .init(userID: "@me:example.org", deviceID: "PHONE", id: id,
+                        storageKeyID: "saved-storage-key", pendingKey: nil)
+        try await gate.beginSignOut()
+        defer { gate.endSignOut() }
+        XCTAssertTrue(try gate.requireSignOutReceipt { receipt }, "the saved receipt is included in cleanup")
     }
 
     func testPinnedBinaryResetDeletesRecoveryBeforeOAuthApproval() async throws {
@@ -502,7 +561,6 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private enum Failure: Error { case unreachable }
     private let listener: NWListener
     private var requireSigningApproval: Bool
-    private let insertCompetingBackupBeforeCreate: Bool
     private let queue = DispatchQueue(label: "MatrixSecurityTests.fixture")
     private var accountData: [String: [String: Any]] = [:]
     private var deviceKeys: [String: [String: Any]] = [:]
@@ -513,9 +571,8 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private var messages: [String] = []
     private var writes: [String] = []
 
-    init(requireSigningApproval: Bool = false, insertCompetingBackupBeforeCreate: Bool = false) throws {
+    init(requireSigningApproval: Bool = false) throws {
         self.requireSigningApproval = requireSigningApproval
-        self.insertCompetingBackupBeforeCreate = insertCompetingBackupBeforeCreate
         let config = NWParameters.tcp
         config.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: config)
@@ -657,12 +714,6 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
         }
         if path.hasSuffix("/room_keys/version") || path.hasSuffix("/room_keys/version/1") {
             if method == "POST" {
-                // Model an independent device's create between the native
-                // GET for the current version and this unconditional POST.
-                if insertCompetingBackupBeforeCreate, backup == nil {
-                    writes.append("create competing backup")
-                    backup = ["version": "1"]
-                }
                 let version = backup == nil ? "1" : "2"
                 writes.append("create backup")
                 backup = payload.merging(["version": version, "count": 0, "etag": "fixture"]) { _, new in new }
