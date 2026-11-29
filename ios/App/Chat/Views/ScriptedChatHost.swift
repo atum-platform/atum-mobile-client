@@ -886,6 +886,7 @@ struct ScriptedChatHost: View {
     @MainActor private var scriptedWorkCalls: WorkSelectionCalls {
         WorkSelectionCalls(
             read: { _, isCurrent in
+                await Self.slowWorkRead()
                 guard isCurrent() else { throw ScriptedReadFailure() }
                 return scriptedWorkSnapshot
             },
@@ -941,6 +942,15 @@ struct ScriptedChatHost: View {
     private static func slowOfferRead() async {
         guard pickerReads.contains("slow-offer") else { return }
         try? await Task.sleep(for: .seconds(20))
+    }
+
+    /// `-AtumScriptedPickerReads slow-work` (R16 L7, desktop #190's Work
+    /// startup hold): the Work selection read answers after 3 s (inside the
+    /// picker read's 4 s source limit), so the
+    /// chip's pulsing hold can be seen and captured before it names the plan.
+    private static func slowWorkRead() async {
+        guard pickerReads.contains("slow-work") else { return }
+        try? await Task.sleep(for: .seconds(3))
     }
 
     /// `-AtumScriptedTraining required`: the account has no current

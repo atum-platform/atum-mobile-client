@@ -877,6 +877,7 @@ struct HomeScreen: View {
     /// `HomeAccountFace`). There is no separate bell on the phone.
     private var accountButton: some View {
         HomeAccountFace(design: design, name: accountName, art: accountArt, items: attentionItems,
+                        settingsOpen: router.isAccountPresented,
                         openSettings: { router.presentAccount() }) { kind in
             switch kind {
             case .signIn: actions.reauthenticateDomain?()
