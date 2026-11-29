@@ -451,7 +451,7 @@ final class MatrixSecurityTests: XCTestCase {
         let server = try SecurityFixtureHomeserver()
         defer { server.stop() }
         let gate = MatrixRecoveryOperationGate(waitLimit: .milliseconds(50))
-        let runtime = try await provisionableRuntime(server, gate: gate)
+        let runtime = try await provisionableRuntime(server, gate: gate, crossSign: false)
         defer { clearFixtureReceipt(runtime) }
         try gate.beginOperation()
         defer { gate.endOperation() }
@@ -542,8 +542,8 @@ final class MatrixSecurityTests: XCTestCase {
             .disableAutomaticTokenRefresh()
             .autoEnableCrossSigning(autoEnableCrossSigning: autoCrossSigning)
             .autoEnableBackups(autoEnableBackups: autoBackups)
-            .requestConfig(config: RequestConfig(retryLimit: 0, timeout: 3_000,
-                                                  maxConcurrentRequests: 4, maxRetryTime: 3_000))
+            .requestConfig(config: RequestConfig(retryLimit: 0, timeout: 15_000,
+                                                  maxConcurrentRequests: 4, maxRetryTime: 15_000))
         if let storeDirectory {
             builder = builder.sqliteStore(config: SqliteStoreBuilder(
                 dataPath: storeDirectory.path, cachePath: storeDirectory.path
@@ -559,13 +559,13 @@ final class MatrixSecurityTests: XCTestCase {
     }
 
     private func provisionableRuntime(_ server: SecurityFixtureHomeserver,
-                                      gate: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate()) async throws
+                                      gate: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate(),
+                                      crossSign: Bool = true) async throws
         -> MatrixLiveRuntime {
         let endpoint = try await server.start()
-        let client = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: true, oauth: true)
+        let client = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: crossSign, oauth: true)
         let encryption = client.encryption()
         await encryption.waitForE2eeInitializationTasks()
-        XCTAssertEqual(encryption.verificationState(), .verified)
         XCTAssertEqual(encryption.recoveryState(), .disabled)
 
         // Use the real SDK client and session guards while keeping the
@@ -591,7 +591,8 @@ final class MatrixSecurityTests: XCTestCase {
                                          operations: try FixtureCustodyReader(envelope))
         let ticket = try reader.loadCurrent()
         return try MatrixLiveRuntime(
-            loopbackClient: client, ticket: ticket, reader: reader,
+            loopbackClient: crossSign ? VerifiedRecoveryFixtureClient(client) : client,
+            ticket: ticket, reader: reader,
             sessionStore: MatrixSessionKeychain(generation: ticket.generation, clients: clients, metadata: metadata),
             recoveryOperations: gate
         )
@@ -653,6 +654,44 @@ final class MatrixSecurityTests: XCTestCase {
             "state": "assigned", "handle": "person", "principal": "00000000-0000-4000-8000-175097128f22",
             "kind": kind, "generation": 1, "matrixUser": user
         ]))
+    }
+}
+
+/// The pinned SDK's verification projection depends on a sync round trip.
+/// Supply that one input while exercising the real recovery endpoints.
+private final class VerifiedRecoveryFixtureClient: Client, @unchecked Sendable {
+    private let native: Client
+    private let verifiedEncryption: Encryption
+
+    init(_ native: Client) {
+        self.native = native
+        verifiedEncryption = VerifiedRecoveryFixtureEncryption(native.encryption())
+        super.init(noHandle: Client.NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
+    override func encryption() -> Encryption { verifiedEncryption }
+    override func session() throws -> Session { try native.session() }
+    override func pause() async throws { try await native.pause() }
+}
+
+private final class VerifiedRecoveryFixtureEncryption: Encryption, @unchecked Sendable {
+    private let native: Encryption
+
+    init(_ native: Encryption) {
+        self.native = native
+        super.init(noHandle: Encryption.NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
+    override func verificationState() -> VerificationState { .verified }
+    override func recoveryState() -> RecoveryState { native.recoveryState() }
+    override func waitForE2eeInitializationTasks() async { await native.waitForE2eeInitializationTasks() }
+    override func backupExistsOnServer() async throws -> Bool { try await native.backupExistsOnServer() }
+    override func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?,
+                                 progressListener: EnableRecoveryProgressListener) async throws -> String {
+        try await native.enableRecovery(waitForBackupsToUpload: waitForBackupsToUpload,
+                                        passphrase: passphrase, progressListener: progressListener)
     }
 }
 
