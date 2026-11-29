@@ -93,3 +93,5 @@ Measure warm open, offline relaunch, cold miss and throttled refresh in the
 assembled iPhone build. Compare tap-to-navigation and tap-to-usable-rows and
 verify the reading anchor through refresh. The separate transcript blip
 diagnosis has its own integration handoff.
+
+- 30 Nov 2026 (coordinator): hosted full run 46303344829/46303348669 on 8113b38e failed to compile: `roomIsEncrypted` was a `let` after L4-A made it refreshable (`private(set) var` now), and `lookGallery()` returns an optional (nil = 404/older platform → `.unavailable`, keeping the last good gallery).

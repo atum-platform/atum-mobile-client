@@ -7511,7 +7511,12 @@ final class LiveAppModel {
         lookGalleryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let result: Result<[LookPack], NativeDisplayRefresh.Condition>
-            do { result = .success(try await client.lookGallery().items) }
+            // A missing gallery (older platform, 404) is unavailable, not empty:
+            // the last good account-scoped gallery stays.
+            do {
+                if let gallery = try await client.lookGallery() { result = .success(gallery.items) }
+                else { result = .failure(.unavailable) }
+            }
             catch { result = .failure(self.displayCondition(for: error)) }
             guard self.domainClient === client, self.appAccountGeneration == generation,
                   !self.signOutInProgress else { return }

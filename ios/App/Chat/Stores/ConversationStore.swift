@@ -158,7 +158,7 @@ final class LiveConversationStore: ConversationStore {
     private(set) var kind: RoomKind
     let title: String
     let ownUserID: String
-    let roomIsEncrypted: Bool?
+    private(set) var roomIsEncrypted: Bool?
     let mediaComposer: ChatMediaComposerState
     let turnStop: AssistantTurnStopController
     /// The reopened store has read a transcript that can identify the turn.
