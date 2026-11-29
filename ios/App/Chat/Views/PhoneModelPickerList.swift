@@ -32,6 +32,7 @@ struct PhoneModelPickerList: View {
     let rows: [Row]
     let context: Context
     let savingRowID: String?
+    let savingRow: Row?
     let saveFailed: Bool
     /// The levels the current Atum model accepts (the composer's picker only:
     /// a destination's default has no level of its own to write).
@@ -86,7 +87,7 @@ struct PhoneModelPickerList: View {
     /// `initialQuery` and `initialFilter` start the list in a searched or filtered
     /// state, for previews, the simulator slice and UI tests; the app passes neither.
     init(design: LiveDesign, matrixAccountID: String, destinationID: String, rows: [Row],
-         context: Context, savingRowID: String?, saveFailed: Bool,
+         context: Context, savingRowID: String?, savingRow: Row? = nil, saveFailed: Bool,
          preferenceStore: ModelPickerPreferencesStore = ModelPickerPreferencesStore(),
          initialQuery: String = "", initialFilter: PhoneModelPickerFilter = .none,
          thinking: PhoneModelPickerProjection.Thinking? = nil,
@@ -113,6 +114,7 @@ struct PhoneModelPickerList: View {
         self.rows = rows
         self.context = context
         self.savingRowID = savingRowID
+        self.savingRow = savingRow
         self.saveFailed = saveFailed
         self.thinking = thinking
         self.savingEffort = savingEffort
@@ -481,7 +483,7 @@ struct PhoneModelPickerList: View {
         guard let work else { return [] }
         let relayLine = providerStatuses.contains(where: { $0.source == .chatGPT })
         return work.rows.filter { row in
-            if relayLine, row.id.plan == .codex, !row.selected { return false }
+            if relayLine, row.id.plan == .codex, !row.selected, row.id != work.saving { return false }
             if filter.favoritesOnly || filter.connection != nil { return false }
             guard !trimmedQuery.isEmpty else { return true }
             let words = row.displayName + " " + copy.text(.planAccount, [.text(row.id.plan.productName)])
@@ -598,17 +600,20 @@ struct PhoneModelPickerList: View {
     /// The sections as drawn: the short list unless a search, a filter or
     /// "Show all models" is looking at every model.
     private var shortlisted: (sections: [PhoneModelPickerSection], hidden: Int) {
-        PhoneModelPickerShortlist.sections(sections, showAll: showsAll || browsing) { $0.stableID == savingRowID }
+        PhoneModelPickerShortlist.sections(sections, showAll: showsAll || browsing) {
+            $0.isSavedChoice || $0.stableID == savingRowID
+        }
     }
 
-    /// The cloud rows, each model once: a ChatGPT relay model the Work plan
-    /// lists too is drawn only as its Work row. A connection filter looks at
-    /// the relay's own list, where Work rows are not drawn, so it keeps them.
+    /// Prefer Work when the list shows an actionable duplicate. Hold on to
+    /// the in-flight row through catalog changes so its progress stays visible.
     private var listedRows: [Row] {
-        guard let work, filter.connection == nil else { return rows }
-        let relayLine = providerStatuses.contains(where: { $0.source == .chatGPT })
-        let drawn = work.rows.filter { !relayLine || $0.id.plan != .codex || $0.selected }
-        return PhoneModelPickerProjection.withoutWorkDuplicates(rows, work: drawn)
+        var available = rows
+        if let savingRow, !available.contains(where: { $0.stableID == savingRow.stableID }) {
+            available.append(savingRow.readOnly())
+        }
+        return PhoneModelPickerProjection.withoutWorkDuplicates(available, work: shownWork.rows,
+                                                                savingRowID: savingRowID)
     }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -703,7 +708,7 @@ struct PhoneModelPickerList: View {
             // disabled (SwiftUI would grey its whole label); a tap on it, or on a
             // row that is busy saving, does nothing (`choose`). Only a row that
             // cannot be chosen at all is dimmed.
-            .disabled(!row.selectable && !row.selected)
+            .disabled(row.namePending || (!row.selectable && !row.selected))
             .accessibilityValue(row.selected ? copy.text(.current) : "")
             .accessibilityAddTraits(row.selected ? .isSelected : [])
             .accessibilityIdentifier("phone.model.row.\(row.accessibilityID)")

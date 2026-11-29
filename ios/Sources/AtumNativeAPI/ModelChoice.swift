@@ -189,7 +189,7 @@ public enum ManagedModelLineup {
 
     public static func displayAlias(for alias: String) -> String {
         switch alias {
-        case "binh-minh", "default", "google-protected": defaultAlias
+        case "binh-minh": defaultAlias
         default: alias
         }
     }
@@ -214,9 +214,9 @@ public enum ManagedModelLineup {
 /// Luna"), as desktop does (`matrixPlainModelName`, atum-desktop #186).
 public enum ManagedModelName {
     public static func name(alias: String, displayName: String, providerModel: String) -> String? {
-        if !ManagedModelLineup.servedAliases.contains(ManagedModelLineup.displayAlias(for: alias)),
-           let named = ModelDisplayName.showable(displayName) {
-            return named
+        let offeredName = ModelDisplayName.showable(displayName)
+        if !ManagedModelLineup.servedAliases.contains(alias), let offeredName {
+            return offeredName
         }
         let reference = providerModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let segments = reference.split(separator: "/", omittingEmptySubsequences: false)
@@ -224,8 +224,8 @@ public enum ManagedModelName {
               !ModelDisplayName.isRetiredMoniker(reference),
               segments.allSatisfy({ $0.range(of: #"^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$"#,
                                               options: .regularExpression) != nil }),
-              let model = segments.last else { return nil }
-        return ModelDisplayName.resolved(model: String(model))
+              let model = segments.last else { return offeredName }
+        return ModelDisplayName.resolved(model: String(model)) ?? offeredName
     }
 }
 
@@ -234,20 +234,24 @@ public enum ManagedModelName {
 /// with neither has no name yet, and nothing stands in for it.
 public struct ManagedModelNames: Equatable, Sendable {
     private var names: [String: String]
+    private let offeredAliases: Set<String>
 
     public init(offer: ManagedModelSnapshot? = nil, cached: [String: String] = [:]) {
         names = cached.compactMapValues(ModelDisplayName.showable)
-        var offered: [String: String] = [:]
+        offeredAliases = Set(offer?.models.map(\.alias) ?? [])
         for model in offer?.models ?? [] {
-            let alias = ManagedModelLineup.displayAlias(for: model.alias)
-            if let name = model.name, model.alias == alias || offered[alias] == nil {
-                offered[alias] = name
-            }
+            names[model.alias] = model.name
         }
-        names.merge(offered) { _, current in current }
     }
 
-    public subscript(alias: String) -> String? { names[ManagedModelLineup.displayAlias(for: alias)] }
+    /// Prefer the selected alias's own offer or remembered name. Only a
+    /// documented runtime equivalent can fall back to a served alias.
+    func pickerAlias(for alias: String) -> String {
+        if offeredAliases.contains(alias) || names[alias] != nil { return alias }
+        return ManagedModelLineup.displayAlias(for: alias)
+    }
+
+    public subscript(alias: String) -> String? { names[pickerAlias(for: alias)] }
 
     public var all: [String: String] { names }
 }

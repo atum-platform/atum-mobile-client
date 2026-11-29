@@ -616,6 +616,7 @@ private struct ComposerModelChoiceButton: View {
 
     @State private var snapshot: ManagedModelSnapshot?
     @State private var destination: ManagedModelDestinationSnapshot?
+    @State private var destinationReadState = PhoneModelPickerReadState.unavailable
     /// The row a successful pick wrote, so the chip names it at once with
     /// that row's own name and mark. A newer readback that saves something
     /// else drops it (`PhoneModelPickerProjection.reconciled`).
@@ -625,6 +626,7 @@ private struct ComposerModelChoiceButton: View {
     @State private var accountState = PhoneModelPickerAccount()
     /// The assistant's Work selection, including acknowledged picks from the sheet.
     @State private var work: PhoneModelPickerWorkSelection?
+    @State private var cloudWriteRevision: Int64?
     @State private var readLifetime = ModelPickerLifetime()
     /// Every read of the first load has answered (or given up). Before that a
     /// cloud face is not drawn: the Work read after it may answer instead.
@@ -675,6 +677,7 @@ private struct ComposerModelChoiceButton: View {
                     onDestination: { adopt(destination: $0) },
                     accountState: accountState,
                     onPick: { row, revision in
+                        cloudWriteRevision = revision
                         adopt(workSelection: .init(revision: revision, selection: nil))
                         picked = row.map {
                             .init(row: $0, destinationRevision: destination?.revision,
@@ -683,6 +686,7 @@ private struct ComposerModelChoiceButton: View {
                     },
                     onWorkPick: { saved in
                         picked = nil
+                        cloudWriteRevision = nil
                         adopt(workSelection: saved)
                     }
                 )
@@ -720,12 +724,12 @@ private struct ComposerModelChoiceButton: View {
             adopt(offer: value)
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-        var destinationAnswered = true
         if let destinations {
+            destinationReadState = .loading
             let result = await destinations.read()
             guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
             if case let .value(value) = result { adopt(destination: value) }
-            destinationAnswered = result.state != .failed
+            destinationReadState = result.state
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
         // The Work selection answers ahead of the cloud choice (desktop #143).
@@ -742,7 +746,7 @@ private struct ComposerModelChoiceButton: View {
             await accountState.reload(readAccount)
         }
         guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-        readsSettled = destinationAnswered && work?.value?.readState != .failed
+        readsSettled = destinationReadState != .failed
     }
 
     private var answeringWork: WorkModelSelection? {
@@ -766,6 +770,7 @@ private struct ComposerModelChoiceButton: View {
     private func adopt(destination value: ManagedModelDestinationSnapshot) {
         guard value.revision >= destination?.revision ?? .min else { return }
         destination = value
+        destinationReadState = .ready
         picked = PhoneModelPickerProjection.reconciled(picked, destination: value, offer: snapshot)
     }
 
@@ -789,9 +794,14 @@ private struct ComposerModelChoiceButton: View {
     /// guess while the reads are in flight. Its mark is the one the picker
     /// row draws, its connection label included.
     private var shown: PhoneModelPickerProjection.ChipShown? {
-        PhoneModelPickerProjection.shownChip(
-            settled: readsSettled && answeringWork == nil, picked: picked != nil, work: workFace, cloud: face,
-            remembered: ModelNameMemory.face(for: modelFaceKey))
+        let cloudConfirmed = PhoneModelPickerProjection.cloudSelectionConfirmed(
+            work: work?.value, expectsWork: destinations?.makeWorkSelection != nil,
+            cloudWriteRevision: cloudWriteRevision == destination?.revision ? cloudWriteRevision : nil
+        )
+        return PhoneModelPickerProjection.shownChip(
+            settled: readsSettled && cloudConfirmed, picked: picked != nil, work: workFace, cloud: face,
+            remembered: ModelNameMemory.face(for: modelFaceKey),
+            destinationIsRemembered: destination != nil && destinationReadState == .unavailable)
     }
 
     private static func cloudFace(_ shown: PhoneModelPickerProjection.ChipShown?)

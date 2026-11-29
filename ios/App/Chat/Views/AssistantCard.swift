@@ -834,9 +834,12 @@ struct AssistantCard: View {
                                                     offer: modelSnapshot, account: modelAccount.value,
                                                     names: ModelNameMemory.names(for: modelFaceKey))
         let settled = modelFaceSettled && modelDestinationReadState != .loading && modelDestinationReadState != .failed
-            && work?.readState != .failed && answeringWork == nil
+            && PhoneModelPickerProjection.cloudSelectionConfirmed(work: work,
+                                                                  expectsWork: modelDestinations?.makeWorkSelection != nil)
         return PhoneModelPickerProjection.shownChip(settled: settled, picked: false, work: workFace,
-                                                    cloud: cloud, remembered: ModelNameMemory.face(for: modelFaceKey))
+                                                    cloud: cloud, remembered: ModelNameMemory.face(for: modelFaceKey),
+                                                    destinationIsRemembered: modelDestination != nil
+                                                        && modelDestinationReadState == .unavailable)
     }
 
     /// "Loading model…" until a real model is known, as the composer chip.

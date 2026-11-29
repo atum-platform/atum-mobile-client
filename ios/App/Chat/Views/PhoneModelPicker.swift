@@ -32,7 +32,8 @@ private struct ModelPickerRefreshModifier: ViewModifier {
 /// so nothing draws a retired moniker or a default while its reads are in flight.
 @MainActor
 enum ModelNameMemory {
-    private static let aliasKey = "atum.model-picker.model-names.v2"
+    /// Older entries could store a protected offer under the everyday alias.
+    private static let aliasKey = "atum.model-picker.model-names.v3"
     private static let faceKey = "atum.model-picker.assistant-model-labels.v1"
     private static var store: UserDefaults { .standard }
     private static var aliases = store.dictionary(forKey: aliasKey) as? [String: [String: String]] ?? [:]
@@ -129,7 +130,8 @@ struct PhoneConversationModelPicker: View {
     @State private var lifetime = ModelPickerLifetime()
     @State private var unavailable = false
     @State private var loadFailed = false
-    @State private var savingRowID: String?
+    @State private var savingRow: PhoneModelPickerProjection.Row?
+    private var savingRowID: String? { savingRow?.stableID }
     /// The Atum row a successful 1.1 pick wrote, so the check follows the
     /// write even before a new 1.3 read returns.
     @State private var pickedAtum: PhoneModelPickerProjection.ChipPick?
@@ -151,6 +153,7 @@ struct PhoneConversationModelPicker: View {
     /// W4-Y2: this picker's Work selection, made when it opens and retired
     /// when it closes. Opening reads it; only a Work row's tap writes it.
     @State private var work: PhoneModelPickerWorkSelection?
+    @State private var cloudWriteRevision: Int64?
 
     private struct ConversationModelWrite: Hashable, Sendable {
         let model: String
@@ -196,10 +199,11 @@ struct PhoneConversationModelPicker: View {
     /// loads or after it fails, neither the 1.1 offer nor a cached 1.3
     /// snapshot stands in, so the line-up is drawn read-only and unchecked and
     /// `choose` writes nothing. A destination read the server does not offer
-    /// (`unavailable`) leaves the 1.1 offer as the authority, as before W4-X2.
+    /// (`unavailable`) leaves the 1.1 offer as the authority when there is
+    /// no retained destination choice.
     private var atumWritable: Bool {
         guard destinations != nil else { return true }
-        return destinationReadState == .ready || destinationReadState == .unavailable
+        return destinationReadState == .ready || (destinationReadState == .unavailable && destination == nil)
     }
 
     private var rows: [PhoneModelPickerProjection.Row] {
@@ -210,12 +214,20 @@ struct PhoneConversationModelPicker: View {
         )
         let subscriptions = PhoneModelPickerProjection.subscriptions(
             destination, destination: cloudDestination, account: account,
-            destinationReady: destinationReadState == .ready
-        ).map { pickedAtumModel == nil ? $0 : $0.selecting(false) }
+            destinationReady: destinationReadState == .ready,
+            cloudSelectionConfirmed: cloudSelectionConfirmed
+        )
         return PhoneModelPickerProjection.yieldingToWork(atum + subscriptions, answering: answeringWork)
     }
 
     private var modelFaceKey: String? { destinations?.faceKey ?? actions?.faceKey }
+
+    private var cloudSelectionConfirmed: Bool {
+        pickedAtumModel == nil && PhoneModelPickerProjection.cloudSelectionConfirmed(
+            work: work?.value, expectsWork: destinations?.makeWorkSelection != nil,
+            cloudWriteRevision: cloudWriteRevision == destination?.revision ? cloudWriteRevision : nil
+        )
+    }
 
     /// The Work model that answers now, unless a cloud pick replaced it.
     private var answeringWork: WorkModelSelection? {
@@ -266,7 +278,7 @@ struct PhoneConversationModelPicker: View {
                                            isSelectionCurrent: { lifetime.isCurrent(confirming.selection) },
                                            onConfirmed: { confirmed(confirming, status: $0) },
                                            onKeep: { self.confirming = nil })
-            } else if !rows.isEmpty || !handoffs.isEmpty || work?.rows.isEmpty == false {
+            } else if !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false {
                 PhoneModelPickerList(
                     design: design,
                     matrixAccountID: actions?.matrixAccountID ?? destinations?.matrixAccountID ?? "",
@@ -274,6 +286,7 @@ struct PhoneConversationModelPicker: View {
                     rows: rows,
                     context: .conversation,
                     savingRowID: savingRowID,
+                    savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     thinking: thinking,
                     savingEffort: savingEffort,
@@ -353,6 +366,7 @@ struct PhoneConversationModelPicker: View {
             await work.save(choice)
             guard let saved = work.value?.readySnapshot, saved.selection == choice else { return }
             pickedAtum = nil
+            cloudWriteRevision = nil
             onWorkPick(saved)
         }
     }
@@ -390,16 +404,16 @@ struct PhoneConversationModelPicker: View {
         guard workSaving == nil else { return }
         if row.isSubscription { return chooseSubscription(row) }
         let model = row.model
-        guard savingRowID == nil, savingEffort == nil, atumWritable, row.source == .atum,
-              row.selectable, !row.selected else { return }
+        guard savingRowID == nil, savingEffort == nil, atumWritable, !row.namePending, row.source == .atum,
+              rows.contains(where: { $0.stableID == row.stableID && $0.selectable && !$0.selected }) else { return }
         if let snapshot, let offer = snapshot.models.first(where: { $0.alias == model }) {
             guard offer.eligibility == .ready, let effort = offer.selectionEffort else { return }
-            savingRowID = row.stableID
+            savingRow = row
             save(snapshot, model: model, effort: effort)
             return
         }
         guard let destination = destinationRead.readySnapshot else { return }
-        savingRowID = row.stableID
+        savingRow = row
         saveDestination(destination, model: model)
     }
 
@@ -425,7 +439,7 @@ struct PhoneConversationModelPicker: View {
                 workFence == nil || workFence == workForThinking
             }
             guard !Task.isCancelled, work?.value != nil || workFence == nil else { return }
-            savingRowID = nil
+            savingRow = nil
             savingEffort = nil
             switch result {
             case let .saved(value):
@@ -460,11 +474,12 @@ struct PhoneConversationModelPicker: View {
         Task { @MainActor in
             let result = await destinations.save(snapshot, cloudDestination, model, operation)
             guard !Task.isCancelled, lifetime.isCurrent(selection) else { return }
-            savingRowID = nil
+            savingRow = nil
             switch result {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
+                cloudWriteRevision = value.revision
                 work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
                 onPick(nil, value.revision)
                 destinationWrites.settled()
@@ -490,12 +505,13 @@ struct PhoneConversationModelPicker: View {
         guard savingRowID == nil, savingEffort == nil, let destination = destinationRead.readySnapshot,
               destinations?.subscriptions?.save != nil,
               PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: destination, account: account) != nil else { return }
+                  row, snapshot: destination, account: account,
+                  cloudSelectionConfirmed: cloudSelectionConfirmed) != nil else { return }
         let selection = lifetime.beginSelection()
         guard row.source == .chatGPTPlan else {
             return writeSubscription(row, consent: nil, selection: selection)
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         Task { @MainActor in
             let decision = await ChatGPTTrainingGate.decide(source: row.source,
@@ -506,10 +522,10 @@ struct PhoneConversationModelPicker: View {
             case let .write(consent):
                 writeSubscription(row, consent: consent, selection: selection)
             case let .ask(status):
-                savingRowID = nil
+                savingRow = nil
                 confirming = PendingChatGPTTraining(row: row, status: status, selection: selection)
             case .failed:
-                savingRowID = nil
+                savingRow = nil
                 saveFailed = true
             }
         }
@@ -533,10 +549,11 @@ struct PhoneConversationModelPicker: View {
         lifetime.retire()
         work?.retire()
         work = nil
+        cloudWriteRevision = nil
         if destinationReadState == .loading { destinationRead.settle(.unavailable) }
         accountState.retire(keepingSettled: true)
         confirming = nil
-        savingRowID = nil
+        savingRow = nil
         savingEffort = nil
     }
 
@@ -548,12 +565,13 @@ struct PhoneConversationModelPicker: View {
               let save = destinations?.subscriptions?.save,
               row.source != .chatGPTPlan || consent != nil,
               let effort = PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: destination, account: account) else {
-            savingRowID = nil
+                  row, snapshot: destination, account: account,
+                  cloudSelectionConfirmed: cloudSelectionConfirmed) else {
+            savingRow = nil
             saveFailed = true
             return
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         let operation = subscriptionWrites.begin(SubscriptionWrite(
             connection: row.connectionID, model: row.model, revision: destination.revision))
@@ -562,11 +580,12 @@ struct PhoneConversationModelPicker: View {
                 lifetime.isCurrent(selection)
             }
             guard !Task.isCancelled, lifetime.isCurrent(selection) else { return }
-            savingRowID = nil
+            savingRow = nil
             switch result {
             case let .saved(value):
                 pickedAtum = nil
                 applyDestination(value)
+                cloudWriteRevision = value.revision
                 work?.recordSavedSelection(.init(revision: value.revision, selection: nil))
                 onPick(PhoneModelPickerProjection.settledDestinationPick(row, destination: value), value.revision)
                 subscriptionWrites.settled()
@@ -643,7 +662,8 @@ struct PhoneModelDestinationsPicker: View {
     }
     @State private var destinationReadState: PhoneModelPickerReadState = .loading
     @State private var offer: AssistantModelLoadResult?
-    @State private var savingRowID: String?
+    @State private var savingRow: PhoneModelPickerProjection.Row?
+    private var savingRowID: String? { savingRow?.stableID }
     @State private var saveFailed = false
     @State private var writes = ModelWriteRequests<DestinationModelWrite>()
     @State private var accountState = PhoneModelPickerAccount()
@@ -657,6 +677,7 @@ struct PhoneModelDestinationsPicker: View {
     @State private var lifetime = ModelPickerLifetime()
     /// W4-Y2: the same Work selection as the composer's picker.
     @State private var work: PhoneModelPickerWorkSelection?
+    @State private var cloudWriteRevision: Int64?
 
     private struct DestinationModelWrite: Hashable, Sendable {
         let destination: String
@@ -681,7 +702,7 @@ struct PhoneModelDestinationsPicker: View {
                                            isSelectionCurrent: { lifetime.isCurrent(confirming.selection) },
                                            onConfirmed: { confirmed(confirming, status: $0) },
                                            onKeep: { self.confirming = nil })
-            } else if !rows.isEmpty || !handoffs.isEmpty || work?.rows.isEmpty == false {
+            } else if !rows.isEmpty || savingRow != nil || !handoffs.isEmpty || work?.rows.isEmpty == false {
                 PhoneModelPickerList(
                     design: design,
                     matrixAccountID: actions.matrixAccountID,
@@ -689,6 +710,7 @@ struct PhoneModelDestinationsPicker: View {
                     rows: rows,
                     context: .cloudAssistant,
                     savingRowID: savingRowID,
+                    savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     planConnects: PhoneModelPickerList.planConnects(account),
                     makeConnectionsPoll: actions.subscriptions?.makeConnectionsPoll,
@@ -769,12 +791,21 @@ struct PhoneModelDestinationsPicker: View {
         saveFailed = false
         Task { @MainActor in
             await work.save(choice)
+            if work.value?.readySnapshot?.selection == choice { cloudWriteRevision = nil }
         }
     }
 
     private func cloudPickLanded(revision: Int64) {
+        cloudWriteRevision = revision
         work?.recordSavedSelection(.init(revision: revision, selection: nil))
         Task { @MainActor in await loadWork() }
+    }
+
+    private var cloudSelectionConfirmed: Bool {
+        PhoneModelPickerProjection.cloudSelectionConfirmed(
+            work: work?.value, expectsWork: actions.makeWorkSelection != nil,
+            cloudWriteRevision: cloudWriteRevision == snapshot?.revision ? cloudWriteRevision : nil
+        )
     }
 
     private func loadOffer(within budget: PhoneModelPickerRead, token: ModelPickerLifetime.Token) async {
@@ -799,7 +830,8 @@ struct PhoneModelDestinationsPicker: View {
         } ?? []
         return PhoneModelPickerProjection.yieldingToWork(atum + PhoneModelPickerProjection.subscriptions(
             snapshot, destination: destination, account: account,
-            destinationReady: destinationReadState == .ready
+            destinationReady: destinationReadState == .ready,
+            cloudSelectionConfirmed: cloudSelectionConfirmed
         ), answering: answeringWork)
     }
 
@@ -819,20 +851,16 @@ struct PhoneModelDestinationsPicker: View {
         guard workSaving == nil else { return }
         if row.isSubscription { return chooseSubscription(row) }
         guard savingRowID == nil, destinationReadState == .ready, let snapshot,
-              PhoneModelPickerProjection.canSelectAtumModel(
-                  row.model,
-                  snapshot: snapshot,
-                  destination: destination,
-                  cloudEligibleAliases: cloudEligibleAliases
-              ) else { return }
-        savingRowID = row.stableID
+              !row.namePending, row.source == .atum,
+              rows.contains(where: { $0.stableID == row.stableID && $0.selectable && !$0.selected }) else { return }
+        savingRow = row
         saveFailed = false
         let operation = writes.begin(DestinationModelWrite(destination: destination.rawValue,
                                                            model: row.model))
         Task { @MainActor in
             let result = await actions.save(snapshot, destination, row.model, operation)
             guard !Task.isCancelled else { return }
-            savingRowID = nil
+            savingRow = nil
             switch result {
             case let .saved(snapshot):
                 self.snapshot = snapshot
@@ -857,12 +885,13 @@ struct PhoneModelDestinationsPicker: View {
     private func chooseSubscription(_ row: PhoneModelPickerProjection.Row) {
         guard savingRowID == nil, destinationReadState == .ready, let snapshot, actions.subscriptions?.save != nil,
               PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: snapshot, account: account) != nil else { return }
+                  row, snapshot: snapshot, account: account,
+                  cloudSelectionConfirmed: cloudSelectionConfirmed) != nil else { return }
         let selection = lifetime.beginSelection()
         guard row.source == .chatGPTPlan else {
             return writeSubscription(row, consent: nil, selection: selection)
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         Task { @MainActor in
             let decision = await ChatGPTTrainingGate.decide(source: row.source,
@@ -873,10 +902,10 @@ struct PhoneModelDestinationsPicker: View {
             case let .write(consent):
                 writeSubscription(row, consent: consent, selection: selection)
             case let .ask(status):
-                savingRowID = nil
+                savingRow = nil
                 confirming = PendingChatGPTTraining(row: row, status: status, selection: selection)
             case .failed:
-                savingRowID = nil
+                savingRow = nil
                 saveFailed = true
             }
         }
@@ -896,10 +925,11 @@ struct PhoneModelDestinationsPicker: View {
         lifetime.retire()
         work?.retire()
         work = nil
+        cloudWriteRevision = nil
         if destinationReadState == .loading { destinationReadState = .unavailable }
         accountState.retire()
         confirming = nil
-        savingRowID = nil
+        savingRow = nil
     }
 
     private func writeSubscription(_ row: PhoneModelPickerProjection.Row, consent: ChatGPTTrainingConsent?,
@@ -908,12 +938,13 @@ struct PhoneModelDestinationsPicker: View {
               let snapshot, let save = actions.subscriptions?.save,
               row.source != .chatGPTPlan || consent != nil,
               let effort = PhoneModelPickerProjection.canSelectSubscription(
-                  row, snapshot: snapshot, account: account) else {
-            savingRowID = nil
+                  row, snapshot: snapshot, account: account,
+                  cloudSelectionConfirmed: cloudSelectionConfirmed) else {
+            savingRow = nil
             saveFailed = true
             return
         }
-        savingRowID = row.stableID
+        savingRow = row
         saveFailed = false
         let operation = subscriptionWrites.begin(SubscriptionWrite(
             connection: row.connectionID, model: row.model, revision: snapshot.revision))
@@ -922,7 +953,7 @@ struct PhoneModelDestinationsPicker: View {
                 lifetime.isCurrent(selection)
             }
             guard !Task.isCancelled, lifetime.isCurrent(selection) else { return }
-            savingRowID = nil
+            savingRow = nil
             switch result {
             case let .saved(snapshot):
                 self.snapshot = snapshot
