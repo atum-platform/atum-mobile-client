@@ -395,17 +395,18 @@ import XCTest
         let saved = try destination(cloudChoice: ["destination": "cloud", "source": "chatgpt_plan",
                                                   "model": "gpt-6-sol", "effort": "medium"])
         let account = try relayAccount([model("gpt-6-sol", "GPT-6 Sol")])
+        let workRevision = saved.revision + 6
         var workReadFails = true
         let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent, calls: WorkSelectionCalls(
             read: { _, _ in
                 if workReadFails { throw ContractViolation.invalidValue }
-                return .init(revision: saved.revision, selection: nil)
+                return .init(revision: workRevision, selection: nil)
             },
             readEligibility: { _, _ in try self.decode(WorkPlanEligibilitySnapshot.self, ["plans": []]) },
             write: { _, _, _, _ in .conflict }), isCurrent: { true })
-        func cloudRow(acknowledged: Int64? = nil) throws -> Row {
+        func cloudRow() throws -> Row {
             let confirmed = PhoneModelPickerProjection.cloudSelectionConfirmed(
-                work: picker.value, expectsWork: true, cloudWriteRevision: acknowledged)
+                work: picker.value, expectsWork: true)
             return try XCTUnwrap(PhoneModelPickerProjection.subscriptions(
                 saved, destination: cloud, account: account, cloudSelectionConfirmed: confirmed).first)
         }
@@ -419,18 +420,21 @@ import XCTest
         XCTAssertEqual(PhoneModelPickerProjection.canSelectSubscription(
             unresolved, snapshot: saved, account: account, cloudSelectionConfirmed: false), .medium)
 
-        picker.recordSavedSelection(.init(revision: saved.revision, selection: nil))
+        picker.invalidateSelectionRead()
         await picker.reload()
         XCTAssertFalse(try cloudRow().selected, "an unresolved read alone cannot confirm Cloud")
-        XCTAssertTrue(try cloudRow(acknowledged: saved.revision).selected)
 
         workReadFails = false
         await picker.reload()
         XCTAssertTrue(try cloudRow().selected, "a successful nil Work selection confirms Cloud")
+        XCTAssertEqual(picker.value?.readySnapshot?.revision, workRevision)
 
         let work = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6-sol"))
-        picker.recordSavedSelection(.init(revision: saved.revision + 1, selection: work))
-        XCTAssertFalse(try cloudRow(acknowledged: saved.revision).selected, "newer Work supersedes the cloud write")
+        picker.recordSavedSelection(.init(revision: workRevision + 1, selection: work))
+        picker.invalidateSelectionRead()
+        await picker.reload()
+        XCTAssertEqual(PhoneModelPickerProjection.answeringWork(picker.value), work)
+        XCTAssertFalse(try cloudRow().selected, "newer Work supersedes the cloud write")
     }
 
     func testDedupKeepsASavedRouteAcrossCatalogOmissionAndDestinationRefresh() throws {

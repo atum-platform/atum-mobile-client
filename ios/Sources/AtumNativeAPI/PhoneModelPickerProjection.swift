@@ -34,12 +34,14 @@ public enum PhoneModelPickerProjection {
             SubscriptionModelListing.isListed($0.choice.model, plan: $0.choice.plan)
         }.map { model in
             let name = ModelDisplayName.name(model: model.choice.model, displayName: model.name)
-            return WorkRow(id: model.choice, displayName: name, selected: model.choice == current, selectable: true)
+            return WorkRow(id: model.choice, displayName: name,
+                           selected: current?.matchesModel(model.choice) == true, selectable: true)
         }
         if let saved = state.snapshot?.selection, SubscriptionModelListing.isListed(saved.model, plan: saved.plan),
-           !rows.contains(where: { $0.id == saved }) {
+           !rows.contains(where: { $0.id.matchesModel(saved) }),
+           let identity = WorkModelSelection(plan: saved.plan, model: saved.model) {
             let modelName = ModelDisplayName.destinationLabel(model: saved.model)
-            rows.append(.init(id: saved, displayName: "\(saved.plan.productName) · \(modelName)",
+            rows.append(.init(id: identity, displayName: "\(saved.plan.productName) · \(modelName)",
                               selected: saved == current, selectable: false))
         }
         return rows
@@ -71,19 +73,16 @@ public enum PhoneModelPickerProjection {
     /// one still names the model during a refresh or after a failed read, as
     /// the W4-Y1 contract allows; only `readySnapshot` makes a row Current.
     public static func answeringWork(_ state: PhoneModelPickerWorkSelectionState?) -> WorkModelSelection? {
-        if case let .saving(choice)? = state?.saveState { return choice }
-        return state?.snapshot?.selection
+        state?.snapshot?.selection
     }
 
-    /// Work can supersede the saved cloud choice. A cloud write acknowledges
-    /// that it cleared Work even if the follow-up Work read fails. Effort
-    /// writes still require their own ready Work fence.
+    /// The destination ledger cannot confirm the state of the Work record.
     public static func cloudSelectionConfirmed(work: PhoneModelPickerWorkSelectionState?,
-                                               expectsWork: Bool,
-                                               cloudWriteRevision: Int64? = nil) -> Bool {
+                                               expectsWork: Bool) -> Bool {
         guard expectsWork else { return true }
-        guard answeringWork(work) == nil, let snapshot = work?.snapshot else { return false }
-        return work?.readySnapshot != nil || snapshot.revision == cloudWriteRevision
+        guard let work, let snapshot = work.readySnapshot else { return false }
+        if case .saving = work.saveState { return false }
+        return snapshot.selection == nil
     }
 
     /// While a Work model answers, no cloud row is Current (desktop
@@ -628,6 +627,15 @@ public enum PhoneModelPickerProjection {
         public func canChange(to level: ManagedModelEffort) -> Bool {
             levels.contains(level) && level != current
         }
+    }
+
+    public static func workThinking(_ state: PhoneModelPickerWorkSelectionState?) -> Thinking? {
+        guard let state, let snapshot = state.readySnapshot, let selection = snapshot.selection,
+              // The pinned Work ACP adapter applies Antigravity's model only.
+              selection.plan != .antigravity,
+              snapshot.efforts.count > 1,
+              state.eligibility.allows(selection) else { return nil }
+        return Thinking(model: selection.model, levels: snapshot.efforts, current: selection.effort)
     }
 
     /// Show recognized levels the model can accept. A single option remains

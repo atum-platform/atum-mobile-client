@@ -76,10 +76,71 @@ import XCTest
         XCTAssertEqual(try XCTUnwrap(requests.first?.body) as NSDictionary, [
             "operation": "work_selection_read", "agentPrincipal": agent.rawValue
         ] as NSDictionary)
+        XCTAssertEqual(requests.map(\.effortVersion), ["1", nil, nil])
         XCTAssertEqual(try XCTUnwrap(requests.dropFirst().first?.body) as NSDictionary, [
             "operation": "work_selection_set", "agentPrincipal": agent.rawValue, "expectedRevision": 4,
             "selection": ["provider": "atum-work", "plan": "codex", "model": "gpt-5.4"]
         ] as NSDictionary)
+    }
+
+    func testDesktopWorkSelectionRoundTripsItsEffortThroughThePhonePicker() async throws {
+        // Desktop owner relay's thinking-level contract fixture.
+        let astra = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.2-astra"))
+        let state = picker([
+            .init(200, #"{"revision":2,"selection":{"provider":"atum-work","plan":"codex","model":"gpt-6.2-astra","effort":"low"},"efforts":["low","medium","high"]}"#),
+            .init(200, #"{"revision":3,"provider":"atum-work","plan":"codex","model":"gpt-6.2-astra","effort":"high"}"#)
+        ], plans: [astra])
+
+        await state.reload()
+        XCTAssertEqual(PhoneModelPickerProjection.answeringWork(state.value)?.effort, .low)
+        XCTAssertEqual(PhoneModelPickerProjection.workThinking(state.value),
+                       .init(model: astra.model, levels: [.low, .medium, .high], current: .low))
+        XCTAssertEqual(state.rows.filter(\.selected).map(\.id), [astra])
+        await state.changeEffort(to: .high)
+        XCTAssertEqual(PhoneModelPickerProjection.workThinking(state.value)?.current, .high)
+        XCTAssertEqual(state.rows.filter(\.selected).map(\.id), [astra])
+        let write = try XCTUnwrap(WorkSelectionFixture.requests.last)
+        XCTAssertEqual(try XCTUnwrap(write.body) as NSDictionary, [
+            "operation": "work_selection_set", "agentPrincipal": agent.rawValue, "expectedRevision": 2,
+            "selection": ["provider": "atum-work", "plan": "codex", "model": "gpt-6.2-astra", "effort": "high"]
+        ] as NSDictionary)
+    }
+
+    func testWorkEffortWriteDoesNotReplaceANewerMacModelSelection() async {
+        let state = picker([
+            .init(200, #"{"revision":2,"selection":{"provider":"atum-work","plan":"codex","model":"gpt-5.4","effort":"low"},"efforts":["low","medium","high"]}"#),
+            .conflict,
+            .init(200, #"{"revision":3,"selection":{"provider":"atum-work","plan":"claude","model":"claude-opus-5-5","effort":"medium"},"efforts":["low","medium","high"]}"#)
+        ], plans: [pick, otherPick])
+        await state.reload()
+        await state.changeEffort(to: .high)
+        XCTAssertEqual(writeRevisions, [2])
+        XCTAssertEqual(state.value?.saveState, .failed(.conflict))
+        XCTAssertEqual(PhoneModelPickerProjection.answeringWork(state.value)?.plan, .claude)
+        XCTAssertEqual(PhoneModelPickerProjection.workThinking(state.value)?.current, .medium)
+    }
+
+    func testWithoutAdvertisedWorkEffortThePhoneKeepsTheModelOnlyContract() async {
+        let state = picker([
+            .init(200, #"{"revision":2,"selection":{"provider":"atum-work","plan":"codex","model":"gpt-5.4"}}"#)
+        ], plans: [pick])
+        await state.reload()
+        await state.changeEffort(to: .high)
+        XCTAssertNil(PhoneModelPickerProjection.workThinking(state.value))
+        XCTAssertEqual(operations, ["work_selection_read"])
+    }
+
+    func testAntigravityReadKeepsExactIdentityWithoutOfferingAnUnappliedOption() async throws {
+        let model = try XCTUnwrap(WorkModelSelection(plan: .antigravity, model: "gemini-3.1-pro"))
+        let state = picker([
+            .init(200, #"{"revision":2,"selection":{"provider":"atum-work","plan":"antigravity","model":"gemini-3.1-pro","effort":"high"},"efforts":["low","medium","high"]}"#)
+        ], plans: [model])
+        await state.reload()
+        XCTAssertEqual(state.rows.filter(\.selected).map(\.id), [model])
+        XCTAssertEqual(state.value?.readySnapshot?.selection?.effort, .high)
+        XCTAssertNil(PhoneModelPickerProjection.workThinking(state.value))
+        await state.changeEffort(to: .low)
+        XCTAssertEqual(operations, ["work_selection_read"])
     }
 
     func testEligibilityDecoderAndTransportMatchThePlatformFixture() async throws {
@@ -567,6 +628,7 @@ private final class WorkSelectionFixture: URLProtocol, @unchecked Sendable {
         let method: String?
         let authorization: String?
         let deviceServicesVersion: String?
+        let effortVersion: String?
         let body: [String: Any]?
     }
 
@@ -590,6 +652,7 @@ private final class WorkSelectionFixture: URLProtocol, @unchecked Sendable {
         let seen = Request(path: request.url?.path, method: request.httpMethod,
                            authorization: request.value(forHTTPHeaderField: "Authorization"),
                            deviceServicesVersion: request.value(forHTTPHeaderField: "Atum-Device-Service-Version"),
+                           effortVersion: request.value(forHTTPHeaderField: "X-Atum-Work-Selection-Effort"),
                            body: requestBody())
         let reply: Reply? = Self.lock.withLock {
             Self.observed.append(seen)

@@ -281,13 +281,22 @@ struct ScriptedChatHost: View {
                                             await Self.slowOfferRead()
                                             return .value(scriptedModels)
                                         },
-                                        save: { _, destination, model, _ in
+                                        save: { _, destination, model, effort, _ in
                                             scriptedModelDestinations = Self.modelDestinations(
                                                 destination: destination,
                                                 model: model,
-                                                revision: await Self.nextCloudRevision(after: scriptedModelDestinations.revision)
+                                                revision: Int(scriptedModelDestinations.revision) + 1,
+                                                effort: effort ?? .medium
                                             )
-                                            await Self.cloudWriteClearsWork(at: scriptedModelDestinations.revision)
+                                            if destination.isCloud {
+                                                scriptedModels = Self.models(
+                                                    model: model, effort: effort ?? .medium,
+                                                    revision: Self.nextCloudRevision(after: scriptedModels.revision)
+                                                )
+                                                UITestProbe.append("destination cloud \(model) \(scriptedModelDestinations.revision)",
+                                                                   to: "model-choice.txt")
+                                                Self.cloudWriteClearsWork(at: scriptedModels.revision)
+                                            }
                                             return .saved(scriptedModelDestinations)
                                         },
                                         subscriptions: scriptedSubscriptions,
@@ -677,7 +686,8 @@ struct ScriptedChatHost: View {
     private static func modelDestinations(
         destination changed: ManagedModelDestinationID? = nil,
         model changedModel: String? = nil,
-        revision: Int = 3
+        revision: Int = 3,
+        effort: ManagedModelEffort = .medium
     ) -> ManagedModelDestinationSnapshot {
         var choices: [[String: Any]] = [
             ["destination": "cloud", "source": "atum",
@@ -691,10 +701,10 @@ struct ScriptedChatHost: View {
             if let index = choices.firstIndex(where: { ($0["destination"] as? String) == changed.rawValue }) {
                 choices[index]["source"] = "atum"
                 choices[index]["model"] = changedModel
-                choices[index]["effort"] = "medium"
+                choices[index]["effort"] = effort.rawValue
             } else {
                 choices.append(["destination": changed.rawValue, "source": "atum",
-                                "model": changedModel, "effort": "medium"])
+                                "model": changedModel, "effort": effort.rawValue])
             }
         }
         let value: [String: Any] = [
@@ -755,9 +765,8 @@ struct ScriptedChatHost: View {
                 let next = Self.subscriptionDestinations(
                     source: source == .opencodeGo ? "opencode_go" : "chatgpt_plan",
                     model: model, effort: effort.rawValue,
-                    revision: Self.nextCloudRevision(after: scriptedModelDestinations.revision))
+                    revision: Int(scriptedModelDestinations.revision) + 1)
                 scriptedModelDestinations = next
-                Self.cloudWriteClearsWork(at: next.revision)
                 return .saved(next)
             },
             training: ChatGPTTrainingActions(
@@ -810,8 +819,7 @@ struct ScriptedChatHost: View {
         Int(max(revision, workDemo == nil ? 0 : scriptedWork.revision) + 1)
     }
 
-    /// The platform's 0536 trigger: any cloud model write clears the Work
-    /// selection (work-route v1.3 §151-153). Only an owner's cloud pick gets here.
+    /// The platform's 0536 trigger runs when an Atum choice updates the managed row.
     @MainActor private static func cloudWriteClearsWork(at revision: Int64) {
         guard workDemo != nil else { return }
         let hadSelection = scriptedWork.selection != nil

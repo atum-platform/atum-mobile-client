@@ -28,7 +28,7 @@ struct ManagedModelFenceConflictResponse: Decodable {
 /// The selection sent by a picker, independent of its current revision and policy fence.
 public enum ManagedModelPickerChoice: Equatable, Sendable {
     case offer(model: String, effort: ManagedModelEffort)
-    case destination(ManagedModelDestinationID, model: String)
+    case destination(ManagedModelDestinationID, model: String, effort: ManagedModelEffort? = nil)
     case subscription(ManagedModelDestinationSource, model: String, effort: ManagedModelEffort)
 }
 
@@ -816,8 +816,10 @@ public struct ManagedModelDestinationWrite: Encodable, Equatable, Sendable {
     public init(requestId: NativeID,
                 snapshot: ManagedModelDestinationSnapshot,
                 destination: ManagedModelDestinationID,
-                model: String) throws {
-        guard let effort = snapshot.atumWriteEffort(for: destination, model: model) else {
+                model: String,
+                effort requestedEffort: ManagedModelEffort? = nil) throws {
+        guard let effort = requestedEffort ?? snapshot.atumWriteEffort(for: destination, model: model),
+              effort.isDestinationWriteEffort else {
             throw ContractViolation.invalidValue
         }
         self.requestId = requestId

@@ -345,7 +345,7 @@ struct AssistantModelDestinationActions {
     let isCurrent: @MainActor () -> Bool
     let read: () async -> AssistantModelDestinationLoadResult
     let readOffer: () async -> AssistantModelLoadResult
-    let save: (ManagedModelDestinationSnapshot, ManagedModelDestinationID, String, NativeID) async
+    let save: (ManagedModelDestinationSnapshot, ManagedModelDestinationID, String, ManagedModelEffort?, NativeID) async
         -> AssistantModelDestinationSaveResult
     /// The cloud's subscription models (`PhoneModelPicker.swift`). Nil where the host has none.
     var subscriptions: AssistantSubscriptionActions?
