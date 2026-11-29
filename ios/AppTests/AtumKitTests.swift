@@ -119,7 +119,10 @@ final class AtumKitTests: XCTestCase {
                 XCTAssertEqual(design.color(legacy, scheme: scheme), design.kit.color(role, scheme: scheme), legacy)
             }
         }
-        // Your own bubble is ink in light (Kit), never the legacy light grey.
-        XCTAssertEqual(design.kit.rgba(.bubbleOwn, scheme: .light), design.kit.rgba(.ink, scheme: .light))
+        // The repin pairs the theme's ink with its on-ink text in both appearances.
+        for scheme in [ColorScheme.light, .dark] {
+            XCTAssertEqual(design.kit.rgba(.bubbleOwn, scheme: scheme), design.kit.rgba(.ink, scheme: scheme))
+            XCTAssertEqual(design.kit.rgba(.onBubbleOwn, scheme: scheme), design.kit.rgba(.onInk, scheme: scheme))
+        }
     }
 }
