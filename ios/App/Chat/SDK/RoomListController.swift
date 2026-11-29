@@ -1,5 +1,14 @@
 import Foundation
 
+/// The server count includes spaces, while the SDK adapter filters them out.
+/// A count and the mapped room IDs together prove coverage of the active list.
+enum LiveRoomRosterCoverage {
+    static func isComplete(maximum: UInt32, activeCount: Int,
+                           activeNonSpaceIDs: Set<String>, publishedIDs: Set<String>) -> Bool {
+        activeCount == Int(maximum) && publishedIDs == activeNonSpaceIDs
+    }
+}
+
 /// The SDK listener maps its entry updates into this narrow, ID-only seam.
 /// No Matrix object crosses into stores or views, and a test adapter can use
 /// the exact same incremental contract.

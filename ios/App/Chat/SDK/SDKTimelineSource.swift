@@ -70,6 +70,7 @@ actor SDKTimelineSource: ChatTimelineSource {
     private var listenerHandle: TaskHandle?
     private var paginationHandle: TaskHandle?
     private var paginationListener: TimelinePaginationListener?
+    private var isStarting = false
     private var isStopped = false
     /// Requests parked on a rejected token already retried on this timeline.
     private var autoRetried = Set<ChatEventRef>()
@@ -109,9 +110,18 @@ actor SDKTimelineSource: ChatTimelineSource {
                                  threadRootID: rootEventID)
     }
 
-    /// The room's encryption state for the mapper (rule 10).
+    /// The SDK already restored this room's state. Unknown still uses the
+    /// mapper's encrypted-room plaintext rule while the SDK checks the server.
+    static func cachedEncryption(of room: Room) -> Bool? {
+        encryptionValue(room.encryptionState())
+    }
+
     static func encryption(of room: Room) async -> Bool? {
-        switch try? await room.latestEncryptionState() {
+        encryptionValue(try? await room.latestEncryptionState())
+    }
+
+    private static func encryptionValue(_ state: EncryptionState?) -> Bool? {
+        switch state {
         case .encrypted?: true
         case .notEncrypted?: false
         case .unknown?, nil: nil
@@ -131,7 +141,9 @@ actor SDKTimelineSource: ChatTimelineSource {
     // MARK: Lifecycle
 
     func start() async {
-        guard !isStopped, listenerHandle == nil else { return }
+        guard !isStopped, !isStarting, listenerHandle == nil else { return }
+        isStarting = true
+        defer { isStarting = false }
         let inputs = inputs
         consumer = Task { [weak self] in
             for await input in inputs {
@@ -139,10 +151,15 @@ actor SDKTimelineSource: ChatTimelineSource {
                 await self.handle(input)
             }
         }
-        listenerHandle = await timeline.addListener(listener: TimelineDiffListener(continuation: inputContinuation))
+        // The pinned SDK queues its cache reset before returning this handle.
+        let handle = await timeline.addListener(listener: TimelineDiffListener(continuation: inputContinuation))
+        guard !isStopped else { handle.cancel(); return }
+        listenerHandle = handle
         let listener = TimelinePaginationListener(continuation: inputContinuation)
         paginationListener = listener
-        paginationHandle = try? await timeline.subscribeToBackPaginationStatus(listener: listener)
+        let pagination = try? await timeline.subscribeToBackPaginationStatus(listener: listener)
+        guard !isStopped else { pagination?.cancel(); return }
+        paginationHandle = pagination
     }
 
     func stop() {

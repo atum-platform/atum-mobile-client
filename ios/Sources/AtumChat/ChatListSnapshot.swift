@@ -137,12 +137,14 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
 
     public let schemaVersion: Int
     public var accountID: String
+    public var installationID: UUID?
     public var savedAt: Date
     public var rooms: [Room]
 
-    public init(accountID: String, savedAt: Date = Date(), rooms: [Room]) {
+    public init(accountID: String, installationID: UUID? = nil, savedAt: Date = Date(), rooms: [Room]) {
         schemaVersion = Self.schemaVersion
         self.accountID = accountID
+        self.installationID = installationID
         self.savedAt = savedAt
         self.rooms = rooms
     }
@@ -221,6 +223,7 @@ public extension ChatListSnapshot {
 /// or stale file is simply absent; it never blocks Home.
 public struct ChatListSnapshotStore: Sendable {
     public static let defaultMaximumAge: TimeInterval = 30 * 24 * 60 * 60
+    private static let maximumBytes = 4 * 1_024 * 1_024
 
     public let fileURL: URL
 
@@ -232,43 +235,110 @@ public struct ChatListSnapshotStore: Sendable {
             .appendingPathComponent("snapshot.v1.json", isDirectory: false)
     }
 
-    public func load(accountID: String, now: Date = Date(),
+    public func load(accountID: String, installationID: UUID? = nil, now: Date = Date(),
                      maximumAge: TimeInterval = defaultMaximumAge) -> ChatListSnapshot? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+        guard !accountID.isEmpty, let attributes else { return nil }
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.intValue <= Self.maximumBytes else {
+            clear()
+            return nil
+        }
+        // Protected data may be temporarily locked. Retry on a later read.
+        guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
-        guard !accountID.isEmpty,
-              let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe),
+        guard data.count <= Self.maximumBytes,
               let snapshot = try? decoder.decode(ChatListSnapshot.self, from: data),
               snapshot.schemaVersion == ChatListSnapshot.schemaVersion,
               snapshot.accountID == accountID,
+              snapshot.installationID == installationID,
               snapshot.rooms.count <= 500,
               !snapshot.rooms.contains(where: { $0.id.isEmpty || $0.roomID.isEmpty })
         else {
-            try? FileManager.default.removeItem(at: fileURL)
+            clear()
             return nil
         }
         let age = now.timeIntervalSince(snapshot.savedAt)
-        guard age >= -60, age <= maximumAge else { return nil }
+        guard age >= -60, age <= maximumAge else {
+            clear()
+            return nil
+        }
         return snapshot
     }
 
     public func save(accountID: String, rooms: [ChatListSnapshot.Room],
-                     savedAt: Date = Date()) throws {
+                     installationID: UUID? = nil, savedAt: Date = Date()) throws {
         guard !accountID.isEmpty, rooms.count <= 500 else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
-        let snapshot = ChatListSnapshot(accountID: accountID, savedAt: savedAt, rooms: rooms)
+        let snapshot = ChatListSnapshot(accountID: accountID, installationID: installationID,
+                                        savedAt: savedAt, rooms: rooms)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .millisecondsSince1970
         let data = try encoder.encode(snapshot)
+        guard data.count <= Self.maximumBytes else { throw CocoaError(.fileWriteOutOfSpace) }
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        var protectedDirectory = directory
+        var resources = URLResourceValues()
+        resources.isExcludedFromBackup = true
+        try protectedDirectory.setResourceValues(resources)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        #else
         try data.write(to: fileURL, options: .atomic)
+        #endif
     }
 
     public func clear() {
         try? FileManager.default.removeItem(at: fileURL)
+    }
+}
+
+/// Bound by the account coordinator after installation reconciliation. All
+/// operations are synchronous so lease checks and disk changes cannot race a
+/// retirement on the main actor. An empty snapshot is a valid saved result.
+@MainActor
+public final class ChatListSnapshotSession {
+    public struct Scope: Equatable, Sendable {
+        public let accountID: String
+        public let installationID: UUID
+        private let generation = UUID()
+
+        fileprivate init(accountID: String, installationID: UUID) {
+            self.accountID = accountID
+            self.installationID = installationID
+        }
+    }
+
+    public private(set) var scope: Scope?
+    private let store: ChatListSnapshotStore
+
+    public init(store: ChatListSnapshotStore = ChatListSnapshotStore()) { self.store = store }
+
+    @discardableResult
+    public func begin(accountID: String, installationID: UUID) -> Scope {
+        if let scope, scope.accountID == accountID, scope.installationID == installationID { return scope }
+        let scope = Scope(accountID: accountID, installationID: installationID)
+        self.scope = scope
+        return scope
+    }
+
+    public func load(_ scope: Scope) -> ChatListSnapshot? {
+        guard self.scope == scope else { return nil }
+        return store.load(accountID: scope.accountID, installationID: scope.installationID)
+    }
+
+    public func save(_ rooms: [ChatListSnapshot.Room], for scope: Scope) throws {
+        guard self.scope == scope else { throw CancellationError() }
+        try store.save(accountID: scope.accountID, rooms: rooms, installationID: scope.installationID)
+    }
+
+    public func retire(clear: Bool = true) {
+        scope = nil
+        if clear { store.clear() }
     }
 }
 
