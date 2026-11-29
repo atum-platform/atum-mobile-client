@@ -132,3 +132,7 @@ The old port docs stay as they were: `w4-z1-beta-features.md`,
     walks, and `testDimmedAppRowsSayWhyInPlaceOfTheirSubtitle` (new)
   - `ListingHireUITests`: all three
   - the beta-on regressions `HomeShellUITests` and `TeamSpaceDailyUITests` in full
+
+## Lane check fix (coordinator, 30 Nov 02:1x ICT)
+
+Hosted lane check 46296945165 failed `testEveryExportKeyThePagesReadExistsInAllFiveLocales`: it read `desktop.atum.protons.balance` with no arguments, and that key takes the total. The key is dropped from the no-argument sweep; `testTheBalanceLineCarriesOnlyTheTotal` already reads it with arguments in all five locales. Test-only, no visual change.

@@ -442,7 +442,8 @@ final class AccountSettingsStateTests: XCTestCase {
             "desktop.atum.account.photoFailed",
             "src.matrix.assistant-card.copy.assistantCardCopies.photoError",
             // AC-3 pages.
-            "desktop.atum.protons.title", "desktop.atum.protons.balance", "desktop.common.loading",
+            "desktop.atum.protons.title", "desktop.common.loading",
+            // `protons.balance` takes the total; testTheBalanceLineCarriesOnlyTheTotal reads it with arguments.
             "desktop.atum.settings.textSize", "desktop.atum.settings.about",
             "src.matrix.settings-copy.copy.display", "src.matrix.settings-copy.copy.notifications",
             "src.matrix.settings-copy.copy.encryptedMessages",
