@@ -42,6 +42,10 @@ PENDING = {
     "src.matrix.model-picker-copy.COPY.taglineHard",
     "src.matrix.model-picker-copy.COPY.taglineFlagship",
 
+    # Recovery sign-out timeout
+    "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait",
+    "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting",
+
     # App panel pages
     "src.matrix.app-bots.panel.panelCopy.failed",
     "src.matrix.app-bots.panel.panelCopy.noScreens",
@@ -158,9 +162,9 @@ class CopyKeysInPinTests(unittest.TestCase):
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()
-        self.assertEqual(pin["revision"], "a2f13858413c9e76ce41f5847b75e2cccae41802")
-        self.assertEqual(pin["manifestSha256"], "ce15ade70cddafe5fea8f98d75088802d5f8940393022602f88cb7c3e0698a37")
-        self.assertEqual(len(strings), 4229)
+        self.assertEqual(pin["revision"], "e9b1562ba1725c663911c31223905dc6203e0bd6")
+        self.assertEqual(pin["manifestSha256"], "3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0")
+        self.assertEqual(len(strings), 4360)
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
         literals = list(key_literals())

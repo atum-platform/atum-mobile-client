@@ -96,8 +96,7 @@ struct DeviceVerificationView: View {
             }
         case let .incoming(deviceName):
             TrustScreen(design: design, glyph: .deviceMobile, title: copy.text(.incomingTitle),
-                        message: deviceName.map { copy.text(.incomingBody, $0) }
-                            ?? copy.text(.incomingBodyUnnamed)) {
+                        message: copy.incomingBody(deviceName)) {
                 EmptyView()
             } actions: {
                 if let id = state.attemptID {

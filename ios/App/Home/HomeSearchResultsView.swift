@@ -7,16 +7,13 @@ import SwiftUI
 // `HomeSearchController.shown` and `ChatRoomListFilterSession`; these views
 // only draw them.
 
-/// Search and filter words: the pinned export first, then the pending table
-/// (`ChatSearchPendingCopy`), so a repin that carries a key takes over.
+/// Search and filter words from the pinned export.
 @MainActor
 struct HomeSearchWords {
     let design: LiveDesign
 
     func text(_ key: ChatSearchCopyKey) -> String {
-        design.copy.contains(key.rawValue)
-            ? design.text(key.rawValue)
-            : ChatSearchPendingCopy.text(key, locale: design.locale)
+        design.text(key.rawValue)
     }
 
     func filter(_ filter: ChatRoomListFilter) -> String {
@@ -30,7 +27,7 @@ struct HomeSearchWords {
     /// The one coverage line; a match day reads as the reader's short date.
     func coverage(_ line: ChatSearchCoverageLine) -> String {
         let locale = Locale(identifier: design.locale)
-        return line.text(word: text) { milliseconds in
+        return line.text(word: { design.text($0.rawValue, words: $1) }) { milliseconds in
             Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
                 .formatted(.dateTime.day().month(.abbreviated).locale(locale))
         }

@@ -4,9 +4,8 @@ import Foundation
 
 /// The words of chat parity ML6 (S10 forward, S11 link cards, S14 room
 /// mentions, S15 room upgrades). Forward and link-card words are exported
-/// desktop `chat-copy` keys. Room-upgrade words come from desktop #160
-/// (`room-upgrade-copy.ts`), which postdates the pin: they read the export
-/// first and fall back to `RoomUpgradePendingCopy` (verbatim desktop values).
+/// desktop `chat-copy` keys. Room-upgrade words use the pinned
+/// `room-upgrade-copy` keys from desktop #160.
 /// `@room` is the Matrix token itself, never translated.
 @MainActor
 struct ChatActionsCopy {
@@ -38,8 +37,7 @@ struct ChatActionsCopy {
 
     // MARK: S15 room upgrades (desktop #160 `room-upgrade-band.tsx`)
 
-    func upgrade(_ key: RoomUpgradePendingCopy.Key) -> String {
-        if design.copy.contains(key.exportKey) { return design.text(key.exportKey) }
-        return RoomUpgradePendingCopy.text(key, locale: design.locale)
+    func upgrade(_ key: RoomUpgradeCopyKey) -> String {
+        design.text(key.rawValue)
     }
 }

@@ -131,27 +131,4 @@ final class PhoneTrustPresentationTests: XCTestCase {
         XCTAssertEqual(intent.requestID(name: "Trip!", memberIDs: ["@a:x"], makeID: { third }), third)
         XCTAssertEqual(intent.requestID(name: "Trip!", memberIDs: ["@a:x"], makeID: { first }), third)
     }
-
-    // MARK: Copy
-
-    func testEveryPendingKeyHasEveryLocaleAndNoArgumentDrift() {
-        XCTAssertEqual(Set(PhoneTrustPendingCopy.tables.keys), Set(PhoneTrustCopyKey.allCases.map(\.rawValue)))
-        for key in PhoneTrustCopyKey.allCases {
-            let english = PhoneTrustPendingCopy.text(key, locale: "en")
-            for locale in PhoneTrustPendingCopy.locales {
-                let value = PhoneTrustPendingCopy.tables[key.rawValue]?[locale] ?? ""
-                XCTAssertFalse(value.isEmpty, "\(key) lacks \(locale)")
-                XCTAssertEqual(value.contains("{0}"), english.contains("{0}"), "\(key) \(locale) argument")
-            }
-        }
-    }
-
-    func testCopyNeverMentionsDevicesTheAppCannotKnow() {
-        // The requester cannot know which device answers (M4 drew "your Mac").
-        for key in PhoneTrustCopyKey.allCases {
-            let english = PhoneTrustPendingCopy.text(key, locale: "en")
-            XCTAssertFalse(english.contains("Mac"), "\(key) names a device")
-        }
-        XCTAssertEqual(PhoneTrustPendingCopy.text(.privateLabel, locale: "fr"), "Private")
-    }
 }

@@ -209,20 +209,19 @@ enum PrivateLookup {
     case refused(PrivateChatCreateResult)
 }
 
-/// The trust screens' words: the export first, then the pending table.
+/// The trust screens' words from the pinned export.
 @MainActor
 struct SecurityCopy {
     let design: LiveDesign
 
     func text(_ key: PhoneTrustCopyKey) -> String {
-        if design.copy.contains(key.rawValue) { return design.text(key.rawValue) }
-        return PhoneTrustPendingCopy.text(key, locale: design.locale)
+        design.text(key.rawValue)
     }
 
-    func text(_ key: PhoneTrustCopyKey, _ argument: String) -> String {
-        if design.copy.contains(key.rawValue) { return design.text(key.rawValue, words: [argument]) }
-        return PhoneTrustPendingCopy.text(key, locale: design.locale)
-            .replacingOccurrences(of: "{0}", with: argument)
+    func incomingBody(_ deviceName: String?) -> String {
+        let key: PhoneTrustCopyKey = deviceName == nil ? .incomingBodyUnnamed : .incomingBody
+        // The export requires a string argument even for the literal device=null branch.
+        return design.text(key.rawValue, arguments: [.text(deviceName ?? "")])
     }
 
     /// An exported key the trust screens reuse.

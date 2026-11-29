@@ -102,7 +102,7 @@ private struct IncomingVerificationBanner: View {
             Image(atum.symbol(.deviceMobile))
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .accessibilityHidden(true)
-            Text(deviceName.map { copy.text(.incomingBody, $0) } ?? copy.text(.incomingBodyUnnamed))
+            Text(copy.incomingBody(deviceName))
                 .font(.subheadline)
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)

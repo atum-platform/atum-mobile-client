@@ -79,7 +79,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(driveTab.exists)
         XCTAssertTrue(storeTab.exists)
         XCTAssertTrue(teamSpaceTab.exists)
-        XCTAssertEqual(storeTab.label, "Cửa hàng")
+        XCTAssertEqual(storeTab.label, "Khám phá")
         XCTAssertEqual(teamSpaceTab.label, "Không gian nhóm")
         XCTAssertTrue(homeTab.isSelected)
         XCTAssertEqual(driveTab.value as? String, "Sắp có")
@@ -149,7 +149,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         openSettingsPage("protons", in: app)
         let store = element(app, "account.settings.protons.store")
         XCTAssertTrue(store.waitForExistence(timeout: 3), "Protons has no Store row")
-        XCTAssertEqual(store.label, "Cửa hàng")
+        XCTAssertEqual(store.label, "Khám phá")
         store.tap()
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 3),
                       "Store did not open from Settings")

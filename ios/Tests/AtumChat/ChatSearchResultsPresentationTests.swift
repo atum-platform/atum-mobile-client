@@ -40,53 +40,14 @@ final class ChatSearchResultsPresentationTests: XCTestCase {
         let line = ChatSearchCoverageLine.plain(personalSearched: 40, personalEncrypted: 3, personalTruncated: true,
                                                 companyRooms: 2, failed: false)
         XCTAssertEqual(line, .plain(searched: 42, privateSkipped: 3, partial: true))
-        XCTAssertEqual(line.text(word: { ChatSearchPendingCopy.text($0, locale: "en") }, day: { _ in "" }),
-                       "Searched 42 chats · 3 private not searched · Partial results")
-        let one = ChatSearchCoverageLine.plain(personalSearched: 1, personalEncrypted: 0, personalTruncated: false,
-                                               companyRooms: 0, failed: false)
-        XCTAssertEqual(one.text(word: { ChatSearchPendingCopy.text($0, locale: "en") }, day: { _ in "" }),
-                       "Searched 1 chat")
         let failed = ChatSearchCoverageLine.plain(personalSearched: nil, personalEncrypted: 0,
                                                   personalTruncated: false, companyRooms: 4, failed: true)
         XCTAssertEqual(failed, .plainFailed(searched: 4))
     }
 
-    func testDeviceCoverageNeverClaimsAnIndexWatermark() {
-        let line = ChatSearchCoverageLine.device(privateChats: 3, earliestMatch: 1_700_000_000_000, partial: false)
-        let text = line.text(word: { ChatSearchPendingCopy.text($0, locale: "en") }, day: { _ in "12 Oct" })
-        XCTAssertEqual(text, "3 private chats on this device · earliest match 12 Oct · older messages may not be indexed yet")
-        XCTAssertFalse(text.contains("indexed up to"))
-        let empty = ChatSearchCoverageLine.device(privateChats: 1, earliestMatch: nil, partial: false)
-            .text(word: { ChatSearchPendingCopy.text($0, locale: "en") }, day: { _ in "never" })
-        XCTAssertEqual(empty, "1 private chat on this device · older messages may not be indexed yet")
+    func testUnavailableDeviceCoverageDiffersFromAnEmptySearch() {
         XCTAssertNotEqual(ChatSearchCoverageLine.deviceUnavailable,
                           .device(privateChats: 0, earliestMatch: nil, partial: false))
-    }
-
-    func testExportWordsWinOverPendingTables() {
-        let line = ChatSearchCoverageLine.plain(searched: 2, privateSkipped: 0, partial: false)
-        let text = line.text(word: { $0 == .searchedOther ? "Exported %d" : ChatSearchPendingCopy.text($0, locale: "vi") },
-                             day: { _ in "" })
-        XCTAssertEqual(text, "Exported 2")
-    }
-
-    func testEveryPendingKeyHasAllFiveLocales() {
-        for key in ChatSearchCopyKey.allCases {
-            let table = ChatSearchPendingCopy.tables[key.rawValue]
-            XCTAssertNotNil(table, key.rawValue)
-            for locale in ChatSearchPendingCopy.locales {
-                XCTAssertFalse((table?[locale] ?? "").isEmpty, "\(key.rawValue) \(locale)")
-            }
-        }
-        // Placeholders survive translation so `format` can fill them.
-        for key in [ChatSearchCopyKey.searchedOther, .skipped, .phoneDeviceChatsOther] {
-            for locale in ChatSearchPendingCopy.locales {
-                XCTAssertTrue(ChatSearchPendingCopy.text(key, locale: locale).contains("%d"), "\(key) \(locale)")
-            }
-        }
-        for locale in ChatSearchPendingCopy.locales {
-            XCTAssertTrue(ChatSearchPendingCopy.text(.phoneEarliestMatch, locale: locale).contains("%@"))
-        }
     }
 }
 

@@ -177,21 +177,84 @@ final class ChatCopyContractTests: XCTestCase {
         }
     }
 
-    /// S15: desktop #160's band words postdate the pin. The pending table is
-    /// desktop's verbatim text; once a repin carries a key, the app reads the
-    /// export and this test asks for the table to be retired.
-    func testRoomUpgradeWordsArePendingDesktopCopy() throws {
+    func testSearchKeysResolveInEveryPinnedLocale() throws {
         let copy = try AtumCopy()
-        for key in RoomUpgradePendingCopy.Key.allCases {
-            XCTAssertFalse(copy.contains(key.exportKey), "Pinned now; retire RoomUpgradePendingCopy.\(key)")
-            for locale in RoomUpgradePendingCopy.locales {
-                XCTAssertFalse(RoomUpgradePendingCopy.text(key, locale: locale).isEmpty, "\(locale) \(key)")
+        for locale in copy.locales {
+            for key in ChatSearchCopyKey.allCases {
+                let arguments: [[AtumCopy.Argument]]
+                switch key {
+                case .searched, .skipped, .phoneDeviceChats:
+                    arguments = [[.number(0)], [.number(1)], [.number(3)]]
+                case .phoneEarliestMatch:
+                    arguments = [[.text("12 Oct")]]
+                default:
+                    arguments = [[]]
+                }
+                for input in arguments {
+                    XCTAssertFalse(try copy.text(key.rawValue, locale: locale, arguments: input).isEmpty,
+                                   "\(locale) \(key)")
+                }
             }
         }
-        XCTAssertEqual(RoomUpgradePendingCopy.text(.moved, locale: "en"), "This chat moved to a new room.")
-        XCTAssertEqual(RoomUpgradePendingCopy.text(.join, locale: "en"), "Join new room")
-        XCTAssertEqual(RoomUpgradePendingCopy.text(.earlier, locale: "vi"), "Xem tin nhắn trước đó")
-        XCTAssertEqual(RoomUpgradePendingCopy.text(.unavailable, locale: "fr"),
+    }
+
+    func testSearchCoverageUsesThePinnedWordsAndArguments() throws {
+        let copy = try AtumCopy()
+        func coverage(_ line: ChatSearchCoverageLine) throws -> String {
+            try line.text(word: { key, words in
+                let arguments: [AtumCopy.Argument] = try words.map { word in
+                    switch key {
+                    case .searched, .skipped, .phoneDeviceChats:
+                        return .number(try XCTUnwrap(Int64(word)))
+                    default:
+                        return .text(word)
+                    }
+                }
+                return try copy.text(key.rawValue, locale: "en", arguments: arguments)
+            }, day: { _ in "12 Oct" })
+        }
+
+        XCTAssertEqual(try coverage(.plain(searched: 42, privateSkipped: 3, partial: true)),
+                       "Searched 42 chats · 3 private not searched · Partial results")
+        XCTAssertEqual(try coverage(.plain(searched: 1, privateSkipped: 0, partial: false)), "Searched 1 chat")
+        XCTAssertEqual(try coverage(.plain(searched: 0, privateSkipped: 0, partial: false)), "Searched 0 chats")
+        XCTAssertEqual(try coverage(.device(privateChats: 3, earliestMatch: 1_700_000_000_000, partial: false)),
+                       "3 private chats on this device · earliest match 12 Oct · older messages may not be indexed yet")
+        XCTAssertEqual(try coverage(.device(privateChats: 1, earliestMatch: nil, partial: false)),
+                       "1 private chat on this device · older messages may not be indexed yet")
+    }
+
+    func testPhoneTrustKeysResolveInEveryPinnedLocale() throws {
+        let copy = try AtumCopy()
+        for locale in copy.locales {
+            for key in PhoneTrustCopyKey.allCases {
+                let arguments: [AtumCopy.Argument]
+                switch key {
+                case .incomingBody: arguments = [.text("Lan’s iPhone")]
+                case .incomingBodyUnnamed: arguments = [.text("")]
+                default: arguments = []
+                }
+                let value = try copy.text(key.rawValue, locale: locale, arguments: arguments)
+                XCTAssertFalse(value.isEmpty, "\(locale) \(key)")
+                if key == .incomingBody { XCTAssertTrue(value.contains("Lan’s iPhone"), locale) }
+                if locale == "en" { XCTAssertFalse(value.contains("Mac"), "\(key) names a device") }
+            }
+        }
+        XCTAssertEqual(try copy.text(PhoneTrustCopyKey.incomingBodyUnnamed.rawValue, locale: "en", arguments: [.text("")]),
+                       "Your other device asked to compare emoji with this iPhone.")
+    }
+
+    func testRoomUpgradeKeysResolveInEveryPinnedLocale() throws {
+        let copy = try AtumCopy()
+        for locale in copy.locales {
+            for key in RoomUpgradeCopyKey.allCases {
+                XCTAssertFalse(try copy.text(key.rawValue, locale: locale).isEmpty, "\(locale) \(key)")
+            }
+        }
+        XCTAssertEqual(try copy.text(RoomUpgradeCopyKey.moved.rawValue, locale: "en"), "This chat moved to a new room.")
+        XCTAssertEqual(try copy.text(RoomUpgradeCopyKey.join.rawValue, locale: "en"), "Join new room")
+        XCTAssertEqual(try copy.text(RoomUpgradeCopyKey.earlier.rawValue, locale: "vi"), "Xem tin nhắn trước đó")
+        XCTAssertEqual(try copy.text(RoomUpgradeCopyKey.unavailable.rawValue, locale: "en"),
                        "The new room isn’t available. Earlier messages stay here.")
     }
 }
