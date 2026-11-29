@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import Observation
 import SwiftUI
 
@@ -53,16 +54,73 @@ final class Router: RouterOpening {
     var teamSpacePath = NavigationPath()
 
     /// Account is no longer a tab. Home's top-left avatar asks the shell to
-    /// present the same Account screen as a sheet.
+    /// present the one Settings sheet; a screen's entrance asks for its own
+    /// section (desktop `SETTINGS_ENTRANCES`).
     var isAccountPresented = false
+    /// Where the Settings sheet opens: the index, a section, or a row. Read by
+    /// the sheet when it appears; `settingsRouteGeneration` tells a repeat of
+    /// the same route from a stale one.
+    private(set) var settingsRoute = AccountSettingsRoute.index
+    private(set) var settingsRouteGeneration: UInt64 = 0
+    /// Settings › Team Space asked the company sheet for this tab. Team Space
+    /// opens its company sheet on it once and clears it.
+    private(set) var teamSpaceSettingsRequest: CompanySettingsSection?
 
+    /// The account face: the whole index, every time.
     func presentAccount() {
+        presentSettings(.index)
+    }
+
+    /// Opens Settings on `route`: a screen's entrance opens its section with
+    /// Back to the index; an old destination id resolves through
+    /// `AccountSettingsRoute.legacy`.
+    func presentSettings(_ route: AccountSettingsRoute) {
         claimNavigation()
+        settingsRoute = route
+        settingsRouteGeneration &+= 1
         isAccountPresented = true
+    }
+
+    func presentSettings(entrance: AccountSettingsRoute.Entrance) {
+        presentSettings(.entrance(entrance))
     }
 
     func dismissAccount() {
         isAccountPresented = false
+    }
+
+    /// Settings › Team Space › a company tab: Settings closes, Team Space is
+    /// shown, and its company sheet opens on `tab` (desktop
+    /// `requestTeamSpaceSettings`). Nil only shows Team Space.
+    func openTeamSpaceSettings(_ tab: CompanySettingsSection?) {
+        claimNavigation()
+        isAccountPresented = false
+        teamSpaceSettingsRequest = tab
+        if selectedTab != .teamSpace {
+            selectedTab = .teamSpace
+            onUserSelectedTab(.teamSpace)
+        }
+        if teamSpaceRoomID != nil || !teamSpacePath.isEmpty {
+            teamSpacePath = NavigationPath()
+            teamSpaceRoomID = nil
+        }
+    }
+
+    func teamSpaceSettingsShown() {
+        teamSpaceSettingsRequest = nil
+    }
+
+    /// Settings › Discover › Purchased items: Settings closes and Discover
+    /// shows its Purchased list (desktop `StoreSettingsSection`).
+    func openStorePurchasedFromSettings() {
+        claimNavigation()
+        isAccountPresented = false
+        storePath = NavigationPath()
+        if selectedTab != .store {
+            selectedTab = .store
+            onUserSelectedTab(.store)
+        }
+        storePath.append(StoreDestination.purchased)
     }
 
     /// The one room a notification may ask us to open before the session and
@@ -276,6 +334,8 @@ final class Router: RouterOpening {
         homeRoomID = nil
         teamSpaceRoomID = nil
         isAccountPresented = false
+        settingsRoute = .index
+        teamSpaceSettingsRequest = nil
         pendingDeepLinkRoomID = nil
         pendingDeepLinkIsCold = false
         latestPushIntentRoomID = nil

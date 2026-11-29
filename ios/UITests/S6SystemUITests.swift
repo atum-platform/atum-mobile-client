@@ -547,7 +547,8 @@ final class S6SystemUITests: TranscriptUITestCase {
     func testU17YourDevicesSignOutAndRecoveryStatus() {
         let app = launchS6("account.devices")
         XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 15))
-        openSettingsPage("devices", in: app)
+        // Signed-in devices are on Privacy & security (desktop #190).
+        openSettingsPage("privacy", in: app)
         let mac = element(app, "account.settings.privacy.devices.other.0")
         XCTAssertTrue(mac.waitForExistence(timeout: 5))
         XCTAssertTrue(scrollSettingsList(to: mac, in: app))
@@ -577,7 +578,7 @@ final class S6SystemUITests: TranscriptUITestCase {
 
         let ax = launchS6("account.devices", contentSize: Self.ax5Size)
         XCTAssertTrue(element(ax, "account.screen").waitForExistence(timeout: 15))
-        openSettingsPage("devices", in: ax)
+        openSettingsPage("privacy", in: ax)
         // At AX5 the row is below the fold and the list has not built it yet.
         let axMac = element(ax, "account.settings.privacy.devices.other.0")
         XCTAssertTrue(scrollSettingsList(to: axMac, in: ax))
@@ -587,7 +588,7 @@ final class S6SystemUITests: TranscriptUITestCase {
 
         let failed = launchS6("account.devices-failed")
         XCTAssertTrue(element(failed, "account.screen").waitForExistence(timeout: 15))
-        openSettingsPage("devices", in: failed)
+        openSettingsPage("privacy", in: failed)
         let retry = element(failed, "account.settings.privacy.devices.retry")
         XCTAssertTrue(scrollSettingsList(to: retry, in: failed))
         XCTAssertTrue(failed.staticTexts["Chưa tải được thiết bị."].exists)
@@ -622,10 +623,11 @@ final class S6SystemUITests: TranscriptUITestCase {
         return app
     }
 
-    /// The default account across the new structure: the Settings index (an editable
-    /// profile, then nine pages in three groups), then the pages that hold what the
-    /// old flat list showed: General (notifications, language), Help (Legal), Privacy
-    /// (no recovery rows without a key or a restore) and Account (Sign out).
+    /// The default account across the one index (desktop #190): the profile card,
+    /// then App and Screens, then the sections that hold what the old pages
+    /// showed: Notifications (the permission), General (App language), Help
+    /// (Legal), Privacy (no recovery rows without a key or a restore) and
+    /// Account (Sign out).
     @MainActor
     private func assertAccountDefault(_ app: XCUIApplication,
                                       file: StaticString = #filePath, line: UInt = #line) {
@@ -635,31 +637,43 @@ final class S6SystemUITests: TranscriptUITestCase {
         let card = element(app, "account.settings.index.account")
         XCTAssertTrue(card.waitForExistence(timeout: 3), file: file, line: line)
         XCTAssertTrue(card.label.contains("An") && card.label.contains("@annguyen"), file: file, line: line)
-        // The desktop's pages less Advanced (desktop-only tools); Protons,
-        // Privacy and this phone fold into Account.
-        for page in ["account", "assistants", "connections", "general", "help"] {
+        for page in Self.indexSections {
             XCTAssertTrue(scrollSettingsList(to: element(app, "account.settings.index." + page), in: app),
                           "the Settings index has no \(page) row", file: file, line: line)
+        }
+        for group in ["app", "screens"] {
+            XCTAssertTrue(scrollSettingsList(to: element(app, "account.settings.group." + group), in: app),
+                          "the Settings index has no \(group) group name", file: file, line: line)
         }
         XCTAssertFalse(visibleTexts(app).contains { $0.contains(":") },
                        "Settings exposed a server part", file: file, line: line)
         assertS6TextSafe(app, file: file, line: line)
 
-        openSettingsPage("general", in: app, file: file, line: line)
-        let notifications = element(app, "account.settings.general.notifications")
-        let language = element(app, "account.settings.general.language")
+        openSettingsPage("notifications", in: app, file: file, line: line)
+        let notifications = element(app, "account.settings.notifications.permission")
         XCTAssertTrue(scrollSettingsList(to: notifications, in: app),
-                      "the General page has no notifications row", file: file, line: line)
+                      "the Notifications page has no permission row", file: file, line: line)
         XCTAssertTrue(notifications.exists && notifications.label.contains("Thông báo, Đang bật"),
-                      file: file, line: line)
-        XCTAssertTrue(language.exists && language.label.contains("Ngôn ngữ, Tiếng Việt"),
                       file: file, line: line)
         let labels = snapshotElements(app).map(\.label)
         XCTAssertEqual(app.descendants(matching: .any)
-            .matching(identifier: "account.settings.general.notifications").count, 1,
+            .matching(identifier: "account.settings.notifications.permission").count, 1,
                        "notification row is not one accessibility element", file: file, line: line)
         XCTAssertTrue(labels.contains("Thông báo") && labels.contains("Đang bật"),
                       "the visual title and value disappeared", file: file, line: line)
+        closeSettingsPage(in: app, file: file, line: line)
+
+        // General: the version first, then App language (iOS owns the choice).
+        openSettingsPage("general", in: app, file: file, line: line)
+        let version = element(app, "account.version")
+        let language = element(app, "account.settings.general.language")
+        XCTAssertTrue(version.waitForExistence(timeout: 3), file: file, line: line)
+        XCTAssertTrue(scrollSettingsList(to: language, in: app),
+                      "the General page has no App language row", file: file, line: line)
+        XCTAssertTrue(language.label.contains("Ngôn ngữ ứng dụng, Tiếng Việt"), language.label,
+                      file: file, line: line)
+        XCTAssertLessThan(version.frame.minY, language.frame.minY, "the version comes first",
+                          file: file, line: line)
         closeSettingsPage(in: app, file: file, line: line)
 
         openSettingsPage("help", in: app, file: file, line: line)

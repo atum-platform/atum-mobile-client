@@ -189,7 +189,11 @@ struct StoreScreen: View {
 
     /// Purchased, once the account's purchase journal can be read: the way
     /// back to anything owned and to any purchase still being checked.
-    private var showsPurchasedEntry: Bool {
+    private var showsPurchasedEntry: Bool { Self.showsPurchasedEntry(commerce) }
+
+    /// Shared with Settings › Billing & Protons, which offers the same list.
+    @MainActor
+    static func showsPurchasedEntry(_ commerce: LiveStoreCommerce?) -> Bool {
         guard let commerce else { return false }
         return commerce.journalReady || commerce.readState != .unavailable
     }
@@ -216,13 +220,20 @@ struct StoreScreen: View {
     }
 
     private func itemTitle(_ itemID: String) -> String {
+        Self.itemTitle(itemID, store: store, commerce: commerce, design: design)
+    }
+
+    /// An owned item's title, shared with Settings › Billing & Protons.
+    @MainActor
+    static func itemTitle(_ itemID: String, store: LiveProductStoreRead,
+                          commerce: LiveStoreCommerce?, design: LiveDesign) -> String {
         if let item = store.items.first(where: { $0.id == itemID }) { return item.title }
         // An offer may disappear from the shop while the item remains owned.
         if let item = commerce?.catalog.first(where: { $0.itemID == itemID }) {
             return item.title.localized(locale: design.locale, fallback: itemID)
         }
         let kind = itemID.split(separator: "/").first.map(String.init)
-        return copy(kind == "skill" ? "desktop.atum.discover.skillsSection"
+        return design.text(kind == "skill" ? "desktop.atum.discover.skillsSection"
             : kind == "pet" ? "desktop.atum.discover.petsSection" : "desktop.atum.discover.agentsSection")
     }
 

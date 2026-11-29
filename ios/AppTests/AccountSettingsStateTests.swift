@@ -2,15 +2,17 @@
 import AtumChat
 import AtumDesign
 import AtumDrive
+import AtumNativeAPI
 import XCTest
 
 final class AccountSettingsStateTests: XCTestCase {
     func testSectionIDsAndOrderStayStableAcrossCapabilityStates() {
-        // The desktop's destinations and order (atum-app PR #704).
+        // Desktop #190's one index (`settings-index.ts` SETTINGS_APP_SECTIONS,
+        // then SETTINGS_SCREEN_SECTIONS less Work; Store is named Discover).
         let expected = [
-            "account", "assistants", "protons",
-            "general", "connections", "devices", "privacy",
-            "help", "advanced",
+            "general", "account", "appearance", "notifications", "connections",
+            "devices", "privacy", "billing", "help", "advanced",
+            "chat", "teamSpace", "drive", "discover",
         ]
         let unknown = AccountSettingsCapabilities(
             memory: .unknown, pairedDevices: .unknown,
@@ -50,7 +52,7 @@ final class AccountSettingsStateTests: XCTestCase {
 
     func testAccountChangeDismissesOldDetailAndAdoptsNewCapabilities() {
         var state = AccountSettingsState(accountID: "@an:atum.invalid")
-        state.select(.account)
+        state.open(AccountSettingsRoute(section: .privacy, row: .recoveryKey))
         let replacement = AccountSettingsCapabilities(
             memory: .unknown, pairedDevices: .available,
             google: .unavailable, advanced: .unavailable
@@ -60,6 +62,7 @@ final class AccountSettingsStateTests: XCTestCase {
 
         XCTAssertEqual(state.accountID, "@binh:atum.invalid")
         XCTAssertNil(state.selectedSection)
+        XCTAssertNil(state.pendingRow)
         XCTAssertEqual(state.capabilities, replacement)
         XCTAssertEqual(state.sections, AccountSettingsSectionID.allCases)
     }
@@ -79,40 +82,128 @@ final class AccountSettingsStateTests: XCTestCase {
         ), .confirmation)
     }
 
-    /// The index draws the desktop's pages in its order, less Advanced (its
-    /// tools are desktop-only); the folded destinations still exist as ids.
-    func testGroupsDrawTheDesktopPagesInReadingOrder() {
+    /// App, then Screens (desktop `SETTINGS_INDEX`): every section is drawn
+    /// once, in exactly one group, and knows its group.
+    func testGroupsDrawAppThenScreensInTheDesktopOrder() {
         let state = AccountSettingsState(accountID: "@an:atum.invalid")
-        XCTAssertEqual(state.groups.map(\.rawValue), ["you", "app"])
+        XCTAssertEqual(state.groups.map(\.rawValue), ["app", "screens"])
+        XCTAssertEqual(AccountSettingsGroupID.app.sections.map(\.rawValue),
+                       ["general", "account", "appearance", "notifications", "connections",
+                        "devices", "privacy", "billing", "help", "advanced"])
+        XCTAssertEqual(AccountSettingsGroupID.screens.sections.map(\.rawValue),
+                       ["chat", "teamSpace", "drive", "discover"])
         let pages = state.groups.flatMap(\.sections)
-        XCTAssertEqual(pages.map(\.rawValue),
-                       ["account", "assistants", "connections", "general", "help"])
-        XCTAssertEqual(Set(pages).count, pages.count, "a page appears once")
-        XCTAssertTrue(Set(pages).isSubset(of: Set(state.sections)))
-        XCTAssertEqual(Set(state.sections).subtracting(pages),
-                       [.protons, .devices, .privacy, .advanced])
-    }
-
-    /// Every id opens a page the index draws (desktop `settingsPageOf`).
-    func testEveryDestinationOpensADrawnPage() {
-        let pages = Set(AccountSettingsGroupID.allCases.flatMap(\.sections))
-        for section in AccountSettingsSectionID.allCases {
-            XCTAssertTrue(pages.contains(section.page), section.rawValue)
+        XCTAssertEqual(pages, state.sections, "every section is drawn once, in order")
+        for group in AccountSettingsGroupID.allCases {
+            for section in group.sections { XCTAssertEqual(section.group, group, section.rawValue) }
         }
-        XCTAssertEqual(AccountSettingsSectionID.protons.page, .account)
-        XCTAssertEqual(AccountSettingsSectionID.privacy.page, .account)
-        XCTAssertEqual(AccountSettingsSectionID.devices.page, .account)
-        XCTAssertEqual(AccountSettingsSectionID.advanced.page, .help)
-        XCTAssertEqual(AccountSettingsSectionID.connections.page, .connections)
     }
 
-    /// Desktop `AccountPane` + `PrivacyPane`: the recovery key goes last unless
-    /// messages must be restored first.
-    func testAccountPageFollowsTheDesktopSectionOrder() {
-        XCTAssertEqual(AccountPageSection.order(restoresFirst: false),
-                       [.howAtumAnswers, .devices, .chats, .memory, .activity, .ignored, .recovery])
-        XCTAssertEqual(AccountPageSection.order(restoresFirst: true),
-                       [.howAtumAnswers, .recovery, .devices, .chats, .memory, .activity, .ignored])
+    /// The account face opens the index; each screen's entrance opens its own
+    /// section (desktop `SETTINGS_ENTRANCES`).
+    func testEntrancesOpenTheirSections() {
+        XCTAssertEqual(AccountSettingsRoute.entrance(.accountFace), .index)
+        XCTAssertNil(AccountSettingsRoute.entrance(.accountFace).section)
+        XCTAssertEqual(AccountSettingsRoute.entrance(.chat), .section(.chat))
+        XCTAssertEqual(AccountSettingsRoute.entrance(.teamSpace), .section(.teamSpace))
+        XCTAssertEqual(AccountSettingsRoute.entrance(.drive), .section(.drive))
+        XCTAssertEqual(AccountSettingsRoute.entrance(.discover), .section(.discover))
+        for entrance in AccountSettingsRoute.Entrance.allCases where entrance != .accountFace {
+            XCTAssertEqual(AccountSettingsRoute.entrance(entrance).section?.group, .screens, entrance.rawValue)
+        }
+    }
+
+    /// Old ids keep working (desktop `SETTINGS_LEGACY_ROUTES`) and row routes
+    /// land on their row (`SETTINGS_ROW_ROUTES`); an unknown id opens the index.
+    func testOldDestinationsAndRowRoutesResolveToTheirNewHome() {
+        let legacy: [String: AccountSettingsSectionID] = [
+            "account": .account, "assistants": .chat, "protons": .billing, "general": .general,
+            "connections": .connections, "devices": .devices, "privacy": .privacy, "help": .help,
+            "advanced": .advanced, "apps": .connections, "assistant": .advanced, "cloud": .devices,
+            "subscriptions": .connections, "store": .discover,
+        ]
+        for (id, section) in legacy {
+            XCTAssertEqual(AccountSettingsRoute.legacy(id), .section(section), id)
+        }
+        for section in AccountSettingsSectionID.allCases {
+            XCTAssertEqual(AccountSettingsRoute.legacy(section.rawValue), .section(section), section.rawValue)
+        }
+        XCTAssertEqual(AccountSettingsRoute.legacy("recovery"),
+                       AccountSettingsRoute(section: .privacy, row: .recoveryKey))
+        XCTAssertEqual(AccountSettingsRoute.legacy("signedInDevices"),
+                       AccountSettingsRoute(section: .privacy, row: .signedInDevices))
+        XCTAssertEqual(AccountSettingsRoute.legacy("reporting"),
+                       AccountSettingsRoute(section: .privacy, row: .reporting))
+        XCTAssertEqual(AccountSettingsRoute.legacy("versions"),
+                       AccountSettingsRoute(section: .general, row: .update))
+        XCTAssertEqual(AccountSettingsRoute.legacy("about"),
+                       AccountSettingsRoute(section: .general, row: .update))
+        XCTAssertEqual(AccountSettingsRoute.legacy("aiPlans"),
+                       AccountSettingsRoute(section: .connections, row: .plans))
+        XCTAssertEqual(AccountSettingsRoute.legacy("work"), .index, "the phone has no Work section")
+        XCTAssertEqual(AccountSettingsRoute.legacy("nope"), .index)
+    }
+
+    /// A route opens its section and keeps its row until the page shows it;
+    /// choosing another section drops the row; the index has none.
+    func testRoutesOpenTheirSectionAndRowOnce() {
+        var state = AccountSettingsState(accountID: "@an:atum.invalid")
+        state.open(AccountSettingsRoute(section: .privacy, row: .reporting))
+        XCTAssertEqual(state.selectedSection, .privacy)
+        XCTAssertEqual(state.pendingRow, .reporting)
+        state.rowShown()
+        XCTAssertEqual(state.selectedSection, .privacy)
+        XCTAssertNil(state.pendingRow)
+
+        state.open(AccountSettingsRoute(section: .general, row: .update))
+        state.select(.billing)
+        XCTAssertEqual(state.selectedSection, .billing)
+        XCTAssertNil(state.pendingRow, "a row never follows into another section")
+
+        state.open(AccountSettingsRoute(section: nil, row: .update))
+        XCTAssertNil(state.selectedSection)
+        XCTAssertNil(state.pendingRow)
+    }
+
+    /// Desktop `PrivacyPane`: signed-in devices first, Reporting (moved from
+    /// Help) after activity, and the recovery key last unless messages must
+    /// be restored first. The wallet is no longer here (Billing & Protons).
+    func testPrivacyPageFollowsTheDesktopSectionOrder() {
+        XCTAssertEqual(PrivacyPageSection.order(restoresFirst: false),
+                       [.devices, .chats, .memory, .activity, .reporting, .ignored, .recovery])
+        XCTAssertEqual(PrivacyPageSection.order(restoresFirst: true),
+                       [.recovery, .devices, .chats, .memory, .activity, .reporting, .ignored])
+    }
+
+    /// Settings › Chat lists Home's muted chats in Home's order, never an
+    /// invitation or a row with no room to open (desktop filters invites).
+    func testMutedChatsAreHomesEligibleMutedRows() {
+        let rows = [
+            HomeRow(id: "!a:atum.test", kind: .person, name: "An", isMuted: true),
+            HomeRow(id: "!b:atum.test", kind: .group, name: "Family"),
+            HomeRow(id: "!c:atum.test", kind: .invitation, name: "Invite", isMuted: true),
+            HomeRow(id: "!d:atum.test", kind: .assistant, name: "Moon", isMuted: true),
+            HomeRow(id: "!e:atum.test", kind: .app, name: "Andy", isMuted: true, canOpen: false),
+            HomeRow(id: "app:soon", kind: .app, name: "Soon", isMuted: true, isComingSoon: true),
+        ]
+        XCTAssertEqual(AccountMutedChat.from(rows).map(\.id), ["!a:atum.test", "!d:atum.test"])
+        XCTAssertEqual(AccountMutedChat.from([]), [])
+    }
+
+    /// Settings › Team Space: the open company with the tabs the phone's
+    /// company sheet draws for this member; never Workspace or Billing yet.
+    func testTeamSpaceSummaryOffersOnlyTheTabsThePhoneDraws() {
+        XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: nil, menu: CompanyMenuAllowed()), .empty)
+        XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "", menu: CompanyMenuAllowed(overview: true)),
+                       .empty)
+        XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "Anka",
+                                                    menu: CompanyMenuAllowed(overview: true, members: true)),
+                       AccountTeamSpaceSummary(companyName: "Anka", tabs: [.people, .ai]))
+        XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "Anka", menu: CompanyMenuAllowed(settings: true)),
+                       AccountTeamSpaceSummary(companyName: "Anka", tabs: [.ai]))
+        XCTAssertEqual(AccountTeamSpaceSummary.make(companyName: "Anka", menu: CompanyMenuAllowed(members: true)),
+                       AccountTeamSpaceSummary(companyName: "Anka", tabs: []),
+                       "no overview or settings: the company row and Open Team Space only")
     }
 
     /// An available capability no longer reads "Not available" (audit D3).
@@ -137,8 +228,8 @@ final class AccountSettingsStateTests: XCTestCase {
         }
     }
 
-    /// The pinned export still says "What Atum knows"; the desktop renamed it
-    /// "Connections" (`1043f1b48d7`). The stale export must not win.
+    /// An export that said "What Atum knows" must not win over the desktop's
+    /// "Connections" (`1043f1b48d7`).
     func testAStaleExportedTitleDoesNotWin() {
         XCTAssertEqual(AccountSettingsText.destinationConnections.resolved(locale: "en") { _ in
             "What Atum knows"
@@ -177,24 +268,43 @@ final class AccountSettingsStateTests: XCTestCase {
 
     private static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
 
-    /// The nine destination titles in the five locales: the desktop's own
-    /// wording (atum-app `matrix-settings-revamp-copy.ts`), which the plan lists.
+    /// The fourteen section titles in the five locales: desktop
+    /// `settings-index-copy.ts` (wave 4n), with Discover for desktop's stale
+    /// "Store".
     private static let destinationTitles: [String: [AccountSettingsSectionID: String]] = [
-        "en": [.account: "Account", .assistants: "Assistants", .protons: "Protons",
-               .general: "General", .connections: "Connections", .devices: "This iPhone",
-               .privacy: "Privacy & security", .help: "Help", .advanced: "Advanced"],
-        "vi": [.account: "Tài khoản", .assistants: "Trợ lý", .protons: "Proton",
-               .general: "Chung", .connections: "Kết nối", .devices: "iPhone này",
-               .privacy: "Riêng tư & bảo mật", .help: "Trợ giúp", .advanced: "Nâng cao"],
-        "ja": [.account: "アカウント", .assistants: "アシスタント", .protons: "Proton",
-               .general: "一般", .connections: "接続", .devices: "この iPhone",
-               .privacy: "プライバシーと安全", .help: "ヘルプ", .advanced: "詳細"],
-        "zh": [.account: "账户", .assistants: "助手", .protons: "Proton",
-               .general: "通用", .connections: "连接", .devices: "这台 iPhone",
-               .privacy: "隐私与安全", .help: "帮助", .advanced: "高级"],
-        "zh-Hant": [.account: "帳戶", .assistants: "助理", .protons: "Proton",
-                    .general: "一般", .connections: "連接", .devices: "這台 iPhone",
-                    .privacy: "隱私與安全", .help: "說明", .advanced: "進階"],
+        "en": [.general: "General", .account: "Account", .appearance: "Appearance",
+               .notifications: "Notifications", .connections: "Connections", .devices: "Devices & Macs",
+               .privacy: "Privacy & security", .billing: "Billing & Protons", .help: "Help",
+               .advanced: "Advanced", .chat: "Chat", .teamSpace: "Team Space", .drive: "Drive",
+               .discover: "Discover"],
+        "vi": [.general: "Chung", .account: "Tài khoản", .appearance: "Giao diện",
+               .notifications: "Thông báo", .connections: "Kết nối", .devices: "Thiết bị & Mac",
+               .privacy: "Riêng tư & bảo mật", .billing: "Thanh toán & Proton", .help: "Trợ giúp",
+               .advanced: "Nâng cao", .chat: "Trò chuyện", .teamSpace: "Không gian nhóm", .drive: "Drive",
+               .discover: "Khám phá"],
+        "ja": [.general: "一般", .account: "アカウント", .appearance: "外観",
+               .notifications: "通知", .connections: "接続", .devices: "デバイスと Mac",
+               .privacy: "プライバシーと安全", .billing: "支払いと Proton", .help: "ヘルプ",
+               .advanced: "詳細", .chat: "チャット", .teamSpace: "チームスペース", .drive: "Drive",
+               .discover: "見つける"],
+        "zh": [.general: "通用", .account: "账户", .appearance: "外观",
+               .notifications: "通知", .connections: "连接", .devices: "设备与 Mac",
+               .privacy: "隐私与安全", .billing: "账单与 Proton", .help: "帮助",
+               .advanced: "高级", .chat: "聊天", .teamSpace: "团队空间", .drive: "Drive",
+               .discover: "发现"],
+        "zh-Hant": [.general: "一般", .account: "帳戶", .appearance: "外觀",
+                    .notifications: "通知", .connections: "連接", .devices: "裝置與 Mac",
+                    .privacy: "隱私與安全", .billing: "帳單與 Proton", .help: "說明",
+                    .advanced: "進階", .chat: "聊天", .teamSpace: "團隊空間", .drive: "Drive",
+                    .discover: "探索"],
+    ]
+
+    private static let groupTitles: [String: [AccountSettingsGroupID: String]] = [
+        "en": [.app: "App", .screens: "Screens"],
+        "vi": [.app: "Ứng dụng", .screens: "Màn hình"],
+        "ja": [.app: "アプリ", .screens: "画面"],
+        "zh": [.app: "应用", .screens: "页面"],
+        "zh-Hant": [.app: "應用程式", .screens: "頁面"],
     ]
 
     /// What Settings shows for a destination in a locale: the export's text for
@@ -212,7 +322,7 @@ final class AccountSettingsStateTests: XCTestCase {
         }
     }
 
-    func testNineDestinationTitlesReadTheDesktopsWordsInAllFiveLocales() throws {
+    func testSectionTitlesReadTheDesktopsWordsInAllFiveLocales() throws {
         let copy = try AtumCopy()
         XCTAssertEqual(Set(Self.locales), copy.locales, "the export gained or lost a locale")
         for locale in Self.locales {
@@ -225,12 +335,23 @@ final class AccountSettingsStateTests: XCTestCase {
         }
     }
 
-    func testThisIPadReadsLikeThisIPhoneInEveryLocale() throws {
+    func testGroupNamesReadTheDesktopsWordsInAllFiveLocales() throws {
         let copy = try AtumCopy()
+        for locale in Self.locales {
+            for group in AccountSettingsGroupID.allCases {
+                XCTAssertEqual(try copy.text(group.titleKey, locale: locale), Self.groupTitles[locale]?[group],
+                               "\(group.rawValue) in \(locale)")
+            }
+        }
+    }
+
+    /// Devices & Macs › This iPhone names the device the phone is.
+    func testThisIPadReadsLikeThisIPhoneInEveryLocale() {
         let expected = ["en": "This iPad", "vi": "iPad này", "ja": "この iPad",
                         "zh": "这台 iPad", "zh-Hant": "這台 iPad"]
         for locale in Self.locales {
-            XCTAssertEqual(try title(.devices, locale: locale, copy: copy, isPad: true), expected[locale], locale)
+            XCTAssertEqual(AccountSettingsText.thisIPad.resolved(locale: locale) { _ in nil },
+                           expected[locale], locale)
         }
     }
 
@@ -252,7 +373,7 @@ final class AccountSettingsStateTests: XCTestCase {
 
     func testEveryFallbackReadsInAllFiveLocales() {
         // Seventeen of these used to read English in ja, zh and zh-Hant (audit D8).
-        let brands: Set<AccountSettingsText> = [.groupApp, .google]
+        let brands: Set<AccountSettingsText> = [.google]
         for key in AccountSettingsText.allCases {
             let english = key.fallback(locale: "en")
             for locale in Self.locales {
@@ -294,13 +415,6 @@ final class AccountSettingsStateTests: XCTestCase {
         XCTAssertEqual(AccountSettingsText.destinationHelp.fallback(locale: "fr"), "Help")
     }
 
-    func testTheGroupsAreNamedForAssistiveTechnologyInEveryLocale() {
-        let state = AccountSettingsState(accountID: "@an:atum.invalid")
-        XCTAssertEqual(state.groups.map(\.accessibilityName), [.groupYou, .groupApp])
-        XCTAssertEqual(AccountSettingsText.groupYou.fallback(locale: "vi"), "Bạn")
-        XCTAssertEqual(AccountSettingsText.groupApp.exportKey,
-                       "shared.matrix-settings-revamp-copy.copies.groups.app")
-    }
 
     func testEveryExportKeyThePagesReadExistsInAllFiveLocales() throws {
         // `LiveDesign.text` stops the app on a missing key, so a key the new
@@ -322,7 +436,7 @@ final class AccountSettingsStateTests: XCTestCase {
             "desktop.atum.protons.title", "desktop.common.loading",
             "desktop.atum.settings.textSize", "desktop.atum.settings.about",
             "src.matrix.settings-copy.copy.display", "src.matrix.settings-copy.copy.notifications",
-            "src.matrix.settings-copy.copy.improve", "src.matrix.settings-copy.copy.encryptedMessages",
+            "src.matrix.settings-copy.copy.encryptedMessages",
             "src.matrix.model-picker-copy.COPY.subscriptions",
             "src.matrix.security-copy.copies.devicesTitle",
             "src.matrix.moderation-copy.copies.ignoredPeople",
@@ -333,6 +447,17 @@ final class AccountSettingsStateTests: XCTestCase {
             "src.matrix.founder.founder-copy.FOUNDER_COPY.emailSubject",
             "src.matrix.legal-copy.copy.legal",
             "src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore",
+            // Desktop #190 one index (wave 4n keys and their reuse table).
+            "desktop.atum.appView.title", "desktop.atum.settings.appearance",
+            "desktop.atum.settings.notifications", "desktop.atum.settings.general",
+            "desktop.atum.settings.account", "desktop.atum.account.language",
+            "desktop.atum.roster.assistants", "desktop.matrixShell.discover",
+            "src.matrix.drive-copy.matrixDriveCopy.title",
+            "src.matrix.settings-copy.copy.troubleshooting",
+            "shared.matrix-team-space-copy.copy.companySettings",
+            "src.matrix.team-space.revamp-copy.copy.people",
+            "src.matrix.team-space.revamp-copy.copy.ai",
+            "src.matrix.team-space.revamp-copy.copy.billing",
             // AC-4 Drive.
             "src.matrix.drive-copy.matrixDriveCopy.emptyRoot.title",
             "src.matrix.drive-copy.matrixDriveCopy.comingSoonHelp",
@@ -340,7 +465,7 @@ final class AccountSettingsStateTests: XCTestCase {
             "src.matrix.drive-copy.matrixDriveCopy.empty",
         ]
         for locale in Self.locales {
-            for key in keys {
+            for key in keys + SettingsIndexCopyKey.all {
                 XCTAssertFalse(try copy.text(key, locale: locale).isEmpty, "\(key) in \(locale)")
             }
         }
@@ -365,5 +490,75 @@ final class AccountSettingsStateTests: XCTestCase {
         for family in DriveFileFamily.allCases {
             XCTAssertNotNil(PhosphorSymbols.aliases[family.glyphAlias], family.rawValue)
         }
+    }
+}
+
+/// The one Settings sheet's routing (desktop `SETTINGS_ENTRANCES`): the
+/// account face opens the index; a screen entrance opens its section; a
+/// Screens link hands off to Team Space or Discover and closes Settings.
+@MainActor
+final class SettingsRouteTests: XCTestCase {
+    func testTheAccountFaceOpensTheIndexEveryTime() {
+        let router = Router()
+        router.presentSettings(entrance: .drive)
+        let first = router.settingsRouteGeneration
+        router.dismissAccount()
+
+        router.presentAccount()
+        XCTAssertTrue(router.isAccountPresented)
+        XCTAssertEqual(router.settingsRoute, .index)
+        XCTAssertGreaterThan(router.settingsRouteGeneration, first, "a repeat ask is a new ask")
+    }
+
+    func testAScreenEntranceOpensItsSection() {
+        let router = Router()
+        for entrance in AccountSettingsRoute.Entrance.allCases {
+            router.presentSettings(entrance: entrance)
+            XCTAssertTrue(router.isAccountPresented, entrance.rawValue)
+            XCTAssertEqual(router.settingsRoute, .entrance(entrance), entrance.rawValue)
+        }
+        router.presentSettings(.legacy("recovery"))
+        XCTAssertEqual(router.settingsRoute, AccountSettingsRoute(section: .privacy, row: .recoveryKey))
+    }
+
+    func testTeamSpaceLinkClosesSettingsAndAsksTheCompanySheetOnce() {
+        let router = Router()
+        router.openTeamSpace(roomId: "!channel:atum.test")
+        router.presentSettings(entrance: .teamSpace)
+
+        router.openTeamSpaceSettings(.ai)
+        XCTAssertFalse(router.isAccountPresented)
+        XCTAssertEqual(router.selectedTab, .teamSpace)
+        XCTAssertNil(router.teamSpaceRoomID, "the company sheet opens over the channel list")
+        XCTAssertEqual(router.teamSpaceSettingsRequest, .ai)
+        router.teamSpaceSettingsShown()
+        XCTAssertNil(router.teamSpaceSettingsRequest)
+
+        router.presentSettings(entrance: .teamSpace)
+        router.openTeamSpaceSettings(nil)
+        XCTAssertFalse(router.isAccountPresented)
+        XCTAssertEqual(router.selectedTab, .teamSpace)
+        XCTAssertNil(router.teamSpaceSettingsRequest, "Open Team Space only shows Team Space")
+    }
+
+    func testDiscoverPurchasedClosesSettingsOnDiscoversOwnList() {
+        let router = Router()
+        router.presentSettings(entrance: .discover)
+        router.openStorePurchasedFromSettings()
+        XCTAssertFalse(router.isAccountPresented)
+        XCTAssertEqual(router.selectedTab, .store)
+        XCTAssertEqual(router.storePath.count, 1)
+    }
+
+    func testASignedOutAccountLeavesNoRouteBehind() {
+        let router = Router()
+        router.presentSettings(AccountSettingsRoute(section: .privacy, row: .recoveryKey))
+        router.openTeamSpaceSettings(.people)
+        router.presentSettings(entrance: .chat)
+
+        router.resetAccountScope()
+        XCTAssertFalse(router.isAccountPresented)
+        XCTAssertEqual(router.settingsRoute, .index)
+        XCTAssertNil(router.teamSpaceSettingsRequest)
     }
 }

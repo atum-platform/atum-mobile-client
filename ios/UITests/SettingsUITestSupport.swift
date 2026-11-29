@@ -1,9 +1,11 @@
 import XCTest
 
-/// Settings is an index of nine pages in three groups (the desktop's order), and
-/// a setting lives on its page: General holds language and notifications, Help
-/// holds Legal, Privacy holds the recovery key, Account holds Sign out, Protons
-/// holds the Store. These helpers walk the index the way a person does.
+/// Settings is one index (desktop #190): App, then Screens, one page per
+/// section. A setting lives on its section: General holds the version and App
+/// language, Notifications the permission, Help Legal, Privacy the recovery
+/// key, signed-in devices and Reporting, Account Sign out, Billing & Protons
+/// the wallet and the Store row. These helpers walk the index the way a
+/// person does.
 extension TranscriptUITestCase {
     /// Scrolls the current list until `target` can be tapped.
     @MainActor
@@ -23,34 +25,33 @@ extension TranscriptUITestCase {
         return target.exists && target.isHittable
     }
 
-    /// The phone's five pages hold the folded destinations: Protons, Privacy
-    /// and this phone are sections of Account, and Advanced (desktop-only
-    /// tools) opens Help. Each maps to its page and a row in its section.
-    static let foldedPages: [String: (page: String, anchor: String)] = [
-        "protons": ("account", "account.settings.protons.balance"),
-        "privacy": ("account", "account.settings.privacy.devices.current"),
-        "devices": ("account", "account.settings.privacy.devices.current"),
+    /// Old destination ids and the section that now draws them (desktop
+    /// `SETTINGS_LEGACY_ROUTES`).
+    static let movedPages: [String: String] = [
+        "protons": "billing",
+        "assistants": "chat",
+        "store": "discover",
     ]
 
-    /// Taps a page's row on the Settings index and waits for the page; a
-    /// folded destination opens its page and scrolls to its section.
-    /// `page` is a destination id: account, assistants, protons, general,
-    /// connections, devices, privacy, help or advanced.
+    /// Every index row, App then Screens.
+    static let indexSections = [
+        "general", "appearance", "notifications", "connections", "devices", "privacy",
+        "billing", "help", "advanced", "chat", "teamSpace", "drive", "discover",
+    ]
+
+    /// Taps a section's row on the Settings index and waits for its page.
+    /// `page` is a section id, or an old destination id that now opens a
+    /// section (protons, assistants, store).
     @MainActor
     func openSettingsPage(_ page: String, in app: XCUIApplication,
                           file: StaticString = #filePath, line: UInt = #line) {
-        let folded = Self.foldedPages[page]
-        let host = folded?.page ?? page
+        let host = Self.movedPages[page] ?? page
         let row = element(app, "account.settings.index." + host)
         XCTAssertTrue(scrollSettingsList(to: row, in: app),
                       "the Settings index has no \(host) row", file: file, line: line)
         row.tap()
         XCTAssertTrue(element(app, "account.settings." + host).waitForExistence(timeout: 3),
                       "the \(host) page did not open", file: file, line: line)
-        if let folded {
-            XCTAssertTrue(scrollSettingsList(to: element(app, folded.anchor), in: app),
-                          "the \(host) page has no \(page) section", file: file, line: line)
-        }
     }
 
     /// Back to the Settings index from a page.

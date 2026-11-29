@@ -73,6 +73,9 @@ struct TeamSpacePresentation: Equatable {
     /// The room pushed over the list (the router's Team Space room), so a held channel
     /// failure clears when another room comes on screen (W4-E7).
     var activeRoomID: String?
+    /// Settings › Team Space asked for the company sheet on this tab
+    /// (`Router.openTeamSpaceSettings`); shown once the company is.
+    var settingsRequest: CompanySettingsSection?
 }
 
 struct TeamSpaceActions {
@@ -113,6 +116,8 @@ struct TeamSpaceActions {
     /// A channel tap with its answer: true opened, false failed, nil replaced by
     /// another open. Nil falls back to `openRoom`, with no failure line (W4-E7).
     var openChannel: ((_ roomID: String, _ companyID: String) async -> RoomOpenResult)?
+    /// The Settings request was shown; the router clears it.
+    var settingsRequestShown: (() -> Void)?
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -154,6 +159,8 @@ struct TeamSpaceScreen: View {
     @State private var boardPreferences = [String: CompanyBoardPreference]()
     /// Company settings opens on Workspace, the overview on People (desktop `openSettings`).
     @State private var overviewFromSettings = false
+    /// The tab Settings asked the company sheet to open on, else nil.
+    @State private var overviewSection: CompanySettingsSection?
     /// Activity for one company: rows read for another company are never shown.
     @State private var activityRead: (companyID: String, rows: [CompanyActivityRow]?)?
     @State private var activityLoading = false
@@ -230,6 +237,20 @@ struct TeamSpaceScreen: View {
         actions.clearBoardLink?(request)
     }
 
+    /// Settings › Team Space's request, once a company is open to answer it.
+    private var pendingSettingsTab: CompanySettingsSection? {
+        presentation.workspace == nil ? nil : presentation.settingsRequest
+    }
+
+    /// Opens the company sheet on the tab Settings asked for (desktop
+    /// `requestTeamSpaceSettings`), then clears the request.
+    private func applySettingsRequest(_ tab: CompanySettingsSection) {
+        overviewFromSettings = true
+        overviewSection = tab
+        showsOverview = true
+        actions.settingsRequestShown?()
+    }
+
     private var threadRows: [CompanyThreadListRow]? {
         guard let threadsRead, threadsRead.companyID == presentation.workspace?.id else { return nil }
         return threadsRead.rows
@@ -287,6 +308,7 @@ struct TeamSpaceScreen: View {
                                      logoURI: presentation.logos[workspace.id],
                                      viewerRole: presentation.viewerRole, menu: presentation.menu,
                                      fromSettings: overviewFromSettings,
+                                     initialSection: overviewSection,
                                      marketplaceAvailable: presentation.marketplaceAvailable,
                                      loadMatrixThumbnail: actions.loadMatrixThumbnail,
                                      leave: { confirmsLeave = true })
@@ -329,6 +351,14 @@ struct TeamSpaceScreen: View {
                 .atumDesign(visual: atum)
         }
         .onChange(of: presentation.boardLinkRequest?.serial, initial: true) { _, _ in applyBoardLink() }
+        // Settings closes first: its sheet and this one share the root, so the
+        // company sheet waits out the dismissal before it presents.
+        .task(id: pendingSettingsTab) {
+            guard let tab = pendingSettingsTab else { return }
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            applySettingsRequest(tab)
+        }
         .onChange(of: presentation.workspace?.id) { _, _ in applyBoardLink() }
         .onChange(of: presentation.switcher.map(\.id)) { _, _ in applyBoardLink() }
         .task(id: presentation.workspace?.id) {
@@ -768,7 +798,7 @@ struct TeamSpaceScreen: View {
         return Menu {
             Section {
                 if allowed.overview {
-                    Button { overviewFromSettings = false; showsOverview = true } label: {
+                    Button { overviewFromSettings = false; overviewSection = nil; showsOverview = true } label: {
                         Label { Text(verbatim: team.companyOverview) } icon: { Image(atum.symbol(.briefcase)) }
                     }
                     .accessibilityIdentifier("company.overview.open")
@@ -780,7 +810,7 @@ struct TeamSpaceScreen: View {
                     .accessibilityIdentifier("company.invite")
                 }
                 if allowed.settings {
-                    Button { overviewFromSettings = true; showsOverview = true } label: {
+                    Button { overviewFromSettings = true; overviewSection = nil; showsOverview = true } label: {
                         Label { Text(verbatim: team.companySettings) } icon: { Image(atum.symbol(.settings)) }
                     }
                     .accessibilityIdentifier("company.settings")
