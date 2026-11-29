@@ -331,6 +331,10 @@ struct HomePresentation: Equatable {
     /// is also listed. The list leaves them out; search still finds them,
     /// so the earlier history stays reachable (desktop #160).
     var hiddenUpgradePredecessors: Set<String> = []
+    /// R16 lane C: where `rows` came from. Lane B sets `.cached` while the
+    /// rows are the account's disk snapshot (or lane A's initial cached room
+    /// list), `.live` once a live publication replaced them.
+    var rowsProvenance: HomeRowsProvenance = .live
 
     init(state: HomeLoadState, rows: [HomeRow] = [],
          showsNotificationPrompt: Bool = false,
@@ -354,6 +358,25 @@ struct HomePresentation: Equatable {
             Badge.AppIconRow(input: row.badgeInput, isListed: true,
                              isJoined: !row.isInvitation, isHidden: false)
         } + companyAppIconRows)
+    }
+}
+
+/// R16 lane C: whether Home's rows are the cached first paint or a live
+/// publication. The cached rows are replaced in place, without animating the
+/// move, so the first live list never slides rows around (Element X swaps its
+/// cached list for the live one the same way: behaviour matched, not code).
+enum HomeRowsProvenance: Hashable, Sendable {
+    case cached
+    case live
+}
+
+/// R16 lane C: the row order the list animates. Nil until the list has been
+/// live for one update, so the cached → live swap (and any reorder that
+/// arrives with it) lands without motion; later live reorders animate as
+/// before.
+enum HomeRowMotion {
+    static func animatedOrder(ids: [String], liveSettled: Bool) -> [String]? {
+        liveSettled ? ids : nil
     }
 }
 
@@ -497,6 +520,8 @@ struct HomeScreen: View {
     @State private var startChatPresented = false
     @State private var founderDraftPresented = false
     @State private var showsDelayedLoadingMark = false
+    /// R16 lane C: the list has been live for at least one update.
+    @State private var liveRowsSettled = false
     @State private var markedFirstHomeFrame = false
     @State private var scrollRequest = 0
     @State private var joiningRoomID: String?
@@ -988,7 +1013,12 @@ struct HomeScreen: View {
                 .scrollContentBackground(.hidden)
                 .background(atum.color(.ground, scheme: scheme))
                 .refreshable { await actions.refresh() }
-                .animation(reduceMotion ? nil : .default, value: filteredRows.map(\.id))
+                .animation(reduceMotion ? nil : .default,
+                           value: HomeRowMotion.animatedOrder(ids: filteredRows.map(\.id),
+                                                              liveSettled: liveRowsSettled))
+                .onChange(of: presentation.rowsProvenance, initial: true) { _, provenance in
+                    liveRowsSettled = provenance == .live
+                }
                 .accessibilityIdentifier("home.list")
                 .modifier(HomeDebugBadgeValue(value: appIconBadge))
                 .onChange(of: scrollRequest) { _, _ in
@@ -1031,7 +1061,9 @@ struct HomeScreen: View {
                 .padding(.bottom, 2)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("home.section.\(id)")
-                .id(isTop ? topID : "home.header.\(rows[0].id)")
+                // R16 lane C: the section's own ID, not its first row's: a
+                // row moving to the top must not remake (and flash) the label.
+                .id(isTop ? topID : "home.header.\(id)")
                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)

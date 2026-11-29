@@ -31,6 +31,8 @@ struct TranscriptView: View {
     var covered = false
     /// HC-6: the open search's highlights and the match to bring into view.
     var search: ChatSearchSession? = nil
+    /// R16 lane C: lane A's word that this room has no local timeline.
+    var availability: ChatTranscriptAvailability = .automatic
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
@@ -61,10 +63,19 @@ struct TranscriptView: View {
         // for older history it does not need.
         Group {
             if rows.isEmpty {
-                Color.clear
-                    .accessibilityElement()
-                    .accessibilityIdentifier(AccessibilityID.transcript)
-                    .accessibilityValue(AccessibilityID.transcriptValue(followState))
+                ZStack {
+                    Color.clear
+                        .accessibilityElement()
+                        .accessibilityIdentifier(AccessibilityID.transcript)
+                        .accessibilityValue(AccessibilityID.transcriptValue(followState))
+                    // R16 lane C: a genuinely cold room (no local rows yet)
+                    // shows one small mark, late enough that a warm open never
+                    // flashes it. A known room's cached rows paint instead.
+                    if TranscriptColdOpen.waits(rows: rows, pagination: store.pagination,
+                                                availability: availability) {
+                        TranscriptColdLoadingMark()
+                    }
+                }
             } else {
                 transcript(rows)
             }
@@ -1053,4 +1064,54 @@ enum TranscriptKeyboardDismissal {
             }
         }
     }
+}
+
+/// R16 lane C: when the empty transcript is still waiting for its first rows
+/// (Element X's cold-room skeleton delay, matched in behaviour only).
+enum TranscriptColdOpen {
+    /// Element X waits half a second before it shows anything for a room
+    /// whose cached items have not arrived.
+    static let delay: Duration = .milliseconds(500)
+
+    /// Waiting: no rows at all, the start of the room not reached (that is
+    /// the empty state), and the room not known to be unavailable.
+    static func waits(rows: [ChatRow], pagination: PaginationState,
+                      availability: ChatTranscriptAvailability) -> Bool {
+        guard availability == .automatic, rows.isEmpty else { return false }
+        return pagination != .idle(hitTimelineStart: true)
+    }
+}
+
+/// The cold room's one loading affordance: the chat's small atom, centred,
+/// after `TranscriptColdOpen.delay`. Unlike the older-history atom it is a
+/// spoken element ("Loading"), since it is the only thing on the screen.
+struct TranscriptColdLoadingMark: View {
+    @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @State private var shows = false
+
+    var body: some View {
+        ZStack {
+            if shows {
+                AtomWait()
+                    .foregroundStyle(theme?.color("muted", scheme) ?? .secondary)
+                    .frame(width: 22, height: 22)
+                    .accessibilityElement()
+                    .accessibilityLabel(theme?.design.text(Self.loadingKey) ?? "")
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .accessibilityIdentifier(Self.identifier)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .task {
+            try? await Task.sleep(for: TranscriptColdOpen.delay)
+            guard !Task.isCancelled else { return }
+            shows = true
+        }
+    }
+
+    static let identifier = "chat.transcript.loading"
+    /// The shared "Loading" word Home's cold list speaks too.
+    static let loadingKey = "desktop.common.loading"
 }
