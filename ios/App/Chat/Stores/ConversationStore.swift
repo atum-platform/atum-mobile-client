@@ -3,6 +3,7 @@ import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 import Observation
+import os.signpost
 import UIKit
 
 // One open chat (plan §2.6): the frozen `ConversationStore` protocol on the
@@ -48,6 +49,30 @@ struct ConversationRoomInfo: Sendable {
 /// store makes a new one on every attach. Real signals only: the names come
 /// from the room's typing listener.
 typealias ConversationTypingFactory = @MainActor (Room) -> any TypingControlling
+
+/// Correlates tap, route and first usable rows in Instruments. The signpost
+/// carries only the generated ID, without room, account or event details.
+@MainActor
+final class ChatOpenTrace {
+    private static let log = OSLog(subsystem: "com.atum.mobile", category: .pointsOfInterest)
+    private let id = OSSignpostID(log: ChatOpenTrace.log)
+
+    init() {
+        os_signpost(.event, log: Self.log, name: "Chat Open Requested", signpostID: id)
+    }
+
+    func markNavigation() {
+        os_signpost(.event, log: Self.log, name: "Chat Navigation", signpostID: id)
+    }
+
+    fileprivate func markFirstRows() {
+        os_signpost(.event, log: Self.log, name: "Chat First Usable Rows", signpostID: id)
+    }
+}
+
+enum InitialChatTimelineState: Equatable {
+    case waiting, cacheHit, cacheMiss, unavailable
+}
 
 /// Per-room local media identity that survives closing and reopening the
 /// screen while SDK local echoes are still converging. It matches on the
@@ -388,6 +413,10 @@ final class LiveConversationStore: ConversationStore {
     /// the next (`DisplayIdentityTable`).
     @ObservationIgnored private var identityAliases = [String: String]()
     @ObservationIgnored private var room: Room?
+    @ObservationIgnored private var roomIsCurrent: (@MainActor () -> Bool)?
+    @ObservationIgnored private var encryptionRefresh: Task<Void, Never>?
+    @ObservationIgnored var openTrace: ChatOpenTrace?
+    private(set) var initialTimelineState = InitialChatTimelineState.waiting
     private var generation: UInt64 = 0
     @ObservationIgnored private var lastSequence: UInt64 = 0
     @ObservationIgnored private var isClosed = false
@@ -704,14 +733,15 @@ final class LiveConversationStore: ConversationStore {
 
     /// Opens the room's timeline on the current session. Called on open and
     /// after every session renewal; a previous timeline is closed first.
-    func attach(room: Room) async {
-        guard !isClosed else { return }
+    func attach(room: Room, isCurrent: @escaping @MainActor () -> Bool = { true }) async {
+        guard !isClosed, !Task.isCancelled, isCurrent() else { return }
         detach()
         self.room = room
+        roomIsCurrent = isCurrent
         generation &+= 1
         let generation = generation
-        let isEncrypted = await TimelineController.encryption(of: room)
-        guard generation == self.generation, !isClosed else { return }
+        let isEncrypted = TimelineController.cachedEncryption(of: room)
+        roomIsEncrypted = isEncrypted
         let mapperRoom = ItemMapperRoom(roomID: roomID, context: info.context, isEncrypted: isEncrypted,
                                         knownNames: info.knownNames,
                                         catalogBotUserIDs: info.catalogBotUserIDs,
@@ -721,18 +751,34 @@ final class LiveConversationStore: ConversationStore {
                                                                generation: generation, aliases: identityAliases,
                                                                threadRootID: info.threadRootID,
                                                                clock: clock)
-            guard generation == self.generation, !isClosed else {
+            guard generation == self.generation, !isClosed, isCurrent(), !Task.isCancelled else {
                 controller.close()
                 return
             }
             startTyping(on: room)
-            await install(controller, generation: generation)
-            guard generation == self.generation, !isClosed else { return }
+            await install(controller, generation: generation, awaitingInitialBatch: true)
+            guard generation == self.generation, !isClosed, !Task.isCancelled, isCurrent() else { return }
             observeRoomMentionPermission(in: room, generation: generation)
+            if isEncrypted == nil { refreshUnknownEncryption(in: room, generation: generation, isCurrent: isCurrent) }
         } catch {
-            guard generation == self.generation, !isClosed else { return }
+            guard generation == self.generation, !isClosed, isCurrent() else { return }
             attachFailed(outcome: "open_failed")
         }
+    }
+
+    private func refreshUnknownEncryption(in room: Room, generation: UInt64,
+                                          isCurrent: @escaping @MainActor () -> Bool) {
+        let task = Task { @MainActor [weak self] in
+            let encryption = await TimelineController.encryption(of: room)
+            guard let self, !Task.isCancelled, self.generation == generation,
+                  !self.isClosed, isCurrent(), let encryption else { return }
+            self.encryptionRefresh = nil
+            self.roomIsEncrypted = encryption
+            // Unknown and encrypted both use the same mapping rule. Only a
+            // positively plain room needs to replay the SDK's reset.
+            if !encryption { await self.attach(room: room, isCurrent: isCurrent) }
+        }
+        encryptionRefresh = task
     }
 
     /// Opens the chat on any timeline source: the scripted one in Debug UI
@@ -743,13 +789,15 @@ final class LiveConversationStore: ConversationStore {
         guard !isClosed else { return }
         detach()
         room = nil
+        roomIsCurrent = nil
         generation &+= 1
         let controller = TimelineController(source: source, roomID: roomID, context: info.context,
                                             generation: generation, echoAliases: identityAliases, clock: clock)
         await install(controller, generation: generation)
     }
 
-    private func install(_ controller: TimelineController, generation: UInt64) async {
+    private func install(_ controller: TimelineController, generation: UInt64,
+                         awaitingInitialBatch: Bool = false) async {
         guard generation == self.generation, !isClosed else {
             controller.close()
             return
@@ -757,6 +805,11 @@ final class LiveConversationStore: ConversationStore {
         self.controller = controller
         lastSequence = 0
         controller.onPublication = { [weak self] publication in self?.receive(publication) }
+        controller.onInitialBatch = { [weak self] publication in
+            guard let self, self.generation == generation, !self.isClosed,
+                  self.roomIsCurrent?() != false, self.initialTimelineState == .waiting else { return }
+            self.initialTimelineState = Self.hasUsableRows(publication.projected.snapshot) ? .cacheHit : .cacheMiss
+        }
         controller.onPaginationStatus = { [weak self] state in self?.paginationChanged(state) }
         controller.onTypingUserIDs = { [weak self] userIDs in self?.sourceTypingChanged(userIDs) }
         controller.onFailure = { [weak self] in self?.timelineFailed() }
@@ -764,7 +817,8 @@ final class LiveConversationStore: ConversationStore {
         // handled as attached; sends held meanwhile go out now.
         run(core.attached(now: clock()))
         sync()
-        await controller.start(settledSchedules: turnStop.settledSchedules)
+        await controller.start(settledSchedules: turnStop.settledSchedules,
+                               awaitingInitialBatch: awaitingInitialBatch)
         guard generation == self.generation, !isClosed else { return }
         if !core.typingNames.isEmpty { await controller.setTyping(core.typingNames) }
     }
@@ -774,6 +828,7 @@ final class LiveConversationStore: ConversationStore {
     /// waiting for an attach that may never come. The next session tries
     /// again.
     func attachFailed(outcome: String = "open_no_room") {
+        if initialTimelineState == .waiting { initialTimelineState = .unavailable }
         LiveFlowLog.timeline(outcome: outcome, roomID: roomID, count: core.pendingSends.count)
         core.attachFailed()
         sync()
@@ -786,7 +841,7 @@ final class LiveConversationStore: ConversationStore {
     /// IDs and recovery is rare. Follow-up if it proves slow.)
     func reloadAfterRecovery() async {
         guard let room else { return }
-        await attach(room: room)
+        await attach(room: room, isCurrent: roomIsCurrent ?? { true })
     }
 
     /// The session is being replaced: keep the rows on screen, drop the
@@ -797,6 +852,8 @@ final class LiveConversationStore: ConversationStore {
     func detach() {
         agentScreenAskEventID = nil
         generation &+= 1
+        encryptionRefresh?.cancel()
+        encryptionRefresh = nil
         canMentionRoom = false
         roomMentionPowerTask?.cancel()
         roomMentionPowerTask = nil
@@ -824,6 +881,8 @@ final class LiveConversationStore: ConversationStore {
         guard !isClosed else { return }
         let leaving = core.leaving()
         isClosed = true
+        encryptionRefresh?.cancel()
+        encryptionRefresh = nil
         roomMentionPowerTask?.cancel()
         roomMentionPowerTask = nil
         turnStop.onScheduleSettled = nil
@@ -854,7 +913,8 @@ final class LiveConversationStore: ConversationStore {
 
     private func receive(_ publication: TimelinePublication) {
         let projected = publication.projected
-        guard projected.snapshot.generation == generation, projected.sequence > lastSequence else { return }
+        guard !isClosed, roomIsCurrent?() != false,
+              projected.snapshot.generation == generation, projected.sequence > lastSequence else { return }
         lastSequence = projected.sequence
         if agentScreenAskEventID != publication.agentScreenAskEventID {
             agentScreenAskEventID = publication.agentScreenAskEventID
@@ -869,7 +929,15 @@ final class LiveConversationStore: ConversationStore {
         sync()
         run(effects)
         scheduleNoAnswer(projected.nextNoAnswerChange)
+        if Self.hasUsableRows(projected.snapshot) {
+            openTrace?.markFirstRows()
+            openTrace = nil
+        }
         markProbes(projected.snapshot)
+    }
+
+    private static func hasUsableRows(_ snapshot: Snapshot) -> Bool {
+        snapshot.rows.contains { $0.item.kind.isEventContent }
     }
 
     private func paginationChanged(_ state: PaginationState) {
@@ -935,10 +1003,18 @@ final class LiveConversationStore: ConversationStore {
     /// An out-of-order batch: rebuild the timeline, at most twice in a row.
     private func timelineFailed() {
         LiveFlowLog.timeline(outcome: "rebuild_after_failure", roomID: roomID, count: rebuildsAfterFailure)
-        guard rebuildsAfterFailure < 2, let room else { return }
+        guard rebuildsAfterFailure < 2, let room else {
+            if initialTimelineState == .waiting { attachFailed(outcome: "initial_publication_failed") }
+            return
+        }
         rebuildsAfterFailure += 1
         detach()
-        Task { await attach(room: room) }
+        let expectedGeneration = generation
+        let isCurrent = roomIsCurrent ?? { true }
+        Task {
+            guard expectedGeneration == generation else { return }
+            await attach(room: room, isCurrent: isCurrent)
+        }
     }
 
     // MARK: Effects

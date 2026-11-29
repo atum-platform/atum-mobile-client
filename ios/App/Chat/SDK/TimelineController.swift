@@ -168,6 +168,7 @@ final class TimelineController {
     private let clock: @Sendable () -> Date
     private var consumer: Task<Void, Never>?
     private var isClosed = false
+    private var initialBatchApplied: AsyncStream<Void>.Continuation?
     private enum PageSignal { case boundary, idle, timeout }
     /// Installed on the main actor before invoking the source. Its consumer
     /// cannot observe this call's early statuses before tracking exists.
@@ -180,6 +181,7 @@ final class TimelineController {
 
     /// Called on the main actor, in source order.
     var onPublication: ((TimelinePublication) -> Void)?
+    var onInitialBatch: ((TimelinePublication) -> Void)?
     var onPaginationStatus: ((PaginationState) -> Void)?
     /// Typing user IDs from a source that also stands in for the room's
     /// typing listener (the scripted one). The SDK source never sends them:
@@ -205,6 +207,10 @@ final class TimelineController {
         await SDKTimelineSource.encryption(of: room)
     }
 
+    static func cachedEncryption(of room: Room) -> Bool? {
+        SDKTimelineSource.cachedEncryption(of: room)
+    }
+
     /// Any source: the scripted one in Debug UI tests, the SDK's via `make`.
     init(source: any ChatTimelineSource, roomID: String, context: RoomContext, generation: UInt64,
          echoAliases: [String: String] = [:], calendar: Calendar = .current,
@@ -220,9 +226,11 @@ final class TimelineController {
     }
 
     /// Starts the source and consumes its outputs in order.
-    func start(settledSchedules: Set<ChatScheduleExecution> = []) async {
+    func start(settledSchedules: Set<ChatScheduleExecution> = [], awaitingInitialBatch: Bool = false) async {
         if !settledSchedules.isEmpty { await pipeline.suppressSchedules(settledSchedules) }
         guard !isClosed, consumer == nil else { return }
+        let (initialBatch, completion) = AsyncStream<Void>.makeStream()
+        if awaitingInitialBatch { initialBatchApplied = completion }
         let outputs = source.outputs
         consumer = Task { [weak self, pipeline, clock] in
             for await output in outputs {
@@ -233,9 +241,14 @@ final class TimelineController {
                         let publication = try await pipeline.apply(batch, now: clock())
                         guard !self.isClosed else { return }
                         self.onPublication?(publication)
+                        let initial = self.onInitialBatch
+                        self.onInitialBatch = nil
+                        initial?(publication)
+                        self.finishInitialBatch()
                     } catch {
                         guard !self.isClosed else { return }
                         self.outputEnded = true
+                        self.finishInitialBatch()
                         self.pagePublication?.completion.finish()
                         self.onFailure?()
                         return
@@ -264,19 +277,32 @@ final class TimelineController {
                 }
             }
             self?.outputEnded = true
+            self?.finishInitialBatch()
             self?.pagePublication?.completion.finish()
         }
         await source.start()
+        if awaitingInitialBatch {
+            var iterator = initialBatch.makeAsyncIterator()
+            _ = await iterator.next()
+            finishInitialBatch()
+        }
+    }
+
+    private func finishInitialBatch() {
+        initialBatchApplied?.finish()
+        initialBatchApplied = nil
     }
 
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        finishInitialBatch()
         pageRequest?.cancel()
         pagePublication?.completion.finish()
         consumer?.cancel()
         consumer = nil
         onPublication = nil
+        onInitialBatch = nil
         onPaginationStatus = nil
         onTypingUserIDs = nil
         onFailure = nil
