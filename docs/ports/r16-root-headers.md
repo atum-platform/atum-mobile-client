@@ -81,7 +81,7 @@ Local xcodebuild was not run because the Mac mini's swap is nearly full.
 
 - `swiftc -parse` passed on every touched Swift file.
 - `python3 scripts/design_lint.py` exited 0.
-- `python3 scripts/public_guard.py --base origin/main --head HEAD`: see the commit body or handoff.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD` passed with exit 0 (48 new commits, no leaks).
 
 Hosted CI should run: `HomeShellUITests`, `AgentDeskBellUITests`,
 `HomeSearchM1CaptureUITests`, `ChatLookUITests`, `ChatPanelUITests`,
