@@ -1179,8 +1179,9 @@ enum TranscriptRows {
     static let contentTopPadding: CGFloat = 8
     /// Where the older-history atom used to take height: the content's top
     /// padding, the row's spacing and the atom's 22 + 2 × 6 pt.
-    static let loadingSlotHeight: Double = Double(contentTopPadding + LoadingEarlierRow.topSpacing
-                                                  + LoadingEarlierRow.height)
+    @MainActor static var loadingSlotHeight: Double {
+        Double(contentTopPadding + LoadingEarlierRow.topSpacing + LoadingEarlierRow.height)
+    }
     /// "At the bottom" for skipping a redundant bottom command: the
     /// geometry's half-point rounding and nothing more.
     static let pinnedTolerance: Double = 0.5
