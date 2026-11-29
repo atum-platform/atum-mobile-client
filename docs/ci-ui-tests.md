@@ -4,6 +4,8 @@
 standard GitHub-hosted `macos-26` runners. Before it, every UI run waited on the
 one build Mac, where all simulator work shares one lock (about an hour's queue
 per run on 2026-11-11 with six lanes active).
+Pre-PR lane builds and focused tests run on hosted runners too: see
+`docs/ci-lane-check.md`.
 
 - **When:** every pull request, and on demand (`workflow_dispatch`, optional
   `only` input naming UITest classes).
@@ -734,3 +736,36 @@ and a detail ending "this UILabel". It logs
 findings still fail. The SwiftUI-node findings on other branches (`home.filter.*`
 chips, the "Trợ lý mới" row) belong to those branches' new views and are not
 covered.
+
+## Tab bar: system soft scroll edge restored (2026-11-29)
+
+Owner report: the phone tab bar showed a hard line above it instead of true
+Liquid Glass. `b4e44fd` (25 Nov) had given every tab's content
+`.scrollEdgeEffectStyle(.hard, for: .bottom)` in `RootTabs` so that
+`HomeShellUITests/testRosterAccessibilityAudit` stopped flagging a roster row
+dimmed by the default soft edge (pocket at y 696.2 over a tab button top of
+765 on the hosted 390 x 844 hierarchy, about 69 pt).
+
+- **App:** the override is gone. Each tab uses the system default bottom edge,
+  like any iOS 26 system app; no custom blur, material or gradient. Views that
+  set their own edge keep it (the transcript's and `PhoneModelPickerList`'s
+  `.soft`). A sweep of `scrollEdgeEffectStyle`, `toolbarBackground` and
+  `UITabBarAppearance` found no other hard edge or opaque bar background under
+  the tabs (`MediaViewer`'s hidden navigation bar is full-screen media, not a
+  tab).
+- **Audit:** content resting under the system scroll edge effect is expected
+  iOS behaviour, not a contrast defect. Scrolling cannot clear it, since a full
+  list always has rows resting in the pocket, so the audit uses the existing
+  scroll-edge exclusion in `auditIgnoringScrollEdges`. Its tabbed-list bound
+  moves from the tab button's top less 8 pt to the top less
+  `tabBarScrollEdgePocket` (72 pt, the measured 69 pt rounded up). Contrast
+  findings that reach into the pocket are logged as
+  `MEASURE audit.contrast ignored edge …`. Rows above it still fail, and no
+  other audit type changed.
+- **Evidence:** `HomeShellUITests/testRosterUnderTabBarGlassAppearances` keeps
+  light and dark screenshots of the long roster scrolled beneath the bar.
+- **Local run:** skipped. The heavy-build lock was still held by other work
+  after 60 minutes (queued 13:26, given up 14:27 +07), so no before/after
+  screenshots were taken locally. The hosted UI shard that runs
+  `HomeShellUITests` proves the audit and keeps the capture test's light and
+  dark screenshots in its result bundle.

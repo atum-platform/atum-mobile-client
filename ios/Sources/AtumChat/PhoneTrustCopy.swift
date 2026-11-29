@@ -1,0 +1,42 @@
+/// Pinned words used by the phone trust screens.
+public enum PhoneTrustCopyKey: String, CaseIterable, Sendable {
+    // S7 · emoji verification
+    case confirmTitle = "shared.matrix-phone-trust-copy.copy.confirmTitle"
+    case confirmStartBody = "shared.matrix-phone-trust-copy.copy.confirmStartBody"
+    case confirmWaitingBody = "src.matrix.security-copy.copies.waiting"
+    case useKeyInstead = "shared.matrix-approval-copy.copies.useKey"
+    case incomingTitle = "src.matrix.security-copy.copies.request"
+    case incomingBody = "shared.matrix-phone-trust-copy.copy.incomingBody"
+    case incomingBodyUnnamed = "shared.matrix-phone-trust-copy.copy.incomingBody.device=null"
+    case compareTitle = "shared.matrix-phone-trust-copy.copy.compareTitle"
+    case compareBody = "shared.matrix-phone-trust-copy.copy.compareBody"
+    case confirmedToast = "src.matrix.security-copy.copies.done"
+    case notConfirmedTitle = "src.matrix.security-copy.copies.cancelled"
+    case mismatchBody = "shared.matrix-phone-trust-copy.copy.mismatchBody"
+    case peerCancelledBody = "shared.matrix-approval-copy.copies.declined"
+    case timedOutBody = "shared.matrix-approval-copy.copies.timeout"
+    case unavailableBody = "shared.matrix-approval-copy.copies.slow"
+    // S8 · recovery key
+    case keyTitle = "src.matrix.security-copy.copies.recoveryTitle"
+    case keyBody = "shared.matrix-phone-trust-copy.copy.keyBody"
+    case saveToPasswords = "shared.matrix-phone-trust-copy.copy.saveToPasswords"
+    case keySavedToast = "shared.matrix-phone-trust-copy.copy.keySavedToast"
+    case verifyFirstBody = "src.matrix.security-copy.copies.thisMacUnverified"
+    case existingBody = "shared.matrix-phone-trust-copy.copy.existingBody"
+    case setUpElsewhereBody = "shared.matrix-phone-trust-copy.copy.setUpElsewhereBody"
+    case retryBusy = "shared.matrix-phone-trust-copy.copy.retryBusy"
+    case retryNotReady = "src.matrix.security-copy.copies.error"
+    case retryStorage = "shared.matrix-phone-trust-copy.copy.retryStorage"
+    case readyBody = "src.matrix.security-copy.copies.readySetUp"
+    // Security entry
+    case securityTitle = "shared.matrix-phone-trust-copy.copy.securityTitle"
+    case securityLead = "shared.matrix-phone-trust-copy.copy.securityLead"
+    case thisIPhone = "shared.matrix-phone-trust-copy.copy.thisIPhone"
+    case keyNotSaved = "src.matrix.security-copy.copies.recoveryOff"
+    // S9 · Private at creation
+    case privateLabel = "shared.matrix-phone-trust-copy.copy.private"
+    case privateHelp = "shared.matrix-phone-trust-copy.copy.privateHelp"
+    case privateOneWay = "shared.matrix-phone-trust-copy.copy.privateOneWay"
+    case privatePeopleOnly = "shared.matrix-phone-trust-copy.copy.privatePeopleOnly"
+    case privateNotReady = "shared.matrix-phone-trust-copy.copy.privateNotReady"
+}

@@ -51,8 +51,25 @@ public enum CompanySearchMemberReader {
     }
 }
 
+public struct CompanySearchBatch: Sendable {
+    public let results: [CompanySearchResult]
+    public let searchedRoomsByCompany: [String: Set<String>]
+    public let failedCompanyIDs: Set<String>
+
+    public init(results: [CompanySearchResult] = [], searchedRoomsByCompany: [String: Set<String>] = [:],
+                failedCompanyIDs: Set<String> = []) {
+        self.results = results
+        self.searchedRoomsByCompany = searchedRoomsByCompany
+        self.failedCompanyIDs = failedCompanyIDs
+    }
+
+    public var searchedRoomIDs: Set<String> { Set(searchedRoomsByCompany.values.joined()) }
+}
+
 @MainActor
 public final class CompanySearchService {
+    private typealias PageResult = (page: CompanySearchPage, searchedRooms: Set<String>)
+
     /// What one search reads from the live session, at the moment it reads it.
     public struct Environment {
         /// Each company's directory-listed rooms.
@@ -87,14 +104,18 @@ public final class CompanySearchService {
         transport = makeTransport()
     }
 
-    /// Desktop `searchCompanies`: ten of one tab from every company, companies
-    /// in id order. A company that fails answers nothing (no error row, no
-    /// retry). Work waits in the shared queue; nothing new is scheduled once the
-    /// search is cancelled, and a waiting job never starts after cancellation.
     public func search(_ term: String, tab: CompanySearchTab, environment: Environment) async -> [CompanySearchResult] {
-        guard let query = CompanyMessageSearch.query(term) else { return [] }
+        await searchBatch(term, tab: tab, environment: environment).results
+    }
+
+    /// Desktop `searchCompanies`: ten of one tab from every company, companies
+    /// in id order. Keep failed companies distinct from successful empty pages
+    /// so Home can describe its coverage. Nothing new is scheduled once the
+    /// search is cancelled, and a waiting job never starts after cancellation.
+    public func searchBatch(_ term: String, tab: CompanySearchTab, environment: Environment) async -> CompanySearchBatch {
+        guard let query = CompanyMessageSearch.query(term) else { return CompanySearchBatch() }
         let eligibility = environment.eligibility()
-        var tasks = [(String, Task<[CompanySearchResult], Never>)]()
+        var tasks = [(String, Task<PageResult?, Never>)]()
         for (company, targets) in environment.targets().sorted(by: { $0.key < $1.key }) {
             if Task.isCancelled { break }
             let admitted = CompanyMessageSearch.admitted(targets, query: query, companyID: company,
@@ -104,17 +125,30 @@ public final class CompanySearchService {
                 await self.limiter.run {
                     await self.page(companyID: company, admitted: admitted, query: query, tab: tab,
                                     limit: CompanyMessageSearch.limit, continuation: nil,
-                                    environment: environment)?.results ?? []
-                } ?? []
+                                    environment: environment)
+                } ?? nil
             }))
         }
         var pages = [String: [CompanySearchResult]]()
+        var searchedRooms = [String: Set<String>]()
+        var failed = Set<String>()
         await withTaskCancellationHandler {
-            for entry in tasks { pages[entry.0] = await entry.1.value }
+            for (company, task) in tasks {
+                if let answer = await task.value {
+                    pages[company] = answer.page.results
+                    searchedRooms[company] = answer.searchedRooms
+                } else {
+                    failed.insert(company)
+                }
+            }
         } onCancel: {
             for entry in tasks { entry.1.cancel() }
         }
-        return CompanyMessageSearch.merged(pages)
+        // A faster company's page may have settled before the last company's
+        // transport returned. Check the whole response again at admission.
+        let current = environment.eligibility()
+        return CompanySearchBatch(results: current.retained(CompanyMessageSearch.merged(pages)),
+                                  searchedRoomsByCompany: searchedRooms, failedCompanyIDs: failed)
     }
 
     /// Team Space asks for 25 messages in the selected company. A nil page means the
@@ -122,26 +156,27 @@ public final class CompanySearchService {
     public func searchCompanyMessages(companyID: String, term: String, continuation: CompanySearchCursor?,
                                       environment: Environment) async -> CompanySearchPage? {
         guard let query = CompanyMessageSearch.query(term) else { return nil }
-        return await limiter.run {
+        let answer = await limiter.run {
             let admitted = CompanyMessageSearch.admitted(environment.targets()[companyID] ?? [],
                                                          query: query, companyID: companyID,
                                                          eligibility: environment.eligibility())
             return await page(companyID: companyID, admitted: admitted, query: query, tab: .messages,
                               limit: 25, continuation: continuation, environment: environment)
         } ?? nil
+        return answer?.page
     }
 
     private func page(companyID: String, admitted: [CompanySearchTarget], query: CompanySearchQuery,
                       tab: CompanySearchTab, limit: Int, continuation: CompanySearchCursor?,
-                      environment: Environment) async -> CompanySearchPage? {
+                      environment: Environment) async -> PageResult? {
         let empty = CompanySearchPage(results: [], continuation: nil,
                                       replacesPreviousResults: continuation != nil)
         // An operator-only query (`from:me`) is answered from the loaded
         // timeline on desktop; the phone has no such read yet.
-        guard !query.needsLoadedHistory else { return empty }
+        guard !query.needsLoadedHistory else { return (empty, []) }
         // The queue may have held this job while a room was left or encrypted.
         var rooms = Self.stillEligible(admitted, companyID: companyID, environment.eligibility())
-        guard !rooms.isEmpty else { return empty }
+        guard !rooms.isEmpty else { return (empty, []) }
         var senders: [String]?
         if let from = query.from {
             if from == "me" {
@@ -159,7 +194,7 @@ public final class CompanySearchService {
                 senders = found.filter(CompanyMessageSearch.isUserID).sorted()
             }
         }
-        guard senders?.isEmpty != true, !rooms.isEmpty else { return empty }
+        guard senders?.isEmpty != true, !rooms.isEmpty else { return (empty, []) }
         let channelsByRoom = Dictionary(rooms.map { ($0.roomID, $0.channelID) }, uniquingKeysWith: { first, _ in first })
         let nextBatch = continuation.flatMap { cursor in
             cursor.companyID == companyID && cursor.query == query
@@ -184,8 +219,9 @@ public final class CompanySearchService {
                                 channelsByRoom: channelsByRoom, senders: senders)
         }
         // Asked for the rooms eligible then; shown only for the rooms eligible now.
-        return CompanySearchPage(results: eligibility.retained(found.results),
-                                 continuation: cursor, replacesPreviousResults: continuation != nil && nextBatch == nil)
+        let page = CompanySearchPage(results: eligibility.retained(found.results), continuation: cursor,
+                                     replacesPreviousResults: continuation != nil && nextBatch == nil)
+        return (page, Set(rooms.map(\.roomID)))
     }
 
     private static func stillEligible(_ rooms: [CompanySearchTarget], companyID: String,

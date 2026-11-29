@@ -84,11 +84,15 @@ struct AppRoot: View {
     @State private var assistantActivity = HomeAssistantActivity()
     /// A listing hire outlives the New assistant sheet (desktop D9).
     @State private var listingHire = ListingHireFlow()
-    @State private var openRequestGeneration: UInt64 = 0
     @State private var dismissChatPresentationRequest: UInt64 = 0
     @State private var signInAttempt = SignInAttemptGate()
     @State private var confirmsStatusSignOut = false
     @State private var statusRecoverySheet = false
+    @State private var statusPendingRecoverySave: PendingRecoverySave?
+    @State private var statusSavedPendingKey = false
+    @State private var statusRecoverySignOutTimedOut = false
+    @State private var statusSavedLegacyKey = false
+    @State private var statusAllowUnfinishedAfterLegacySave = false
     @State private var statusSignOutError = false
     @State private var legalLinks = ChatLinkRouter()
     @State private var roomlessAppFallback: AppBotContinueRequest?
@@ -97,6 +101,8 @@ struct AppRoot: View {
     @State private var appliedAccountScopeID: String?
     /// TS-6b: the one thread panel and the thread drafts.
     @State private var companyThreads = CompanyThreadsCoordinator()
+    /// Chat parity S4/S5: pushed group threads and shared pins (`GroupThreadsHost`).
+    @State private var groupThreads = GroupThreadsCoordinator()
     private let design = try! LiveDesign()
     @Environment(\.colorScheme) private var scheme
 
@@ -137,6 +143,10 @@ struct AppRoot: View {
                     let coversLaunch = router.chatRestoreIntent?.entry == .launch
                         && router.coversChatsRootForRestore
                     product(account)
+                        // ML5: another own device's emoji request, as one quiet banner.
+                        .deviceVerificationRequests(
+                            design: design, actions: securityActions,
+                            ready: model.liveMatrix?.hasCompletedInitialSync == true)
                         .accessibilityHidden(coversLaunch)
                         .overlay {
                             if coversLaunch { S6BootWait(design: design) }
@@ -230,7 +240,13 @@ struct AppRoot: View {
             }
             .atumDesign(design)
         }
-        .sheet(isPresented: $statusRecoverySheet) {
+        .sheet(isPresented: $statusRecoverySheet, onDismiss: {
+            let allowUnfinished = statusAllowUnfinishedAfterLegacySave
+            statusAllowUnfinishedAfterLegacySave = false
+            guard statusSavedLegacyKey else { return }
+            statusSavedLegacyKey = false
+            Task { await performStatusSignOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: allowUnfinished) }
+        }) {
             RecoveryKeySheet(design: design, mode: .saveBeforeSignOut,
                              load: {
                                  model.currentRecoveryKey().map(RecoveryKeyLoadResult.value)
@@ -238,12 +254,28 @@ struct AppRoot: View {
                              },
                              primary: {
                                  model.markRecoveryKeySaved()
-                                 let succeeded = await model.signOutFromStatus(
-                                     confirmedRecoverySaved: true
-                                 )
-                                 if !succeeded { statusSignOutError = true }
-                                 return succeeded
+                                 statusSavedLegacyKey = true
+                                 return true
                              })
+        }
+        .sheet(item: $statusPendingRecoverySave, onDismiss: {
+            guard statusSavedPendingKey else { return }
+            statusSavedPendingKey = false
+            if model.statusRequiresRecoverySave { statusRecoverySheet = true }
+            else { Task { await performStatusSignOut() } }
+        }) { pending in
+            if let security = securityActions {
+                NavigationStack {
+                    RecoveryKeySaveView(design: design, id: pending.id, actions: security,
+                                        mode: .beforeSignOut(signOut: {
+                                            statusSavedPendingKey = true
+                                            return true
+                                        }),
+                                        onSaved: {},
+                                        close: { statusPendingRecoverySave = nil })
+                }
+                .atumDesign(design)
+            }
         }
         .confirmationDialog(
             design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
@@ -251,17 +283,21 @@ struct AppRoot: View {
             titleVisibility: .visible
         ) {
             Button(design.text("desktop.dm.signOut"), role: .destructive) {
-                Task {
-                    let succeeded = await model.signOutFromStatus(confirmedRecoverySaved: false)
-                    if !succeeded {
-                        statusSignOutError = true
-                    }
-                }
+                Task { await performStatusSignOut() }
             }
             Button(design.text("src.matrix.chat-copy.copies.cancel")) {}
         } message: {
             Text(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutBody"))
         }
+        .recoverySignOutTimeoutAlert(design: design, isPresented: $statusRecoverySignOutTimedOut,
+                                    wait: { Task { await performStatusSignOut() } }, signOut: {
+            if model.statusRequiresRecoverySave {
+                statusAllowUnfinishedAfterLegacySave = true
+                statusRecoverySheet = true
+            } else {
+                Task { await performStatusSignOut(allowUnfinishedRecovery: true) }
+            }
+        })
         .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
                isPresented: $statusSignOutError) {
             Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
@@ -341,6 +377,16 @@ struct AppRoot: View {
             statusRecoverySheet = true
         } else {
             confirmsStatusSignOut = true
+        }
+    }
+
+    private func performStatusSignOut(confirmedRecoverySaved: Bool = false, allowUnfinishedRecovery: Bool = false) async {
+        switch await model.signOutFromStatus(confirmedRecoverySaved: confirmedRecoverySaved,
+                                            allowUnfinishedRecovery: allowUnfinishedRecovery) {
+        case .signedOut: break
+        case .interrupted(.pendingSave(let id)): statusPendingRecoverySave = PendingRecoverySave(id: id)
+        case .interrupted(.operationTimedOut): statusRecoverySignOutTimedOut = true
+        case .failed: statusSignOutError = true
         }
     }
 
@@ -511,7 +557,10 @@ struct AppRoot: View {
                     messageSearch: model.liveMatrix == nil ? nil : TeamSpaceMessageSearchActions(
                         search: { await model.teamSpaceCompanySearch(companyID: $0, term: $1, continuation: $2) },
                         eligibility: { _ in model.homeSearchEligibility() },
-                        open: { await openTeamSpaceSearchResult($0) }),
+                        open: { await openTeamSpaceSearchResult($0) },
+                        observeMembership: { rooms, onChange in
+                            model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
+                        }),
                     openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) }
                 )
             )
@@ -710,7 +759,7 @@ struct AppRoot: View {
             },
             markRecoveryKeySaved: { model.markRecoveryKeySaved() },
             restoreMessages: { await model.restoreMessages(using: $0) },
-            signOut: { await model.signOut(confirmedRecoverySaved: $0) },
+            signOut: { await model.signOut(confirmedRecoverySaved: $0, allowUnfinishedRecovery: $1) },
             openWebPage: openLegal,
             saveProfileName: { await model.saveProfileName($0) },
             saveProfilePhoto: { await model.saveProfilePhoto($0) },
@@ -722,8 +771,17 @@ struct AppRoot: View {
             loadDevices: { await model.ownDevices() },
             deviceSignOutURL: { await model.deviceSignOutURL(deviceID: $0) },
             phoneApprovals: model.phoneApprovals,
-            accountConnections: model.accountConnectionsActions()
+            accountConnections: model.accountConnectionsActions(),
+            security: securityActions
         )
+    }
+
+    /// ML5 trust UI: one live runtime's verification, recovery key and
+    /// Private readiness. Nil while no session is live hides every entry.
+    private var securityActions: SecurityActions? {
+        model.securityRuntime.map { runtime in
+            SecurityActions.live(runtime: runtime, restore: { await model.restoreMessages(using: $0) })
+        }
     }
 
     private static func notificationState(_ status: UNAuthorizationStatus) -> AccountNotificationState {
@@ -808,9 +866,10 @@ struct AppRoot: View {
                 $0[$1.roomID] = $1.memberUserIDs[0]
             }
         }
-        return HomePresentation(
+        let listed = rows.filter { !model.isPrivateCosHomeRow($0.snapshotRow) }
+        var home = HomePresentation(
             state: state,
-            rows: HomeRow.applyingLive(rows.filter { !model.isPrivateCosHomeRow($0.snapshotRow) },
+            rows: HomeRow.applyingLive(listed,
                                        workingRoomIDs: assistantActivity.workingRoomIDs,
                                        memberCounts: memberCounts,
                                        partners: partners,
@@ -821,6 +880,11 @@ struct AppRoot: View {
             actionFailureToken: model.roomActionFailure.token,
             pinnedRoomCount: model.joinedPinnedRoomCount,
             companyAppIconRows: model.companyWorkspace.appIconRows(signals: companySignals))
+        // S15 (desktop #160): after the access checks above, so a listed
+        // predecessor never disappears behind a successor this list hides.
+        home.hiddenUpgradePredecessors = model.liveMatrix?.hiddenUpgradePredecessors(
+            visibleRoomIDs: Set(listed.map(\.roomID))) ?? []
+        return home
     }
 
     static func rosterSnapshot(from rooms: [LiveProductRoom],
@@ -921,7 +985,11 @@ struct AppRoot: View {
                     rename: model.offersPersonalExits(roomID: roomID)
                         ? ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
                                             save: { await model.rename($0, to: $1) }) : nil,
-                    handles: personHandles
+                    // S3: the four-choice room notification menu.
+                    notifications: model.chatNotificationActions,
+                    handles: personHandles,
+                    groupThreads: groupThreads.panelThreads(roomID: roomID),
+                    roomPins: groupThreads.panelPins(roomID: roomID)
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
                 appBotCatalog: model.appBotCatalogPresentation(),
@@ -966,11 +1034,19 @@ struct AppRoot: View {
                     if router.activeRoomID == roomID { router.presentationChanged(active) }
                 },
                 openThreads: model.offersCompanyThreads(roomID: roomID)
-                    ? { rootID in companyThreads.open(roomID: roomID, rootID: rootID) } : nil,
+                    ? { rootID in companyThreads.open(roomID: roomID, rootID: rootID) }
+                    : groupThreads.panelThreads(roomID: roomID) == nil ? nil : { rootID in
+                        groupThreads.open(rootID.map { .thread(roomID: roomID, rootID: $0, focusEventID: nil) }
+                            ?? .list(roomID: roomID))
+                    },
                 threadPanelPresented: companyThreads.panel?.roomID == roomID
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
+            .modifier(GroupThreadsHost(model: model, design: design, coordinator: groupThreads, roomID: roomID))
+            // Chat parity ML6: Forward, link cards and the room-upgrade band.
+            .modifier(ChatActionsHost(model: model, design: design, roomID: roomID,
+                                      openRoom: { await openRoomAndRoute($0) }))
             .task(id: model.privateCosTurnKey(roomID: roomID)) {
                 await model.refreshPrivateCosTurnPresentation(roomID: roomID)
             }
@@ -1062,18 +1138,43 @@ struct AppRoot: View {
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
         // Home search's Channels, Messages and Files (desktop roster global search).
-        if model.liveMatrix != nil {
+        if let matrix = model.liveMatrix {
             actions.globalSearch = HomeGlobalSearchActions(
                 channels: model.homeSearchChannels(),
-                companyIDs: Array(model.homeSearchTargets().keys),
                 eligibility: model.homeSearchEligibility(),
-                search: { await model.homeCompanySearch($0, tab: $1) },
-                open: { result in
-                    await HomeSearchRoute.open(
-                        result, workspace: model.companyWorkspace,
+                search: { term, tab in
+                    guard model.liveMatrix === matrix else { return CompanySearchBatch() }
+                    return await model.homeCompanySearch(term, tab: tab)
+                },
+                open: { result, navigation, isCurrent in
+                    let eligible: HomeSearchSources.IsCurrent = {
+                        isCurrent() && model.liveMatrix === matrix && model.homeSearchEligibility().allows(result)
+                    }
+                    // ML3: placed at the exact event, as Team Space search does.
+                    return await HomeSearchRoute.open(
+                        result, workspace: model.companyWorkspace, router: router, navigation: navigation,
+                        isCurrent: eligible,
                         confirm: { await model.openHomeSearchResult(result) },
-                        route: { await openRoomAndRoute($0, requiringCompany: $1) })
+                        route: { roomID, company in
+                            await routeRoom(roomID, requiringCompany: company,
+                                            message: ChatSearchEventTarget(roomID: roomID, eventID: result.eventID,
+                                                                           threadRootID: result.threadRootID),
+                                            isCurrent: eligible)
+                                == .opened
+                        })
                 })
+        }
+        // ML3 S1/S2 hook (`HomeSearchLive.swift`): personal and device-only
+        // message search, routed to the exact event.
+        actions.messageSearch = model.homeMessageSearchActions(router: router) { target, company, isCurrent in
+            await routeRoom(target.roomID, requiringCompany: company, message: target, isCurrent: isCurrent) == .opened
+        }
+        // S9 Private at creation (ML5): hidden until this phone is ready.
+        if model.liveMatrix != nil {
+            actions.privateChat = PrivateChatActions(
+                readiness: { await model.privateChatReady() },
+                createDirect: { await model.createPrivateDirect($0) },
+                createGroup: { await model.createPrivateGroup($0, selected: $1, requestID: $2) })
         }
         return actions
     }
@@ -1174,7 +1275,11 @@ struct AppRoot: View {
     }
 
     private func requestRoomOpen(_ roomID: String, stagedCold: Bool = false, requiringCompany: String? = nil) {
-        Task { _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany) }
+        let request = router.claimNavigation()
+        Task {
+            guard request == router.navigationGeneration else { return }
+            _ = await openRoomAndRoute(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany)
+        }
     }
 
     private func openTeamSpaceChannel(_ roomID: String, companyID: String) async -> RoomOpenResult {
@@ -1185,12 +1290,16 @@ struct AppRoot: View {
     }
 
     private func openTeamSpaceSearchResult(_ result: CompanySearchResult) async -> RoomOpenResult {
-        let generation = openRequestGeneration
+        guard let matrix = model.liveMatrix else { return .failed }
+        let generation = router.claimNavigation()
         let confirmed = await model.openHomeSearchResult(result)
-        guard !Task.isCancelled, generation == openRequestGeneration, router.selectedTab == .teamSpace,
+        guard !Task.isCancelled, generation == router.navigationGeneration, router.selectedTab == .teamSpace,
               model.companyWorkspace.activeCompanyID == result.companyID else { return .superseded }
         guard confirmed else { return .failed }
-        return await routeRoom(result.roomID, requiringCompany: result.companyID, message: result)
+        return await routeRoom(result.roomID, requiringCompany: result.companyID,
+                               message: ChatSearchEventTarget(roomID: result.roomID, eventID: result.eventID,
+                                                              threadRootID: result.threadRootID),
+                               isCurrent: { model.liveMatrix === matrix && model.homeSearchEligibility().allows(result) })
     }
 
     private func routeFromRootDestination(_ roomID: String) {
@@ -1219,25 +1328,27 @@ struct AppRoot: View {
     /// before staging, during the open and at navigation.
     private func routeRoom(_ roomID: String, stagedCold: Bool = false,
                            requiringCompany: String? = nil,
-                           message: CompanySearchResult? = nil) async -> RoomOpenResult {
+                           message: ChatSearchEventTarget? = nil,
+                           isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) async -> RoomOpenResult {
         func fenceHolds() -> Bool {
+            guard isCurrent() else { return false }
             guard let requiringCompany else { return true }
             return model.companyWorkspace.isSelected(companyID: requiringCompany, owning: roomID)
         }
+        guard !Task.isCancelled, fenceHolds() else { return .superseded }
         // A roster row for an app with no chat yet starts that app's flow (not a company room).
         if let slug = model.startableAppSlug(forRowID: roomID) {
             startAppChat(slug)
             return .failed
         }
-        guard !Task.isCancelled, fenceHolds() else { return .superseded }
         guard let requestedDestination = roomDestination(for: roomID) else { return .failed }
         if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
+        groupThreads.clearPendingSearchReply()
         if requestedDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: roomID) }
         prepareRoot(requestedDestination, roomID: roomID, stagedCold: stagedCold)
-        openRequestGeneration &+= 1
-        let request = openRequestGeneration
+        let request = router.navigationGeneration
         func ownsRoute() -> Bool {
-            request == openRequestGeneration && router.selectedTab == requestedDestination.tab
+            request == router.navigationGeneration && router.selectedTab == requestedDestination.tab
         }
         func stillCurrent() -> Bool {
             !Task.isCancelled && ownsRoute() && fenceHolds()
@@ -1267,9 +1378,13 @@ struct AppRoot: View {
         }
         if authoritativeDestination == .teamSpace { model.companyWorkspace.activateCompany(owning: openedRoomID) }
         if let message, message.roomID == openedRoomID {
-            if let rootID = message.threadRootID {
+            if let rootID = message.threadRootID, authoritativeDestination == .teamSpace {
                 companyThreads.pending = CompanyThreadRoute(roomID: openedRoomID, rootID: rootID,
                                                             focusEventID: message.eventID)
+            } else if message.threadRootID != nil,
+                      model.sharedChatActions(roomID: openedRoomID) == .peopleGroup,
+                      let live = model.liveMatrix {
+                groupThreads.routeSearchReply(message, session: ObjectIdentifier(live))
             } else {
                 model.conversation?.searchTargetEventID = message.eventID
             }
@@ -1335,7 +1450,6 @@ struct AppRoot: View {
         }
         router.onOpenApp = { slug in requestAppOpen(slug) }
         router.onUserSelectedTab = { tab in
-            openRequestGeneration &+= 1
             // A tab return keeps that tab's stack: its open chat reopens, a
             // root stays the root. It never restores the last chat; only
             // the account scope's launch intent does.
@@ -1360,13 +1474,13 @@ struct AppRoot: View {
     }
 
     private func requestAppOpen(_ slug: String) {
+        let request = router.claimNavigation()
         Task {
-            openRequestGeneration &+= 1
-            let request = openRequestGeneration
+            guard request == router.navigationGeneration, router.selectedTab == .home else { return }
             let openedRoomID = await model.openExistingAppBot(slug) {
-                request == openRequestGeneration && router.selectedTab == .home
+                request == router.navigationGeneration && router.selectedTab == .home
             }
-            guard request == openRequestGeneration, router.selectedTab == .home else { return }
+            guard request == router.navigationGeneration, router.selectedTab == .home else { return }
             if let openedRoomID {
                 router.open(roomId: openedRoomID)
             } else if !model.beginRoomlessAppOnboarding(slug),

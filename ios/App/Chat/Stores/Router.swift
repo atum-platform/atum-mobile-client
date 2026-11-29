@@ -443,9 +443,11 @@ final class Router: RouterOpening {
     }
 
     /// A newer navigation owns the route; any pending restore intent ends.
-    private func claimNavigation() {
+    @discardableResult
+    func claimNavigation() -> UInt64 {
         navigationGeneration &+= 1
         chatRestoreIntent = nil
+        return navigationGeneration
     }
 
     /// Home's Back action uses this instead of mutating the type-erased path
