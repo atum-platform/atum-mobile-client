@@ -4,15 +4,59 @@ import Observation
 import SwiftUI
 import UIKit
 
-/// The account connections read Settings › Connections and the model picker
-/// share: `account_connections_read`, the desktop's one read for every
-/// feature. A nil answer is a failed read; the phone has no Mac facts of its
-/// own to fall back on, so it never guesses "Not connected".
 struct AccountConnectionsActions {
+    struct Scope: Equatable, Hashable {
+        let generation: UInt64
+        let client: ObjectIdentifier?
+    }
+
+    var scope = Scope(generation: 0, client: nil)
+    var isCurrent: @MainActor () -> Bool = { true }
     let read: @MainActor () async -> AccountConnections?
-    /// Makes the connect sheet's poll when the sheet opens: bound to that
-    /// account session, and never rotating the grant (`AccountConnectionsReadMode.poll`).
-    let makePoll: @MainActor () -> @MainActor () async -> AccountConnections?
+    let readReadiness: @MainActor () async -> WorkPlanReadinessRead
+    let makePoll: AccountPlanPollFactory
+}
+
+typealias AccountPlanPollFactory = @MainActor () -> AccountPlanPoll
+
+struct AccountPlanLanding {
+    let readiness: WorkPlanReadiness?
+    let registry: AccountConnections?
+}
+
+/// Both reads use the session the sheet opened with and never rotate the grant.
+@MainActor
+struct AccountPlanPoll {
+    let isCurrent: @MainActor () -> Bool
+    let readReadiness: @MainActor () async -> WorkPlanReadinessRead
+    let readRegistry: @MainActor () async -> AccountConnections?
+
+    func follow(_ request: AccountPlanConnectRequest,
+                onReadiness: @MainActor (WorkPlanReadiness) -> Void = { _ in },
+                latestReadiness: @MainActor (WorkPlanReadiness?) -> WorkPlanReadiness? = { $0 },
+                onLanded: @MainActor (AccountPlanLanding) -> Bool) async -> Bool {
+        guard isCurrent(), !Task.isCancelled else { return false }
+        // Each read can take the stored bearer before the other spends its validity margin.
+        async let registryRead = readRegistry()
+        let result = await readReadiness()
+        guard isCurrent(), !Task.isCancelled else { return false }
+        if let snapshot = result.snapshot { onReadiness(snapshot) }
+        let observedReady = AccountConnectionsView.connectLanded(result.snapshot, plan: request.plan)
+        let registry = await registryRead
+        guard isCurrent(), !Task.isCancelled else { return false }
+        let latest = latestReadiness(result.snapshot)
+        let stillReady = AccountConnectionsView.connectLanded(latest, plan: request.plan)
+        switch result {
+        case .available:
+            guard observedReady, stillReady else { return false }
+        case .unsupported:
+            guard request.wasSignedOut, latest == nil || stillReady,
+                  AccountConnectionsView.planRow(registry, request.plan).state == .signedIn else { return false }
+        case .unavailable:
+            return false
+        }
+        return onLanded(AccountPlanLanding(readiness: result.snapshot, registry: registry))
+    }
 }
 
 /// The words of a connections phrase, from the pinned export.
@@ -41,42 +85,108 @@ struct AccountPlanMark: View {
 /// the sheet: a modifier on a list section can reach each of its rows.
 @MainActor @Observable
 final class AccountConnectionsModel {
-    var load = AccountConnectionsLoad.loading
+    private(set) var load = AccountConnectionsLoad.loading
+    private(set) var readiness: WorkPlanReadiness?
+    private(set) var scope: AccountConnectionsActions.Scope?
     var connecting: AccountPlanConnectRequest?
-    /// Every read and every landing takes a new generation; a read applies
-    /// only if nothing newer started or landed while it was in flight.
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var sequence = 0
+    @ObservationIgnored private var registryRequest = 0
+    @ObservationIgnored private var readinessRequest = 0
 
-    func reload(_ read: @MainActor () async -> AccountConnections?) async {
-        generation += 1
-        let mine = generation
-        let registry = await read()
-        // A refresh that read "Not connected" before the sheet saw the plan
-        // land must not undo that newer answer.
-        guard mine == generation else { return }
-        guard let registry else {
-            // A failed refresh keeps the last good read, as the desktop does.
-            if case .loaded = load { return }
-            load = .failed
-            return
+    func reload(_ actions: AccountConnectionsActions) async {
+        guard actions.isCurrent(), !Task.isCancelled else { return }
+        if scope != actions.scope {
+            scope = actions.scope
+            load = .loading
+            readiness = nil
+            connecting = nil
+        } else if case .failed = load {
+            load = .loading
         }
-        load = .loaded(registry)
+        let registryOrder = nextRequest()
+        registryRequest = registryOrder
+        let registry = await actions.read()
+        guard registryOrder == registryRequest, isCurrent(actions) else { return }
+        if let registry {
+            load = .loaded(registry)
+        } else if case .loading = load {
+            load = .failed
+        }
+        // The registry read may rotate an expired or refused bearer. Readiness
+        // can use the replacement only after that foreground read settles.
+        let order = nextRequest()
+        readinessRequest = order
+        let result = await actions.readReadiness()
+        applyReadiness(result.snapshot, order: order, actions: actions)
     }
 
-    /// The connect sheet saw the plan land: the rows take that read, and any
-    /// older read still in flight is dropped.
-    func landed(_ registry: AccountConnections) {
-        generation += 1
-        load = .loaded(registry)
+    func follow(_ poll: AccountPlanPoll, request: AccountPlanConnectRequest, actions: AccountConnectionsActions,
+                onLanded: @MainActor () -> Void = {}) async -> Bool {
+        guard isCurrent(actions), poll.isCurrent() else { return false }
+        let order = nextRequest()
+        readinessRequest = order
+        return await poll.follow(request, onReadiness: { snapshot in
+            applyReadiness(snapshot, order: order, actions: actions)
+        }, latestReadiness: { _ in readiness }, onLanded: { landing in
+            guard isCurrent(actions) else { return false }
+            // A speculative sheet read leaves the foreground registry alone
+            // until it confirms a landing. A newer registry keeps its own order.
+            if let registry = landing.registry, order > registryRequest {
+                registryRequest = order
+                load = .loaded(registry)
+            } else if landing.readiness == nil {
+                let currentRegistry = AccountConnectionsContent(load: load, readiness: readiness).registry
+                guard AccountConnectionsView.planRow(currentRegistry, request.plan).state == .signedIn else {
+                    return false
+                }
+            }
+            onLanded()
+            return true
+        })
     }
+
+    private func applyReadiness(_ snapshot: WorkPlanReadiness?, order: Int, actions: AccountConnectionsActions) {
+        // Each request yields one snapshot. Its checkedAt validates the wire
+        // timestamps, while the local request order also works across a clock step.
+        guard order == readinessRequest, isCurrent(actions) else { return }
+        readiness = snapshot
+    }
+
+    private func nextRequest() -> Int {
+        sequence += 1
+        return sequence
+    }
+
+    private func isCurrent(_ actions: AccountConnectionsActions) -> Bool {
+        scope == actions.scope && actions.isCurrent() && !Task.isCancelled
+    }
+}
+
+struct AccountConnectionsContent {
+    let load: AccountConnectionsLoad
+    let readiness: WorkPlanReadiness?
+
+    var registry: AccountConnections? {
+        guard case let .loaded(registry) = load else { return nil }
+        return registry
+    }
+
+    var showsPlans: Bool { registry != nil || readiness != nil }
+    var showsRetry: Bool { load == .failed }
+    var openCodeGoLine: AccountConnectionsCopy.Phrase? {
+        if let registry {
+            return AccountConnectionsView.openCodeGoConnected(registry)
+                ? AccountConnectionsCopy.inCloud : AccountConnectionsCopy.notConnected
+        }
+        return readiness == nil ? nil : AccountConnectionsCopy.readFailed
+    }
+    var toolRows: [AccountToolRow] { AccountConnectionsView.toolRows(registry) }
 }
 
 /// Settings › Connections, Subscriptions and Data and tools (desktop
 /// `AccountSubscriptionsSection` and `AccountToolsSection`, #106): every plan
 /// the account can use, one row each (its mark, where it runs, at most one
-/// action), the OpenCode Go key, then your chats and the home hubs. Connected
-/// means every assistant and every feature can use it; nothing is listed per
-/// assistant. Two sections straight in the page's list.
+/// action), the OpenCode Go key, then your chats and the home hubs.
 struct AccountConnectionsSections: View {
     let design: LiveDesign
     let actions: AccountConnectionsActions
@@ -84,39 +194,50 @@ struct AccountConnectionsSections: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var expiryTick = Date.distantPast
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var content: AccountConnectionsContent {
+        guard model.scope == actions.scope else { return .init(load: .loading, readiness: nil) }
+        return .init(load: model.load, readiness: model.readiness)
+    }
 
     var body: some View {
+        let content = content
+        let now = max(Date.now, expiryTick)
+        let expiry = content.readiness?.nextExpiry(after: now)
         Section {
-            switch model.load {
-            case .loading:
+            if content.load == .loading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .accessibilityIdentifier("account.settings.connections.loading")
-            case .failed:
+            }
+            if content.showsRetry {
                 failedRow
-            case let .loaded(registry):
-                ForEach(AccountConnectionsView.planRows(registry), id: \.plan) { row in
+            }
+            if content.showsPlans {
+                ForEach(AccountConnectionsView.planRows(content.registry, readiness: content.readiness, now: now),
+                        id: \.plan) { row in
                     planRow(row)
                 }
-                openCodeGoRow(AccountConnectionsView.openCodeGoConnected(registry))
             }
+            if let line = content.openCodeGoLine { openCodeGoRow(line) }
         } header: {
             Text(words(AccountConnectionsCopy.subscriptions))
         }
+        .task(id: expiry) {
+            guard let expiry else { return }
+            while expiry > .now {
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            expiryTick = expiry
+        }
         Section {
-            ForEach(toolRows, id: \.self) { row in toolRow(row) }
+            ForEach(content.toolRows, id: \.self) { row in toolRow(row) }
         } header: {
             Text(words(AccountConnectionsCopy.dataAndTools))
         }
-    }
-
-    // Data and tools is account-wide: your chats are always there, so the
-    // section draws before (and without) the read; hubs join once it answers.
-    private var toolRows: [AccountToolRow] {
-        guard case let .loaded(registry) = model.load else { return [.ownerChats] }
-        return AccountConnectionsView.toolRows(registry)
     }
 
     // MARK: Rows
@@ -130,7 +251,8 @@ struct AccountConnectionsSections: View {
             identifier: "account.settings.connections.plan." + row.plan.rawValue) {
             if row.offersConnect {
                 Button(words(AccountConnectionsCopy.connect)) {
-                    model.connecting = AccountPlanConnectRequest(plan: row.plan)
+                    let wasSignedOut = content.registry.map { AccountConnectionsView.planRow($0, row.plan).offersConnect }
+                    model.connecting = AccountPlanConnectRequest(plan: row.plan, wasSignedOut: wasSignedOut == true)
                 }
                 .buttonStyle(.atumSecondary)
                 .accessibilityLabel(words(AccountConnectionsCopy.sheetTitle(row.plan)))
@@ -141,12 +263,12 @@ struct AccountConnectionsSections: View {
 
     /// OpenCode Go's key is entered on the desktop; the phone shows only
     /// where it stands (follow-up: the key sheet, docs/ports/w4-e6-connections.md).
-    private func openCodeGoRow(_ connected: Bool) -> some View {
+    private func openCodeGoRow(_ line: AccountConnectionsCopy.Phrase) -> some View {
         connectionRow(
             lead: AnyView(ProviderMark(design: design, provider: "opencode-go", label: "OpenCode Go", size: 22)
                 .frame(minWidth: 28)),
             title: "OpenCode Go",
-            line: words(connected ? AccountConnectionsCopy.inCloud : AccountConnectionsCopy.notConnected),
+            line: words(line),
             identifier: "account.settings.connections.opencode-go") { EmptyView() }
     }
 
@@ -174,8 +296,7 @@ struct AccountConnectionsSections: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("account.settings.connections.failed")
             Button(words(AccountConnectionsCopy.tryAgain)) {
-                model.load = .loading
-                Task { await model.reload(actions.read) }
+                Task { await model.reload(actions) }
             }
             .buttonStyle(.atumSecondary)
             .accessibilityIdentifier("account.settings.connections.retry")
@@ -245,9 +366,10 @@ struct AccountConnectionsSections: View {
 
 struct AccountPlanConnectRequest: Identifiable, Equatable {
     let plan: AccountPlan
+    /// Captured from the registry when the person taps Connect.
+    var wasSignedOut = false
     /// A Work plan that is already connected on a Mac: the sheet only hands
-    /// off to Atum on the Mac (desktop's Allow sheet on a device without Work)
-    /// and does not follow the registry, which would read it as just landed.
+    /// off to Atum on the Mac (desktop's Allow sheet on a device without Work).
     var handoff = false
     var id: String { plan.rawValue }
 }
@@ -260,7 +382,7 @@ struct AccountPlanConnectRequest: Identifiable, Equatable {
 ///
 /// While the sheet is open the phone follows the account read (every 3 s, for
 /// at most 10 minutes, the desktop's `ACCOUNT_CONNECT_POLL_MS` and
-/// `ACCOUNT_CONNECT_WAIT_MS`). When a Mac reports the plan connected, the
+/// `ACCOUNT_CONNECT_WAIT_MS`). When it confirms readiness or Mac sign-in, the
 /// sheet says "{Plan} is connected" with a check and leaves after a beat
 /// (`ACCOUNT_CONNECT_DONE_MS`), as the desktop's title band does.
 struct AccountPlanConnectSheet: View {
@@ -269,20 +391,21 @@ struct AccountPlanConnectSheet: View {
     static let doneBeat: Duration = .milliseconds(2_500)
 
     let design: LiveDesign
-    let plan: AccountPlan
+    let request: AccountPlanConnectRequest
     /// Makes the poll once, when the sheet first follows; nil: no follow.
-    let makePoll: (@MainActor () -> @MainActor () async -> AccountConnections?)?
-    let onLanded: @MainActor (AccountConnections) -> Void
+    let makePoll: AccountPlanPollFactory?
+    let followPoll: @MainActor (AccountPlanPoll, AccountPlanConnectRequest, @MainActor () -> Void) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var poll: (@MainActor () async -> AccountConnections?)?
+    @State private var poll: AccountPlanPoll?
     @State private var started: ContinuousClock.Instant?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var landed = false
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var plan: AccountPlan { request.plan }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -345,15 +468,15 @@ struct AccountPlanConnectSheet: View {
         while clock.now - started < Self.waitLimit {
             do { try await Task.sleep(for: Self.pollInterval) } catch { return }
             guard scenePhase == .active else { return }
-            guard let registry = await poll(), !Task.isCancelled else { continue }
-            if AccountConnectionsView.connectLanded(registry, plan: plan) {
-                onLanded(registry)
+            guard poll.isCurrent() else { return }
+            let completed = await followPoll(poll, request) {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { landed = true }
                 UIAccessibility.post(notification: .announcement, argument: words(AccountConnectionsCopy.done(plan)))
-                do { try await Task.sleep(for: Self.doneBeat) } catch { return }
-                dismiss()
-                return
             }
+            guard completed else { continue }
+            do { try await Task.sleep(for: Self.doneBeat) } catch { return }
+            dismiss()
+            return
         }
     }
 
