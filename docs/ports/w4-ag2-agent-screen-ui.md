@@ -153,3 +153,13 @@ The package test, app and test source parsing, and the copy, design and project-
   accessible name. Desktop's compact workbench uses “Back to the chat” for
   that name. The phone supplies that copy on the toolbar label and its
   button, and the UI test asserts it on the navigation bar button.
+
+### 30 Nov 2026 · toolbar accessibility on the full hosted run
+
+Commit e43236f4 was present in run 46306473743. The toolbar still exposed
+the visible “Chat” as the button's accessible name. The same visible label
+and chevron now have an explicit semantic Button representation with the
+desktop name “Back to the chat” and the same Close action. The exact
+accessibility assertion remains in `AgentScreenUITests`. The app source
+parsed locally and `AgentScreenCopyTests` passed in SwiftPM. The hosted
+accessibility tree needs confirmation.

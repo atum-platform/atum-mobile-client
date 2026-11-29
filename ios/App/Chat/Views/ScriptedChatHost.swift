@@ -42,9 +42,8 @@ struct ScriptedChatHost: View {
     @State private var scriptedRoutines: AgentRoutinesSnapshot
     @State private var scriptedOpeningPhase: AppBotRoomOpeningPhase?
     @State private var scriptedHandle: NativeHandle?
-    /// R16 lane C (`-AtumScriptedLateInfo <seconds>`): the room info resolves
-    /// this long after the open; until then only the roster seed is known.
-    @State private var scriptedInfoResolved = Self.lateInfoSeconds == nil
+    /// Until XCTest releases the room info, only the roster seed is known.
+    @State private var scriptedInfoResolved = UITestProbe.roomInfoRelease == nil
     @Environment(\.colorScheme) private var scheme
     private let design: LiveDesign
 
@@ -100,17 +99,13 @@ struct ScriptedChatHost: View {
         script.context.kind == .assistant ? .eclipse : nil
     }
 
-    /// R16 lane C: `-AtumScriptedLateInfo <seconds>` holds the room info
-    /// back (the chat opens on the roster seed); `-AtumScriptedColdOpen
-    /// <seconds>` holds the first rows back (a room with nothing cached).
-    static let lateInfoFlag = "-AtumScriptedLateInfo"
+    /// `-AtumScriptedColdOpen <seconds>` holds the first rows back.
     static let coldOpenFlag = "-AtumScriptedColdOpen"
     private static func seconds(after flag: String) -> TimeInterval? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
         return TimeInterval(arguments[index + 1])
     }
-    private static let lateInfoSeconds = seconds(after: lateInfoFlag)
     private static let coldOpenSeconds = seconds(after: coldOpenFlag)
 
     static let connectionGlyphFlag = "-AtumScriptedConnectionGlyph"
@@ -465,6 +460,14 @@ struct ScriptedChatHost: View {
             ChatBlipProbe.record("scroll sequence=\(sequence)")
         }
         .task {
+            guard let release = UITestProbe.roomInfoRelease else { return }
+            while !Task.isCancelled, !FileManager.default.fileExists(atPath: release.path) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled else { return }
+            scriptedInfoResolved = true
+        }
+        .task {
             if let startAt = Self.startAt, startAt > Date() {
                 try? await Task.sleep(for: .seconds(startAt.timeIntervalSinceNow))
             }
@@ -480,12 +483,6 @@ struct ScriptedChatHost: View {
             let source: any ChatTimelineSource = UITestProbe.folder != nil || UITestProbe.lateDetails || UITestProbe.searchPageDelay > 0
                 ? ScriptedSourceProbe(inner: scripted, lateDetails: UITestProbe.lateDetails)
                 : scripted
-            if let late = Self.lateInfoSeconds {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(late))
-                    scriptedInfoResolved = true
-                }
-            }
             if let cold = Self.coldOpenSeconds {
                 try? await Task.sleep(for: .seconds(cold))
             }
@@ -1185,6 +1182,12 @@ enum UITestProbe {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-AtumUITestProbeDir"), index + 1 < arguments.count else { return nil }
         return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+    }()
+
+    /// R16 lane C releases the room info after XCTest measures the seed or reading row.
+    static let roomInfoRelease: URL? = {
+        guard ProcessInfo.processInfo.arguments.contains("-AtumScriptedHoldRoomInfo") else { return nil }
+        return folder?.appendingPathComponent("release-room-info")
     }()
 
     /// B13 releases Moon's answer after XCTest observes the message menu.

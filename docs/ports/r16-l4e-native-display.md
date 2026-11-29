@@ -32,3 +32,13 @@ Live membership, assistant and company authority, `/me` admission, app routes an
 The focused package run passed 61 tests, including 11 new cache tests. They cover profile/roster round-trip, bounded URL descriptors, confirmed empty versus miss, invalid version, corruption, oversize files, expiry, installation change, an A → sign-out → B late completion, assistant retirement, timed pet visits and the Look manifest projection. Both app files passed `swiftc -parse` and Swift 6 typechecking against the package module. A standalone coordinator check exercised independent stream completion, request ordering, offline retention and late completion after retirement.
 
 Verify app registration and device file protection when assembling B. On one phone and build, compare warm reopen, killed-process relaunch, first run, airplane mode and throttled refresh. Record median and tail tap-to-correct-header and tap-to-usable-rows, placeholder transitions and reader anchor movement. Include revoked assistant and replaced session cases. Lane B/F integration and installed-phone timings follow the Lane E commit.
+
+### 30 Nov 2026 · committed Mac-home fixture
+
+Run 46306469482 reached the owner endpoint after the move, but the fixture
+omitted the negotiated response header. The client correctly rejects that
+read and withdraws the previously shown executor on commit. The successful
+fixture now sends `Atum-Agent-Home-Wire: atum.agent-home/2.5`, with its
+compatible 2.4 body, so the unchanged assertion exercises the Mac mini's
+name and online state. The Agent Home transport and place projection
+SwiftPM tests passed. Rerun `LiveAssistantProjectionsTests` in the app target.

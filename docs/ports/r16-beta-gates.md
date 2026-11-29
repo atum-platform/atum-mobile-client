@@ -136,3 +136,16 @@ The old port docs stay as they were: `w4-z1-beta-features.md`,
 ## Lane check fix (coordinator, 30 Nov 02:1x ICT)
 
 Hosted lane check 46296945165 failed `testEveryExportKeyThePagesReadExistsInAllFiveLocales`: it read `desktop.atum.protons.balance` with no arguments, and that key takes the total. The key is dropped from the no-argument sweep; `testTheBalanceLineCarriesOnlyTheTotal` already reads it with arguments in all five locales. Test-only, no visual change.
+
+### 30 Nov 2026 · Researcher hosted UI checks
+
+Run 46306473743 reached the disabled Coming soon action at AX5 and then
+looked for the lazy shelf heading after scrolling it offscreen. The test
+now checks the heading as it reveals the shelf, then checks the action's
+layout, disabled state, lack of a hire request and the Make your own form.
+The second failure timed out in XCTest's predicate waiter even though
+the reported Researcher success label had identical UTF-8 bytes to the
+expected value. The test now waits for a static-text query combining
+identifier and exact localized label, one match per snapshot. The app's
+copy, listings and beta gate keep their existing behavior. Rerun all
+`ListingHireUITests`; the changed source parsed locally.

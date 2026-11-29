@@ -80,7 +80,7 @@ final class KitBoardSettingsCaptureUITests: TranscriptUITestCase {
         keepScreenshot("kit-team-header", of: app)
         XCTAssertTrue(openCompanyTitleMenu(app, "Studio"))
         companiesMenuItem(app).tap()
-        XCTAssertTrue(element(app, "company.switcher").waitForExistence(timeout: 3))
+        XCTAssertTrue(element(app, "company.switcher.sheet").waitForExistence(timeout: 3))
         Thread.sleep(forTimeInterval: 1.5)
         keepScreenshot("kit-team-switcher", of: app)
     }

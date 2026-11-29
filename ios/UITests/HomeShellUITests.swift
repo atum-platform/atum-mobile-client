@@ -147,14 +147,14 @@ final class HomeShellUITests: TranscriptUITestCase {
         account.tap()
         XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 3))
 
-        // The Store is on the Protons page, with the balance it is bought for.
+        // Billing & Protons links to the Discover catalog from its wallet section.
         openSettingsPage("protons", in: app)
         let store = element(app, "account.settings.protons.store")
         XCTAssertTrue(store.waitForExistence(timeout: 3), "Protons has no Store row")
         XCTAssertEqual(store.label, "Khám phá")
         store.tap()
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 3),
-                      "Store did not open from Settings")
+                      "Discover did not open from Settings. \(boundedHierarchy(app))")
     }
 
     /// Desktop #190's one index: the account face opens App then Screens;

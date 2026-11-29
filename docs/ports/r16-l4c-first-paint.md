@@ -134,3 +134,13 @@ Local xcodebuild was not run because the Mac mini's swap is nearly full.
   follow-up for whoever owns `ChatMediaPresentation.swift`.
 - The cold mark spins for as long as a never-opened room stays offline. The
   connection glyph in the bar explains it.
+
+### 30 Nov 2026 · deterministic room-info publication
+
+In run 46306473743 the six-second late-info timer expired during XCTest's
+scroll and settling calls. The two seeded-chat UI tests now start with
+`-AtumScriptedHoldRoomInfo` and write `release-room-info` to their individual
+probe directory after measuring the header or reading row. They still
+require the resolved header, stable geometry and retained reading position.
+The cold-open fixture retains its own timed behavior. The changed Swift
+sources parsed locally. Rerun `ChatFirstPaintUITests` on the assembled head.

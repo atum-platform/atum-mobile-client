@@ -1340,7 +1340,7 @@ struct CompanySwitcherSheet: View {
         }
         .presentationDetents(detents)
         .presentationDragIndicator(.visible)
-        .accessibilityIdentifier("company.switcher")
+        .accessibilityIdentifier("company.switcher.sheet")
     }
 
     private var footer: CompanySwitcherFooter {

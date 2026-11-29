@@ -152,17 +152,19 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
     @MainActor
     func testTheHeaderOpensTheSwitcherSheetWithTheCurrentCompanyCheckedAndCreateOffered() {
         let app = launchWorkplace()
-        // P6: the title menu's Companies opens the switcher sheet.
+        // The company logo's Companies menu item opens the switcher sheet.
         XCTAssertTrue(openCompanyTitleMenu(app, "Anka"), boundedHierarchy(app))
         companiesMenuItem(app).tap()
-        XCTAssertTrue(element(app, "company.switcher").waitForExistence(timeout: 3), boundedHierarchy(app))
+        let sheet = element(app, "company.switcher.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(element(app, "company.switch.current.anka").exists, "a check on the current company")
         XCTAssertFalse(element(app, "company.switch.current.studio").exists)
         XCTAssertTrue(app.buttons.matching(identifier: "company.switch.studio").firstMatch.exists)
         XCTAssertTrue(element(app, "company.switcher.invitations").exists, "invitations sit in the sheet too")
         XCTAssertTrue(element(app, "company.create.open").exists, "Create company is one tap from the header")
         app.buttons.matching(identifier: "company.switcher.close").firstMatch.tap()
-        XCTAssertTrue(waitFor(3) { !self.element(app, "company.switcher").exists })
+        XCTAssertTrue(waitFor(3) { !sheet.exists }, boundedHierarchy(app))
+        XCTAssertTrue(companyTitle(app, "Anka").exists, "the company logo remains in the workspace")
     }
 
     @MainActor

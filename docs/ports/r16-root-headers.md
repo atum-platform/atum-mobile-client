@@ -106,3 +106,14 @@ Hosted AppTests to run: `AgentScreenGlueTests`, `AccountSettingsStateTests`,
 `AgentScreenUITests`, `AgentPlacePetUITests`, `ChatLookUITests`,
 `HomeSearchM1CaptureUITests`, `DriveRevampUITests`, `ChatPanelUITests`,
 `AppSidePanelUITests`.
+
+### 30 Nov 2026 · distinguish the Company switcher from its logo
+
+Run 46306473743 opened Companies from the logo and found the current
+company check, Invitations and Create. The dismissal assertion matched the
+logo that stayed on the underlying workspace because it shared the sheet's
+identifier. `company.switcher.sheet` now identifies the sheet. The UI test
+asserts that Close removes it and the logo is still available. The Kit
+board capture also waits for the sheet's identifier. Swift parsing and
+design lint passed locally. Rerun `TeamSpaceDailyUITests` and
+`KitBoardCaptureUITests` on the assembled head.

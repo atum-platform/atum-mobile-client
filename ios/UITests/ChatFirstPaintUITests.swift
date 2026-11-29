@@ -7,7 +7,7 @@ import XCTest
 /// the seed in place; a genuinely cold room shows only a small, late,
 /// spoken loading mark. Scripted chats in Vietnamese, animations off.
 ///
-/// `-AtumScriptedLateInfo <s>` holds the room info back, so the chat opens on
+/// `-AtumScriptedHoldRoomInfo` holds the room info back, so the chat opens on
 /// the roster seed alone (as a live open does before the room list
 /// publishes). `-AtumScriptedColdOpen <s>` holds the first rows back.
 final class ChatFirstPaintUITests: TranscriptUITestCase {
@@ -18,8 +18,8 @@ final class ChatFirstPaintUITests: TranscriptUITestCase {
     /// mark ever shows. When the info lands the capsule keeps its name and
     /// place in the bar.
     @MainActor
-    func testKnownChatPaintsHeaderAndRowsOnFirstFrame() {
-        let app = launchChat(ScriptedScenario.chatPaginate.rawValue, extra: ["-AtumScriptedLateInfo", "5"])
+    func testKnownChatPaintsHeaderAndRowsOnFirstFrame() throws {
+        let app = launchHoldingRoomInfo()
         let title = element(app, "chat.title")
         XCTAssertTrue(title.waitForExistence(timeout: 2), "no title capsule before the room info")
         XCTAssertTrue(latest(app).waitForExistence(timeout: 2), "no cached rows on open")
@@ -31,6 +31,7 @@ final class ChatFirstPaintUITests: TranscriptUITestCase {
         assertNoMoniker(app)
         keepScreenshot("r16c-seeded-header", of: app)
 
+        try releaseRoomInfo()
         XCTAssertTrue(element(app, "chat.more").waitForExistence(timeout: 10), "the room info never resolved")
         XCTAssertEqual(title.label, seededLabel, "the name changed when the room info replaced the seed")
         XCTAssertLessThanOrEqual(abs(title.frame.midX - seededFrame.midX), Self.framePoints,
@@ -45,8 +46,9 @@ final class ChatFirstPaintUITests: TranscriptUITestCase {
     /// While I read, the room info and members landing (an in-place refresh
     /// of every row's faces) do not move the row I am reading.
     @MainActor
-    func testRefreshInPlaceKeepsTheRowBeingRead() {
-        let app = launchChat(ScriptedScenario.chatPaginate.rawValue, extra: ["-AtumScriptedLateInfo", "6"])
+    func testRefreshInPlaceKeepsTheRowBeingRead() throws {
+        let app = launchHoldingRoomInfo()
+        XCTAssertTrue(latest(app).waitForExistence(timeout: 10), "no cached rows before scrolling")
         let screen = visibleBottom(app) - visibleTop(app)
         drag(app, by: screen * 0.6)
         wait(2) // a scripted page takes 0.4 s; let the hold settle
@@ -55,6 +57,7 @@ final class ChatFirstPaintUITests: TranscriptUITestCase {
             XCTFail("no row being read")
             return
         }
+        try releaseRoomInfo()
         XCTAssertTrue(element(app, "chat.more").waitForExistence(timeout: 10), "the room info never resolved")
         wait(1)
         let now = row(app, String(reading.id.dropFirst(4)))
@@ -63,6 +66,15 @@ final class ChatFirstPaintUITests: TranscriptUITestCase {
         record("r16c.refreshMoved", moved)
         XCTAssertLessThanOrEqual(moved, Self.framePoints, "the row being read moved when the room info landed")
         XCTAssertNotEqual(followValue(app), "following", "the refresh re-attached the chat to the bottom")
+    }
+
+    @MainActor private func launchHoldingRoomInfo() -> XCUIApplication {
+        launchChat(ScriptedScenario.chatPaginate.rawValue, extra: ["-AtumScriptedHoldRoomInfo"] + probeArguments)
+    }
+
+    @MainActor private func releaseRoomInfo() throws {
+        try FileManager.default.createDirectory(at: probeFolder, withIntermediateDirectories: true)
+        try Data().write(to: probeFolder.appendingPathComponent("release-room-info"), options: .atomic)
     }
 
     /// A room with nothing cached: no mark at first (a fast load never

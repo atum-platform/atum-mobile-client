@@ -87,3 +87,16 @@ View-side only; the store, core, pagination and follow policies are unchanged (l
 
 The focused SwiftPM suites cover cached and empty opens, follow, company projection and withdrawal, read retries, transport transitions, search placement, and the scripted late receipt. The hosted targets are `AtumMobileTests/ChatBlipRosterTests`, `AtumMobileTests/ChatBlipTimelineTests`, and `AtumMobileUITests/ChatOpenBlipUITests`. The UI case checks that cached content is visible before automatic loading and retains the late receipt and duplicate typing assertions. The app and UI sources were parsed locally; hosted app tests and a device trace remain the release verification for this branch.
 - 30 Nov 2026 (coordinator): build check 46305698521 compiled the app; `ChatBlipTimelineTests.swift:51` needed its proof-expiry closure typed `@MainActor @Sendable`.
+
+### 30 Nov 2026 · full hosted run follow-up
+
+Run 46306469482 found that late person-to-assistant classification kept the
+old notice when the replacement cache produced only an event-backed working
+footer. Identity handover now accepts that projection before pagination
+finishes. A typing-only report still keeps the retained rows, and name-only
+or unrelated directory updates still use the existing controller. The
+AppTest waits for the footer ID because the stale notice has the same body.
+The SwiftPM regression failed on the retained notice and generation before
+the fix and passed after it. The final focused run passed 104 package tests.
+Rerun `HomeChatsWave2StateTests`, `ChatBlipTimelineTests` and `ChatOpenBlipUITests`
+on the assembled head.

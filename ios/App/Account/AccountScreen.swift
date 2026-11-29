@@ -225,6 +225,15 @@ struct AccountScreen: View {
                     openSecurity: actions.security == nil ? nil : { securityPresented = true }
                 )
             )
+            .navigationDestination(isPresented: $showsStore) {
+                StoreScreen(design: design, store: store, onRefresh: refreshStore,
+                            onOpenRoom: { roomID in
+                                showsStore = false
+                                openStoreRoom(roomID)
+                            },
+                            setAppShortcutVisibility: setAppShortcutVisibility,
+                            commerce: storeCommerce)
+            }
             .alert(copy("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
                    isPresented: $confirmsSignOut) {
                 Button(copy("desktop.dm.signOut"), role: .destructive) {
@@ -246,15 +255,6 @@ struct AccountScreen: View {
                     StoreScreen.itemTitle(itemID, store: store, commerce: storeCommerce, design: design)
                 }
             }
-        }
-        .navigationDestination(isPresented: $showsStore) {
-            StoreScreen(design: design, store: store, onRefresh: refreshStore,
-                        onOpenRoom: { roomID in
-                            showsStore = false
-                            openStoreRoom(roomID)
-                        },
-                        setAppShortcutVisibility: setAppShortcutVisibility,
-                        commerce: storeCommerce)
         }
         .sheet(isPresented: $founderDraftPresented) {
             if let draft = founderDraft {

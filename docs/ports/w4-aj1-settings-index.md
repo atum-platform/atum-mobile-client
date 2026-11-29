@@ -337,3 +337,13 @@ PENDING keys were added. The retired moniker is not rendered.
 - In run 46290816413 the Drive settings test selected List and then looked
   for Done on the pushed Drive settings page. It now goes Back to the
   Settings index, taps Done there and checks that Drive draws the list.
+
+### 30 Nov 2026 · Billing & Protons link to Discover
+
+Run 46306473743 found the existing “Khám phá” row under Billing & Protons
+and tapped it, but the Discover catalog did not appear. The row is inside
+the pushed section, so the catalog presentation now belongs to that
+section in the Settings navigation stack. The row still opens the same
+catalog from the wallet page. `HomeShellUITests` retains the catalog
+assertion and adds the hierarchy to the failure message. The changed
+Swift parsed locally. Rerun the Settings navigation on the assembled head.

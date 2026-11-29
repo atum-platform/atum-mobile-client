@@ -41,14 +41,16 @@ struct AgentScreenPage: View {
             .phoneScreenName(AgentScreenText.text(design, .tab))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    let backLabel = Text(verbatim: design.text(AgentScreenCopyKey.backToChatLabel))
                     Button(action: close) {
                         Label(design.text(AgentScreenCopyKey.backToChat), image: design.symbol("ChevronLeft"))
                             .labelStyle(.titleAndIcon)
-                            // The native toolbar also reads the label view's accessibility name.
-                            .accessibilityLabel(backLabel)
                     }
-                    .accessibilityLabel(backLabel)
+                    // The toolbar otherwise derives its name from the visible title.
+                    .accessibilityRepresentation {
+                        Button(action: close) {
+                            Text(verbatim: design.text(AgentScreenCopyKey.backToChatLabel))
+                        }
+                    }
                     .accessibilityIdentifier("agentScreen.back")
                 }
             }

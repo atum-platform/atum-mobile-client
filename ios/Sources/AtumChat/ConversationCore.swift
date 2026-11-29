@@ -317,8 +317,15 @@ public struct ConversationCore: Sendable {
         projected = projection
         let rows = projection.snapshot.rows
         let hasEventRows = rows.contains { $0.item.kind.isEventContent }
-        if replacesIdentityProjection, hasEventRows || pagination == .idle(hitTimelineStart: true) {
-            finishIdentityHandover()
+        if replacesIdentityProjection {
+            // A remapped progress notice can surface only as the working footer.
+            // The footer's dots alone may arrive before any remapped event.
+            let hasWorkingLine = rows.last.map {
+                $0.id == Projection.typingRowID && ($0.item.progress != nil || !$0.item.body.isEmpty)
+            } ?? false
+            if hasEventRows || hasWorkingLine || pagination == .idle(hitTimelineStart: true) {
+                finishIdentityHandover()
+            }
         }
         localChange = nil
         if !retryingIDs.isEmpty {

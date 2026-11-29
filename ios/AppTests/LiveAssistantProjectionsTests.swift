@@ -191,8 +191,12 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
             response = (404, "{}")
         }
 
+        var headers = ["Content-Type": "application/json"]
+        if operation == "owner", response.status == 200 {
+            headers[AgentHomeContract.wireHeader] = AgentHomeContract.profile
+        }
         guard let http = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: nil,
-                                         headerFields: ["Content-Type": "application/json"]) else {
+                                         headerFields: headers) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }

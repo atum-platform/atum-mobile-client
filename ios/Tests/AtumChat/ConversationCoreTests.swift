@@ -702,6 +702,32 @@ final class ConversationCoreHandoverTests: XCTestCase {
         _ = core.receive(projection([F.mine("c"), F.text("d", from: F.agent)]), now: now)
         XCTAssertEqual(F.ids(core.snapshot.rows), ["c", "d"])
     }
+
+    func testIdentityReplacementUsesAnEventBackedWorkingFooterBeforePaginationEnds() throws {
+        let cold = F.personRoom()
+        let ready = F.assistantRoom()
+        var notice = ChatItem(id: "work", kind: .notice, sender: F.agent, body: "Working…")
+        var core = ConversationCore(context: cold)
+        _ = core.attached(now: now)
+        var oldTimeline = TimelineProjector(generation: 1, context: cold)
+        _ = try core.receive(oldTimeline.apply([.reset([notice])], now: now), now: now)
+        XCTAssertEqual(F.ids(core.snapshot.rows), [notice.id])
+
+        core.updateContext(ready, replacingMapping: true)
+        core.detached()
+        _ = core.attached(now: now)
+        var newTimeline = TimelineProjector(generation: 2, context: ready)
+        newTimeline.typingNames = ["Atum"]
+        _ = core.receive(newTimeline.project(now: now), now: now)
+        XCTAssertEqual(F.ids(core.snapshot.rows), [notice.id], "typing alone has not remapped the notice")
+
+        notice.progress = .init(phase: .working)
+        _ = try core.receive(newTimeline.apply([.reset([notice])], now: now), now: now)
+        XCTAssertFalse(core.reachedTimelineStart)
+        XCTAssertEqual(core.snapshot.generation, 2)
+        XCTAssertEqual(F.ids(core.snapshot.rows), [Projection.typingRowID])
+        XCTAssertEqual(core.snapshot.rows.last?.item.body, notice.body)
+    }
 }
 
 /// A renewed session's timeline catching up under a person reading history.

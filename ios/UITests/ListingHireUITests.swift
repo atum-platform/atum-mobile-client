@@ -52,12 +52,11 @@ final class ListingHireUITests: TranscriptUITestCase {
     @MainActor
     private func waitFor(_ app: XCUIApplication, _ identifier: String, label: String,
                          timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
-        let target = element(app, identifier)
-        let predicate = NSPredicate(format: "label == %@", label)
-        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: target)
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: timeout), .completed,
-                       "\(identifier) never read \(label); it reads \(target.exists ? target.label : "nothing")",
-                       file: file, line: line)
+        let status = app.staticTexts.matching(identifier: identifier)
+        let expected = status.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        XCTAssertTrue(expected.waitForExistence(timeout: timeout),
+                      "\(identifier) never read \(label). \(boundedHierarchy(app))",
+                      file: file, line: line)
     }
 
     /// W4-Z2 (desktop #132): without beta features Ready to hire still shows
@@ -86,8 +85,15 @@ final class ListingHireUITests: TranscriptUITestCase {
                     let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
                     XCTAssertTrue(newAssistant.waitForExistence(timeout: 15))
                     newAssistant.tap()
+                    // Read the lazy section header before scrolling it out of the hierarchy.
+                    let shelf = element(app, "home.newAssistant.readyToHire")
+                    XCTAssertTrue(element(app, "home.newAssistant.create").waitForExistence(timeout: 20),
+                                  "the New assistant sheet never opened")
+                    if size.hasSuffix("XXXL") {
+                        for _ in 0..<6 where !shelf.exists { dragSheetUp(app, distance: 0.18) }
+                    }
+                    XCTAssertTrue(shelf.waitForExistence(timeout: 10), "no Ready to hire heading")
                     let soon = app.buttons.matching(identifier: "home.newAssistant.listing.soon").firstMatch
-                    XCTAssertTrue(soon.waitForExistence(timeout: 20), "no Coming soon on the shelf")
                     // At AX5 the sheet opens at its medium height with the shelf below the fold.
                     if size.hasSuffix("XXXL") {
                         for _ in 0..<6 where !sheetShows(soon, in: app) { dragSheetUp(app) }
@@ -97,9 +103,9 @@ final class ListingHireUITests: TranscriptUITestCase {
                         XCTAssertGreaterThanOrEqual(soon.frame.minY, title.frame.maxY - 1,
                                                     "Coming soon sits beside the title at AX5")
                     }
+                    XCTAssertTrue(soon.waitForExistence(timeout: 20), "no Coming soon on the shelf")
                     XCTAssertEqual(soon.label, "\(soonWords[language]!) \(words.title)")
                     XCTAssertFalse(soon.isEnabled, "Coming soon is pressable")
-                    XCTAssertTrue(element(app, "home.newAssistant.readyToHire").exists)
                     XCTAssertTrue(app.staticTexts[words.title].exists, "the listing is gone")
                     XCTAssertFalse(app.buttons.matching(identifier: "home.newAssistant.listing.hire").firstMatch.exists,
                                    "a Hire button without beta features")
@@ -163,9 +169,10 @@ final class ListingHireUITests: TranscriptUITestCase {
     /// Drags the sheet's content up from its lower half (the Home list behind
     /// it is a list too, so no element query picks the sheet's own).
     @MainActor
-    private func dragSheetUp(_ app: XCUIApplication) {
+    private func dragSheetUp(_ app: XCUIApplication, distance: CGFloat = 0.42) {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+            .press(forDuration: 0.05,
+                   thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72 - distance)))
     }
 
     @MainActor
