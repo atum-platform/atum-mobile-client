@@ -28,4 +28,6 @@ The native RFB adapter implements the small [RFC 6143](https://www.rfc-editor.or
 
 The focused suites are `AgentScreenEngineTests`, `AgentScreenWireTests` and `AgentScreenAskTests`. The filter is `AgentScreen` under the shared build lock, with SwiftPM scratch under `/Volumes/AtumTestFlight/w4-ag1/`. Tests use scripted gateway, RFB and Matrix fixtures. Round two adds interrupted acquisition and redemption, revision-safe rollback, takeover of another viewer, continuation replay after newer control, and watch reconnection. The sign-out preflight regression lives in `S2StateTests` in the iOS app test target. The observable engine and its fixtures declare macOS 14 availability, consistent with the package’s other Observation models.
 
+The round-two public guard passed. The focused run reached the 90-minute shared-lock cutoff before Swift started. The sign-out preflight regression also awaits an iOS app test run.
+
 The owner/device check requires a deployed controller with cloud-execution 2.3 and a private, opted-in agent. Verify real pixels and resize, latency and bandwidth over mobile data, touch and keyboard, takeover between phone and desktop, background teardown, and one visible localized continuation after a lost or retried request. Live credentials and pixels were outside this lane.
