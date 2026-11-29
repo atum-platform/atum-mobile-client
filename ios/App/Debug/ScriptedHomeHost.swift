@@ -327,6 +327,8 @@ struct ScriptedHomeHost: View {
         }
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
+        // W4-AK2: the roster's place icons (`-AtumScriptedAgentPlace`); none by default.
+        .environment(\.assistantPlaces, ScriptedAssistantProjections.places ?? AssistantPlaces.none)
         .focusEffectDisabled()
         .task { applyDebugSurface() }
         // F2: the live shell's pop hooks (`AppRoot`), so a Back or swipe-back

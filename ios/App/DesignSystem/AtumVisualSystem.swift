@@ -40,6 +40,8 @@ enum AtumGlyph: String, Sendable, CaseIterable {
     case chevronRight = "ChevronRight"
     case clock = "Clock"
     case close = "X"
+    /// Agent place (desktop `agent-place-icon.tsx` CloudIcon / MachineIcon).
+    case cloud = "Cloud"
     case cloudOff = "CloudOff"
     case compass = "Compass"
     case compassFilled = "CompassFilled"
@@ -58,6 +60,7 @@ enum AtumGlyph: String, Sendable, CaseIterable {
     case helpCircle = "HelpCircle"
     case history = "History"
     case keyRound = "KeyRound"
+    case laptop = "Laptop"
     case messageCircle = "MessageCircle"
     /// Home search's Messages rows (desktop `Messages`, Phosphor `chats-circle`).
     case messages = "Messages"
@@ -66,6 +69,7 @@ enum AtumGlyph: String, Sendable, CaseIterable {
     case logOut = "LogOut"
     case mail = "Mail"
     case mailOpened = "MailOpened"
+    case monitor = "Monitor"
     case moreHorizontal = "MoreHorizontal"
     case pencil = "Pencil"
     case pawPrint = "PawPrint"

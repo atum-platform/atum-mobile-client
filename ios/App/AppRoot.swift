@@ -639,6 +639,9 @@ struct AppRoot: View {
         }
         .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
         .environment(\.protonTopUp, model.protonTopUp)
+        // W4-AK2: the place icon beside each assistant's name and its chat companion.
+        .environment(\.assistantPlaces, model.assistantPlaceReads)
+        .environment(\.assistantCompanions, model.assistantCompanionReads)
         .task(id: rosterSnapshot) {
             rosterStore.apply(rosterSnapshot)
             validatePendingPush()

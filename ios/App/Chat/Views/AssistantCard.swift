@@ -124,6 +124,8 @@ struct AssistantCard: View {
     @State private var routinePhase: AgentRoutinesProbe.Phase = .idle
     @State private var routineProbed = false
     @State private var petName: String?
+    /// The name's own width, so the place icon sits right after it.
+    @State private var nameWidth: CGFloat?
     @State private var confirmsRetire = false
     @State private var retiring = false
     @State private var retireFailed = false
@@ -132,6 +134,7 @@ struct AssistantCard: View {
     /// The session is offline or in error: desktop's card caption
     /// "You're offline. You can edit once you're connected."
     @Environment(\.showsConnectionGlyph) private var offline
+    @Environment(\.assistantPlaces) private var places
 
     private enum Field: Hashable {
         case name, what, who, instructions
@@ -461,7 +464,7 @@ struct AssistantCard: View {
 
     private var nameField: some View {
         VStack(spacing: 4) {
-            nameInput
+            nameRow
             if let nameRefusal {
                 Text(verbatim: nameRefusal)
                     .font(.footnote)
@@ -471,6 +474,35 @@ struct AssistantCard: View {
                     .accessibilityIdentifier("assistant.card.name-refused")
             }
         }
+    }
+
+    /// Desktop's card name with the place beside it (`assistant-card.tsx:404,467`).
+    /// Without a settled place the name field keeps its full width.
+    private var nameRow: some View {
+        let place = places.place(identity.roomID)
+        // The field's own horizontal padding on both sides, and a caret's room.
+        let fieldWidth: CGFloat = if place != nil, let nameWidth {
+            nameWidth + kit.space(.s3) * 2 + 4
+        } else {
+            .infinity
+        }
+        return HStack(spacing: kit.space(.s1)) {
+            nameInput
+                .frame(maxWidth: fieldWidth)
+            if let place {
+                AgentPlaceGlyph(place: place, design: design, spoken: true, identifier: "assistant.card.place")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .background {
+            Text(verbatim: nameEdit.draft.isEmpty ? displayName : nameEdit.draft)
+                .font(.title2.weight(.semibold))
+                .fixedSize()
+                .hidden()
+                .accessibilityHidden(true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nameWidth = $0 }
+        }
+        .agentPlaceRead(roomID: identity.roomID)
     }
 
     private var nameInput: some View {
