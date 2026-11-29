@@ -213,3 +213,22 @@ App build and UI runtime coverage remain with the coordinator's hosted lane.
 - `app_tests` uses `PhoneModelPickerCopyTests AccountConnectionsStateTests`.
 - `swift_filter` uses `AccountConnectionsTests|AgentHomeContractTests|ModelChoiceDestinationContractTests|ModelPickerPreferencesTests|PhoneModelPicker(Cleanup|Projection|Sections|Status)Tests|PhoneSubscriptionModelsTests|PhoneWork(PickerFace|Selection)Tests|WorkPlanReadinessTests|ManagedModelPickerStateTests|ModelWriteRequestsTests`.
 - The UI classes are `PhoneModelPickerShortlistUITests PhoneModelPickerSettledReadsUITests PhoneModelPickerWorkUITests PhoneModelPickerVisualsUITests ChatInfoUITests`.
+
+## 2026-11-30 hosted shortlist UI test
+
+- Hosted UI run `46284161779` reached the short-list capture and tapped
+  “Show all models” on `c6fcdd0f`. Its first post-tap `label` read failed to
+  resolve `phone.model.show-all`. The added rows push the disclosure below the
+  lazy `List` viewport. `showsAll` keeps the disclosure in the list even after
+  the hidden count drops to zero.
+- The `many` fixture has no eligible Work rows and its saved GPT-6.1 is already
+  first in the relay catalog. After the `-900k` alias is filtered, the shortlist
+  holds back two ChatGPT rows and one OpenCode Go row. Desktop supplies the
+  relay and alias rules. The three-per-provider shortlist is phone-first.
+- The UI test reuses its scroll helper to reveal the footer after expanding,
+  checks that it exists before polling its “Show fewer models” label, and
+  scrolls back toward the newly listed GPT-5.6 Codex row. The picker and its
+  accessibility identifiers are unchanged.
+- Local verification passed all 94 `PhoneModelPicker` Swift package tests and
+  Swift parsing of the edited UI test. Simulator execution is pending the
+  coordinator's hosted UI run.

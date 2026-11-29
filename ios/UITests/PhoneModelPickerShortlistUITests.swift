@@ -42,8 +42,10 @@ final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
         keepScreenshot("picker-short-\(tag)", of: app)
 
         showAll.tap()
-        XCTAssertTrue(waitFor(5) { self.element(app, "phone.model.show-all").label == "Ẩn bớt mô hình" })
-        XCTAssertTrue(reveal(app, "phone.model.row.gpt-5.6-codex").exists)
+        // The extra rows push the disclosure below the lazy list's viewport.
+        let showFewer = reveal(app, "phone.model.show-all")
+        XCTAssertTrue(waitFor(5) { showFewer.exists && showFewer.label == "Ẩn bớt mô hình" })
+        XCTAssertTrue(reveal(app, "phone.model.row.gpt-5.6-codex", swipeUp: false).exists)
         XCTAssertFalse(element(app, "phone.model.row.gpt-6.1-900k").exists)
         keepScreenshot("picker-all-\(tag)", of: app)
     }
@@ -77,14 +79,15 @@ final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
     /// `identifier` is on screen and clear of the search bar at the foot.
     @MainActor
     @discardableResult
-    private func reveal(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+    private func reveal(_ app: XCUIApplication, _ identifier: String, swipeUp: Bool = true) -> XCUIElement {
         let target = element(app, identifier)
         let barTop = app.frame.maxY * 0.86
         var scrolls = 0
         while !target.waitForExistence(timeout: 1) || !target.isHittable || target.frame.maxY > barTop,
               scrolls < 12 {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+            let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            (swipeUp ? lower : upper).press(forDuration: 0.05, thenDragTo: swipeUp ? upper : lower)
             scrolls += 1
         }
         XCTAssertTrue(target.exists, "missing \(identifier)")
