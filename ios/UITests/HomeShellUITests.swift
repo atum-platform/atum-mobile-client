@@ -419,6 +419,31 @@ final class HomeShellUITests: TranscriptUITestCase {
         try auditIgnoringScrollEdges(app)
     }
 
+    /// Evidence for the tab bar's Liquid Glass: the long roster scrolled so
+    /// rows pass beneath the bar, in light and dark. The bar's bottom scroll
+    /// edge is the system default soft edge (no hard line above the bar).
+    @MainActor
+    func testRosterUnderTabBarGlassAppearances() {
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            XCUIDevice.shared.appearance = appearance
+            let app = XCUIApplication()
+            app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+                + ["-AtumDebugLongRoster", "-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN"]
+            app.launch()
+            let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 15), "Home list did not appear")
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+                .press(forDuration: 0.05,
+                       thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)),
+                       withVelocity: .slow, thenHoldForDuration: 0.5)
+            keepScreenshot("roster-under-tabbar-\(appearance == .dark ? "dark" : "light")", of: app)
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+        }
+        XCUIDevice.shared.appearance = .light
+    }
+
     @MainActor
     func testRetappingHomeAtRootScrollsRosterToTop() {
         let app = XCUIApplication()

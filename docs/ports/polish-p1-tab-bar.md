@@ -267,3 +267,8 @@ padding and glyph size are gone). The lower counts are locked in with
 
 - 25 Nov 2026, design sub-agent (P1): branch `feat/polish-p1-tab-bar` from
   `main` `09850de`, one local commit, no push, no PR, no CI.
+
+> **Superseded 2026-11-29:** the hard bottom edge above was removed because it
+> drew a hard line over the Liquid Glass bar. The audit now treats the soft
+> edge's pocket as a scroll edge instead; see `docs/ci-ui-tests.md`, "Tab bar:
+> system soft scroll edge restored".
