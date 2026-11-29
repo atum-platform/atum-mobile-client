@@ -1,0 +1,101 @@
+name: Lane check (hosted)
+# Pre-PR check for a worker branch on a standard GitHub-hosted macOS runner, so
+# lanes no longer need a Debug build and focused tests on the build Mac.
+# Dispatch it from main (the file only has to exist there) and name the branch
+# to check in `ref`; pushing a wip/ branch with no PR starts no other workflow.
+# See docs/ci-lane-check.md.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit to check (for example wip/w4-af-picker-cleanup)"
+        required: true
+      app_tests:
+        description: "Space-separated AtumMobileTests classes; 'all' runs every AppTest; empty skips AppTests"
+        required: false
+        default: ""
+      swift_filter:
+        description: "swift test --filter regex; 'all' runs the whole package; empty skips swift test"
+        required: false
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: lane-check-${{ inputs.ref }}
+  cancel-in-progress: true
+jobs:
+  lane:
+    name: Lane check ${{ inputs.ref }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - name: Record the checked commit
+        run: |
+          echo "Checked commit: $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Select a standard hosted iPhone simulator
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          destination=$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j'], text=True))
+          phones = [d for ds in data['devices'].values() for d in ds if d['name'].startswith('iPhone') and d.get('isAvailable', True)]
+          if not phones:
+              raise SystemExit('standard hosted image has no available iPhone simulator')
+          print(f"platform=iOS Simulator,id={phones[-1]['udid']}")
+          PY
+          )
+          echo "IOS_DESTINATION=$destination" >> "$GITHUB_ENV"
+      - name: Swift package tests
+        if: inputs.swift_filter != ''
+        env:
+          FILTER: ${{ inputs.swift_filter }}
+        run: |
+          set -euo pipefail
+          if [ "$FILTER" = "all" ]; then
+            swift test --package-path ios -j 2
+          else
+            swift test --package-path ios -j 2 --filter "$FILTER"
+          fi
+      - name: Debug build of the app and tests without signing
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
+            -destination "$IOS_DESTINATION" -destination-timeout 60 \
+            -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -disableAutomaticPackageResolution -jobs 3 \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build-for-testing
+      - name: Focused AppTests
+        if: inputs.app_tests != ''
+        env:
+          CLASSES: ${{ inputs.app_tests }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$CLASSES" = "all" ]; then
+            args+=("-only-testing:AtumMobileTests")
+          else
+            for c in $CLASSES; do args+=("-only-testing:AtumMobileTests/$c"); done
+          fi
+          xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
+            -destination "$IOS_DESTINATION" -destination-timeout 60 \
+            -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -disableAutomaticPackageResolution \
+            -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+            -resultBundlePath "$RUNNER_TEMP/lane.xcresult" \
+            "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Upload result bundle
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lane-check-xcresult
+          path: ${{ runner.temp }}/lane.xcresult
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Shut down simulator
+        if: always()
+        run: xcrun simctl shutdown all || true
