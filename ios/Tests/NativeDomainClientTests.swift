@@ -2503,6 +2503,40 @@ import AtumChat
         XCTAssertNil(invalid.apps[0].look)
     }
 
+    func testCatalogWithdrawalWinsOverAnEarlierRefreshAndManifestCompletion() throws {
+        var body = try XCTUnwrap(JSONSerialization.jsonObject(with: appCatalogBody()) as? [String: Any])
+        var apps = try XCTUnwrap(body["apps"] as? [[String: Any]])
+        func catalog(look: Any) throws -> AppCatalogResponse {
+            apps[0]["look"] = look
+            body["apps"] = apps
+            return try NativeAPI.decode(AppCatalogResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+
+        let offered = try catalog(look: LookFixtures.object())
+        var refresh = AppCatalogRefresh()
+        let oldRevision = refresh.begin()
+        let appID = try XCTUnwrap(offered.apps.first?.appID)
+        let oldManifest = try XCTUnwrap(refresh.beginManifest(for: appID, catalogRevision: oldRevision))
+        // The foreground pass has its old response but is still waiting for its other reads.
+        let manualRevision = refresh.begin()
+        let withdrawn = try catalog(look: NSNull())
+        var published = NativeRead<AppCatalogResponse>()
+        if refresh.canPublish(manualRevision) { published.receive(withdrawn) }
+        if refresh.canPublish(oldRevision) { published.receive(offered) }
+
+        XCTAssertEqual(offered.apps.first?.look?.id, LookFixtures.moonID)
+        let currentApp = try XCTUnwrap(published.value?.apps.first)
+        XCTAssertTrue(currentApp.hasLookProjection)
+        XCTAssertNil(currentApp.look)
+        XCTAssertFalse(refresh.canPublish(oldManifest))
+        XCTAssertNil(refresh.beginManifest(for: appID, catalogRevision: oldRevision))
+
+        let prefetch = try XCTUnwrap(refresh.beginManifest(for: appID, catalogRevision: manualRevision))
+        let panel = try XCTUnwrap(refresh.beginManifest(for: appID, catalogRevision: manualRevision))
+        XCTAssertTrue(refresh.canPublish(panel))
+        XCTAssertFalse(refresh.canPublish(prefetch))
+    }
+
     func testLookAssetTransportUsesAnUnauthenticatedFixedPathAndBoundsTheBody() async throws {
         let png = LookAssetTests.png
         let variant = try LookFixtures.decode(LookAssetVariant.self, LookFixtures.variant(mime: "image/png", data: png))

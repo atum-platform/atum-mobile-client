@@ -207,6 +207,7 @@ final class LiveMatrixSession {
     let avatarThumbnailScope: MatrixAvatarThumbnailCache.Scope
     private var syncService: SyncService?
     private var roomList: RoomList?
+    @ObservationIgnored private let roomLookObservation = RoomLookObservation()
     private var roomEntries: RoomListEntriesWithDynamicAdaptersResult?
     private var roomEntriesController: RoomListDynamicEntriesController?
     private var roomEntriesStream: TaskHandle?
@@ -781,13 +782,29 @@ final class LiveMatrixSession {
         }
     }
 
-    func roomLookAccountData(roomID: String) async throws -> String? {
-        guard isReady, let room = try? room(id: roomID), room.membership() == .joined else {
-            throw CancellationError()
+    func observeRoomLook(roomID: String, onChange: @escaping @MainActor (RoomLookSelection) -> Void) {
+        guard isReady, let service = syncService?.roomListService() else { return }
+        let epoch = sessionEpoch
+        roomLookObservation.start(roomID: roomID) {
+            try await service.setRoomSubscriptions(roomIds: [roomID])
+        } release: {
+            try? service.removeRoomSubscriptions(roomIds: [roomID])
+        } read: { [weak self] in
+            guard let self, self.sessionEpoch == epoch else { throw CancellationError() }
+            // The subscribed room can still be absent until the next sync.
+            let room = try self.room(id: roomID)
+            guard room.membership() == .joined else { return nil }
+            let data = try await room.accountDataRaw(eventType: RoomLookSelection.eventType)
+            try self.runtime.requireCurrent()
+            guard self.sessionEpoch == epoch else { throw CancellationError() }
+            return data
+        } onChange: { value in
+            onChange(value)
         }
-        let data = try await room.accountDataRaw(eventType: RoomLookSelection.eventType)
-        try runtime.requireCurrent()
-        return data
+    }
+
+    func stopObservingRoomLook() {
+        roomLookObservation.stop()
     }
 
     func setRoomLook(roomID: String, selection: RoomLookSelection) async throws {
@@ -1297,6 +1314,7 @@ final class LiveMatrixSession {
     }
 
     private func discardLiveResources() async {
+        stopObservingRoomLook()
         clearPersonalChatClaimChecks()
         sharedCollectionsRegistry.closeAll()
         roomListener?.deactivate()

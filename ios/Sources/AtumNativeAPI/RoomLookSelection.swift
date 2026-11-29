@@ -62,10 +62,46 @@ public enum RoomLookSelection: Codable, Equatable, Sendable {
 }
 
 /// The pinned SDK caches custom room account data but exposes callbacks
-/// only for its built-in event types. Follow the cache of the open room.
-public enum RoomLookObservation {
-    @MainActor
-    public static func follow(
+/// only for its built-in event types. Keep the open room in sync scope and
+/// follow its cache for the lifetime of the observation.
+@MainActor
+public final class RoomLookObservation {
+    private var roomID: String?
+    private var task: Task<Void, Never>?
+
+    public init() {}
+
+    deinit { task?.cancel() }
+
+    public func start(
+        roomID: String,
+        interval: Duration = .seconds(2),
+        subscribe: @escaping @MainActor () async throws -> Void,
+        release: @escaping @MainActor () -> Void,
+        read: @escaping @MainActor () async throws -> String?,
+        onChange: @escaping @MainActor (RoomLookSelection) -> Void
+    ) {
+        guard self.roomID != roomID else { return }
+        stop()
+        self.roomID = roomID
+        let previous = task
+        task = Task { @MainActor in
+            // A rapid close/reopen of the same room must finish the old
+            // remove before adding the subscription again.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            defer { release() }
+            do { try await subscribe() } catch { return }
+            await Self.follow(interval: interval, read: read, onChange: onChange)
+        }
+    }
+
+    public func stop() {
+        roomID = nil
+        task?.cancel()
+    }
+
+    private static func follow(
         interval: Duration = .seconds(2),
         read: @MainActor () async throws -> String?,
         onChange: @MainActor (RoomLookSelection) -> Void

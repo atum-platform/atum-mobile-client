@@ -26,6 +26,43 @@ public struct AppCatalogResponse: Decodable, Equatable, Sendable {
     }
 }
 
+/// Orders catalog publications and the manifest reads that fill their gaps.
+/// Panel reads and catalog prefetches share the same per-app ordering.
+public struct AppCatalogRefresh {
+    public struct ManifestRequest {
+        fileprivate let appID: AppCatalogID
+        fileprivate let catalogRevision: UInt64
+        fileprivate let id: UUID
+    }
+
+    public private(set) var revision: UInt64 = 0
+    private var manifests = [AppCatalogID: UUID]()
+
+    public init() {}
+
+    @discardableResult
+    public mutating func begin() -> UInt64 {
+        revision += 1
+        manifests.removeAll()
+        return revision
+    }
+
+    public func canPublish(_ request: UInt64) -> Bool {
+        request == revision
+    }
+
+    public mutating func beginManifest(for appID: AppCatalogID, catalogRevision: UInt64) -> ManifestRequest? {
+        guard canPublish(catalogRevision) else { return nil }
+        let id = UUID()
+        manifests[appID] = id
+        return ManifestRequest(appID: appID, catalogRevision: catalogRevision, id: id)
+    }
+
+    public func canPublish(_ request: ManifestRequest) -> Bool {
+        canPublish(request.catalogRevision) && manifests[request.appID] == request.id
+    }
+}
+
 /// A deliberately data-only app projection. URLs and routes in a later
 /// workspace/launch contract remain main-process authority, never UI input.
 public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {

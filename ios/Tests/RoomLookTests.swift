@@ -43,43 +43,92 @@ final class RoomLookTests: XCTestCase {
         updates.expectedFulfillmentCount = 2
         var emitted: [RoomLookSelection] = []
         var reads = 0
-        let observer = Task { @MainActor in
-            await RoomLookObservation.follow(interval: .milliseconds(5)) {
-                reads += 1
-                switch reads {
-                case 1, 2: return nil
-                case 3: throw URLError(.cannotDecodeRawData)
-                default: return #"{"v":1,"background":{"kind":"none"}}"#
-                }
-            } onChange: {
-                emitted.append($0)
-                updates.fulfill()
+        var subscribed = false
+        let released = expectation(description: "closed room released")
+        let observer = RoomLookObservation()
+        observer.start(roomID: "old-room", interval: .milliseconds(5)) {
+            subscribed = true
+        } release: {
+            subscribed = false
+            released.fulfill()
+        } read: {
+            XCTAssertTrue(subscribed)
+            reads += 1
+            switch reads {
+            case 1, 2: return nil
+            case 3: throw URLError(.cannotDecodeRawData)
+            default: return #"{"v":1,"background":{"kind":"none"}}"#
             }
+        } onChange: {
+            emitted.append($0)
+            updates.fulfill()
         }
         await fulfillment(of: [updates], timeout: 2)
-        observer.cancel()
-        await observer.value
+        observer.stop()
+        await fulfillment(of: [released], timeout: 2)
         XCTAssertEqual(emitted, [.default, .none])
         XCTAssertGreaterThanOrEqual(reads, 4)
+        XCTAssertFalse(subscribed)
     }
 
     @MainActor
     func testTeardownDropsAnInFlightRead() async {
         var resume: CheckedContinuation<String?, Never>?
         let reading = expectation(description: "cache read started")
-        let observer = Task { @MainActor in
-            await RoomLookObservation.follow {
-                await withCheckedContinuation { continuation in
-                    resume = continuation
-                    reading.fulfill()
-                }
-            } onChange: { _ in
-                XCTFail("A cancelled observer published its late result")
+        let released = expectation(description: "old session released")
+        let observer = RoomLookObservation()
+        observer.start(roomID: "room", subscribe: {}, release: { released.fulfill() }) {
+            await withCheckedContinuation { continuation in
+                resume = continuation
+                reading.fulfill()
             }
+        } onChange: { _ in
+            XCTFail("A cancelled observer published its late result")
         }
         await fulfillment(of: [reading], timeout: 2)
-        observer.cancel()
+        observer.stop()
         resume?.resume(returning: #"{"v":1,"background":{"kind":"none"}}"#)
-        await observer.value
+        await fulfillment(of: [released], timeout: 2)
+    }
+
+    @MainActor
+    func testReplacementReleasesAnInFlightSubscriptionBeforeReopeningTheSameRoom() async {
+        let subscribing = expectation(description: "old subscription started")
+        let reopened = expectation(description: "replacement room loaded")
+        let released = expectation(description: "replacement room released")
+        var finishSubscribe: CheckedContinuation<Void, Never>?
+        var events: [String] = []
+        let observer = RoomLookObservation()
+        observer.start(roomID: "room") {
+            events.append("old subscribe")
+            await withCheckedContinuation { continuation in
+                finishSubscribe = continuation
+                subscribing.fulfill()
+            }
+        } release: {
+            events.append("old release")
+        } read: {
+            XCTFail("The retired session read its cache after subscribing")
+            return nil
+        } onChange: { _ in
+            XCTFail("The retired session published a look")
+        }
+        await fulfillment(of: [subscribing], timeout: 2)
+        observer.stop()
+        observer.start(roomID: "room") {
+            events.append("new subscribe")
+        } release: {
+            events.append("new release")
+            released.fulfill()
+        } read: {
+            nil
+        } onChange: { _ in
+            reopened.fulfill()
+        }
+        finishSubscribe?.resume()
+        await fulfillment(of: [reopened], timeout: 2)
+        observer.stop()
+        await fulfillment(of: [released], timeout: 2)
+        XCTAssertEqual(events, ["old subscribe", "old release", "new subscribe", "new release"])
     }
 }

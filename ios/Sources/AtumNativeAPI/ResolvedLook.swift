@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public struct ResolvedLookLayer: Equatable, Sendable {
@@ -23,10 +24,10 @@ public struct ResolvedLookGround: Equatable, Sendable {
     public let layers: [ResolvedLookLayer]
 }
 
-public struct MaterializedLookGround: Equatable, Sendable {
-    public struct Layer: Equatable, Sendable {
+public struct MaterializedLookGround: Sendable {
+    public struct Layer: Sendable {
         public let placement: ResolvedLookLayer
-        public let bytes: Data
+        public let image: CGImage
     }
 
     public let tone: LookAppearance

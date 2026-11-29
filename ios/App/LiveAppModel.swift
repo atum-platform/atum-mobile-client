@@ -113,7 +113,11 @@ final class LiveAppModel {
     /// Settings › Your devices › Approve on this iPhone for the signed-in
     /// account (phone approvals slice 2b). Nil without a domain client.
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
-    private(set) var liveMatrix: LiveMatrixSession?
+    private(set) var liveMatrix: LiveMatrixSession? {
+        didSet {
+            if oldValue !== liveMatrix { oldValue?.stopObservingRoomLook() }
+        }
+    }
     /// True while the Matrix runtime is being replaced with a renewed token.
     /// The open chat keeps its transcript; the reconnect notice stays hidden.
     private(set) var isRenewingMatrixSession = false
@@ -234,10 +238,9 @@ final class LiveAppModel {
     private var lookGallery = [LookPack]()
     private var openRoomLook: RoomLookSelection = .default
     @ObservationIgnored private var lookGalleryTask: Task<Void, Never>?
-    @ObservationIgnored private var roomLookTask: Task<Void, Never>?
-    @ObservationIgnored private weak var roomLookSession: LiveMatrixSession?
     @ObservationIgnored private var roomLookWrites = [String: UUID]()
     @ObservationIgnored private let lookAssets = LookAssetStore()
+    @ObservationIgnored private var appCatalogRefresh = AppCatalogRefresh()
     /// When each app's manifest was last read, so a panel opened again soon
     /// reuses it instead of spending the platform's manifest rate limit.
     @ObservationIgnored private var appWorkspaceReadAt = [String: Date]()
@@ -3246,10 +3249,10 @@ final class LiveAppModel {
         return LookResolver.appPanel(pack: lookPack(for: app), appearance: appearance)
     }
 
-    func materializeLookGround(_ ground: ResolvedLookGround) async -> MaterializedLookGround? {
+    func materializeLookGround(_ ground: ResolvedLookGround, viewportPixels: CGSize) async -> MaterializedLookGround? {
         guard case .signedIn = stage, let account = appAccountInstallationID else { return nil }
         let scope = lookAssets.beginAccountScope(account)
-        return await lookAssets.materialize(ground, scope: scope)
+        return await lookAssets.materialize(ground, viewportPixels: viewportPixels, scope: scope)
     }
 
     private func lookPack(for app: AppDescriptor) -> LookPack? {
@@ -3331,13 +3334,24 @@ final class LiveAppModel {
            appWorkspaces[slug]?.appVersionID == descriptor.appVersionID {
             return true
         }
-        let generation = appAccountGeneration
+        return await refreshAppWorkspace(for: descriptor, client: client, generation: appAccountGeneration,
+                                         catalogRevision: appCatalogRefresh.revision)
+    }
+
+    private func refreshAppWorkspace(for descriptor: AppDescriptor, client: NativeDomainClient,
+                                     generation: UInt64, catalogRevision: UInt64) async -> Bool {
+        guard let request = appCatalogRefresh.beginManifest(for: descriptor.appID,
+                                                            catalogRevision: catalogRevision) else { return false }
         do {
-            let workspace = try await client.appWorkspace(slug: slug)
-            guard domainClient === client, appAccountGeneration == generation,
-                  workspace.appVersionID == descriptor.appVersionID else { return false }
-            appWorkspaces[slug] = workspace
-            appWorkspaceReadAt[slug] = Date()
+            let workspace = try await client.appWorkspace(slug: descriptor.app)
+            guard !Task.isCancelled, domainClient === client, appAccountGeneration == generation,
+                  appCatalogRefresh.canPublish(request), workspace.appVersionID == descriptor.appVersionID,
+                  appsRead.value?.apps.contains(where: {
+                      $0.appID == descriptor.appID && $0.app == descriptor.app
+                          && $0.appVersionID == workspace.appVersionID && $0.hasSurface
+                  }) == true else { return false }
+            appWorkspaces[descriptor.app] = workspace
+            appWorkspaceReadAt[descriptor.app] = Date()
             return true
         } catch {
             return false
@@ -3922,7 +3936,7 @@ final class LiveAppModel {
     /// goes out if the person reached the bottom, and the timeline is freed
     /// once sends already tapped reach the SDK (§2.3 rule 8).
     func closeConversation() {
-        clearRoomLookObservation()
+        liveMatrix?.stopObservingRoomLook()
         openRoomLook = .default
         conversationMembersTask?.cancel()
         conversationMembersTask = nil
@@ -4068,41 +4082,20 @@ final class LiveAppModel {
     /// restart, renewal).
     private func attachConversation() {
         guard let conversation, let liveMatrix, liveMatrix.isReady else { return }
+        let roomID = conversation.roomID
+        liveMatrix.observeRoomLook(roomID: roomID) { [weak self, weak liveMatrix] value in
+            guard let self, let liveMatrix, self.liveMatrix === liveMatrix,
+                  self.conversation?.roomID == roomID else { return }
+            self.openRoomLook = value
+        }
         do {
-            let room = try liveMatrix.room(id: conversation.roomID)
+            let room = try liveMatrix.room(id: roomID)
             Task { await conversation.attach(room: room) }
-            followRoomLook(roomID: conversation.roomID, session: liveMatrix)
         } catch {
             // The session is up but has no such room: sends held for it go
             // back to the composer rather than wait forever.
             conversation.attachFailed()
         }
-    }
-
-    private func followRoomLook(roomID: String, session: LiveMatrixSession) {
-        guard roomLookSession !== session || roomLookTask == nil else { return }
-        clearRoomLookObservation()
-        roomLookSession = session
-        roomLookTask = Task { @MainActor [weak self, weak session] in
-            await RoomLookObservation.follow {
-                guard let self, let session, self.liveMatrix === session,
-                      self.conversation?.roomID == roomID else { throw CancellationError() }
-                return try await session.roomLookAccountData(roomID: roomID)
-            } onChange: { [weak self, weak session] value in
-                guard let self, let session, self.liveMatrix === session,
-                      self.conversation?.roomID == roomID else { return }
-                self.openRoomLook = value
-            }
-            if !Task.isCancelled, self?.roomLookSession === session {
-                self?.clearRoomLookObservation()
-            }
-        }
-    }
-
-    private func clearRoomLookObservation() {
-        roomLookTask?.cancel()
-        roomLookTask = nil
-        roomLookSession = nil
     }
 
     /// A send refused after its chat was closed: its text joins the room's
@@ -5620,10 +5613,11 @@ final class LiveAppModel {
         lookGalleryTask?.cancel()
         lookGalleryTask = nil
         lookGallery.removeAll()
-        clearRoomLookObservation()
+        liveMatrix?.stopObservingRoomLook()
         openRoomLook = .default
         roomLookWrites.removeAll()
         lookAssets.endAccountScope()
+        appCatalogRefresh.begin()
         appWorkspaces.removeAll()
         appWorkspaceReadAt.removeAll()
         appShortcuts.removeAll()
@@ -6999,10 +6993,11 @@ final class LiveAppModel {
     }
 
     private func refreshDomainReads() async {
+        let catalogRevision = appCatalogRefresh.begin()
         if domainClient == nil { await restoreDomainAccessSilently() }
         guard let domainClient else {
             agentsRead.fail(.unavailable)
-            appsRead.fail(.unavailable)
+            if appCatalogRefresh.canPublish(catalogRevision) { appsRead.fail(.unavailable) }
             officialAccountsRead.fail(.unavailable)
             storeCatalogRead.fail(.unavailable)
             walletRead.fail(.unavailable)
@@ -7039,8 +7034,9 @@ final class LiveAppModel {
         }
         apply(agentsResult, to: &agentsRead)
         if case .success = agentsResult { assistantTurnStopUnavailable.removeAll() }
-        let currentAppAccount = self.domainClient === domainClient && appAccountGeneration == appGeneration
-        if currentAppAccount {
+        let canPublishCatalog = !Task.isCancelled && self.domainClient === domainClient
+            && appAccountGeneration == appGeneration && appCatalogRefresh.canPublish(catalogRevision)
+        if canPublishCatalog {
             apply(appsResult, to: &appsRead)
             refreshConversationIdentity()
         }
@@ -7058,8 +7054,9 @@ final class LiveAppModel {
            assistantLifecycleGeneration == lifecycleGeneration {
             assistantLifecycleCapability = lifecycleResult
         }
-        if currentAppAccount, case let .success(catalog) = appsResult {
-            await refreshAppWorkspaces(catalog: catalog, client: domainClient, generation: appGeneration)
+        if canPublishCatalog, case let .success(catalog) = appsResult {
+            await refreshAppWorkspaces(catalog: catalog, client: domainClient, generation: appGeneration,
+                                       catalogRevision: catalogRevision)
         }
         if let officialAccountsResult, let officialScope {
             guard self.domainClient === domainClient else {
@@ -7103,20 +7100,17 @@ final class LiveAppModel {
     }
 
     private func refreshAppWorkspaces(catalog: AppCatalogResponse,
-                                      client: NativeDomainClient, generation: UInt64) async {
-        for descriptor in catalog.apps where descriptor.app == "moon" || descriptor.app == "andy" {
-            guard domainClient === client, appAccountGeneration == generation else { return }
-            guard descriptor.hasSurface else { continue }
-            do {
-                let workspace = try await client.appWorkspace(slug: descriptor.app)
-                guard domainClient === client, appAccountGeneration == generation,
-                      workspace.appVersionID == descriptor.appVersionID else { continue }
-                appWorkspaces[descriptor.app] = workspace
-            } catch {
-                // Preserve a last good current-account declaration. A failed
-                // read must not become an empty action list.
-                continue
-            }
+                                      client: NativeDomainClient, generation: UInt64,
+                                      catalogRevision: UInt64) async {
+        // Legacy catalog entries need a manifest for look data. Linked bots
+        // also use the manifest to expose their declared composer actions.
+        for descriptor in catalog.apps where descriptor.hasSurface && (
+            !descriptor.hasLookProjection || (descriptor.bot != nil && descriptor.link.state == .linked)
+        ) {
+            guard !Task.isCancelled, domainClient === client, appAccountGeneration == generation,
+                  appCatalogRefresh.canPublish(catalogRevision) else { return }
+            _ = await refreshAppWorkspace(for: descriptor, client: client, generation: generation,
+                                          catalogRevision: catalogRevision)
         }
     }
 
