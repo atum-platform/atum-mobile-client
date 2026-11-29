@@ -316,7 +316,7 @@ struct ChatComposer: View {
                 }
                 .contentShape(Circle())
         }
-        .buttonStyle(LookSendButtonStyle(accent: accent))
+        .lookSendButtonStyle(accent)
         .disabled(!canSend)
         .accessibilityLabel(ChatCopy.text(design, editing ? ChatCopy.Key.saveEdit : ChatCopy.Key.send))
         .accessibilityIdentifier(AccessibilityID.composerSend)
@@ -1078,16 +1078,23 @@ struct ComposerMentionPicker: View {
 /// The live Send on a look accent: the accent fill, and pressed the fill the
 /// accent policy moved away from the ink, at full strength, so the glyph
 /// keeps its contrast while pressed (review r1). Without an accent, the plain
-/// style as before.
+/// style as before (`.plain` is a primitive style, so it is chosen at the
+/// call site rather than forwarded from `makeBody`).
 private struct LookSendButtonStyle: ButtonStyle {
-    let accent: LookAccentFill?
+    let accent: LookAccentFill
 
-    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Circle().fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill)))
+    }
+}
+
+private extension View {
+    @ViewBuilder func lookSendButtonStyle(_ accent: LookAccentFill?) -> some View {
         if let accent {
-            configuration.label
-                .background(Circle().fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill)))
+            buttonStyle(LookSendButtonStyle(accent: accent))
         } else {
-            PlainButtonStyle().makeBody(configuration: configuration)
+            buttonStyle(.plain)
         }
     }
 }

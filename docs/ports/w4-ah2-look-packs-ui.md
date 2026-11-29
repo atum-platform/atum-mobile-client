@@ -323,3 +323,5 @@ Recorded in the session's final report and the coordinator's lane check.
 - `app_tests`: `ChatLookStateTests AppSidePanelStateTests`
 - `swift_filter`: `LookPresentationTests|LookPackTests|LookAssetTests|RoomLookTests|ChatPanelPolicyTests|ChatCopyContractTests`
 - UI classes: `ChatLookUITests AppSidePanelUITests ChatPanelUITests ComposerAndMenuUITests`
+
+- 30 Nov 2026 (coordinator): hosted lane check 46285854226 failed to compile. `LookSendButtonStyle` forwarded to `PlainButtonStyle().makeBody`, which takes a primitive-style configuration. The call site now picks `.plain` when no look accent is set (unchanged visuals) and `LookSendButtonStyle` only with an accent. `testTheBalanceLineCarriesOnlyTheTotal` is `@MainActor` because `AccountSettingsCopy` is main-actor isolated.

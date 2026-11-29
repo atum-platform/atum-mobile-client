@@ -221,6 +221,7 @@ final class AccountSettingsStateTests: XCTestCase {
 
     /// Review r1: the balance line is desktop's `protons.balance` with the
     /// total only. It no longer names the Store beside the Discover row.
+    @MainActor
     func testTheBalanceLineCarriesOnlyTheTotal() throws {
         let copy = try AtumCopy()
         XCTAssertEqual(AccountSettingsCopy.balanceKey, "desktop.atum.protons.balance")
