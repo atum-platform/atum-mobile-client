@@ -43,6 +43,8 @@ struct MessageBubbleRow: View {
     @Environment(\.chatFlatRuns) private var flat
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.chatRowInteractions) private var interactions
+    /// W4-AH2: a look's bubbles (desktop PR #188); nil keeps the phone's own.
+    @Environment(\.chatBubbleLook) private var bubbleLook
     /// Bumped by the fold toggle: the session's fold book is not observed.
     @State private var foldTick = 0
 
@@ -243,6 +245,18 @@ struct MessageBubbleRow: View {
                 .overlay(shape.strokeBorder(theme.color("frame", scheme), lineWidth: 1))
                 .rowSpeech(speech)
         default:
+            textBubble(theme, shape: shape, fill: fill, speech: speech)
+        }
+    }
+
+    /// A text bubble (with its quote when it has one). On a look it takes the
+    /// look's fill, text, border and corners (`ChatBubbleLook`).
+    @ViewBuilder private func textBubble(_ theme: ChatTheme, shape standardShape: UnevenRoundedRectangle,
+                                         fill standardFill: Color, speech: String) -> some View {
+        let style = bubbleStyle(theme, standardShape: standardShape, standardFill: standardFill)
+        let shape = style.shape
+        let fill = style.fill
+        Group {
             if row.showsQuote {
                 // The quote and the message are two elements in one bubble;
                 // the message is read first (B16), then the quote (B21).
@@ -250,7 +264,7 @@ struct MessageBubbleRow: View {
                 BubbleStack(tightens: true) {
                     VStack(alignment: .leading, spacing: 6) {
                         QuoteView(row: row, roomTitle: roomTitle)
-                        messageText(theme)
+                        messageText(theme, ink: style.text)
                             .messageFold(fold.folded, lineHeight: foldLineHeight)
                             .spokenMessage(speech, links: links, actions: actions)
                             .accessibilityIdentifier("message.body.\(row.id)")
@@ -260,18 +274,17 @@ struct MessageBubbleRow: View {
                     .padding(.top, 9)
                     .padding(.bottom, fold.showsToggle ? 0 : 9)
                     if fold.showsToggle {
-                        foldToggle(theme, folded: fold.folded)
+                        foldToggle(theme, folded: fold.folded, ink: style.text)
                             .padding(.horizontal, 14)
                     }
                     botAPIKeyboard(theme)
                 }
                 .background(fill, in: shape)
-                .modifier(IncomingElevation(trailing: trailing, shape: shape))
                 .accessibilityElement(children: .contain)
             } else {
                 let fold = foldState()
                 BubbleStack(tightens: true) {
-                    messageText(theme)
+                    messageText(theme, ink: style.text)
                         .messageFold(fold.folded, lineHeight: foldLineHeight)
                         .padding(.horizontal, 14)
                         .padding(.top, 9)
@@ -279,14 +292,49 @@ struct MessageBubbleRow: View {
                         .spokenMessage(speech, links: links, actions: actions)
                         .accessibilityIdentifier("message.body.\(row.id)")
                     if fold.showsToggle {
-                        foldToggle(theme, folded: fold.folded)
+                        foldToggle(theme, folded: fold.folded, ink: style.text)
                             .padding(.horizontal, 14)
                     }
                     botAPIKeyboard(theme)
                 }
                 .background(fill, in: shape)
-                .modifier(IncomingElevation(trailing: trailing, shape: shape))
             }
+        }
+        // A pack bubble's own scheme follows its fill, so the Kit words inside
+        // it (quote, Show more, buttons) read on it (desktop re-scopes the ramp).
+        .environment(\.colorScheme, style.innerScheme ?? scheme)
+        .overlay {
+            if let border = style.border { shape.strokeBorder(border, lineWidth: 1) }
+        }
+        // A pack bubble draws its declared border instead of the Kit lift.
+        .modifier(IncomingElevation(trailing: trailing || style.border != nil, shape: shape))
+    }
+
+    private struct BubbleStyle {
+        let shape: UnevenRoundedRectangle
+        let fill: Color
+        /// Declared text and border colours (a pack only).
+        var text: Color?
+        var border: Color?
+        var innerScheme: ColorScheme?
+    }
+
+    private func bubbleStyle(_ theme: ChatTheme, standardShape: UnevenRoundedRectangle,
+                             standardFill: Color) -> BubbleStyle {
+        let kit = theme.design.kit
+        switch bubbleLook {
+        case nil:
+            return BubbleStyle(shape: standardShape, fill: standardFill)
+        case .opaque?:
+            // Kit bubbles in the ground's tone; a person's bubble sits on `sunk`.
+            return BubbleStyle(shape: standardShape,
+                               fill: kit.color(trailing ? .bubbleOwn : .sunk, scheme: scheme))
+        case let .pack(owner, app)?:
+            let bubble = trailing ? owner : app
+            let tone = LookColorComponents(hex: bubble.fill)?.tone ?? LookAppearance(scheme)
+            return BubbleStyle(shape: ChatBubbleLook.shape(bubble.corners, kit: kit),
+                               fill: Color(lookHex: bubble.fill), text: Color(lookHex: bubble.text),
+                               border: Color(lookHex: bubble.border), innerScheme: tone.colorScheme)
         }
     }
 
@@ -312,7 +360,7 @@ struct MessageBubbleRow: View {
 
     private var foldLineHeight: CGFloat { MessageFoldMeasure.lineHeight(dynamicTypeSize) }
 
-    private func foldToggle(_ theme: ChatTheme, folded: Bool) -> some View {
+    private func foldToggle(_ theme: ChatTheme, folded: Bool, ink: Color? = nil) -> some View {
         MessageFoldToggle(rowID: row.id, folded: folded) {
             // Show more: the transcript takes its hold before the row grows.
             if folded { interactions.opening(row.id) }
@@ -320,8 +368,8 @@ struct MessageBubbleRow: View {
             foldTick &+= 1
             if !folded { interactions.folded(row.id) }
         }
-        .foregroundStyle(trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
-                                  : theme.color("ink", scheme))
+        .foregroundStyle(ink ?? (trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
+                                          : theme.color("ink", scheme)))
     }
 
     /// Native URL-only buttons from authenticated per-message Bot API
@@ -370,7 +418,7 @@ struct MessageBubbleRow: View {
 
     /// The text. Its "đã sửa" is in the line under the bubble (TL-5,
     /// `DeliveryLine`), as on desktop.
-    private func messageText(_ theme: ChatTheme) -> some View {
+    private func messageText(_ theme: ChatTheme, ink: Color? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if row.item.isOwn {
                 // B6: what I type is sent and shown as plain text.
@@ -393,8 +441,8 @@ struct MessageBubbleRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .foregroundStyle(trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
-                                  : theme.color("ink", scheme))
+        .foregroundStyle(ink ?? (trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
+                                          : theme.color("ink", scheme)))
     }
 
     /// HC-6: desktop paints every match as a 16% ink wash and the current

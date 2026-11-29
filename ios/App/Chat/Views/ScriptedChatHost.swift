@@ -389,7 +389,8 @@ struct ScriptedChatHost: View {
                             appBot: scriptedAppBot,
                             appBotCatalog: scriptedAppBotCatalog,
                             mediaAccess: ScriptedMediaAccess.access,
-                            loadMatrixThumbnail: Self.photoLoader
+                            loadMatrixThumbnail: Self.photoLoader,
+                            lookActions: ScriptedLook.actions(roomKind: script.context.kind)
                         )
                     }
                 }

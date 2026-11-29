@@ -28,12 +28,33 @@ public struct MaterializedLookGround: Sendable {
     public struct Layer: Sendable {
         public let placement: ResolvedLookLayer
         public let image: CGImage
+
+        public init(placement: ResolvedLookLayer, image: CGImage) {
+            self.placement = placement
+            self.image = image
+        }
     }
 
     public let tone: LookAppearance
     public let base: String
     public let ink: LookInkRamp
     public let layers: [Layer]
+
+    init(tone: LookAppearance, base: String, ink: LookInkRamp, layers: [Layer]) {
+        self.tone = tone
+        self.base = base
+        self.ink = ink
+        self.layers = layers
+    }
+
+    /// Debug fixtures and tests draw their own layers; production grounds
+    /// come only from `LookAssetStore.materialize`.
+    public init(ground: ResolvedLookGround, images: [CGImage]) {
+        tone = ground.tone
+        base = ground.base
+        ink = ground.ink
+        layers = zip(ground.layers, images).map { Layer(placement: $0, image: $1) }
+    }
 }
 
 public enum LookPhoneFont: Equatable, Sendable {
@@ -111,6 +132,12 @@ public struct LookPickerChoice: Equatable, Identifiable, Sendable {
     public let title: String
     public var id: String { pack.id }
     public var selection: RoomLookSelection { .pack(id) }
+
+    public init(pack: LookPack, section: Section, title: String) {
+        self.pack = pack
+        self.section = section
+        self.title = title
+    }
 }
 
 public enum LookResolver {

@@ -1,0 +1,170 @@
+import AtumChat
+import XCTest
+
+/// W4-AH2: look packs on the phone, against `-AtumScriptedLook` (a synthetic
+/// Moon identity pack and an Atum gallery pack through the real reader and
+/// resolver; no network). The chat stands on the resolved ground, the panel's
+/// Background row opens the picker (desktop `look/look-picker.tsx`), a choice
+/// shows at once and is saved, a refused save shows the failure band, and an
+/// app chat's panel stands on the app's panel ground.
+final class ChatLookUITests: TranscriptUITestCase {
+    private static let duskID = "00000000-0000-4000-8000-0000000d05c0"
+    private static let moonID = "00000000-0000-4000-8000-177920da9661"
+
+    @MainActor private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    @MainActor
+    private func launch(_ scenario: ScriptedScenario, look: String, dark: Bool = false,
+                        size: String = "UICTContentSizeCategoryL", extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: scenario.rawValue)
+            + [AtumLaunchArguments.scriptedLookFlag, look,
+               "-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-atum.appearance", dark ? "dark" : "light",
+               "-UIPreferredContentSizeCategoryName", size]
+            + extra + probeArguments
+        app.launch()
+        XCTAssertTrue(element(app, "chat.title").waitForExistence(timeout: 15), "no chat: \(boundedHierarchy(app))")
+        return app
+    }
+
+    @MainActor
+    private func groundLines(_ name: String) -> [String] {
+        probeLines("look.txt").map(\.text).filter { $0.hasPrefix("ground \(name) ") }
+    }
+
+    @MainActor
+    private func openPicker(_ app: XCUIApplication) {
+        element(app, "chat.more").tap()
+        XCTAssertTrue(element(app, "info.sheet").waitForExistence(timeout: 3), boundedHierarchy(app))
+        let row = element(app, "info.background")
+        XCTAssertTrue(revealByScrolling(row, in: panelList(app), up: true), "no Background row: \(boundedHierarchy(app))")
+        XCTAssertEqual(row.label, "Hình nền")
+        row.tap()
+        XCTAssertTrue(element(app, "look.picker").waitForExistence(timeout: 3), boundedHierarchy(app))
+    }
+
+    /// Moon's chat stands on its ground with its own bubbles; the picker lists
+    /// Default, Atum and From apps with Default chosen; Dusk shows at once,
+    /// is saved once, and stays chosen when sync agrees.
+    @MainActor
+    func testMoonChatGroundAndPickerSaveInLight() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launch(.botMoonNotice, look: "moon")
+        XCTAssertTrue(waitFor(5) { self.groundLines("chat").contains { $0.contains("#0E1D60 dark layers=1") } },
+                      "the chat did not draw Moon's ground: \(probeLines("look.txt"))")
+        XCTAssertTrue(app.staticTexts["Mình đã bắt đầu rồi."].waitForExistence(timeout: 3))
+        keepScreenshot("ah2-moon-chat-light-vi", of: app)
+        XCTAssertEqual(element(app, "chat.more").label, "Tùy chọn cuộc trò chuyện")
+
+        openPicker(app)
+        XCTAssertEqual(app.navigationBars.staticTexts.firstMatch.label, "Hình nền")
+        XCTAssertTrue(app.staticTexts["Chỉ bạn thấy hình nền này trên các thiết bị của mình."].exists)
+        XCTAssertTrue(app.staticTexts["Atum"].exists)
+        XCTAssertTrue(app.staticTexts["Từ ứng dụng"].exists)
+        let defaultTile = element(app, "look.tile.default")
+        let dusk = element(app, "look.tile.atum:" + Self.duskID)
+        let moon = element(app, "look.tile.app:" + Self.moonID)
+        XCTAssertTrue(defaultTile.waitForExistence(timeout: 3))
+        XCTAssertEqual(defaultTile.label, "Mặc định")
+        XCTAssertTrue(defaultTile.isSelected, "Default is the room's choice")
+        XCTAssertEqual(dusk.label, "Hoàng hôn")
+        XCTAssertFalse(dusk.isSelected)
+        XCTAssertEqual(moon.label, "Moon")
+        XCTAssertLessThan(defaultTile.frame.minY, dusk.frame.minY, "Default leads, then Atum")
+        XCTAssertLessThan(dusk.frame.minY, moon.frame.minY, "Atum, then From apps")
+        keepScreenshot("ah2-picker-light-vi", of: app)
+
+        dusk.tap()
+        XCTAssertTrue(waitFor(3) { dusk.isSelected }, "the choice did not show at once")
+        XCTAssertTrue(waitFor(3) {
+            self.probeLines("look.txt").map(\.text).filter { $0.hasPrefix("save") } == ["save pack \(Self.duskID)"]
+        }, "the choice was not saved once: \(probeLines("look.txt"))")
+        XCTAssertTrue(waitFor(5) { self.groundLines("chat").contains { $0.contains("#F4EFE6 light layers=1") } },
+                      "the chat did not move to Dusk: \(probeLines("look.txt"))")
+        // After the sync echo the choice stays chosen and nothing is re-sent.
+        XCTAssertTrue(waitFor(2) { dusk.isSelected && !defaultTile.isSelected })
+        XCTAssertEqual(probeLines("look.txt").map(\.text).filter { $0.hasPrefix("save") }.count, 1)
+        XCTAssertFalse(element(app, "look.saveFailed").exists)
+        keepScreenshot("ah2-picker-dusk-chosen-light-vi", of: app)
+
+        XCTAssertEqual(element(app, "look.close").label, "Đóng")
+        element(app, "look.close").tap()
+        XCTAssertTrue(waitFor(3) { !self.element(app, "info.sheet").exists }, "Close did not close the panel")
+        keepScreenshot("ah2-moon-bubbles-dusk-ground-light-vi", of: app)
+    }
+
+    /// A refused save shows the failure band and the room's own choice again.
+    @MainActor
+    func testRefusedSaveShowsTheFailureAndKeepsTheChoice() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launch(.botMoonNotice, look: "fails")
+        openPicker(app)
+        let defaultTile = element(app, "look.tile.default")
+        let dusk = element(app, "look.tile.atum:" + Self.duskID)
+        XCTAssertTrue(dusk.waitForExistence(timeout: 3))
+        dusk.tap()
+        let failed = element(app, "look.saveFailed")
+        XCTAssertTrue(failed.waitForExistence(timeout: 3), "no failure band: \(boundedHierarchy(app))")
+        XCTAssertTrue(app.staticTexts["Chưa lưu được. Thử lại."].exists)
+        XCTAssertTrue(waitFor(2) { defaultTile.isSelected && !dusk.isSelected }, "the previous choice did not return")
+        keepScreenshot("ah2-picker-save-failed-light-vi", of: app)
+        // Leaving the picker clears the band.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(element(app, "info.background").waitForExistence(timeout: 3))
+        element(app, "info.background").tap()
+        XCTAssertTrue(element(app, "look.picker").waitForExistence(timeout: 3))
+        XCTAssertFalse(element(app, "look.saveFailed").exists)
+    }
+
+    /// Dark and the largest accessibility size: the Atum background in a
+    /// person chat (opaque Kit bubbles), and the picker in two columns with
+    /// every tile named.
+    @MainActor
+    func testAtumBackgroundAndPickerInDarkAtAccessibilityXL() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launch(.chatPeople, look: "atum", dark: true, size: "UICTContentSizeCategoryAccessibilityXL")
+        XCTAssertTrue(waitFor(5) { self.groundLines("chat").contains { $0.contains("#1F1B24 dark layers=1") } },
+                      "the chat did not draw Dusk's dark ground: \(probeLines("look.txt"))")
+        keepScreenshot("ah2-atum-chat-dark-axxl-vi", of: app)
+        openPicker(app)
+        let dusk = element(app, "look.tile.atum:" + Self.duskID)
+        XCTAssertTrue(dusk.waitForExistence(timeout: 3))
+        XCTAssertTrue(dusk.isSelected)
+        XCTAssertEqual(dusk.label, "Hoàng hôn")
+        let defaultTile = element(app, "look.tile.default")
+        XCTAssertEqual(defaultTile.label, "Mặc định")
+        XCTAssertFalse(defaultTile.isSelected)
+        keepScreenshot("ah2-picker-dark-axxl-vi", of: app)
+        // Two columns at this size: the apps' section is further down.
+        let moon = element(app, "look.tile.app:" + Self.moonID)
+        XCTAssertTrue(revealByScrolling(moon, in: element(app, "look.picker")), boundedHierarchy(app))
+        XCTAssertEqual(moon.label, "Moon")
+        XCTAssertTrue(app.staticTexts["Từ ứng dụng"].exists)
+        keepScreenshot("ah2-picker-dark-axxl-apps-vi", of: app)
+    }
+
+    /// The dark capture's light twin: Dusk's light ground in a person chat.
+    @MainActor
+    func testAtumBackgroundInLight() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launch(.chatPeople, look: "atum")
+        XCTAssertTrue(waitFor(5) { self.groundLines("chat").contains { $0.contains("#F4EFE6 light layers=1") } },
+                      "the chat did not draw Dusk's light ground: \(probeLines("look.txt"))")
+        keepScreenshot("ah2-atum-chat-light-vi", of: app)
+    }
+
+    /// An app chat's panel stands on the app's declared panel ground, with
+    /// its pages on the ground's capsules.
+    @MainActor
+    func testAppPanelStandsOnTheAppPanelGround() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        let app = launch(.botMoonNotice, look: "moon", extra: [AtumLaunchArguments.scriptedAppPanelFlag, "pages"])
+        element(app, "chat.title").tap()
+        XCTAssertTrue(element(app, "info.sheet").waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "info.app.page.readings").waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(waitFor(5) { self.groundLines("panel").contains { $0.contains("#0E1D60 dark layers=1") } },
+                      "the panel did not draw Moon's panel ground: \(probeLines("look.txt"))")
+        keepScreenshot("ah2-app-panel-ground-light-vi", of: app)
+    }
+}

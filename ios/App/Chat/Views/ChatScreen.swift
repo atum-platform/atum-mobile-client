@@ -76,6 +76,9 @@ struct ChatScreen: View {
     var openThreads: ((String?) -> Void)? = nil
     /// The thread panel covers this chat, so nothing here is read meanwhile (B13).
     var threadPanelPresented = false
+    /// W4-AH2: the room's look (background, bubbles, app panel) and its
+    /// picker. Nil draws the plain phone chat.
+    var lookActions: ChatLookActions? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -95,6 +98,8 @@ struct ChatScreen: View {
     @State private var addPeoplePresented = false
     /// HC-6: the chat's own search (desktop header search).
     @State private var search = ChatSearchSession()
+    /// W4-AH2: the picker's preview, shared by the panel and the transcript.
+    @State private var lookModel = ChatLookModel()
     /// Today, for the day dividers (B14): updated at midnight and when the
     /// app comes back, so a chat left open overnight relabels its days.
     @State private var today = Calendar.current.startOfDay(for: Date())
@@ -118,12 +123,17 @@ struct ChatScreen: View {
                                      candidates: info?.avatarCandidates ?? [],
                                      name: info?.title ?? store.title,
                                      kind: Self.avatarKind(store.kind), roomID: store.roomID)
+        // W4-AH2: on a ground the chat column (not the bar) takes its tone.
+        let look = lookContext?.shown(LookAppearance(scheme))
+        let columnScheme = look?.ground.map { $0.tone.colorScheme } ?? scheme
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search)
+            .modifier(ChatLookScope(look: look))
             // Polish P3: while the message menu is up, the finger that opened
             // it may slide on to an action (`MessageMenuModifier`); the
             // transcript under the dimmed chat must not scroll meanwhile.
             .scrollDisabled(presenter.actionsOverlay != nil)
             .overlay {
+                Group {
                 if Self.isEmptyChat(rows: store.snapshot.rows, pagination: store.pagination) {
                     if let founderIntro {
                         FounderIntroCard(presentation: founderIntro, design: design)
@@ -150,6 +160,8 @@ struct ChatScreen: View {
                         EmptyChatNote()
                     }
                 }
+                }
+                .modifier(ChatLookScope(look: look))
             }
             .safeAreaBar(edge: .bottom) {
                 GlassEffectContainer(spacing: 12) {
@@ -160,7 +172,7 @@ struct ChatScreen: View {
                             Text(verbatim: companyNotice)
                                 .font(.footnote)
                                 .multilineTextAlignment(.center)
-                                .foregroundStyle(theme.quiet(scheme))
+                                .foregroundStyle(theme.quiet(columnScheme))
                                 .frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16)
                                 .accessibilityIdentifier("chat.company.notice")
@@ -169,7 +181,7 @@ struct ChatScreen: View {
                             Text(verbatim: note)
                                 .font(.footnote)
                                 .multilineTextAlignment(.center)
-                                .foregroundStyle(theme.quiet(scheme))
+                                .foregroundStyle(theme.quiet(columnScheme))
                                 .frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16)
                                 .accessibilityIdentifier("chat.conversation.note")
@@ -196,8 +208,11 @@ struct ChatScreen: View {
                         }
                     }
                 }
+                .modifier(ChatLookScope(look: look))
             }
-            .background(design.color("ground", scheme: scheme).ignoresSafeArea())
+            .background {
+                ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -254,7 +269,9 @@ struct ChatScreen: View {
                         Button { openPanel() } label: {
                             AtumVisualSystem(design: design).barIcon(.moreHorizontal)
                         }
-                        .accessibilityLabel(ChatCopy.text(design, .infoOpen))
+                        // Desktop's "…" (`conversation-menu.tsx`): the chat's
+                        // options, Background among them (W4-AH2).
+                        .accessibilityLabel(ChatCopy.text(design, .conversationOptions))
                         .accessibilityIdentifier("chat.more")
                     }
                 }
@@ -384,6 +401,8 @@ struct ChatScreen: View {
             .onChange(of: dismissPresentationRequest) { _, _ in
                 dismissPresentations()
             }
+            .modifier(ChatLookSync(context: lookContext, model: lookModel,
+                                   scope: store.ownUserID + "\u{1F}" + store.roomID))
             .onDisappear { onPresentationChanged(false) }
             .onAppear { links.openCompanyBoard = onOpenCompanyBoard }
             // Desktop's `role="status"`: an accepted Stop transition is read
@@ -466,6 +485,7 @@ struct ChatScreen: View {
     /// gave its own.
     private var panelActions: ChatInfoActions {
         var actions = infoActions
+        actions.look = lookContext
         if actions.reportPerson == nil {
             let store = store
             actions.reportPerson = { userID, reason in await store.reportPerson(userID, reason: reason) }
@@ -491,6 +511,11 @@ struct ChatScreen: View {
         case .person: .person
         case .group: .group
         }
+    }
+
+    /// W4-AH2: the room's look with the shared preview, when the chat has one.
+    private var lookContext: ChatLookContext? {
+        lookActions.map { ChatLookContext(actions: $0, model: lookModel) }
     }
 
     private var panelScope: ChatPanelPolicy.Scope? {

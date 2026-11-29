@@ -226,6 +226,9 @@ struct ChatInfoActions {
     /// Members' verified @handles, on the line under each name (desktop
     /// `MatrixMembers`). Nil shows none.
     var handles: PersonHandleLookup?
+    /// W4-AH2: the chat's background picker (desktop conversation menu's
+    /// "Background"); nil hides the row.
+    var look: ChatLookContext?
 }
 
 /// What the panel reads when it opens. Every field may be unknown; an unknown
@@ -569,6 +572,10 @@ struct ChatInfoHome: View {
             actionTiles
                 .panelEmbeddedRow(bleed: kit.space(.s4))
         }
+        if actions.look != nil {
+            Section { ChatLookOptionsRow(design: design) }
+                .listRowBackground(rowBackground)
+        }
         assistantAccessSection
         if let company = info.company {
             Section {
@@ -640,6 +647,9 @@ struct ChatInfoHome: View {
             }
             if let rename = actions.rename, !info.isFounder {
                 renameRow(rename)
+            }
+            if actions.look != nil {
+                ChatLookOptionsRow(design: design)
             }
         } header: {
             Text(verbatim: design.text(PersonInfoKey.conversation))
@@ -856,7 +866,9 @@ struct ChatInfoHome: View {
             onRetired: {
                 close()
                 actions.onAssistantRetired?()
-            }
+            },
+            chatOptions: actions.look == nil ? nil
+                : AnyView(Section { ChatLookOptionsRow(design: design) }.listRowBackground(rowBackground))
         )
     }
 

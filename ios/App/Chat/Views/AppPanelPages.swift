@@ -119,6 +119,9 @@ struct AppPanelPagesSection: View {
     let backToChat: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    /// W4-AH2: on the app's panel ground the capsules take its material.
+    @Environment(\.lookPanelTone) private var groundTone
+    @Environment(\.lookPanelAccent) private var accent
     @State private var readFailed = false
     @State private var attempt = 0
     /// Bumped after each read so the state is computed again.
@@ -152,7 +155,7 @@ struct AppPanelPagesSection: View {
             Button(action: backToChat) {
                 Text(design.text(AppPanelCopy.connect)).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.atumPrimary)
+            .lookPanelPrimaryStyle(accent)
             .accessibilityIdentifier("info.app.connect")
         case let .unavailable(retry):
             if retry {
@@ -210,7 +213,7 @@ struct AppPanelPagesSection: View {
                 Color.clear.frame(width: 20, height: 1)
             }
         }
-        .buttonStyle(.atumSecondary)
+        .lookPanelPageStyle(groundTone)
         .disabled(!page.opens)
         .accessibilityIdentifier("info.app.page." + page.id)
     }
@@ -261,6 +264,8 @@ struct AppPanelPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AtumVisualSystem(design: design).color(.ground, scheme: scheme).opacity(0.001))
+        // W4-AH2: on a look the page's host is the declared page base.
+        .modifier(AppPanelPageHost())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

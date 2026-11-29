@@ -968,7 +968,8 @@ struct AppRoot: View {
                 },
                 openThreads: model.offersCompanyThreads(roomID: roomID)
                     ? { rootID in companyThreads.open(roomID: roomID, rootID: rootID) } : nil,
-                threadPanelPresented: companyThreads.panel?.roomID == roomID
+                threadPanelPresented: companyThreads.panel?.roomID == roomID,
+                lookActions: model.chatLookActions(roomID: roomID)
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))

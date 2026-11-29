@@ -33,6 +33,8 @@ public enum ChatPanelPolicy {
         /// The agent's own page in its 1:1 chat (desktop #51's agent tab): the
         /// panel opens on it, with the agent's card one Back away.
         case agentDesk
+        /// The chat's background picker (W4-AH2, desktop `look/look-picker.tsx`).
+        case background
     }
 
     public enum SharedSection: String, Hashable, Sendable, CaseIterable {
