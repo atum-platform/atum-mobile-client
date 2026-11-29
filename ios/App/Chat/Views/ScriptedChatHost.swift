@@ -751,7 +751,7 @@ struct ScriptedChatHost: View {
                     return .confirmed(ChatGPTTrainingStatus(current: true, connectionID: connectionID,
                                                             confirmedAt: Self.trainingConfirmedAt, revision: 1))
                 }),
-            makeConnectionsPoll: { { Self.scriptedAccountConnections } })
+                makeConnectionsPoll: nil)
     }
 
     /// `-AtumScriptedWork claude:claude-opus-5-5` (W4-Y2): the assistant's
