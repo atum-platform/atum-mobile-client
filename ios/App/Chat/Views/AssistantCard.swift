@@ -1382,7 +1382,7 @@ enum AssistantCardCopyKey: String {
     case skillsLabelOne = "src.matrix.assistant-card.copy.assistantCardCopies.skillsLabel.count=1"
     case findSkills = "src.matrix.assistant-card.copy.assistantCardCopies.findSkills"
     case routines = "src.matrix.assistant-card.copy.assistantCardCopies.routines"
-    /// Not in this pin yet: read behind `design.copy.contains` (`routineCount`).
+    /// Kept behind a pin presence check for older design exports.
     case routineCount = "src.matrix.assistant-card.copy.assistantCardCopies.routineCount"
     case addRoutine = "src.matrix.assistant-card.copy.assistantCardCopies.addRoutine"
     case routineEmpty = "src.matrix.assistant-card.copy.assistantCardCopies.routineEmpty"
@@ -1474,7 +1474,7 @@ struct AssistantCardCopy {
         }
     }
 
-    /// The value beside "Routines": "3 routines", "No routines", "Chưa có".
+    /// The value beside "Routines": "3 routines", "None yet", "Chưa có".
     func routineCount(_ count: Int) -> String {
         let key = AssistantCardCopyKey.routineCount.rawValue
         if design.copy.contains(key) { return design.text(key, arguments: [.number(Int64(max(0, count)))]) }
