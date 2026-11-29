@@ -70,14 +70,16 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         let hard = reveal(app, "phone.model.row.nhat-thuc")
         XCTAssertTrue(writes().isEmpty, "opening the picker wrote: \(writes())")
         hard.tap()
-        XCTAssertTrue(waitFor(10) { self.writes().contains { $0.hasPrefix("saved nhat-thuc") } },
+        XCTAssertTrue(waitFor(10) { self.writes().contains { $0.hasPrefix("destination cloud nhat-thuc") } },
                       "the owner's cloud pick was not written: \(writes())")
         XCTAssertTrue(waitFor(10) { self.writes().contains { $0.hasPrefix("work cleared") } })
         // The eligibility reread can briefly remove these lazy rows.
         let cleared = reveal(app, opus)
         XCTAssertTrue(waitFor(10) { cleared.exists && !cleared.isSelected },
                       "the cleared Work model still reads as Current")
-        element(app, "composer.model.close").tap()
+        let close = element(app, "composer.model.close")
+        XCTAssertTrue(waitFor(10) { close.isEnabled })
+        close.tap()
         XCTAssertTrue(waitFor(10) { !chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
     }
 

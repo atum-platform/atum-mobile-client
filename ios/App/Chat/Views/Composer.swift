@@ -632,7 +632,6 @@ private struct ComposerModelChoiceButton: View {
     @State private var accountState = PhoneModelPickerAccount()
     /// The assistant's Work selection, including acknowledged picks from the sheet.
     @State private var work: PhoneModelPickerWorkSelection?
-    @State private var cloudWriteRevision: Int64?
     @State private var readLifetime = ModelPickerLifetime()
     /// Every read of the first load has answered (or given up). Before that a
     /// cloud face is not drawn: the Work read after it may answer instead.
@@ -687,30 +686,16 @@ private struct ComposerModelChoiceButton: View {
                     onSnapshot: { adopt(offer: $0) },
                     onDestination: { adopt(destination: $0) },
                     accountState: accountState,
-                    onPick: { row, revision in
-                        cloudWriteRevision = revision
-                        adopt(workSelection: .init(revision: revision, selection: nil))
+                    onPick: { row in
+                        work?.invalidateSelectionRead()
                         picked = row.map {
                             .init(row: $0, destinationRevision: destination?.revision,
                                   offerRevision: snapshot?.revision)
                         }
                     },
-                    onWorkPick: { saved in
-                        picked = nil
-                        cloudWriteRevision = nil
-                        adopt(workSelection: saved)
-                    }
+                    onWorkSelection: { adopt(workSelection: $0) },
+                    onClose: { presented = false }
                 )
-                // KitPhone › Sheet: a trailing close circle, not a text button.
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { presented = false } label: {
-                            atum.barIcon(.close)
-                        }
-                        .accessibilityLabel(ChatCopy.text(design, .dismiss))
-                        .accessibilityIdentifier("composer.model.close")
-                    }
-                }
             }
             // FlowPhone2 › Model sheet: a native half sheet (glass on iOS 26)
             // with a grabber; it can grow for the subscription list.
@@ -789,7 +774,8 @@ private struct ComposerModelChoiceButton: View {
 
     private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
-        work?.recordSavedSelection(saved)
+        work?.recordConfirmedSelection(saved)
+        if work?.value?.readySnapshot?.selection != nil { picked = nil }
     }
 
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }
@@ -808,11 +794,10 @@ private struct ComposerModelChoiceButton: View {
     /// row draws, its connection label included.
     private var shown: PhoneModelPickerProjection.ChipShown? {
         let cloudConfirmed = PhoneModelPickerProjection.cloudSelectionConfirmed(
-            work: work?.value, expectsWork: destinations?.makeWorkSelection != nil,
-            cloudWriteRevision: cloudWriteRevision == destination?.revision ? cloudWriteRevision : nil
+            work: work?.value, expectsWork: destinations?.makeWorkSelection != nil
         )
         return PhoneModelPickerProjection.shownChip(
-            settled: readsSettled && cloudConfirmed, picked: picked != nil, work: workFace, cloud: face,
+            settled: readsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed, work: workFace, cloud: face,
             remembered: ModelNameMemory.face(for: modelFaceKey),
             destinationIsRemembered: destination != nil && destinationReadState == .unavailable)
     }

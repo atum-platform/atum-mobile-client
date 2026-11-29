@@ -181,4 +181,22 @@ final class ModelChoiceDestinationContractTests: XCTestCase {
         XCTAssertNil(actual["token"])
         XCTAssertNil(actual["credential"])
     }
+
+    func testReplacingACloudSubscriptionWritesTheOfferedAtumModelAndEffort() throws {
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("destination.snapshot")) as? [String: Any])
+        raw["profile"] = "atum.model-choice/1.5"
+        raw["revision"] = 29
+        raw["choices"] = [["destination": "cloud", "source": "chatgpt_plan", "model": "gpt-6-sol", "effort": "low"]]
+        let snapshot = try NativeAPI.decode(ManagedModelDestinationSnapshot.self,
+                                            from: JSONSerialization.data(withJSONObject: raw))
+        let requestID = try NativeID("00000000-0000-4000-8000-303617b97302")
+        let cloud = try ManagedModelDestinationID("cloud")
+        let write = try ManagedModelDestinationWrite(requestId: requestID, snapshot: snapshot, destination: cloud,
+                                                      model: ManagedModelLineup.hardAlias, effort: .high)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(write)) as? [String: Any])
+        XCTAssertEqual(body["expectedRevision"] as? Int, 29)
+        XCTAssertEqual(body["choice"] as? [String: String], [
+            "destination": "cloud", "source": "atum", "model": ManagedModelLineup.hardAlias, "effort": "high"
+        ])
+    }
 }

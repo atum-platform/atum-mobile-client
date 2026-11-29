@@ -2303,11 +2303,11 @@ final class LiveAppModel {
                 guard let self, current() else { return .unavailable }
                 return await self.readAssistantModels(roomID: roomID)
             },
-            save: { [weak self] snapshot, destination, model, requestID in
+            save: { [weak self] snapshot, destination, model, effort, requestID in
                 guard let self, current() else { return .refused(nil) }
                 return await self.saveAssistantModelDestination(
                     roomID: roomID, snapshot: snapshot, destination: destination,
-                    model: model, requestID: requestID
+                    model: model, effort: effort, requestID: requestID
                 )
             },
             subscriptions: AssistantSubscriptionActions(
@@ -2858,14 +2858,15 @@ final class LiveAppModel {
                                                snapshot: ManagedModelDestinationSnapshot,
                                                destination: ManagedModelDestinationID,
                                                model: String,
+                                               effort: ManagedModelEffort?,
                                                requestID: NativeID) async
         -> AssistantModelDestinationSaveResult {
         let result = await saveAssistantDestinationChoice(roomID: roomID, snapshot: snapshot,
-                                                          choice: .destination(destination, model: model),
+                                                          choice: .destination(destination, model: model, effort: effort),
                                                           requestID: requestID) {
             client, principal, fence, id, _ in
             let write = try ManagedModelDestinationWrite(
-                requestId: id, snapshot: fence, destination: destination, model: model
+                requestId: id, snapshot: fence, destination: destination, model: model, effort: effort
             )
             return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write)
         }
@@ -2994,15 +2995,14 @@ final class LiveAppModel {
                 current() && isSelectionCurrent()
             }
         }
-        if case let .saved(value) = result {
-            let clearsWork: Bool = switch choice {
+        if case .saved = result {
+            let affectsCloudRoute: Bool = switch choice {
             case .subscription: true
-            case let .destination(destination, _): destination.isCloud
+            case let .destination(destination, _, _): destination.isCloud
             case .offer: false
             }
-            if clearsWork {
-                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
-                                                 update: .work(.init(revision: value.revision, selection: nil)))
+            if affectsCloudRoute {
+                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
             }
         }
         return result

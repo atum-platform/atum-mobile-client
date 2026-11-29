@@ -39,6 +39,7 @@ struct PhoneModelPickerList: View {
     /// a destination's default has no level of its own to write).
     let thinking: PhoneModelPickerProjection.Thinking?
     let savingEffort: ManagedModelEffort?
+    let showsEffortCost: Bool
     let selectEffort: (ManagedModelEffort) -> Void
     /// Returns a Mac to Atum's model; given only when its saved choice is a connection's.
     let switchBack: (() -> Void)?
@@ -93,6 +94,7 @@ struct PhoneModelPickerList: View {
          initialQuery: String = "", initialFilter: PhoneModelPickerFilter = .none,
          thinking: PhoneModelPickerProjection.Thinking? = nil,
          savingEffort: ManagedModelEffort? = nil,
+         showsEffortCost: Bool = true,
          selectEffort: @escaping (ManagedModelEffort) -> Void = { _ in },
          switchBack: (() -> Void)? = nil,
          planConnects: [AccountPlan] = [],
@@ -119,6 +121,7 @@ struct PhoneModelPickerList: View {
         self.saveFailed = saveFailed
         self.thinking = thinking
         self.savingEffort = savingEffort
+        self.showsEffortCost = showsEffortCost
         self.selectEffort = selectEffort
         self.switchBack = switchBack
         self.planConnects = planConnects
@@ -834,14 +837,14 @@ struct PhoneModelPickerList: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .disabled(savingRowID != nil || savingEffort != nil)
+                .disabled(savingRowID != nil || savingEffort != nil || work?.saving != nil)
                 .accessibilityIdentifier("phone.model.thinking")
                 if let shown, let help = copy.effortHelp(shown) {
                     Text(verbatim: help)
                         .font(.footnote)
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
                 }
-                if shown == .high {
+                if showsEffortCost, shown == .high {
                     Text(verbatim: copy.text(.effortProtons))
                         .font(.footnote)
                         .foregroundStyle(atum.color(.soft, scheme: scheme))

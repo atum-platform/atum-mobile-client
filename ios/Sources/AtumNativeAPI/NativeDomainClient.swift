@@ -1307,7 +1307,7 @@ public struct AgentsRead: Sendable {
         agentPrincipal: NativeID, isCurrent: NativeDispatchGate = { true }
     ) async throws -> WorkModelSelectionSnapshot {
         let request = try JSONEncoder().encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
-        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        let answer = try await phoneDeviceServices(request: request, workSelectionEffort: true, isCurrent: isCurrent)
         return try decode(WorkModelSelectionSnapshot.self, data: answer)
     }
 
@@ -1348,7 +1348,7 @@ public struct AgentsRead: Sendable {
             let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
             let reply = try decode(WorkModelSelectionWriteReply.self, data: answer)
             // Writing the already-saved choice can return the same revision.
-            guard reply.snapshot.revision >= expectedRevision else {
+            guard reply.snapshot.revision >= expectedRevision, reply.snapshot.selection == selection else {
                 throw NativeDomainClientFailure.invalidResponse
             }
             return .saved(reply.snapshot)
@@ -1738,14 +1738,16 @@ public struct AgentsRead: Sendable {
     /// Owner-authenticated phone registry transport (device-service 1.3).
     /// A collection GET carries `Atum-Device-Service-Version` (`listVersion`
     /// by default, which lists phones as well as Macs; the server's default
-    /// list is Macs only). POST and DELETE carry no extra header.
+    /// list is Macs only). The Work selection read can negotiate effort support.
     /// `controllerKeys` reads the public pinned controller keys.
     func phoneDeviceServices(request: Data? = nil, revoking id: UUID? = nil,
                              listVersion: String = PhoneRegistryContract.listVersion,
                              controllerKeys: Bool = false, rotation: Bool = true,
+                             workSelectionEffort: Bool = false,
                              isCurrent: NativeDispatchGate = { true }) async throws -> Data {
         let result = try await phoneDeviceServicesResponse(request: request, revoking: id, listVersion: listVersion,
                                                            controllerKeys: controllerKeys, rotation: rotation,
+                                                           workSelectionEffort: workSelectionEffort,
                                                            isCurrent: isCurrent)
         guard result.status == 200 || (result.status == 201 && id == nil && request != nil) else {
             // A proxy's non-JSON 5xx page is an outage, not a refusal.
@@ -1762,13 +1764,15 @@ public struct AgentsRead: Sendable {
     private func phoneDeviceServicesResponse(request: Data?, revoking id: UUID? = nil,
                                              listVersion: String = PhoneRegistryContract.listVersion,
                                              controllerKeys: Bool = false, rotation: Bool,
+                                             workSelectionEffort: Bool = false,
                                              isCurrent: NativeDispatchGate = { true }) async throws
         -> NativeDomainHTTPResponse {
         let root = Self.baseURL.appendingPathComponent("device-services")
         let url = controllerKeys ? Self.baseURL.appendingPathComponent("cloud/controller-keys")
             : (id.map { root.appendingPathComponent($0.uuidString.lowercased()) } ?? root)
         let method = id != nil ? "DELETE" : (request == nil ? "GET" : "POST")
-        let headers = method == "GET" && !controllerKeys ? [PhoneRegistryContract.versionHeader: listVersion] : [:]
+        var headers = method == "GET" && !controllerKeys ? [PhoneRegistryContract.versionHeader: listVersion] : [:]
+        if workSelectionEffort { headers[WorkModelSelectionSnapshot.effortHeader] = "1" }
         let token: String
         if rotation {
             token = try await authorize(forceRefresh: false, isCurrent: isCurrent)
@@ -1829,6 +1833,9 @@ public struct AgentsRead: Sendable {
                   if name == PhoneRegistryContract.versionHeader {
                       return method == "GET" && url.path == Self.baseURL.path + "/device-services"
                           && [PhoneRegistryContract.listVersion, PhoneRegistryContract.probeVersion].contains(value)
+                  }
+                  if name == WorkModelSelectionSnapshot.effortHeader {
+                      return method == "POST" && url.path == Self.baseURL.path + "/device-services" && value == "1"
                   }
                   if name == OwnerTimeZoneContract.requestHeader {
                       return OwnerTimeZoneContract.isValid(value)
