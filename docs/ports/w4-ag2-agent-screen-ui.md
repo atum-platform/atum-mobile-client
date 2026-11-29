@@ -114,7 +114,7 @@ UI tests (`ui-tests.yml` `workflow_dispatch`): `only: "AgentScreenUITests AgentD
 | `python3 scripts/import-design-exports --verify` | 0 (desktop `a0e27fd7`, manifest `3c52af79…`) |
 | `python3 scripts/generate-phosphor-symbols.py --check` | 0 (123 symbols) |
 | `plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj` | OK |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | see the commit's handoff note |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | 0 on its own ("PASS: … raw paths/modes, ancestry, identifiers, secrets and metadata"), rerun on the final head |
 
 `AgentScreenCopyTests`, `AgentScreenGlueTests`, the app target build and `AgentScreenUITests` were not run locally, per the lane rules (no `xcodebuild` or long `swift test`). They run in the hosted lane check and the UI workflow.
 
