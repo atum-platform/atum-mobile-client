@@ -11,14 +11,11 @@ final class LiveAssistantProjections {
         case moved(AgentHomeMoveProgress)
     }
 
-    private struct AgentKey: Hashable {
-        let id: NativeID
-        let principal: NativeID
-
-        init(_ agent: AgentsResponse.Agent) {
-            id = agent.id
-            principal = agent.principal
-        }
+    private typealias AgentKey = NativeDisplayAssistantID
+    private enum PlaceRead {
+        case resolved(AgentPlaceProjection, verified: Bool)
+        case withdrawn
+        case failed
     }
 
     @ObservationIgnored private var pets = [AgentKey: AgentPetReader]()
@@ -26,21 +23,62 @@ final class LiveAssistantProjections {
     @ObservationIgnored private var requestedPlaces = Set<AgentKey>()
     @ObservationIgnored private var workReadbacks = [AgentKey: WorkModelSelectionSnapshot]()
     @ObservationIgnored private var committedMoves = [AgentKey: AgentHomeMoveProgress]()
+    @ObservationIgnored private var displayCache: (NativeDisplaySnapshots, NativeDisplaySnapshots.Generation)?
     private var places = [AgentKey: AgentPlaceProjection]()
+
+    func bindDisplayCache(_ snapshots: NativeDisplaySnapshots, generation: NativeDisplaySnapshots.Generation) {
+        guard displayCache?.1 != generation else { return }
+        retire()
+        displayCache = (snapshots, generation)
+    }
 
     func pet(for agent: AgentsResponse.Agent, client: NativeDomainClient,
              isCurrent: @escaping NativeDispatchGate) -> AgentPetReader {
         let key = AgentKey(agent)
         if let pet = pets[key] { return pet }
+        let cache = displayCache
         let pet = AgentPetReader(agentPrincipal: agent.principal.rawValue, isPrimary: agent.isDefault,
                                  isCurrent: isCurrent,
                                  readSelection: { try await client.agentPet(assistantID: agent.id) },
-                                 readCatalog: { try await client.agentPetCatalog(assistantID: agent.id) })
+                                 readCatalog: { try await client.agentPetCatalog(assistantID: agent.id) },
+                                 seed: cachedPet(for: key),
+                                 cacheDisplay: { entry in
+                                     guard let (snapshots, generation) = cache else { return }
+                                     snapshots.setPet(entry, for: key, in: generation)
+                                 })
         pets[key] = pet
         return pet
     }
 
     func place(for agent: AgentsResponse.Agent) -> AgentPlaceProjection? { places[AgentKey(agent)] }
+
+    func cachedPlace(for key: NativeDisplayAssistantID) -> NativeDisplayValue<NativeDisplayPlace>? {
+        // A successful/withdrawn live read can update the fallback even when
+        // the live projection was already nil.
+        _ = places[key]
+        guard let (snapshots, generation) = displayCache else { return nil }
+        return snapshots.place(for: key, in: generation)
+    }
+
+    func cachedPet(for key: NativeDisplayAssistantID) -> NativeDisplayValue<NativeDisplayPet>? {
+        guard let (snapshots, generation) = displayCache else { return nil }
+        return snapshots.pet(for: key, in: generation)
+    }
+
+    func reconcileAssistants(_ rows: [NativeDisplayAssistant]) {
+        let active = Set(rows.map(\.identity))
+        let known = Set(pets.keys).union(requestedPlaces)
+        for key in known.subtracting(active) { removeAssistant(key) }
+    }
+
+    func removeAssistant(_ key: NativeDisplayAssistantID) {
+        pets.removeValue(forKey: key)?.retire()
+        placeReads.removeValue(forKey: key)?.cancel()
+        requestedPlaces.remove(key)
+        workReadbacks[key] = nil
+        committedMoves[key] = nil
+        places[key] = nil
+    }
 
     func didRequestPlace(for agent: AgentsResponse.Agent) -> Bool { requestedPlaces.contains(AgentKey(agent)) }
 
@@ -67,6 +105,7 @@ final class LiveAssistantProjections {
             }
             committedMoves[key] = move
             places[key] = nil
+            setCachedPlace(nil, for: key)
             work = nil
         case nil:
             work = nil
@@ -83,7 +122,17 @@ final class LiveAssistantProjections {
                                              isCurrent: isCurrent, confirmedWork: work)
             guard !Task.isCancelled else { return }
             self.placeReads[key] = nil
-            if isCurrent() { self.places[key] = place }
+            guard isCurrent() else { return }
+            switch place {
+            case .resolved(let projection, let verified):
+                if verified { self.setCachedPlace(.init(projection), for: key) }
+                self.places[key] = projection
+            case .withdrawn:
+                self.setCachedPlace(nil, for: key)
+                self.places[key] = nil
+            case .failed:
+                self.places[key] = nil
+            }
         }
         placeReads[key] = read
         await read.value
@@ -100,30 +149,42 @@ final class LiveAssistantProjections {
         places.removeAll()
     }
 
+    private func setCachedPlace(_ place: NativeDisplayPlace?, for key: AgentKey) {
+        guard let (snapshots, generation) = displayCache else { return }
+        let entry = place.map { NativeDisplayValue(value: $0, observedAt: Date()) }
+        snapshots.setPlace(entry, for: key, in: generation)
+    }
+
     private func readPlace(for agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String,
                            isCurrent: @escaping NativeDispatchGate,
-                           confirmedWork: WorkModelSelectionSnapshot?) async -> AgentPlaceProjection? {
-        guard isCurrent(), !Task.isCancelled else { return nil }
+                           confirmedWork: WorkModelSelectionSnapshot?) async -> PlaceRead {
+        guard isCurrent(), !Task.isCancelled else { return .failed }
         let key = AgentKey(agent)
-        let home = try? await client.agentHome(agentPrincipal: agent.principal)
-        guard isCurrent(), !Task.isCancelled else { return nil }
-        if let home, home.ownerUserID.rawValue != accountID { return nil }
+        let home: AgentHomeSnapshot?
+        do {
+            home = try await client.agentHome(agentPrincipal: agent.principal)
+        } catch {
+            if NativeDisplaySnapshots.wasWithdrawn(error) { return .withdrawn }
+            home = nil
+        }
+        guard isCurrent(), !Task.isCancelled else { return .failed }
+        if let home, home.ownerUserID.rawValue != accountID { return .withdrawn }
         var answering = agent.answering
         if let move = committedMoves[key] {
             // Wait for the owner read to catch up before naming the new Mac.
             // A committed cloud home can precede the roster's route update.
             if let home, home.placement.location != move.authoritativeHome {
-                guard home.observedAtPlatform > move.updatedAtPlatform else { return nil }
+                guard home.observedAtPlatform > move.updatedAtPlatform else { return .failed }
             } else if move.authoritativeHome == .cloud {
                 answering = .cloud
             } else if home == nil {
-                return nil
+                return .failed
             }
         }
         if let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: nil, macs: []) {
-            return place
+            return .resolved(place, verified: true)
         }
-        guard answering == .cloud else { return nil }
+        guard answering == .cloud else { return .failed }
 
         let work: WorkModelSelectionSnapshot?
         if let confirmedWork {
@@ -131,15 +192,18 @@ final class LiveAssistantProjections {
         } else {
             work = try? await client.workSelection(agentPrincipal: agent.principal, isCurrent: isCurrent)
         }
-        guard isCurrent(), !Task.isCancelled, var snapshot = work else { return nil }
+        guard isCurrent(), !Task.isCancelled, var snapshot = work else { return .failed }
         if let previous = workReadbacks[key], previous.revision > snapshot.revision { snapshot = previous }
         workReadbacks[key] = snapshot
-        let macs: [WorkPlanMachine]
+        let macs: [WorkPlanMachine]?
         if let selection = snapshot.selection {
-            macs = (try? await client.workPlanMachines(plan: selection.plan, isCurrent: isCurrent)) ?? []
+            macs = try? await client.workPlanMachines(plan: selection.plan, isCurrent: isCurrent)
         } else {
             macs = []
         }
-        return AgentPlaceProjection.resolve(home: home, answering: answering, work: snapshot, macs: macs)
+        guard isCurrent(), !Task.isCancelled,
+              let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: snapshot, macs: macs ?? [])
+        else { return .failed }
+        return .resolved(place, verified: home != nil && macs != nil)
     }
 }
