@@ -220,9 +220,9 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
             .first { $0.selected })
         let pick = PhoneModelPickerProjection.ChipPick(row: row, destinationRevision: plan.revision, offerRevision: nil)
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: plan, offer: nil, account: unavailable),
-                       .init(name: "GPT-6.1", source: .chatGPTPlan, planUnavailable: .noMac))
+                       .init(name: "GPT-6.1", source: .chatGPTPlan, model: "gpt-6.1", planUnavailable: .noMac))
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: go, offer: nil, account: unavailable),
-                       .init(name: "GLM 5.2", source: .opencodeGo, planUnavailable: .reconnect))
+                       .init(name: "GLM 5.2", source: .opencodeGo, model: "glm-5.2", planUnavailable: .reconnect))
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: pick, destination: plan, offer: nil, account: available)?
             .planUnavailable)
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: go, offer: nil)?.planUnavailable)
@@ -243,7 +243,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: nil)?.name,
                        "GPT-6.1 Mini", "no catalog yet: the desktop's words for the id, as the list's saved row")
         let cold = PhoneModelPickerProjection.chip(pick: nil, destination: saved, offer: nil, account: status)
-        XCTAssertEqual(cold, .init(name: listed.displayName, source: listed.source,
+        XCTAssertEqual(cold, .init(name: listed.displayName, source: listed.source, model: listed.model,
                                    connectionLabel: listed.connectionLabel))
 
         // A pick's row from an older catalog yields to the list's current row.
@@ -272,7 +272,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         let written = try snapshot(cloudChoice: chatGPT("gpt-6.1-mini"), revision: 8)
         XCTAssertEqual(PhoneModelPickerProjection.reconciled(pick, destination: written, offer: nil), pick)
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: written, offer: nil, account: status),
-                       .init(name: "GPT-6.1 mini", source: .chatGPTPlan))
+                       .init(name: "GPT-6.1 mini", source: .chatGPTPlan, model: "gpt-6.1-mini"))
         // A readback no newer than the pick never drops it.
         XCTAssertEqual(PhoneModelPickerProjection.reconciled(pick, destination: before, offer: nil), pick)
 
@@ -281,7 +281,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         XCTAssertNil(PhoneModelPickerProjection.reconciled(pick, destination: info, offer: nil))
         XCTAssertEqual(PhoneModelPickerProjection.chip(pick: pick, destination: info, offer: nil, account: status,
                                                        names: atumNames),
-                       .init(name: "GPT-6 Luna", source: .atum))
+                       .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias))
         // A newer readback with no saved cloud choice answers with the recommendation.
         let none = try decode(ManagedModelDestinationSnapshot.self, [
             "profile": "atum.model-choice/1.5", "agentPrincipal": "00000000-0000-4000-8000-bd7662a5eeb4",
@@ -346,7 +346,7 @@ final class PhoneSubscriptionModelsTests: XCTestCase {
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: nil, offer: nil))
         XCTAssertNil(PhoneModelPickerProjection.chip(pick: nil, destination: try snapshot(), offer: nil))
         let face = PhoneModelPickerProjection.chip(pick: nil, destination: try snapshot(), offer: nil, names: atumNames)
-        XCTAssertEqual(face, .init(name: "GPT-6 Luna", source: .atum))
+        XCTAssertEqual(face, .init(name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias))
     }
 
     private var atumNames: ManagedModelNames {

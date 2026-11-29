@@ -332,7 +332,9 @@ struct AssistantCard: View {
             if !open { Task { await loadModelFace() } }
         }
         .onChange(of: modelShown) { _, shown in
-            if let shown { ModelNameMemory.remember(shown, for: modelFaceKey) }
+            if let shown, modelDestinations?.isCurrent() ?? models?.isCurrent() ?? false {
+                ModelNameMemory.remember(shown, for: modelFaceKey)
+            }
         }
         .sheet(isPresented: $modelPresented) {
             NavigationStack {
@@ -842,10 +844,9 @@ struct AssistantCard: View {
                                                         && modelDestinationReadState == .unavailable)
     }
 
-    /// "Loading model…" until a real model is known, as the composer chip.
-    private var modelValue: String? { modelShown?.name ?? PhoneModelPickerCopy(design: design).text(.modelLoading) }
+    private var modelValue: String? { modelShown?.name }
 
-    private var modelFaceKey: String? { modelDestinations?.faceKey ?? models?.faceKey }
+    private var modelFaceKey: ModelNameMemory.Scope? { modelDestinations?.faceKey ?? models?.faceKey }
 
     /// Desktop's Pet row: "Pet · {name}", or "Choose" when this assistant
     /// has no pet to show; it opens the Store's Pets shelf.

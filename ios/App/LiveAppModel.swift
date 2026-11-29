@@ -907,7 +907,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
-            await clearAccountCaches()
+            await clearAccountCaches(accountID: current.runtime.ticket.session.userID)
             signOutInProgress = false
             stage = .signedOut(nil)
             return .signedOut
@@ -916,6 +916,7 @@ final class LiveAppModel {
             // runtime against that uncertain namespace; bootstrap resumes the
             // person's already-authorized transaction forward from its
             // non-secret journal.
+            ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
             context = nil
             storeCommerce.reset()
             domainClient = nil
@@ -980,7 +981,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
-            await clearAccountCaches()
+            await clearAccountCaches(accountID: nil)
             signOutInProgress = false
             stage = .signedOut(nil)
             return .signedOut
@@ -2269,7 +2270,8 @@ final class LiveAppModel {
                                                      model: model, effort: effort, requestID: requestID,
                                                      work: work, selectionIsCurrent: selectionIsCurrent)
             },
-            faceKey: ModelNameMemory.scopeKey(accountID: accountID, principal: agent.principal)
+            faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue),
+            isCurrent: current
         )
     }
 
@@ -2339,7 +2341,7 @@ final class LiveAppModel {
                 self.workModelPickers.add(picker)
                 return picker
             },
-            faceKey: ModelNameMemory.scopeKey(accountID: accountID, principal: agent.principal)
+            faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue)
         )
     }
 
@@ -7447,9 +7449,10 @@ final class LiveAppModel {
         chatListSnapshots.clear()
     }
 
-    /// Sign-out removes catalog avatar bytes, legacy thumbnail files and the
-    /// notification room directory. Matrix media lives in the SDK store.
-    private func clearAccountCaches() async {
+    /// Sign-out removes device-local model faces, catalog avatars, legacy
+    /// thumbnails and the notification room directory.
+    private func clearAccountCaches(accountID: String?) async {
+        ModelNameMemory.clear(accountID: accountID)
         await AvatarDiskCache().removeAll()
         NotificationRoomPublisher.removeAll()
     }

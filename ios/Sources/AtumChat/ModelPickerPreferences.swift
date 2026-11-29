@@ -46,6 +46,35 @@ public struct ModelPickerPreferencesStore {
     private static let version = 1
     private static let maximumBytes = 1_000_000
     private static let keyPrefix = "atum.phone-model-picker.v1."
+    private static let modelKeyPrefix = "atum.phone-model-picker.resolved.v1."
+
+    public struct AgentScope: Equatable, Sendable {
+        public let accountID: String
+        public let roomID: String
+        public let principal: String
+
+        public init(accountID: String, roomID: String, principal: String) {
+            self.accountID = accountID
+            self.roomID = roomID
+            self.principal = principal
+        }
+
+        fileprivate var roomAgentKey: String? {
+            guard [roomID, principal].allSatisfy(ModelPickerPreferences.validFavoriteID) else { return nil }
+            return Data((roomID + "\u{0}" + principal).utf8).base64EncodedString()
+        }
+    }
+
+    /// Presentation only. The live reads still decide the route and write fences.
+    public struct ResolvedModel: Codable, Equatable, Sendable {
+        public let model: String
+        public let name: String
+
+        public init(model: String, name: String) {
+            self.model = model
+            self.name = name
+        }
+    }
 
     private let defaults: UserDefaults
 
@@ -78,6 +107,44 @@ public struct ModelPickerPreferencesStore {
               ], options: [.sortedKeys]),
               data.count <= Self.maximumBytes else { return }
         defaults.set(data, forKey: key)
+    }
+
+    public func resolvedModel(for scope: AgentScope) -> ResolvedModel? {
+        guard let account = Self.modelKey(accountID: scope.accountID), let key = scope.roomAgentKey,
+              let data = defaults.dictionary(forKey: account)?[key] as? Data, data.count <= 8_192,
+              let model = try? JSONDecoder().decode(ResolvedModel.self, from: data),
+              Self.valid(model) else { return nil }
+        return model
+    }
+
+    public func remember(_ model: ResolvedModel, for scope: AgentScope) {
+        guard let account = Self.modelKey(accountID: scope.accountID), let key = scope.roomAgentKey,
+              Self.valid(model), let data = try? JSONEncoder().encode(model) else { return }
+        var models = defaults.dictionary(forKey: account) ?? [:]
+        if let existing = models[key] as? Data,
+           (try? JSONDecoder().decode(ResolvedModel.self, from: existing)) == model { return }
+        models[key] = data
+        defaults.set(models, forKey: account)
+    }
+
+    /// A contextless sign-out has no reliable account ID to target.
+    public func clearResolvedModels(accountID: String?) {
+        if let accountID {
+            if let key = Self.modelKey(accountID: accountID) { defaults.removeObject(forKey: key) }
+        } else {
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.modelKeyPrefix) {
+                defaults.removeObject(forKey: key)
+            }
+        }
+    }
+
+    private static func modelKey(accountID: String) -> String? {
+        guard validMatrixAccountID(accountID) else { return nil }
+        return modelKeyPrefix + Data(accountID.utf8).base64EncodedString()
+    }
+
+    private static func valid(_ model: ResolvedModel) -> Bool {
+        ModelPickerPreferences.validFavoriteID(model.model) && ModelPickerPreferences.validFavoriteID(model.name)
     }
 
     private static func key(matrixAccountID: String, destinationID: String) -> String? {

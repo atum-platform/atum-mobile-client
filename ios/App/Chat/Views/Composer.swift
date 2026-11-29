@@ -607,10 +607,8 @@ struct ChatComposer: View {
     static let pillID = "composer.pill"
 }
 
-/// The always-visible assistant composer chip. Its name comes from the last
-/// decoded server snapshot; before capability is known it says only “Model”
-/// and opens the truthful loading/unavailable state instead of inventing a
-/// saved choice.
+/// The assistant composer chip shows the last resolved model until a live
+/// read answers. An empty history shows only the model picker's globe.
 private struct ComposerModelChoiceButton: View {
     let design: LiveDesign
     /// The 1.1 offer: eligibility and thinking levels. Nil when that read is
@@ -645,6 +643,7 @@ private struct ComposerModelChoiceButton: View {
 
     var body: some View {
         let shown = self.shown
+        let label = shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelList)
         let warning = Self.cloudFace(shown)?.planUnavailable.map {
             PhoneModelPickerCopy(design: design).planWarning($0)
         }
@@ -663,9 +662,13 @@ private struct ComposerModelChoiceButton: View {
                                                                         connectionLabel: face.connectionLabel),
                                  size: 16)
                 }
-                Text(verbatim: label)
-                    .lineLimit(1)
-                    .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
+                if let shown {
+                    Text(verbatim: shown.name)
+                        .lineLimit(1)
+                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
+                } else {
+                    Image(atum.symbol(.globe)).accessibilityHidden(true)
+                }
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -716,7 +719,9 @@ private struct ComposerModelChoiceButton: View {
             .atumDesign(visual: atum)
         }
         .onChange(of: shown) { _, next in
-            if let next { ModelNameMemory.remember(next, for: modelFaceKey) }
+            if let next, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
+                ModelNameMemory.remember(next, for: modelFaceKey)
+            }
         }
         .task { if isVisible { await read() } }
         .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
@@ -788,7 +793,7 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private static var cloud: ManagedModelDestinationID { try! ManagedModelDestinationID("cloud") }
-    private var modelFaceKey: String? { destinations?.faceKey ?? actions?.faceKey }
+    private var modelFaceKey: ModelNameMemory.Scope? { destinations?.faceKey ?? actions?.faceKey }
 
     /// The chip's name and mark facts (`PhoneModelPickerProjection.chip`):
     /// a pick still current, else the saved choice's, never a raw id.
@@ -817,9 +822,6 @@ private struct ComposerModelChoiceButton: View {
         if case let .cloud(face)? = shown { return face }
         return nil
     }
-
-    /// "Loading model…" until a real model is known (desktop #186 `modelLoading`).
-    private var label: String { shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelLoading) }
 }
 
 /// B11: "X đang soạn tin…" above the pill in every chat but my assistant's

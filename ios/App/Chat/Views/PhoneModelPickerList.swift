@@ -21,6 +21,7 @@ struct PhoneModelPickerList: View {
     /// hand-off, for a host that cannot write a Work selection.
     struct WorkRows {
         let rows: [PhoneModelPickerProjection.WorkRow]
+        let answering: WorkModelSelection?
         /// The pick in flight; its row shows progress instead of the check.
         let saving: WorkModelSelection?
         let select: (WorkModelSelection) -> Void
@@ -155,9 +156,9 @@ struct PhoneModelPickerList: View {
                     sectionHeader(section)
                 }
             }
-            if !providerStatuses.isEmpty, !browsing {
+            if !shownProviderStatuses.isEmpty, !browsing {
                 Section {
-                    ForEach(providerStatuses) { statusRow($0) }
+                    ForEach(shownProviderStatuses) { statusRow($0) }
                 }
             }
             if work != nil {
@@ -213,7 +214,7 @@ struct PhoneModelPickerList: View {
             disclosure.settle(sections)
         }
         .onChange(of: viewKey) { _, next in disclosure.show(view: next) }
-        .onChange(of: rows) { _, _ in disclosure.settle(sections) }
+        .onChange(of: catalog.rows) { _, _ in disclosure.settle(sections) }
         .onChange(of: failedStatuses, initial: true) { _, next in announceFailures(next) }
         .sheet(item: $connecting) { request in
             AccountPlanConnectSheet(design: design, request: request,
@@ -286,12 +287,18 @@ struct PhoneModelPickerList: View {
     /// ChatGPT hand-off on a device that reaches the relay (`model-picker.tsx`
     /// `relayReadReason`), so the same models are not listed twice (W4-X2 r2).
     private var shownHandoffs: [PhoneModelPickerProjection.WorkPlanHandoff] {
-        guard providerStatuses.contains(where: { $0.source == .chatGPT }) else { return handoffs }
+        guard providerStatuses.contains(where: { $0.source == .chatGPT })
+                || catalog.rows.contains(where: { $0.isSubscription && $0.source == .chatGPTPlan }) else { return handoffs }
         return handoffs.filter { $0.plan != .codex }
     }
 
+    private var shownProviderStatuses: [PhoneModelPickerStatus] {
+        guard catalog.work.contains(where: { $0.id.plan == .codex }) else { return providerStatuses }
+        return providerStatuses.filter { $0.source != .chatGPT }
+    }
+
     private var failedStatuses: [PhoneModelPickerStatus] {
-        ([destinationStatus].compactMap { $0 } + providerStatuses).filter { $0.phase == .failed }
+        ([destinationStatus].compactMap { $0 } + shownProviderStatuses).filter { $0.phase == .failed }
     }
 
     /// Speaks a line once, when it first reads failed: "{source}, {words}".
@@ -475,20 +482,11 @@ struct PhoneModelPickerList: View {
 
     // MARK: Work models (W4-Y2)
 
-    /// The Work rows drawn now. As for the hand-off, ChatGPT's Work models
-    /// are not listed beside a ChatGPT relay line still loading or failed,
-    /// unless one of them is the saved choice. A search or a filter keeps
-    /// the rows it matches, as it does for every other connection.
+    /// Work and cloud rows use the same query and connection filter.
     private var shownWorkRows: [PhoneModelPickerProjection.WorkRow] {
-        guard let work else { return [] }
-        let relayLine = providerStatuses.contains(where: { $0.source == .chatGPT })
-        return work.rows.filter { row in
-            if relayLine, row.id.plan == .codex, !row.selected, row.id != work.saving { return false }
-            if filter.favoritesOnly || filter.connection != nil { return false }
-            guard !trimmedQuery.isEmpty else { return true }
-            let words = row.displayName + " " + copy.text(.planAccount, [.text(row.id.plan.productName)])
-            return words.range(of: trimmedQuery, options: [.caseInsensitive, .diacriticInsensitive],
-                               locale: Locale(identifier: design.locale)) != nil
+        PhoneModelPickerSections.work(catalog.work, query: query, filter: filter,
+                                      locale: Locale(identifier: design.locale)) { row in
+            copy.text(.planAccount, [.text(row.id.plan.productName)])
         }
     }
 
@@ -592,7 +590,7 @@ struct PhoneModelPickerList: View {
     // MARK: Layout
 
     private var sections: [PhoneModelPickerSection] {
-        PhoneModelPickerSections.make(rows: listedRows, favorites: preferences.favorites, query: query,
+        PhoneModelPickerSections.make(rows: catalog.rows, favorites: preferences.favorites, query: query,
                                       filter: filter, locale: Locale(identifier: design.locale),
                                       searchText: searchWords)
     }
@@ -605,15 +603,9 @@ struct PhoneModelPickerList: View {
         }
     }
 
-    /// Prefer Work when the list shows an actionable duplicate. Hold on to
-    /// the in-flight row through catalog changes so its progress stays visible.
-    private var listedRows: [Row] {
-        var available = rows
-        if let savingRow, !available.contains(where: { $0.stableID == savingRow.stableID }) {
-            available.append(savingRow.readOnly())
-        }
-        return PhoneModelPickerProjection.withoutWorkDuplicates(available, work: shownWork.rows,
-                                                                savingRowID: savingRowID)
+    private var catalog: (rows: [Row], work: [PhoneModelPickerProjection.WorkRow]) {
+        PhoneModelPickerProjection.pickerCatalog(rows: rows, work: work?.rows ?? [], answering: work?.answering,
+                                                 savingRow: savingRow)
     }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -954,7 +946,7 @@ struct PhoneModelPickerList: View {
             Section(copy.text(.accountFilter)) {
                 Picker(copy.text(.accountFilter), selection: $filter.connection) {
                     Text(verbatim: copy.text(.allConnections)).tag(String?.none)
-                    ForEach(PhoneModelPickerSections.connections(in: rows), id: \.self) { id in
+                    ForEach(PhoneModelPickerSections.connections(in: catalog.rows, work: catalog.work), id: \.self) { id in
                         Text(verbatim: label(forConnection: id)).tag(String?.some(id))
                     }
                 }
@@ -1018,9 +1010,13 @@ struct PhoneModelPickerList: View {
     }
 
     private func label(forConnection id: String) -> String {
-        rows.first(where: { $0.connectionID == id }).map {
-            $0.connectionLabel ?? label(for: $0.source)
-        } ?? id
+        if let row = catalog.rows.first(where: { $0.connectionID == id }) {
+            return row.connectionLabel ?? label(for: row.source)
+        }
+        if let work = catalog.work.first(where: { $0.connectionID == id }) {
+            return copy.text(.planAccount, [.text(work.id.plan.productName)])
+        }
+        return id
     }
 
     /// A connection's mark in its section header: its first row's provider,

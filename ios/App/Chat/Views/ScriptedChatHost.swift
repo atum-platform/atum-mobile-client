@@ -266,7 +266,8 @@ struct ScriptedChatHost: View {
                                             )
                                             Self.cloudWriteClearsWork(at: scriptedModels.revision)
                                             return .saved(scriptedModels)
-                                        }
+                                        },
+                                        faceKey: scriptedModelFaceKey
                                     ) : nil,
                                 assistantModelDestinations: script.context.kind == .assistant
                                     ? AssistantModelDestinationActions(
@@ -290,7 +291,8 @@ struct ScriptedChatHost: View {
                                             return .saved(scriptedModelDestinations)
                                         },
                                         subscriptions: scriptedSubscriptions,
-                                        makeWorkSelection: makeScriptedWork
+                                        makeWorkSelection: makeScriptedWork,
+                                        faceKey: scriptedModelFaceKey
                                     ) : nil,
                                 assistantPresentation: script.context.kind == .assistant
                                     ? AssistantPresentationActions(
@@ -724,6 +726,14 @@ struct ScriptedChatHost: View {
         return arguments[index + 1]
     }()
 
+    /// An isolated room namespace can be reused across two test launches.
+    private var scriptedModelFaceKey: ModelPickerPreferencesStore.AgentScope? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-AtumScriptedModelMemory"), index + 1 < args.count else { return nil }
+        return .init(accountID: script.context.ownUserID, roomID: script.name + "/" + args[index + 1],
+                     principal: scriptedModels.agentPrincipal.rawValue)
+    }
+
     /// The scripted subscription actions, only with `-AtumScriptedSubscriptions`.
     private var scriptedSubscriptions: AssistantSubscriptionActions? {
         guard let demo = Self.subscriptionDemo else { return nil }
@@ -840,8 +850,17 @@ struct ScriptedChatHost: View {
         ["id": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5"],
         ["id": "claude-opus-5-5", "displayName": "Claude Opus 5.5"],
     ]
+    private static let scriptedCodexModels = [
+        ["id": "gpt-6.1", "displayName": "GPT-6.1"],
+        ["id": "gpt-6.1-900k", "displayName": "GPT-6.1 900K"],
+        ["id": "gpt-6.1-mini", "displayName": "GPT-6.1 mini"],
+        ["id": "gpt-6-sol", "displayName": "GPT-6 Sol"],
+        ["id": "gpt-5.6-codex", "displayName": "GPT-5.6 Codex"],
+    ]
     private static let scriptedWorkEligibility: WorkPlanEligibilitySnapshot = {
-        let plan: [String: Any] = ["plan": "claude", "status": "selectable", "models": scriptedClaudeModels]
+        let codex = subscriptionDemo == "overlap"
+        let plan: [String: Any] = ["plan": codex ? "codex" : "claude", "status": "selectable",
+                                   "models": codex ? scriptedCodexModels : scriptedClaudeModels]
         let value = ["plans": [plan]]
         return try! NativeAPI.decode(WorkPlanEligibilitySnapshot.self,
                                      from: JSONSerialization.data(withJSONObject: value))
@@ -902,10 +921,8 @@ struct ScriptedChatHost: View {
              "contextBudget": 200_000, "outputBudget": 32_000]
         }
         let efforts = ["low", "medium", "high"]
-        // `many` (W4-AF): a long ChatGPT catalog with the Mac runtime's
-        // long-context alias in it, and a longer OpenCode Go one, so the short
-        // list and "Show all models" have something to hold back.
-        let relayModels = demo == "many"
+        // `overlap` also exposes these models through Work eligibility.
+        let relayModels = demo == "many" || demo == "overlap"
             ? [model("gpt-6.1", "GPT-6.1", efforts), model("gpt-6.1-900k", "GPT-6.1 900K", efforts),
                model("gpt-6.1-mini", "GPT-6.1 mini", efforts), model("gpt-6-luna", "GPT-6 Luna", efforts),
                model("gpt-6-sol", "GPT-6 Sol", efforts), model("gpt-5.6-codex", "GPT-5.6 Codex", efforts)]
@@ -914,7 +931,7 @@ struct ScriptedChatHost: View {
             ? [model("glm-5.2", "GLM 5.2", ["medium", "high"]), model("kimi-k3", "Kimi K3", ["medium", "high"]),
                model("qwen-3.8", "Qwen 3.8", ["medium", "high"]), model("deepseek-v4", "DeepSeek V4", ["medium", "high"])]
             : [model("glm-5.2", "GLM 5.2", ["medium", "high"])]
-        let relay: [String: Any] = demo == "ready" || demo == "many"
+        let relay: [String: Any] = ["ready", "many", "overlap"].contains(demo)
             ? ["profile": "atum.chatgpt-relay/1", "revision": 2, "state": "enabled",
                "deviceServiceId": "14600000-0000-4000-8000-0000000000d1", "selectedAt": 1_760_000_000,
                "models": relayModels]

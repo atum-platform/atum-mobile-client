@@ -22,6 +22,7 @@ public enum PhoneModelPickerProjection {
         public let displayName: String
         public let selected: Bool
         public let selectable: Bool
+        public var connectionID: String { id.plan == .codex ? "chatgpt_plan" : id.plan.pickerID }
     }
 
     /// The Work identity includes the plan even when two catalogs report the
@@ -30,12 +31,13 @@ public enum PhoneModelPickerProjection {
         guard let state else { return [] }
         let current = state.readySnapshot?.selection
         var rows = state.selectableModels.filter {
-            $0.choice == current || SubscriptionModelListing.isListed($0.choice.model, plan: $0.choice.plan)
+            SubscriptionModelListing.isListed($0.choice.model, plan: $0.choice.plan)
         }.map { model in
             let name = ModelDisplayName.name(model: model.choice.model, displayName: model.name)
             return WorkRow(id: model.choice, displayName: name, selected: model.choice == current, selectable: true)
         }
-        if let saved = state.snapshot?.selection, !rows.contains(where: { $0.id == saved }) {
+        if let saved = state.snapshot?.selection, SubscriptionModelListing.isListed(saved.model, plan: saved.plan),
+           !rows.contains(where: { $0.id == saved }) {
             let modelName = ModelDisplayName.destinationLabel(model: saved.model)
             rows.append(.init(id: saved, displayName: "\(saved.plan.productName) · \(modelName)",
                               selected: saved == current, selectable: false))
@@ -56,11 +58,12 @@ public enum PhoneModelPickerProjection {
     public static func workFace(_ selection: WorkModelSelection?, reported: [WorkPlanHandoff],
                                 state: PhoneModelPickerWorkSelectionState? = nil) -> WorkFace? {
         guard let selection else { return nil }
-        let eligible = state?.selectableModels.first { $0.choice == selection }
+        let model = selection.plan == .codex ? SubscriptionModelListing.baseModel(selection.model) : selection.model
+        let eligible = state?.selectableModels.first { $0.choice.plan == selection.plan && $0.choice.model == model }
         let listed = reported.first { $0.plan == selection.plan }?.models
-            .first { $0.id.utf8.elementsEqual(selection.model.utf8) }
+            .first { $0.id.utf8.elementsEqual(model.utf8) }
         let label = ModelDisplayName.showable(eligible?.name) ?? ModelDisplayName.showable(listed?.displayName)
-        guard let name = ModelDisplayName.resolved(model: selection.model, displayName: label) else { return nil }
+        guard let name = ModelDisplayName.resolved(model: model, displayName: label) else { return nil }
         return WorkFace(selection: selection, name: name)
     }
 
@@ -237,7 +240,7 @@ public enum PhoneModelPickerProjection {
               let saved = snapshot.choice(for: destination) else { return [] }
         var rows: [Row] = []
 
-        if saved.source != .atum {
+        if saved.source != .atum, SubscriptionModelListing.isListed(saved.model, source: saved.source) {
             rows.append(Row(
                 favoriteID: nil,
                 source: saved.source,
@@ -358,7 +361,8 @@ public enum PhoneModelPickerProjection {
                                      account: PhoneSubscriptionAccount? = nil,
                                      destinationReady: Bool = true,
                                      cloudSelectionConfirmed: Bool = true) -> [Row] {
-        let saved = snapshot?.choices.first { $0.destination == destination && $0.source.isSubscription }
+        let saved = snapshot?.choices.first { $0.destination == destination && $0.source.isSubscription
+            && SubscriptionModelListing.isListed($0.model, source: $0.source) }
         guard destination.isCloud else {
             return saved.map { [savedRow($0, selected: destinationReady, unavailable: nil)] } ?? []
         }
@@ -373,9 +377,7 @@ public enum PhoneModelPickerProjection {
             case .failed?: .failed
             default: unavailable
             }
-            let listed = models.filter {
-                $0.id == savedModel?.model || SubscriptionModelListing.isListed($0.id, source: source)
-            }
+            let listed = models.filter { SubscriptionModelListing.isListed($0.id, source: source) }
             var rows = listed.map { model in
                 let matchesSaved = savedModel?.model == model.id
                 let effort = ready ? model.writeEffort : nil
@@ -476,13 +478,16 @@ public enum PhoneModelPickerProjection {
 
         public let name: String
         public let source: ManagedModelDestinationSource
+        public let model: String?
         public let connectionLabel: String?
         public let planUnavailable: PlanUnavailable?
 
-        public init(name: String, source: ManagedModelDestinationSource, connectionLabel: String? = nil,
+        public init(name: String, source: ManagedModelDestinationSource, model: String? = nil,
+                    connectionLabel: String? = nil,
                     planUnavailable: PlanUnavailable? = nil) {
             self.name = name
             self.source = source
+            self.model = model
             self.connectionLabel = connectionLabel
             self.planUnavailable = planUnavailable
         }
@@ -493,7 +498,7 @@ public enum PhoneModelPickerProjection {
             case .signedOut: .reconnect
             default: nil
             }
-            self.init(name: row.displayName, source: row.source, connectionLabel: row.connectionLabel,
+            self.init(name: row.displayName, source: row.source, model: row.model, connectionLabel: row.connectionLabel,
                       planUnavailable: reason)
         }
     }
@@ -562,29 +567,30 @@ public enum PhoneModelPickerProjection {
         if let row = reconciled(pick, destination: destination, offer: offer)?.row {
             if row.source == .atum {
                 guard let name = names[row.model] else { return nil }
-                return ChipFace(name: name, source: .atum, connectionLabel: row.connectionLabel)
+                return ChipFace(name: name, source: .atum, model: row.model, connectionLabel: row.connectionLabel)
             }
             if let listed = listedSubscription(row.source, model: row.model, destination: destination, account: account) {
                 return ChipFace(subscription: listed)
             }
             guard let name = ModelDisplayName.resolved(model: row.model, displayName: row.displayName) else { return nil }
-            return ChipFace(name: name, source: row.source, connectionLabel: row.connectionLabel)
+            return ChipFace(name: name, source: row.source, model: row.model, connectionLabel: row.connectionLabel)
         }
         if let saved = destination?.choice(for: cloudID) {
             if saved.source == .atum {
                 guard let name = names[saved.model] else { return nil }
-                return ChipFace(name: name, source: .atum)
+                return ChipFace(name: name, source: .atum, model: saved.model)
             }
             if let listed = listedSubscription(saved.source, model: saved.model,
                                                destination: destination, account: account) {
                 return ChipFace(subscription: listed)
             }
-            guard let name = ModelDisplayName.resolved(model: saved.model) else { return nil }
-            return ChipFace(name: name, source: saved.source)
+            let model = saved.source == .chatGPTPlan ? SubscriptionModelListing.baseModel(saved.model) : saved.model
+            guard let name = ModelDisplayName.resolved(model: model) else { return nil }
+            return ChipFace(name: name, source: saved.source, model: saved.model)
         }
         // A destination with no saved choice carries only a recommendation.
         guard let offer, let name = names[offer.choice.model] else { return nil }
-        return ChipFace(name: name, source: .atum)
+        return ChipFace(name: name, source: .atum, model: offer.choice.model)
     }
 
     /// The subscription row the conversation picker lists for this model once
@@ -671,8 +677,7 @@ public enum PhoneModelPickerProjection {
 /// runtime's long-context aliases (`gpt-6-sol-900k`): an execution detail, not
 /// a model choice. Desktop drops them from every ChatGPT list
 /// (`atumChatGptModelVisible`, `electron/matrix/subscriptions.ts`); the phone
-/// does too, so the same model is never listed twice under a size suffix. A
-/// saved choice naming one stays visible (its caller keeps it).
+/// does too, including aliases saved by older clients.
 public enum SubscriptionModelListing {
     public static func isListed(_ model: String, source: ManagedModelDestinationSource) -> Bool {
         source != .chatGPTPlan || !isContextAlias(model)
@@ -685,20 +690,35 @@ public enum SubscriptionModelListing {
     static func isContextAlias(_ model: String) -> Bool {
         model.lowercased().hasSuffix("-900k")
     }
+
+    static func baseModel(_ model: String) -> String {
+        isContextAlias(model) ? String(model.dropLast("-900k".count)) : model
+    }
 }
 
 extension PhoneModelPickerProjection {
-    /// Prefer the actionable Work entry for a duplicate legacy ChatGPT model.
-    /// The separate cloud route stays visible when saved or saving.
-    public static func withoutWorkDuplicates(_ rows: [Row], work: [WorkRow], savingRowID: String? = nil) -> [Row] {
-        let workModels = Set(work.compactMap { row -> String? in
-            row.id.plan == .codex && row.selectable ? row.id.model : nil
-        })
-        guard !workModels.isEmpty else { return rows }
-        return rows.filter { row in
-            guard row.isSubscription, row.source == .chatGPTPlan, workModels.contains(row.model) else { return true }
-            return row.selected || row.isSavedChoice || row.stableID == savingRowID || row.unavailable != nil
+    /// Choose one ChatGPT catalog before browsing or cutting either shortlist.
+    /// Prefer Work when it answers or offers picks. Keep a currently saved
+    /// cloud route visible while it answers, and retain any in-flight write.
+    public static func pickerCatalog(rows: [Row], work: [WorkRow], answering: WorkModelSelection? = nil,
+                                     savingRow: Row? = nil) -> (rows: [Row], work: [WorkRow]) {
+        var rows = rows
+        if let savingRow, !rows.contains(where: { $0.stableID == savingRow.stableID }) {
+            rows.append(savingRow.readOnly())
         }
+        var rowIDs = Set<String>()
+        var workIDs = Set<WorkModelSelection>()
+        rows = rows.filter { SubscriptionModelListing.isListed($0.model, source: $0.source)
+            && rowIDs.insert($0.stableID).inserted }
+        let work = work.filter { SubscriptionModelListing.isListed($0.id.model, plan: $0.id.plan)
+            && workIDs.insert($0.id).inserted }
+        let relay = rows.filter { $0.isSubscription && $0.source == .chatGPTPlan }
+        let keepRelay = relay.contains { $0.stableID == savingRow?.stableID || (answering == nil && $0.isSavedChoice) }
+        let hasWork = work.contains { $0.id.plan == .codex && ($0.selectable || $0.selected || answering?.plan == .codex) }
+        if !keepRelay && hasWork {
+            return (rows.filter { !$0.isSubscription || $0.source != .chatGPTPlan }, work)
+        }
+        return (rows, relay.isEmpty ? work : work.filter { $0.id.plan != .codex })
     }
 }
 
@@ -717,6 +737,14 @@ extension PhoneModelPickerProjection {
             case let .remembered(name): name
             }
         }
+
+        public var model: String? {
+            switch self {
+            case let .work(face): face.selection.model
+            case let .cloud(face): face.model
+            case .remembered: nil
+            }
+        }
     }
 
     /// The chip never guesses (owner, 2026-11-29: no default or placeholder
@@ -724,7 +752,7 @@ extension PhoneModelPickerProjection {
     /// answers is real as soon as it is read; a pick names itself at once; a
     /// cloud face waits until every read has settled, because the Work
     /// selection read after it may answer instead. Until then the chip shows
-    /// the last real face this assistant had, else nothing (the loading copy).
+    /// the last real face this assistant had, else no model name.
     public static func shownChip(settled: Bool, picked: Bool, work: WorkFace?, cloud: ChipFace?,
                                  remembered: ChipShown?, destinationIsRemembered: Bool = false) -> ChipShown? {
         if let work, isKnownChipName(work.name) { return .work(work) }
@@ -736,6 +764,6 @@ extension PhoneModelPickerProjection {
 
     public static func isKnownChipName(_ name: String) -> Bool {
         guard let label = ModelDisplayName.showable(name) else { return false }
-        return label != ModelDisplayName.pending
+        return label != ModelDisplayName.pending && label != "Model" && label != "Loading model…"
     }
 }
