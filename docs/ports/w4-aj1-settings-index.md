@@ -227,10 +227,14 @@ Settings on any section, row route or old id through `Router.presentSettings(.le
 
 | Check | Exit |
 | --- | --- |
-| `xcrun swiftc -parse` on each of the 15 edited Swift files | 0 for each |
+| `xcrun swiftc -parse` on each of the 16 edited Swift files | 0 for each |
 | `python3 -m unittest tests.test_copy_keys_in_pin tests.test_design_lint` | 0 (17 tests) |
 | `python3 -m unittest tests.test_ios_project_sources` | 0 (6 tests) |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | recorded in the session report |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | 0 (PASS: raw paths/modes, ancestry, identifiers, secrets, metadata) |
+
+Not run here: the Debug build, AppTests and UI tests. They run in the hosted
+lane check below. Type errors that `-parse` can't see would show up there
+first.
 
 No pbxproj change: no file was added. The new test class shares
 `AccountSettingsStateTests.swift`.
