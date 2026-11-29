@@ -413,6 +413,7 @@ struct ScriptedChatHost: View {
         }
         .atumDesign(design)
         .environment(\.showsConnectionGlyph, Self.showsConnectionGlyph)
+        .environment(\.atumBetaFeatures, AtumDebugLaunch.scriptedBetaFeatures)
         // W4-AK2 fixtures (`-AtumScriptedAgentPlace`, `-AtumScriptedAgentPet`); none by default.
         .environment(\.assistantPlaces, ScriptedAssistantProjections.places ?? AssistantPlaces.none)
         .environment(\.assistantCompanions, ScriptedAssistantProjections.companions ?? AssistantCompanions.none)

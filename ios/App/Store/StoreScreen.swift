@@ -3,6 +3,14 @@ import AtumDesign
 import AtumNativeAPI
 import SwiftUI
 
+extension EnvironmentValues {
+    /// The signed-in account's beta features (`LiveAppModel.betaFeatures`),
+    /// installed by `AppRoot`. False wherever no root installs it, so a Store
+    /// without an account shows hires and skills as "Coming soon"
+    /// (`StoreBetaGate`).
+    @Entry var atumBetaFeatures: Bool = false
+}
+
 /// S6's Store. Every row is one button with one trailing value: an item opens
 /// its sheet (`StoreItemSheet`); an app with an already joined canonical room
 /// opens it, and a live app with a published bot but no room yet starts a chat
@@ -30,12 +38,14 @@ struct StoreScreen: View {
     var onOpenPurchased: (() -> Void)? = nil
 
     @Environment(\.protonTopUp) private var topUp
+    @Environment(\.atumBetaFeatures) private var betaFeatures
     /// Apple checkout, mirrored from the coordinator: the balance opens the
     /// packs only once it is open (fails closed while settling or closed).
     @State private var checkout: StorePurchaseGate.Checkout = .settling
     @State private var showsDelayedLoadingMark = false
     @State private var selectedItem: LiveProductStoreItem?
     @State private var showsPurchased = false
+    @State private var opensPurchasedAfterDetail = false
     @State private var query = ""
     @Environment(\.colorScheme) private var scheme
     @Environment(\.showsConnectionGlyph) private var showsConnectionGlyph
@@ -75,9 +85,14 @@ struct StoreScreen: View {
             }
         }
         .onReceive(StorePurchaseGate.checkoutUpdates(topUp)) { checkout = $0 }
-        .sheet(item: $selectedItem) { item in
+        .sheet(item: $selectedItem, onDismiss: {
+            guard opensPurchasedAfterDetail else { return }
+            opensPurchasedAfterDetail = false
+            openPurchased()
+        }) { item in
             StoreItemSheet(design: design, item: item, commerce: commerce,
-                           openRoom: onOpenRoom)
+                           openRoom: onOpenRoom, openPurchased: { opensPurchasedAfterDetail = true })
+                .environment(\.protonTopUpRequiresBeta, StoreBetaGate.requiresBeta(item.kind))
         }
         .navigationDestination(isPresented: $showsPurchased) { purchasedDestination }
         .navigationDestination(for: Router.StoreDestination.self) { destination in
@@ -213,9 +228,7 @@ struct StoreScreen: View {
 
     private var purchasedSection: some View {
         Section {
-            Button {
-                if let onOpenPurchased { onOpenPurchased() } else { showsPurchased = true }
-            } label: {
+            Button(action: openPurchased) {
                 StorePurchasedEntry(design: design,
                                     checking: !(commerce?.unresolvedAttempts.isEmpty ?? true))
             }
@@ -224,6 +237,10 @@ struct StoreScreen: View {
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             .accessibilityIdentifier("store.purchased.entry")
         }
+    }
+
+    private func openPurchased() {
+        if let onOpenPurchased { onOpenPurchased() } else { showsPurchased = true }
     }
 
     private func itemTitle(_ itemID: String) -> String {
@@ -385,21 +402,22 @@ struct StoreScreen: View {
             .textCase(nil)
     }
 
-    /// The row's one trailing value: owned or getting ready instead of a price.
+    /// The row's one trailing value: owned or getting ready instead of a
+    /// price, and "Coming soon" for a hire or skill nobody here owns yet
+    /// (`StoreBetaGate`). The row still opens its sheet.
     private func status(for item: LiveProductStoreItem) -> StoreItemRow.Status {
-        guard let commerce else {
-            return item.kind != .skill && item.ownership?.state == .owned ? .owned : .price
-        }
         let ids = StoreShelfPlan.itemIDs(for: item.id)
-        if commerce.purchases.contains(where: { ids.contains($0.itemID) && $0.state == .deliveryPending }) {
+        if commerce?.purchases.contains(where: { ids.contains($0.itemID) && $0.state == .deliveryPending }) == true {
             return .pending
         }
-        // A skill is owned per assistant: its row keeps the price.
-        guard item.kind != .skill else { return .price }
-        // The folded Hatch card carries the regular card's ownership.
-        if item.ownership?.state == .owned { return .owned }
-        let catalogItems = commerce.catalog.filter { ids.contains($0.itemID) }
-        return catalogItems.contains { commerce.owned($0, assistant: nil) } ? .owned : .price
+        let owned = ids.contains { id in
+            let projection = id == item.id ? item.ownership : nil
+            return commerce?.ownedAnywhere(itemID: id, projection: projection)
+                ?? (projection?.state == .owned)
+        }
+        // A skill is owned per assistant: its row keeps the price when owned.
+        let status: StoreItemRow.Status = owned && item.kind != .skill ? .owned : .price
+        return StoreBetaGate.rowStatus(status, kind: item.kind, betaFeatures: betaFeatures, owned: owned)
     }
 
     private func sectionKey(_ kind: StoreSectionKind) -> String {
@@ -553,7 +571,7 @@ private struct StorePurchasedEntry: View {
 }
 
 struct StoreItemRow: View {
-    enum Status: Equatable { case price, owned, pending }
+    enum Status: Equatable { case price, owned, pending, comingSoon }
     @Environment(\.colorScheme) private var scheme
 
     let design: LiveDesign
@@ -566,6 +584,7 @@ struct StoreItemRow: View {
         StoreRowLayout(design: design, title: item.title, summary: item.summary,
                        summaryID: "store.item.\(item.id).summary") {
             StoreItemArt(item: item)
+                .opacity(status == .comingSoon ? StoreBetaGate.dimmedOpacity : 1)
         } trailing: {
             trailing
         }
@@ -581,6 +600,9 @@ struct StoreItemRow: View {
         switch status {
         case .owned:
             StoreRowPill(design: design) { Text(design.text(StoreCopyKey.open)) }
+        case .comingSoon:
+            StoreRowPill(design: design) { Text(design.text(StoreCopyKey.comingSoon)) }
+                .opacity(StoreBetaGate.dimmedOpacity)
         case .pending:
             Image(AtumVisualSystem(design: design).symbol(.clock))
                 .font(design.kit.font(.callout))
@@ -626,6 +648,7 @@ struct StoreItemRow: View {
         var parts = [item.title, item.summary].filter { !$0.isEmpty }
         switch status {
         case .owned: parts.append(design.text(StoreCopyKey.owned))
+        case .comingSoon: parts.append(design.text(StoreCopyKey.comingSoon))
         case .pending: parts.append(design.text(StoreCopyKey.detailPending))
         case .price:
             if let offer = item.offer, offer.billingInterval == .month {
@@ -693,7 +716,8 @@ struct StoreItemArt: View {
 /// An app row is the same row as an item: one button (Open, or Start a chat)
 /// with one trailing text value, not a capsule beside a price elsewhere in the
 /// list (design review S1). A coming-soon app's sidebar shortcut is a context
-/// menu and VoiceOver action; its row says Coming soon.
+/// menu and VoiceOver action. An app that cannot open dims only its tile and
+/// says why in place of its subtitle (desktop #191).
 private struct StoreAppRow: View {
     let design: LiveDesign
     let app: LiveProductStoreApp
@@ -739,12 +763,14 @@ private struct StoreAppRow: View {
                     .buttonStyle(StoreRowButtonStyle(design: design))
                     .accessibilityIdentifier("store.start.\(app.id)")
             case nil:
-                row(trailing: app.canManageShortcut ? design.text(StoreCopyKey.comingSoon) : nil, quiet: true)
+                // An available app with no action keeps the old trailing
+                // status; an unavailable one already says why in its line.
+                row(trailing: reason == nil && app.canManageShortcut ? design.text(StoreCopyKey.comingSoon) : nil,
+                    quiet: true)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("store.app.\(app.id)")
             }
         }
-        .opacity(app.isAvailable ? 1 : 0.6)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
         .contextMenu {
@@ -771,14 +797,19 @@ private struct StoreAppRow: View {
         }
     }
 
+    /// Desktop #191's reason line, drawn in place of the subtitle.
+    private var reason: String? { app.unavailableReasonKey.map { design.text($0) } }
+
     private func row(trailing: String?, quiet: Bool = false) -> some View {
         StoreRowLayout(
-            design: design, title: app.title, summary: app.subtitle,
-            summaryID: "store.app.\(app.id).summary",
+            design: design, title: app.title, summary: reason ?? app.subtitle,
+            summaryID: reason == nil ? "store.app.\(app.id).summary" : "store.app.\(app.id).reason",
             failure: shortcutSaveFailed ? design.text("src.matrix.chat-copy.copies.errorGeneric") : nil,
             seal: verification
         ) {
+            // Only the tile dims, as a Coming soon item's art does.
             AtumAvatar(kind: .app, name: app.title, art: art, size: 52)
+                .opacity(reason == nil ? 1 : StoreBetaGate.dimmedOpacity)
         } trailing: {
             if shortcutSaving {
                 ProgressView()
@@ -809,7 +840,8 @@ private struct StoreAppRow: View {
 
     private var accessibilityLabel: String {
         var parts = [app.title]
-        if let subtitle = app.subtitle, !subtitle.isEmpty { parts.append(subtitle) }
+        if let reason { parts.append(reason) }
+        else if let subtitle = app.subtitle, !subtitle.isEmpty { parts.append(subtitle) }
         if let verification {
             parts.append(design.text(verification == .official
                 ? "src.matrix.founder.founder-copy.FOUNDER_COPY.officialApp"
@@ -818,7 +850,7 @@ private struct StoreAppRow: View {
         switch action {
         case .open?: parts.append(design.text("desktop.atum.discover.open"))
         case .start?: parts.append(design.text("desktop.atum.roster.startChat"))
-        case nil: if app.canManageShortcut { parts.append(design.text(StoreCopyKey.comingSoon)) }
+        case nil: if reason == nil, app.canManageShortcut { parts.append(design.text(StoreCopyKey.comingSoon)) }
         }
         if shortcutSaveFailed { parts.append(design.text("src.matrix.chat-copy.copies.errorGeneric")) }
         return parts.joined(separator: ", ")

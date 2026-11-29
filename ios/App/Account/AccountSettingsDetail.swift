@@ -734,7 +734,15 @@ struct AccountSettingsDetail: View {
     /// company: one state, and a way into Team Space.
     @ViewBuilder private var teamSpaceContent: some View {
         let summary = callbacks.teamSpace
-        if let name = summary.companyName, !summary.tabs.isEmpty {
+        if summary.comingSoon {
+            // Desktop #132: the greyed Team Space page's own two lines.
+            Section {
+                statusRow(glyph: .briefcase, title: copy("desktop.surfaces.comingSoon"), value: nil,
+                          identifier: "account.settings.teamSpace.comingSoon")
+            } footer: {
+                footer(copy("desktop.surfaces.comingSoonHelp"))
+            }
+        } else if let name = summary.companyName, !summary.tabs.isEmpty {
             Section {
                 statusRow(glyph: .briefcase, title: name, value: nil,
                           identifier: "account.settings.teamSpace.company")

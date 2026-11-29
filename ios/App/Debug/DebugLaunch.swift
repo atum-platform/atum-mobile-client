@@ -46,6 +46,38 @@ enum AtumDebugLaunch {
     static let showsExpiredSessionPreview =
         ProcessInfo.processInfo.arguments.contains(expiredSessionPreviewFlag)
     static let expiredSessionPreviewFlag = "-AtumExpiredSessionPreview"
+
+    /// The scripted hosts' account beta features (W4-Z2): on unless a UI
+    /// test passes `-AtumScriptedBetaFeatures NO`, so every existing scripted
+    /// walk keeps today's Store and hire, and the gate's walk turns it off.
+    static let scriptedBetaFeatures: Bool = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: scriptedBetaFeaturesFlag), flag + 1 < arguments.count
+        else { return true }
+        return arguments[flag + 1] != "NO"
+    }()
+    static let scriptedBetaFeaturesFlag = "-AtumScriptedBetaFeatures"
+
+    /// Adds a coming-soon and an unavailable app to the scripted Store's Apps
+    /// shelf (desktop #191's dimmed rows). Off by default.
+    static let scriptedDimmedApps = ProcessInfo.processInfo.arguments.contains("-AtumScriptedDimmedApps")
+
+    static let betaRevocationFile: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-AtumUITestBetaRevocationFile"),
+              arguments.indices.contains(index + 1) else { return nil }
+        return arguments[index + 1]
+    }()
+
+    /// Wait for the UI test to revoke access after it sees the open confirmation.
+    static func waitForBetaRevocation() async -> Bool {
+        guard let betaRevocationFile else { return false }
+        while !FileManager.default.fileExists(atPath: betaRevocationFile) {
+            do { try await Task.sleep(for: .milliseconds(100)) }
+            catch { return false }
+        }
+        return !Task.isCancelled
+    }
 }
 
 enum S6ScriptedScenario: String, CaseIterable {

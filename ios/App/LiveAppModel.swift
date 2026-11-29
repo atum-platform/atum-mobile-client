@@ -110,6 +110,12 @@ final class LiveAppModel {
         }
     }()
     private(set) var stage: LiveAppStage = .booting
+    private let betaFeatureState = AccountBetaFeatures()
+    /// Account-scoped presentation flag from the native /me response.
+    var betaFeatures: Bool {
+        guard case .signedIn = stage, !signOutInProgress else { return false }
+        return betaFeatureState.isEnabled
+    }
     /// Settings › Your devices › Approve on this iPhone for the signed-in
     /// account (phone approvals slice 2b). Nil without a domain client.
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
@@ -283,9 +289,13 @@ final class LiveAppModel {
     private var metadata: MASMetadata?
     private var context: Context? {
         didSet {
-            if oldValue?.runtime.ticket.session.userID != context?.runtime.ticket.session.userID {
+            let accountChanged = oldValue?.runtime.ticket.session.userID != context?.runtime.ticket.session.userID
+            if accountChanged {
                 assistantProjections.retire()
                 applePurchases.bind(accountID: nil, api: nil)
+            }
+            if accountChanged || oldValue?.installation != context?.installation {
+                betaFeatureState.endAccountScope()
             }
         }
     }
@@ -323,7 +333,8 @@ final class LiveAppModel {
     /// `applePurchases`, with the fresh spendable balance.
     @ObservationIgnored lazy var protonTopUp = ProtonTopUpContext(
         purchases: applePurchases,
-        balance: { [weak self] in self?.freshWalletAvailable }
+        balance: { [weak self] in self?.freshWalletAvailable },
+        betaFeatures: { [weak self] in self?.betaFeatures == true }
     )
 
     /// The ledger balance for purchase authorization, from a fresh wallet read only.
@@ -1231,9 +1242,9 @@ final class LiveAppModel {
     ///
     /// `account` is the account the hire was picked under: anything else
     /// signed in now is refused before any request is read or sent. A
-    /// confirmed request (confirmed now or stored with it) can spend, so it
-    /// goes out only while Apple checkout is open (REL-15), checked here and
-    /// again inside the transport right before each send.
+    /// hire requires beta access. A confirmed request (confirmed now or
+    /// stored with it) can spend, so it also requires open Apple checkout
+    /// (REL-15). The transport checks both right before each send.
     ///
     /// The request ledger follows the Store journal (`StoreFileJournal`): an
     /// unreadable ledger mints nothing and sends nothing, the request is
@@ -1265,6 +1276,7 @@ final class LiveAppModel {
             }
             earlier = nil
         }
+        guard betaFeatures else { return .refused(.retry) }
         let plan = ListingHireRequestPlan.make(
             earlier: earlier, name: name, hireConfirmed: hireConfirmed,
             checkoutOpen: applePurchases.checkoutOpen,
@@ -1298,14 +1310,14 @@ final class LiveAppModel {
             return .refused(.retry)
         }
         // Asked right before each send (the first and the resend after a 401
-        // refresh): the same client and account, and open checkout for a
-        // request that can spend. When it says no, nothing goes out and the
-        // request stays as stored.
+        // refresh): the same client and account with beta access, and open
+        // checkout for a request that can spend. A blocked request stays stored.
         let confirmed = pending.hireConfirmed
         let gate: NativeDispatchGate = { [weak self] in
             guard let self else { return false }
             return self.domainClient === client
                 && self.context?.runtime.ticket.session.userID == account
+                && self.betaFeatures
                 && ListingHireGate.allowsRequest(confirmed: confirmed,
                                                  checkoutOpen: self.applePurchases.checkoutOpen)
         }
@@ -1315,6 +1327,7 @@ final class LiveAppModel {
             created = try await client.createAgentPlaced(request, dispatchGate: gate)
         } catch is NativeDispatchBlocked {
             let sameAccount = domainClient === client && context?.runtime.ticket.session.userID == account
+            if sameAccount && !betaFeatures { return .refused(.retry) }
             LiveFlowLog.creation(.assistant, outcome: "hire_refused",
                                  code: sameAccount ? "checkout_closed" : "account_changed")
             return sameAccount ? .checkoutClosed : .refused(.retry)
@@ -5430,7 +5443,7 @@ final class LiveAppModel {
                                        runtime: runtime,
                                        domainRefresh: domain.refresh)
                 context = signedIn
-                publishSignedIn(signedIn)
+                publishSignedIn(signedIn, betaFeatures: domain.betaFeatures)
                 LiveReporting.shared.signInCompleted()
                 LiveAuthDiagnostics.recordSuccess()
             } catch {
@@ -5476,7 +5489,7 @@ final class LiveAppModel {
                                    runtime: context.runtime,
                                    domainRefresh: domain.refresh)
             self.context = signedIn
-            publishSignedIn(signedIn)
+            publishSignedIn(signedIn, betaFeatures: domain.betaFeatures)
             LiveReporting.shared.signInCompleted()
             LiveAuthDiagnostics.recordSuccess()
         } catch {
@@ -5536,6 +5549,7 @@ final class LiveAppModel {
                                    domainRefresh: domain.refresh)
             context = repaired
             domainClient = makeDomainClient(refresh: domain.refresh, metadata: metadata)
+            betaFeatureState.record(domain.betaFeatures)
             domainRecoveryState = .available
             LiveAuthDiagnostics.recordSuccess()
             await refreshDomainReads()
@@ -5643,11 +5657,13 @@ final class LiveAppModel {
                               domainRefresh: nil)
             var domainFailure: (any Error)?
             var restoredDomainRefresh: OIDCGrantRefresh?
+            var restoredDomainAccount: OIDCRestoredAccount?
             do {
                 failurePhase = "bootstrap_domain"
                 let domain = try domainStore.resume(installation: marker)
                 try domain.account.reconcile(matrix: runtime.ticket)
                 restoredDomainRefresh = try OIDCGrantRefresh(resuming: domain)
+                restoredDomainAccount = domain.account
                 domainRecoveryState = .available
             } catch {
                 domainFailure = error
@@ -5668,7 +5684,7 @@ final class LiveAppModel {
                                     code: LiveAuthDiagnostics.code(domainFailure))
                 publishSignedIn(resumed)
             } else {
-                publishSignedIn(resumed)
+                publishSignedIn(resumed, restoredAccount: restoredDomainAccount)
                 LiveAuthDiagnostics.recordSuccess()
             }
         } catch {
@@ -5730,7 +5746,8 @@ final class LiveAppModel {
             .signIn(clients: clients, metadata: metadata, transport: transport)
     }
 
-    private func publishSignedIn(_ current: Context) {
+    private func publishSignedIn(_ current: Context, betaFeatures: Bool? = nil,
+                                 restoredAccount: OIDCRestoredAccount? = nil) {
         personalChatRestoreSession.begin(installationID: current.installation.id)
         if appAccountInstallationID != current.installation.id {
             invalidateAppAccount(nextInstallationID: current.installation.id)
@@ -5740,10 +5757,12 @@ final class LiveAppModel {
         handleStore.bind(owner: fallback.matrixUserID)
         ownerTimeZone.begin(accountID: fallback.matrixUserID)
         loadChatListSnapshot(accountID: fallback.matrixUserID)
+        betaFeatureState.beginAccountScope(fallback.matrixUserID)
+        if let betaFeatures { betaFeatureState.record(betaFeatures) }
         stage = .signedIn(fallback)
         launchFailureOutcome = nil
         renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
-        beginProduct(current)
+        beginProduct(current, restoredAccount: restoredAccount)
         Task { @MainActor [weak self] in
             guard let self,
                   let profile = await current.runtime.currentProfile(),
@@ -5885,6 +5904,17 @@ final class LiveAppModel {
         )
     }
 
+    private func readBetaFeatures(using client: NativeDomainClient, account: OIDCRestoredAccount) {
+        Task { @MainActor [weak self] in
+            guard let self, self.domainClient === client, !self.signOutInProgress else { return }
+            await self.betaFeatureState.refresh {
+                let me = try await client.me(for: account)
+                guard self.domainClient === client, !self.signOutInProgress else { throw CancellationError() }
+                return me.betaFeatures
+            }
+        }
+    }
+
     /// Pull-to-refresh and foreground return may repair discovery, a locked
     /// Keychain, or another temporary local failure. A definitive interrupted
     /// spend is never retried silently; Home keeps the one sign-in action.
@@ -5905,7 +5935,9 @@ final class LiveAppModel {
             try resume.account.reconcile(matrix: current.runtime.ticket)
             let refresh = try OIDCGrantRefresh(resuming: resume)
             guard context?.installation == current.installation else { return }
-            domainClient = makeDomainClient(refresh: refresh, metadata: metadata)
+            let client = makeDomainClient(refresh: refresh, metadata: metadata)
+            domainClient = client
+            readBetaFeatures(using: client, account: resume.account)
             domainRecoveryState = .available
             LiveFlowLog.session(.continuity, outcome: "account_service_restored_silently")
         } catch {
@@ -5918,7 +5950,7 @@ final class LiveAppModel {
         }
     }
 
-    private func beginProduct(_ current: Context) {
+    private func beginProduct(_ current: Context, restoredAccount: OIDCRestoredAccount?) {
         beginCompanyAccountScope(current.runtime.ticket.session.userID)
         let avatarThumbnailScope = MatrixAvatarThumbnailCache.shared.beginAccountScope(
             sessionGeneration: current.runtime.ticket.generation
@@ -5996,14 +6028,19 @@ final class LiveAppModel {
                 throw OIDCFailure.invalidConfiguration
             }
             let refresh: OIDCGrantRefresh
+            let account: OIDCRestoredAccount?
             if let established = current.domainRefresh {
                 refresh = established
+                account = restoredAccount
             } else {
                 let resume = try current.domainStore.resume(installation: marker)
                 try resume.account.reconcile(matrix: current.runtime.ticket)
                 refresh = try OIDCGrantRefresh(resuming: resume)
+                account = resume.account
             }
-            domainClient = makeDomainClient(refresh: refresh, metadata: metadata)
+            let client = makeDomainClient(refresh: refresh, metadata: metadata)
+            domainClient = client
+            if let account { readBetaFeatures(using: client, account: account) }
             domainRecoveryState = .available
         } catch {
             storeCommerce.reset()
@@ -7173,7 +7210,9 @@ final class LiveAppModel {
         guard domainClient == nil, let metadata else { return }
         do {
             let refresh = try OIDCGrantRefresh(resuming: resume)
-            domainClient = makeDomainClient(refresh: refresh, metadata: metadata)
+            let client = makeDomainClient(refresh: refresh, metadata: metadata)
+            domainClient = client
+            readBetaFeatures(using: client, account: resume.account)
             domainRecoveryState = .available
             LiveFlowLog.session(.continuity, outcome: "account_service_restored")
             Task { @MainActor [weak self] in
@@ -7249,7 +7288,10 @@ final class LiveAppModel {
                 LiveStoreCommerce.Target(id: agent.id, principal: agent.principal, name: agent.displayName,
                     roomID: liveMatrix?.rooms.first(where: { agentForRoom($0.roomID)?.id == agent.id })?.roomID)
             }
-            storeCommerce.configure(account: accountID, client: domainClient, targets: targets)
+            storeCommerce.configure(account: accountID, client: domainClient, targets: targets) { [weak self] in
+                guard let self, self.context?.runtime.ticket.session.userID == accountID else { return false }
+                return self.betaFeatures
+            }
         }
 
         if self.domainClient === domainClient,
@@ -7800,7 +7842,8 @@ final class LiveAppModel {
                     shortcutVisible: shortcutVisible,
                     canManageShortcut: canManageShortcut,
                     canStartChat: canStartChat,
-                    slug: app.app
+                    slug: app.app,
+                    isComingSoon: app.effectiveRosterState == .comingSoon
                 )
             }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {

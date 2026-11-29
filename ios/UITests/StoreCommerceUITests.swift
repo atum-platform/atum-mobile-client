@@ -20,6 +20,13 @@ final class StoreCommerceUITests: TranscriptUITestCase {
     private static let skillOwned = "Trợ lý này đã có kỹ năng."
     private static let purchasesClosed = "Chưa thể mua hàng"
     private static let renewalCancelled = "Đã hủy gia hạn. Quyền truy cập còn đến ngày hiển thị."
+    /// `desktop.atum.discover.comingSoon` in Vietnamese.
+    private static let comingSoon = "Sắp có"
+    private static let withoutBeta = ["-AtumScriptedBetaFeatures", "NO"]
+    private enum ScriptedIDs {
+        static let mai = "20000000-0000-4000-8000-0000000000a1"
+        static let lanAgent = "20000000-0000-4000-8000-0000000000b1"
+    }
 
     @MainActor
     func testDetailReviewConfirmSucceedsOnce() {
@@ -65,6 +72,47 @@ final class StoreCommerceUITests: TranscriptUITestCase {
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "store.purchased.purchase."))
         XCTAssertTrue(records.firstMatch.waitForExistence(timeout: 3))
         XCTAssertEqual(records.count, 1, "single-flight confirm recorded more than one purchase")
+    }
+
+    @MainActor
+    func testRevokingBetaWhileSkillReviewIsOpenRemovesConfirm() throws {
+        try FileManager.default.createDirectory(at: probeFolder, withIntermediateDirectories: true)
+        let revoke = probeFolder.appendingPathComponent("revoke-beta")
+        let app = launchStore("store.acquire",
+                              extra: ["-AtumUITestBetaRevocationFile", revoke.path] + probeArguments)
+        openItem("skill/nova", in: app)
+        let acquire = element(app, "store.detail.acquire")
+        XCTAssertTrue(acquire.waitForExistence(timeout: 10))
+        acquire.tap()
+        let confirm = element(app, "store.review.confirm")
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.isEnabled)
+
+        try Data().write(to: revoke, options: .atomic)
+        let soon = element(app, "store.detail.soon")
+        XCTAssertTrue(soon.waitForExistence(timeout: 10))
+        XCTAssertEqual(soon.label, Self.comingSoon)
+        XCTAssertFalse(soon.isEnabled)
+        XCTAssertFalse(confirm.exists)
+        XCTAssertFalse(element(app, "topup.entry").exists)
+        element(app, "store.review.back").tap()
+        XCTAssertTrue(element(app, "store.sheet").waitForExistence(timeout: 5))
+        XCTAssertTrue(soon.exists)
+        XCTAssertFalse(acquire.exists)
+        XCTAssertTrue(probeLines("store-actions.txt").isEmpty)
+    }
+
+    @MainActor
+    func testWithoutBetaPendingSkillForAnotherRecipientOpensPurchased() {
+        let app = launchStore("store.acquire", extra: Self.withoutBeta + ["-AtumScriptedOtherRecipientPending"])
+        openItem("skill/nova", in: app)
+        XCTAssertTrue(element(app, "store.detail.status").waitForExistence(timeout: 10))
+        XCTAssertFalse(element(app, "store.detail.soon").exists)
+        let purchased = element(app, "store.detail.purchased")
+        XCTAssertTrue(purchased.waitForExistence(timeout: 5))
+        purchased.tap()
+        XCTAssertTrue(element(app, "store.purchased").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "store.purchased.purchase.50000000-0000-4000-8000-000000000003").exists)
     }
 
     @MainActor
@@ -189,6 +237,127 @@ final class StoreCommerceUITests: TranscriptUITestCase {
             .firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(element(app, "store.renewal.cancel").exists)
         keepScreenshot("U-Store-9-renewal-cancelled-light-vi", of: app)
+    }
+
+    /// W4-Z2 (desktop #132): without beta features the hire and the skill
+    /// read "Coming soon" (dimmed, in place of the price) and still open;
+    /// the sheet keeps the description, with a disabled Coming soon
+    /// and no recipient, price or balance. The pet is unchanged. Light and
+    /// dark, default size and AX5.
+    @MainActor
+    func testWithoutBetaFeaturesHiresAndSkillsAreComingSoonAndPetsStayForSale() {
+        for size in ["UICTContentSizeCategoryL", Self.ax5Size] {
+            for dark in [false, true] {
+                let suffix = "\(dark ? "dark" : "light")-\(size == Self.ax5Size ? "ax5" : "default")-vi"
+                let app = launchStore("store.acquire", contentSize: size,
+                                      extra: Self.withoutBeta + ["-atum.appearance", dark ? "dark" : "light"])
+                XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
+                for id in ["skill/nova", "agent/scout"] {
+                    let row = element(app, "store.item.\(id)")
+                    let list = app.collectionViews.firstMatch
+                    for _ in 0..<6 where !(row.exists && row.isHittable) { list.swipeUp() }
+                    XCTAssertTrue(row.waitForExistence(timeout: 5), id)
+                    XCTAssertTrue(row.label.hasSuffix(Self.comingSoon), "\(id) row: \(row.label)")
+                    XCTAssertFalse(row.label.contains("Proton"), "\(id) row still shows a price: \(row.label)")
+                }
+                keepScreenshot("U-Store-Z2-rows-\(suffix)", of: app)
+
+                for id in ["skill/nova", "agent/scout"] {
+                    openItem(id, in: app)
+                    let soon = element(app, "store.detail.soon")
+                    XCTAssertTrue(soon.waitForExistence(timeout: 8), "\(id) sheet has no Coming soon")
+                    XCTAssertEqual(soon.label, Self.comingSoon)
+                    XCTAssertFalse(soon.isEnabled, "\(id) Coming soon is pressable")
+                    XCTAssertTrue(element(app, "store.detail.description").exists, "\(id) lost its description")
+                    XCTAssertFalse(element(app, "store.detail.acquire").exists, "\(id) offers Get")
+                    XCTAssertFalse(element(app, "store.detail.balance").exists, "\(id) shows the balance")
+                    XCTAssertFalse(element(app, "store.recipient.\(ScriptedIDs.mai)").exists, "\(id) asks for a recipient")
+                    XCTAssertFalse(element(app, "store.recipient.\(ScriptedIDs.lanAgent)").exists, "\(id) asks for a recipient")
+                    XCTAssertFalse(element(app, "topup.entry").exists, "\(id) offers a top-up")
+                    if id == "skill/nova" { keepScreenshot("U-Store-Z2-detail-\(suffix)", of: app) }
+                    element(app, "store.sheet.close").tap()
+                    XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 5))
+                }
+
+                if size == "UICTContentSizeCategoryL" {
+                    let pet = element(app, "store.item.pet/gigi")
+                    XCTAssertFalse(pet.label.contains(Self.comingSoon), "the pet is Coming soon: \(pet.label)")
+                    openItem("pet/gigi", in: app)
+                    let acquire = element(app, "store.detail.acquire")
+                    XCTAssertTrue(acquire.waitForExistence(timeout: 8), "a pet can no longer be got")
+                    XCTAssertTrue(acquire.isEnabled)
+                    XCTAssertFalse(element(app, "store.detail.soon").exists)
+                }
+                app.terminate()
+            }
+        }
+    }
+
+    /// r16, desktop #191: an app that cannot open dims only its tile and says
+    /// why in place of its subtitle: "Coming soon" for a coming-soon app,
+    /// "Unavailable" ("Chưa bán") otherwise. Light and dark.
+    @MainActor
+    func testDimmedAppRowsSayWhyInPlaceOfTheirSubtitle() {
+        for dark in [false, true] {
+            let app = launchStore("store.acquire",
+                                  extra: ["-AtumScriptedDimmedApps", "-atum.appearance", dark ? "dark" : "light"])
+            XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
+            let list = app.collectionViews.firstMatch
+            for (id, reason) in [("atlas", Self.comingSoon), ("orbit", "Chưa bán")] {
+                let row = element(app, "store.app.\(id)")
+                for _ in 0..<8 where !(row.exists && row.isHittable) { list.swipeUp() }
+                XCTAssertTrue(row.waitForExistence(timeout: 5), id)
+                XCTAssertEqual(row.label, "\(id.capitalized), \(reason)", "\(id) row")
+                XCTAssertFalse(row.label.contains("subtitle"), "\(id) still shows its subtitle")
+            }
+            keepScreenshot("U-Store-r16-dimmed-apps-\(dark ? "dark" : "light")-vi", of: app)
+            app.terminate()
+        }
+    }
+
+    /// What is already owned is never Coming soon: the owned hire keeps its
+    /// row, and the skill Mai owns keeps its row and its sheet. Without beta
+    /// features the sheet's picker lists only the assistants that own the
+    /// skill (Mai, not Lan), so each owner's chat stays reachable and nothing
+    /// new can be got. Default size, then AX5 light and dark.
+    @MainActor
+    func testWithoutBetaFeaturesOwnedItemsStayUsable() {
+        for (size, dark) in [("UICTContentSizeCategoryL", false), (Self.ax5Size, false), (Self.ax5Size, true)] {
+            let suffix = "\(dark ? "dark" : "light")-\(size == Self.ax5Size ? "ax5" : "default")-vi"
+            let app = launchStore("store.owned", contentSize: size,
+                                  extra: Self.withoutBeta + ["-atum.appearance", dark ? "dark" : "light"])
+            XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
+            if size == "UICTContentSizeCategoryL" {
+                let skill = element(app, "store.item.skill/nova")
+                XCTAssertTrue(skill.waitForExistence(timeout: 5))
+                XCTAssertFalse(skill.label.contains(Self.comingSoon), "an owned skill's row: \(skill.label)")
+                let hire = element(app, "store.item.agent/scout")
+                XCTAssertTrue(hire.waitForExistence(timeout: 5))
+                XCTAssertFalse(hire.label.contains(Self.comingSoon), "an owned hire's row: \(hire.label)")
+                XCTAssertTrue(hire.label.contains(Self.owned), "an owned hire's row: \(hire.label)")
+                keepScreenshot("U-Store-Z2-owned-rows-light-default-vi", of: app)
+            }
+            openItem("skill/nova", in: app)
+            let open = element(app, "store.detail.open")
+            XCTAssertTrue(open.waitForExistence(timeout: 8), "Mai owns the skill, so her chat opens from its sheet")
+            XCTAssertTrue(open.isHittable, "Open is clipped")
+            let mai = element(app, "store.recipient.\(ScriptedIDs.mai)")
+            XCTAssertTrue(mai.exists, "the owner is not listed")
+            XCTAssertTrue(mai.isSelected, "the owner is not chosen")
+            XCTAssertTrue(mai.label.contains(Self.owned), "the owner row: \(mai.label)")
+            XCTAssertFalse(element(app, "store.recipient.\(ScriptedIDs.lanAgent)").exists,
+                           "Lan doesn't own the skill and is offered it")
+            XCTAssertFalse(element(app, "store.detail.soon").exists)
+            XCTAssertFalse(element(app, "store.detail.acquire").exists)
+            XCTAssertFalse(element(app, "topup.entry").exists)
+            if size == Self.ax5Size {
+                let sheet = element(app, "store.sheet")
+                for _ in 0..<4 where !mai.isHittable { sheet.swipeUp() }
+                XCTAssertTrue(mai.isHittable, "the owner row is out of reach at AX5")
+            }
+            keepScreenshot("U-Store-Z2-owned-detail-\(suffix)", of: app)
+            app.terminate()
+        }
     }
 
     @MainActor
@@ -349,9 +518,14 @@ final class StoreCommerceUITests: TranscriptUITestCase {
         let row = element(app, "store.item.\(id)")
         let list = app.collectionViews.firstMatch
         for _ in 0..<6 where !(row.exists && row.isHittable) { list.swipeUp() }
-        XCTAssertTrue(row.waitForExistence(timeout: 3), "missing Store row \(id)")
+        XCTAssertTrue(row.isHittable, "Store row \(id) is outside the viewport")
+        let sheet = element(app, "store.sheet")
         row.tap()
-        XCTAssertTrue(element(app, "store.sheet").waitForExistence(timeout: 3))
+        if !sheet.waitForExistence(timeout: 8), row.isHittable {
+            // A tap can settle the list's scroll before opening the row.
+            row.tap()
+        }
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8), "Store row \(id) did not open its sheet")
     }
 
     /// Owner ruling 1: the pack sheet never shows a paid/bonus split or a rate.

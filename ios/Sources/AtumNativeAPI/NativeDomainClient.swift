@@ -133,6 +133,21 @@ public struct AgentsRead: Sendable {
         "/api/matrix/v1/store/apple/" + $0
     }
 
+    /// Sign-in already reads /me to establish the binding. A restored grant
+    /// can read it again and reconcile the answer against that same binding.
+    public func me(for account: OIDCRestoredAccount) async throws -> OIDCMe {
+        let result = try await response(url: MASHTTP.domainMeURL, method: "GET", body: nil,
+                                        maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144,
+                                        reportsAuthenticationFailure: false,
+                                        // Optional presentation read: a 401 keeps the cached flag and
+                                        // never forces a grant rotation that a retired client could
+                                        // race against its replacement (W4-Z1 review r1).
+                                        retriesUnauthenticated: false)
+        let me = try decode(OIDCMe.self, data: result.body)
+        try account.reconcile(me)
+        return me
+    }
+
     public func appleProducts() async throws -> AppleProductsResponse {
         try await appleRequest(AppleProductsResponse.self, operation: "products", body: nil)
     }
@@ -528,12 +543,13 @@ public struct AgentsRead: Sendable {
         try await storeRead(StorePurchasesResponse.self, path: "purchases")
     }
 
-    public func acquireStoreItem(_ attempt: StorePurchaseAttempt) async throws -> StorePurchaseResult {
+    public func acquireStoreItem(_ attempt: StorePurchaseAttempt,
+                                 dispatchGate: NativeDispatchGate? = nil) async throws -> StorePurchaseResult {
         let data = try await storeData(url: Self.baseURL.appendingPathComponent("store/purchases"),
             method: "POST", body: attempt.body, extraHeaders: [
                 StoreWire.capabilitiesHeader: StoreWire.capabilities,
                 "Idempotency-Key": attempt.idempotencyKey.rawValue
-            ])
+            ], dispatchGate: dispatchGate)
         let result = try StoreWire.decode(StorePurchaseResult.self, from: data)
         try attempt.validate(result)
         return result
@@ -553,10 +569,11 @@ public struct AgentsRead: Sendable {
         return try StoreWire.decode(type, from: data)
     }
 
-    private func storeData(url: URL, method: String, body: Data?, extraHeaders: [String: String]) async throws -> Data {
+    private func storeData(url: URL, method: String, body: Data?, extraHeaders: [String: String],
+                           dispatchGate: NativeDispatchGate? = nil) async throws -> Data {
         try await response(url: url, method: method, body: body,
             maximumRequestBodyBytes: 4096, maximumResponseBodyBytes: 1_048_576,
-            extraHeaders: extraHeaders).body
+            extraHeaders: extraHeaders, dispatchGate: dispatchGate).body
     }
 
     public func storeCatalog() async throws -> StoreCatalogResponse {
@@ -1610,6 +1627,7 @@ public struct AgentsRead: Sendable {
                           extraHeaders: [String: String] = [:],
                           acceptedStatuses: Set<Int> = [200],
                           reportsAuthenticationFailure: Bool = true,
+                          retriesUnauthenticated: Bool = true,
                           dispatchGate: NativeDispatchGate? = nil,
                           isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
         do { try Task.checkCancellation() }
@@ -1617,19 +1635,20 @@ public struct AgentsRead: Sendable {
         let firstToken = try await authorize(forceRefresh: false,
                                              reportsAuthenticationFailure: reportsAuthenticationFailure)
         try requireActiveTask()
-        if let dispatchGate, !dispatchGate() { throw NativeDispatchBlocked() }
         let first = try await perform(url: url, token: firstToken, method: method, body: body,
                                       companyWire: companyWire,
                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
                                       maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                      extraHeaders: extraHeaders, isCurrent: isCurrent)
+                                      extraHeaders: extraHeaders, dispatchGate: dispatchGate, isCurrent: isCurrent)
         try requireActiveTask()
         if acceptedStatuses.contains(first.status) { return first }
         if first.status == 422, acceptsAssistantNameRefusal {
             throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(first.body))
         }
         let firstFailure = try httpFailure(first)
-        guard firstFailure.response.error == .unauthenticated else { throw NativeDomainClientFailure.http(firstFailure) }
+        guard firstFailure.response.error == .unauthenticated, retriesUnauthenticated else {
+            throw NativeDomainClientFailure.http(firstFailure)
+        }
 
         // A domain 401 is the only automatic retry. The coordinator enforces
         // single-flight rotation and persists the replacement before exposure.
@@ -1637,12 +1656,11 @@ public struct AgentsRead: Sendable {
         let refreshedToken = try await authorize(forceRefresh: true,
                                                  reportsAuthenticationFailure: reportsAuthenticationFailure)
         try requireActiveTask()
-        if let dispatchGate, !dispatchGate() { throw NativeDispatchBlocked() }
         let second = try await perform(url: url, token: refreshedToken, method: method, body: body,
                                        companyWire: companyWire,
                                        maximumRequestBodyBytes: maximumRequestBodyBytes,
                                        maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                       extraHeaders: extraHeaders, isCurrent: isCurrent)
+                                       extraHeaders: extraHeaders, dispatchGate: dispatchGate, isCurrent: isCurrent)
         try requireActiveTask()
         if acceptedStatuses.contains(second.status) { return second }
         if second.status == 422, acceptsAssistantNameRefusal {
@@ -1786,6 +1804,7 @@ public struct AgentsRead: Sendable {
                          maximumResponseBodyBytes: Int,
                          extraHeaders: [String: String] = [:],
                          canSend: DeskSendCheck? = nil,
+                         dispatchGate: NativeDispatchGate? = nil,
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
         guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "POST", "PUT"].contains(method),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
@@ -1859,6 +1878,10 @@ public struct AgentsRead: Sendable {
                 // Authorization may have suspended, so check on every dispatch, including a 401 replay.
                 guard canSend?() != false, isCurrent() else {
                     continuation.resume(throwing: NativeDomainClientFailure.cancelled)
+                    return
+                }
+                if let dispatchGate, !dispatchGate() {
+                    continuation.resume(throwing: NativeDispatchBlocked())
                     return
                 }
                 operation.start(continuation)
@@ -1947,7 +1970,7 @@ public struct AgentsRead: Sendable {
         let phoneTail = String(url.path.dropFirst((phoneRoot + "/").count))
         if url.path == phoneRoot || (url.path.hasPrefix(phoneRoot + "/") && UUID(uuidString: phoneTail) != nil) { return url.query == nil }
         if url.path == Self.baseURL.path + "/cloud/controller-keys" { return url.query == nil }
-        let allowedPaths = [Self.agentsURL.path, Self.agentLifecycleURL.path,
+        let allowedPaths = [MASHTTP.domainMeURL.path, Self.agentsURL.path, Self.agentLifecycleURL.path,
                             Self.appsURL.path, Self.lookGalleryURL.path, Self.officialAccountsURL.path,
                             Self.storeCatalogURL.path,
                             Self.walletURL.path, Self.walletHistoryURL.path, Self.aliasLookupURL.path,

@@ -228,6 +228,27 @@ final class HomeShellUITests: TranscriptUITestCase {
         assertCompanySheetOpened(on: "ai", in: app)
     }
 
+    /// r16, desktop #132: without beta features Settings › Team Space is the
+    /// greyed page's own two lines, with no company, tab or way into a
+    /// workspace that would only land on Coming soon.
+    @MainActor
+    func testWithoutBetaFeaturesTeamSpaceSettingsIsComingSoon() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-AtumDebugSettings", "teamSpace", "-AtumScriptedBetaFeatures", "NO"]
+        app.launch()
+
+        XCTAssertTrue(element(app, "account.settings.teamSpace").waitForExistence(timeout: 15),
+                      "the Team Space entrance did not open its section")
+        XCTAssertTrue(element(app, "account.settings.teamSpace.comingSoon").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Sắp có"].exists)
+        XCTAssertTrue(app.staticTexts["Chỗ này chưa sẵn sàng."].exists)
+        for id in ["company", "open", "none", "tab.people", "tab.ai"] {
+            XCTAssertFalse(element(app, "account.settings.teamSpace." + id).exists, id)
+        }
+    }
+
     /// Review r1: from Home, with a Team Space channel retained behind it (a
     /// notification moved the person to Home) and the live-style tab callback,
     /// Settings › Team Space › a tab lands on Team Space's root with the

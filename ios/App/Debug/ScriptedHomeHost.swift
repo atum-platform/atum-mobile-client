@@ -42,6 +42,8 @@ struct ScriptedHomeHost: View {
     /// listing on the New assistant sheet (desktop D9). Without it the sheet
     /// has no shelf, as for an account the platform offers none.
     @State private var listingHire = ListingHireFlow()
+    @State private var betaFeatures = AtumDebugLaunch.scriptedBetaFeatures
+    @State private var topUp: ProtonTopUpContext?
     @MainActor private static var scriptedHireAttempts = 0
     @Environment(\.colorScheme) private var scheme
     private let design: LiveDesign
@@ -103,6 +105,12 @@ struct ScriptedHomeHost: View {
         }
     }
 
+    /// `-AtumScriptedBetaFeatures NO` (`AtumDebugLaunch.scriptedBetaFeatures`,
+    /// the same flag the Store and Researcher gates read): an account without
+    /// beta features sees desktop #132's Team Space gate. Every other
+    /// scripted walk keeps today's Team Space.
+    private var teamSpaceGate: TeamSpaceBetaGate { TeamSpaceBetaGate(betaFeatures: betaFeatures) }
+
     /// `-AtumScriptedSignInAgain`: the native domain sign-in has ended (W4-E3 bell).
     static var signInAgain: Bool { ProcessInfo.processInfo.arguments.contains("-AtumScriptedSignInAgain") }
 
@@ -111,7 +119,8 @@ struct ScriptedHomeHost: View {
             design.color("ground", scheme: scheme).ignoresSafeArea()
             RootTabs(router: router, design: design,
                      availability: PhoneTabAvailability(drive: ScriptedDrive.enabled, teamSpace: true),
-                     badges: PhoneTabBadges(teamSpace: scriptedTabBadge)) {
+                     badges: PhoneTabBadges(teamSpace: scriptedTabBadge),
+                     teamSpaceGate: teamSpaceGate) {
                 HomeScreen(
                     design: design,
                     router: router,
@@ -294,6 +303,7 @@ struct ScriptedHomeHost: View {
                     .accessibilityIdentifier("teamSpace.scripted.destination")
                     .toolbarVisibility(.hidden, for: .tabBar)
                 }
+                .teamSpaceComingSoon(teamSpaceGate, design: design)
             } account: {
                 AccountScreen(
                     design: design,
@@ -332,7 +342,8 @@ struct ScriptedHomeHost: View {
                     },
                     teamSpace: AccountTeamSpaceSummary.make(
                         companyName: scriptedTeamSpace.switcher.first(where: \.isActive)?.title,
-                        menu: scriptedTeamSpace.menu),
+                        menu: scriptedTeamSpace.menu)
+                        .gated(by: teamSpaceGate),
                     openTeamSpace: { router.openTeamSpaceSettings($0, companyID: scriptedCompany) }
                 )
             }
@@ -342,7 +353,19 @@ struct ScriptedHomeHost: View {
         // W4-AK2: the roster's place icons (`-AtumScriptedAgentPlace`); none by default.
         .environment(\.assistantPlaces, ScriptedAssistantProjections.places ?? AssistantPlaces.none)
         .focusEffectDisabled()
+        .environment(\.atumBetaFeatures, betaFeatures)
+        .environment(\.protonTopUp, topUp)
         .task { applyDebugSurface() }
+        .task {
+            guard AtumDebugLaunch.betaRevocationFile != nil else { return }
+            let purchases = ApplePurchaseCoordinator(
+                store: ScriptedApplePurchaseStore(), environment: .production, refreshWallet: {})
+            let store = ScriptedStoreAPI(mode: .acquire)
+            purchases.bind(accountID: ScriptedStoreAPI.account, api: ScriptedApplePurchasesAPI(store: store))
+            topUp = ProtonTopUpContext(purchases: purchases, balance: { nil },
+                                       betaFeatures: { [flag = $betaFeatures] in flag.wrappedValue })
+            if await AtumDebugLaunch.waitForBetaRevocation() { betaFeatures = false }
+        }
         // F2: the live shell's pop hooks (`AppRoot`), so a Back or swipe-back
         // here clears Router's typed room mirror exactly as the app does and
         // a second tap on the same row pushes again.

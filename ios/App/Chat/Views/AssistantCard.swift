@@ -142,6 +142,8 @@ struct AssistantCard: View {
     @Environment(\.showsConnectionGlyph) private var offline
     @Environment(\.assistantPlaces) private var places
     @Environment(\.assistantCompanions) private var companions
+    /// Desktop #145: without beta features "Find more skills" is greyed.
+    @Environment(\.atumBetaFeatures) private var betaFeatures
 
     private enum Field: Hashable {
         case name, what, who, instructions
@@ -891,13 +893,21 @@ struct AssistantCard: View {
                     .padding(.horizontal, kit.space(.s4))
             }
             if let onOpenStore {
+                // Desktop #145 (`skills-popover.tsx`): the assistant's skills
+                // stay listed; without beta features "Find more skills" is
+                // greyed, disabled and ends in "Coming soon".
                 Button { onOpenStore(.skills) } label: {
                     HStack(spacing: kit.space(.s2)) {
                         Text(copy.text(.findSkills))
                         Spacer(minLength: kit.space(.s2))
-                        Image(atum.symbol(.arrowUpRight))
-                            .foregroundStyle(atum.color(.muted, scheme: scheme))
-                            .accessibilityHidden(true)
+                        if betaFeatures {
+                            Image(atum.symbol(.arrowUpRight))
+                                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                                .accessibilityHidden(true)
+                        } else {
+                            Text(design.text("desktop.surfaces.comingSoon"))
+                                .font(.footnote)
+                        }
                     }
                     .frame(minHeight: 44)
                     .padding(.horizontal, kit.space(.s4))
@@ -905,7 +915,13 @@ struct AssistantCard: View {
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .accessibilityIdentifier("assistant.card.skills.find")
+                // Desktop `disabled:opacity-50`, read as "Find more skills: Coming soon".
+                .opacity(betaFeatures ? 1 : 0.5)
+                .disabled(!betaFeatures)
+                .accessibilityLabel(betaFeatures ? copy.text(.findSkills)
+                    : copy.text(.findSkills) + ": " + design.text("desktop.surfaces.comingSoon"))
+                .accessibilityIdentifier(betaFeatures ? "assistant.card.skills.find"
+                                                      : "assistant.card.skills.find.soon")
             }
         }
     }
