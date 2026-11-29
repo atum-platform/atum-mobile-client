@@ -52,9 +52,11 @@ bundle with its upstream README and checksum pin.
 Review round 2 adds a twelve-megapixel source and two-layer viewport budget
 check, corrupt-layer and thumbnail-rejection fallback checks, an interleaved
 catalog-withdrawal test, and room subscription and release tests. The native
-package and focused XCTest sources pass direct Swift type-checks. The changed
-app sources pass Swift parsing. The focused SwiftPM run uses the shared build
-lock with two jobs.
+package and focused XCTest sources passed direct Swift type-checks. The changed
+app sources passed Swift parsing. The native SwiftPM builder ran `LookPackTests`,
+`LookAssetTests`, `RoomLookTests` and `NativeDomainClientTests` under the shared
+build lock with two jobs. All 137 tests passed and SwiftPM exited 0. The public
+guard also exited 0 on the implementation commit.
 
 The physical iPhone path remains unverified. It needs a signed-in desktop/phone
 pair to confirm how quickly the selected room's sync cache reflects updates in
