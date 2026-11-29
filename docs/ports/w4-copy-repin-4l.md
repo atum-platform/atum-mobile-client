@@ -1,7 +1,7 @@
 # Wave 4l chat parity export repin
 
-The iPhone imports desktop `e9b1562ba1725c663911c31223905dc6203e0bd6` from
-desktop PR #196 with `scripts/import-design-exports`. The manifest SHA-256 is
+The iPhone imports desktop `a0e27fd70c15ab741295288bc5b1e89d71e872bd`, the merge
+commit of desktop PR #196 (same tree as its head `e9b1562b`), with `scripts/import-design-exports`. The manifest SHA-256 is
 `3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0`.
 This revision includes waves 4m and 4n. The catalog and copy contract grow
 from 4,229 to 4,360 keys. The comparison found zero removed keys and zero
@@ -75,3 +75,7 @@ The outbound guard runs against the committed head with
 `python3 scripts/public_guard.py --base origin/main --head HEAD`.
 Hosted Swift and iOS checks still need to compile the readers and run the
 search, trust, room-upgrade, and Discover assertions.
+
+## Pin moved to the #196 merge commit (29 Nov)
+
+Desktop #196 merged as `a0e27fd7` after all 29 checks passed on `e9b1562b`. The two commits have identical trees, so `scripts/import-design-exports a0e27fd7 --source ~/projects/atum-desktop` changed only `atum-design.lock`'s revision; the manifest SHA-256 is unchanged (`3c52af79…`). `--verify` exits 0, and `tests/test_copy_keys_in_pin.py` now expects the merge commit.
