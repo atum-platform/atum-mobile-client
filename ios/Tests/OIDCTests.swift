@@ -368,7 +368,7 @@ final class OIDCTests: XCTestCase {
             try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: ["issuer": metadata.issuer, "subject": subject, "principal": "00000000-0000-4000-8000-038d3d87b15e"]))
         }
         let binding = try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: me("synthetic-subject"), clients: client)
-        // Platform #946: `/me` gains `betaFeatures`; older servers omit it. Other unknown fields stay rejected.
+        // Platform #946: `/me` gains `betaFeatures`; older servers omit it.
         func meJSON(_ extra: [String: Any]) throws -> OIDCMe {
             var body: [String: Any] = ["issuer": metadata.issuer, "subject": "synthetic-subject", "principal": "00000000-0000-4000-8000-038d3d87b15e"]
             body.merge(extra) { $1 }
@@ -379,7 +379,6 @@ final class OIDCTests: XCTestCase {
         XCTAssertFalse(try meJSON(["betaFeatures": false]).betaFeatures)
         XCTAssertNoThrow(try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: meJSON(["betaFeatures": true]), clients: client))
         XCTAssertThrowsError(try meJSON(["betaFeatures": "yes"]))
-        XCTAssertThrowsError(try meJSON(["somethingElse": 1]))
         XCTAssertThrowsError(try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: me("another-subject"), clients: client))
         XCTAssertThrowsError(try OIDCAccountBinding.bind(matrix: domainID, domain: matrixID, me: me("synthetic-subject"), clients: client))
         var lifecycle = OIDCDomainLifecycle()
@@ -389,6 +388,39 @@ final class OIDCTests: XCTestCase {
         XCTAssertEqual(matrixID.subject, "synthetic-subject") // Domain has no Matrix teardown operation.
         XCTAssertTrue(lifecycle.start()); XCTAssertTrue(lifecycle.cancel()); XCTAssertEqual(lifecycle.state, .signedOut)
         XCTAssertNil(lifecycle.binding)
+    }
+
+    func testMeAcceptsAdditiveFieldsAndValidatesIdentity() throws {
+        let issuer = "https://issuer.example.org"
+        let principal = "00000000-0000-4000-8000-038d3d87b15e"
+        let fields: [String: Any] = [
+            "issuer": issuer, "subject": "synthetic-subject", "principal": principal,
+            "betaFeatures": true, "handle": "synthetic", "legacy": NSNull(),
+            "futureIdentityMetadata": ["version": 2, "aliases": ["synthetic"]]
+        ]
+        func decode(_ fields: [String: Any]) throws -> OIDCMe {
+            try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let me = try decode(fields)
+        XCTAssertEqual(me.issuer, issuer)
+        XCTAssertEqual(me.subject, "synthetic-subject")
+        XCTAssertEqual(me.principal.rawValue, principal)
+        XCTAssertTrue(me.betaFeatures)
+
+        let invalid: [String: [Any]] = [
+            "issuer": ["http://issuer.example.org", "https://", "https://" + String(repeating: "a", count: 2041)],
+            "subject": ["", String(repeating: "a", count: 1025), 1],
+            "principal": ["not-a-uuid", principal.uppercased(), NSNull()]
+        ]
+        for (key, values) in invalid {
+            var body = fields
+            body.removeValue(forKey: key)
+            XCTAssertThrowsError(try decode(body), "Missing \(key)")
+            for value in values {
+                body[key] = value
+                XCTAssertThrowsError(try decode(body), "Invalid \(key)")
+            }
+        }
     }
 
     func testFrozenClientBindingAndDomainFixtures() throws {

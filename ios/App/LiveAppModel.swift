@@ -279,10 +279,10 @@ final class LiveAppModel {
     @ObservationIgnored private var scenePhaseToken: LiveScenePhaseRelay.Token?
     private(set) var activeAgentScreen: AgentScreen?
 
-    private let marker = OIDCInstallationMarker()
-    private let recovery = MatrixRecoveryKeychain()
+    private let marker: OIDCInstallationMarker
+    private let recovery: MatrixRecoveryKeychain
     private let recoverySavedStore = LiveRecoverySavedStore()
-    @ObservationIgnored private let localSignOut = try? LocalSignOutCoordinator()
+    @ObservationIgnored private let localSignOut: LocalSignOutCoordinator?
     private let transport = MASHTTP()
     /// The vendored copy pack, read once for the roster's waiting line.
     private let copyCatalog = try? AtumCopy()
@@ -351,8 +351,25 @@ final class LiveAppModel {
     }
 
     init(domainClient: NativeDomainClient? = nil) {
+        marker = OIDCInstallationMarker()
+        recovery = MatrixRecoveryKeychain()
+        localSignOut = try? LocalSignOutCoordinator()
         self.domainClient = domainClient
     }
+
+    #if DEBUG
+    init(domainStatusRuntime: MatrixLiveRuntime, installation: OIDCInstallation,
+         sessionStore: MatrixSessionKeychain, domainStore: OIDCDomainKeychain,
+         marker: OIDCInstallationMarker, recovery: MatrixRecoveryKeychain,
+         localSignOut: LocalSignOutCoordinator) {
+        self.marker = marker
+        self.recovery = recovery
+        self.localSignOut = localSignOut
+        context = Context(installation: installation, sessionStore: sessionStore,
+                          domainStore: domainStore, runtime: domainStatusRuntime, domainRefresh: nil)
+        stage = .domainRequired(.domainUnavailable)
+    }
+    #endif
 
     /// Directory-proven bare handles. Observation tracks reads through handle(for:)
     /// and ownHandle, including asynchronous backfill after a search has returned.
@@ -953,27 +970,39 @@ final class LiveAppModel {
             stage = .unavailable
             return .failed
         } catch {
-            // A staging failure rolls the active namespace back. Recompose the
-            // current product instead of pretending sign-out succeeded.
+            // A staging failure rolls the active namespace back. A half-signed-in
+            // runtime must be reopened before it can publish a product.
             let remaining = context ?? current
             context = remaining
             personalChatRestoreSession.abortSignOut(installationID: remaining.installation.id)
             signOutInProgress = false
-            publishSignedIn(remaining)
+            if case .domainRequired = stage {
+                launchFailureOutcome = .retryLaunch
+                stage = .recoveryRequired
+            } else {
+                publishSignedIn(remaining)
+            }
             if let interruption = error as? RecoverySignOutInterruption { return .interrupted(interruption) }
             signOutFailureToken &+= 1
             return .failed
         }
     }
 
-    /// O4's escape from the quiet can't-connect screen. If bootstrap already
-    /// opened an exact session, use the ordinary transactional sign-out. If
+    /// Escape from the domain-required or the quiet can't-connect screen. If
+    /// an exact session is open, use the ordinary transactional sign-out. If
     /// it failed before that context existed, move any blocking credentials
     /// and marker into the lossless stranded-session archive instead. The
     /// Matrix store and a surviving recovery key are deliberately retained;
     /// the person reaches Welcome without an unsafe broad delete.
     @discardableResult
     func signOutFromStatus(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false) async -> AccountSignOutResult {
+        switch stage {
+        case .domainRequired, .recoveryRequired, .unavailable:
+            break
+        default:
+            signOutFailureToken &+= 1
+            return .failed
+        }
         if context != nil {
             return await signOut(confirmedRecoverySaved: confirmedRecoverySaved,
                                  allowUnfinishedRecovery: allowUnfinishedRecovery)
@@ -5507,7 +5536,7 @@ final class LiveAppModel {
     }
 
     func retryBootstrap() async {
-        guard !isBusy else { return }
+        guard !isBusy, !signOutInProgress else { return }
         lastLaunchAttemptAt = Date()
         if case .recoveryRequired = stage {
             // 0.20: this screen is never a dead end. Release the current
@@ -5536,7 +5565,7 @@ final class LiveAppModel {
         guard case .signedOut = stage, !isBusy,
               let clients, let metadata else { return }
         LiveAuthDiagnostics.clear()
-        var failurePhase = "matrix_preflight"
+        var failurePhase: StaticString = "matrix_preflight"
         let generation = UUID()
         let reader = MatrixSessionReader(clients: clients, metadata: metadata)
         let prospectiveDomain = OIDCDomainKeychain(generation: generation,
@@ -5625,7 +5654,7 @@ final class LiveAppModel {
     }
 
     func continueDomainSignIn() async {
-        guard case .domainRequired = stage, let context,
+        guard case .domainRequired = stage, !signOutInProgress, let context,
               let clients, let metadata else { return }
         LiveAuthDiagnostics.clear()
         do {
@@ -5740,7 +5769,7 @@ final class LiveAppModel {
             stage = .unavailable
             return
         }
-        var failurePhase = "bootstrap_configuration"
+        var failurePhase: StaticString = "bootstrap_configuration"
         let clients: MASPublicClients
         let metadata: MASMetadata
         do {

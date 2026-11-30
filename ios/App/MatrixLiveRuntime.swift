@@ -85,12 +85,12 @@ final class MatrixLiveRuntime {
     // Tests inject a loopback client and receipt storage for unsigned simulator runs.
     convenience init(loopbackClient: Client, ticket: MatrixCustodyTicket, reader: MatrixSessionReader,
                      sessionStore: MatrixSessionKeychain, recoverySaveStore: MatrixRecoverySaveStore,
-                     recoveryOperations: MatrixRecoveryOperationGate) throws {
+                     recoveryOperations: MatrixRecoveryOperationGate, marker: OIDCInstallationMarker? = nil) throws {
         let delegate = MatrixLiveSessionDelegate(session: try loopbackClient.session())
         try delegate.activate(reader: reader, ticket: ticket)
         self.init(client: loopbackClient, ticket: ticket, isLocalSearchAvailable: false, reader: reader,
                   delegate: delegate, sessionStore: sessionStore,
-                  marker: OIDCInstallationMarker(probeID: ticket.generation),
+                  marker: marker ?? OIDCInstallationMarker(probeID: ticket.generation),
                   recoveryStore: MatrixRecoveryKeychain(), recoverySaveStore: recoverySaveStore,
                   recoveryOperations: recoveryOperations)
     }
@@ -647,7 +647,13 @@ final class MatrixLiveRuntime {
     func endRecoverySignOut() { recoveryOperations.endSignOut() }
 
     func requireRecoverySignOutReceipt(allowUnfinishedRecovery: Bool) throws -> Bool {
-        try requireCurrent()
+        do {
+            try requireCurrent()
+        } catch MatrixCustodyFailure.expired {
+            // Local deletion may proceed after access expiry with the exact
+            // stored ticket and installation still in custody.
+            try sessionStore.recheck(ticket, marker: marker)
+        }
         return try recoveryOperations.requireSignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery) {
             try recoverySignOutRecord()
         }

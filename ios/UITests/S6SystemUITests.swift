@@ -103,8 +103,10 @@ final class S6SystemUITests: TranscriptUITestCase {
         let domain = launchS6("status.domain")
         XCTAssertTrue(element(domain, "status.screen").waitForExistence(timeout: 15))
         XCTAssertTrue(domain.buttons["Tiếp tục"].exists)
-        XCTAssertFalse(domain.buttons["Đăng xuất"].exists)
+        XCTAssertTrue(domain.buttons["Đăng xuất"].exists)
         keepScreenshot("U-S6-5-status-domain-light-vi", of: domain)
+        domain.buttons["Đăng xuất"].tap()
+        XCTAssertTrue(element(domain, "welcome.screen").waitForExistence(timeout: 3))
         domain.terminate()
 
         let ax = launchS6("status.cant-connect", contentSize: Self.ax5Size)

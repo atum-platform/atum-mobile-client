@@ -176,12 +176,12 @@ public enum OIDCVerifier {
 public struct OIDCMe: Decodable, Sendable, Equatable {
     public let issuer, subject: String
     public let principal: NativeID
-    /// Platform #946 adds `betaFeatures` to the native `/me` read (true for an
-    /// internal-audience account). Absent on older servers, so it defaults to
-    /// false; the closed field set still rejects anything else.
+    /// True for an internal-audience account. Older servers omit it.
     public let betaFeatures: Bool
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self); try c.closed(["issuer", "subject", "principal", "betaFeatures"])
+        try self.init(fields: decoder.openFields())
+    }
+    fileprivate init(fields c: KeyedDecodingContainer<Field>) throws {
         issuer = try c.string("issuer", minimum: 9, maximum: 2048, pattern: "https://[!-~]+")
         subject = try c.string("subject", minimum: 1, maximum: 1024); principal = try c.value("principal")
         betaFeatures = try c.optional("betaFeatures", as: Bool.self) ?? false
@@ -238,7 +238,10 @@ public struct OIDCBindingFacts: Decodable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self); try c.closed(["matrixClientId", "domainClientId", "matrixIdToken", "domainIdToken", "me"])
         let clients = try MASPublicClients(matrix: c.value("matrixClientId"), domain: c.value("domainClientId"))
-        let matrix: Token = try c.value("matrixIdToken"), domain: Token = try c.value("domainIdToken"), me: OIDCMe = try c.value("me")
+        let matrix: Token = try c.value("matrixIdToken"), domain: Token = try c.value("domainIdToken")
+        let meFields = try c.nestedContainer(keyedBy: Field.self, forKey: Field("me"))
+        try meFields.closed(["issuer", "subject", "principal", "betaFeatures"])
+        let me = try OIDCMe(fields: meFields)
         guard matrix.audience == clients.matrix, domain.audience == clients.domain,
               matrix.issuer == domain.issuer, domain.issuer == me.issuer,
               matrix.subject == domain.subject, domain.subject == me.subject else { throw ContractViolation.invariant }

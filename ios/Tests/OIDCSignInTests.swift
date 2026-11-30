@@ -148,7 +148,8 @@ final class OIDCSignInTests: XCTestCase {
                 let keys = try JSONSerialization.data(withJSONObject: ["keys": [["kty": "EC", "kid": "p2-signin",
                     "crv": "P-256", "x": bytes.subdata(in: 1..<33).base64URL, "y": bytes.subdata(in: 33..<65).base64URL]]])
                 let whoami = try JSONSerialization.data(withJSONObject: ["user_id": "@p2-synthetic:atum.invalid", "device_id": "P2-DEVICE"])
-                var meFields: [String: Any] = ["issuer": metadata.issuer, "subject": meSubject, "principal": principal]
+                var meFields: [String: Any] = ["issuer": metadata.issuer, "subject": meSubject,
+                                               "principal": principal, "handle": "synthetic"]
                 meFields["betaFeatures"] = betaFeatures
                 let me = try JSONSerialization.data(withJSONObject: meFields)
                 let tokenURL = metadata.tokenEndpoint, keysURL = metadata.jwksURI, revokeURL = metadata.revocationEndpoint
@@ -262,7 +263,8 @@ final class OIDCSignInTests: XCTestCase {
         let client = NativeDomainClient(testAuthorization: { _ in "restored-domain" },
                                         protocolClasses: [MASProtocol.self])
         let body = try JSONSerialization.data(withJSONObject: ["issuer": fixture.metadata.issuer,
-            "subject": restored.account.subject, "principal": fixture.principal, "betaFeatures": true])
+            "subject": restored.account.subject, "principal": fixture.principal, "betaFeatures": true,
+            "handle": "synthetic", "futureIdentityMetadata": ["version": 2]])
         MASProtocol.state.handler = { request in
             XCTAssertEqual(request.url, MASHTTP.domainMeURL)
             XCTAssertEqual(request.httpMethod, "GET")
@@ -297,7 +299,10 @@ final class OIDCSignInTests: XCTestCase {
             if force { forcedRefreshes += 1 }
             return "restored-domain"
         }, protocolClasses: [MASProtocol.self])
-        let unauthenticated = Data("{\"error\":\"matrix_401\"}".utf8)
+        let unauthenticated = Data(#"{"error":"matrix_401","details":{"reason":"expired","futureDetail":null},"futureErrorMetadata":{}}"#.utf8)
+        XCTAssertThrowsError(try NativeHTTPFailure(status: 401, headers: [:], body: unauthenticated)) {
+            XCTAssertEqual($0 as? ContractViolation, .unknownField)
+        }
         MASProtocol.state.reset()
         MASProtocol.state.handler = { _ in .init(status: 401, chunks: [unauthenticated]) }
         do {
@@ -306,10 +311,23 @@ final class OIDCSignInTests: XCTestCase {
         } catch let failure as NativeDomainClientFailure {
             guard case let .http(http) = failure else { return XCTFail("Unexpected failure \(failure)") }
             XCTAssertEqual(http.response.error, .unauthenticated)
+            XCTAssertEqual(http.response.details?.reason, "expired")
         }
         XCTAssertEqual(authorizations, 1)
         XCTAssertEqual(forcedRefreshes, 0)
         XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == MASHTTP.domainMeURL }.count, 1)
+
+        for body in [#"{"futureErrorMetadata":{}}"#,
+                     #"{"error":"matrix_401","details":{"reason":42,"futureDetail":null}}"#,
+                     #"{"error":"matrix_503","futureErrorMetadata":{}}"#] {
+            MASProtocol.state.handler = { _ in .init(status: 401, chunks: [Data(body.utf8)]) }
+            do {
+                _ = try await client.me(for: restored.account)
+                XCTFail("Accepted a malformed identity error response")
+            } catch {
+                XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
+            }
+        }
     }
 
     @MainActor func testSubjectMismatchRevokesOnlyDomainAndNeverLinks() async throws {
@@ -349,6 +367,7 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertTrue(revocations.allSatisfy { $0.httpMethod == "POST" && $0.value(forHTTPHeaderField: "Authorization") == nil })
         let next = fixture.store()
         XCTAssertThrowsError(try next.load())
+        XCTAssertTrue(try next.hasRecordForLocalSignOut())
         XCTAssertThrowsError(try next.resume(installation: fixture.marker))
         XCTAssertThrowsError(try next.remove())
         let before = fixture.issued.count
@@ -361,6 +380,7 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(MASProtocol.state.requests.count, 2)
         XCTAssertTrue(MASProtocol.state.requests.allSatisfy { $0.url == fixture.metadata.revocationEndpoint })
         XCTAssertNil(try next.load())
+        XCTAssertFalse(try next.hasRecordForLocalSignOut())
         try await fixture.store().revokeUnbound(using: fixture.transport)
         XCTAssertEqual(MASProtocol.state.requests.count, 2) // No duplicate cleanup after removal.
         XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")

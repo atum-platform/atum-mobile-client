@@ -131,7 +131,7 @@ struct AppRoot: View {
             case let .domainRequired(notice):
                 S6StatusScreen(design: design, kind: .domain(notice),
                                busy: signInAttempt.isInProgress,
-                               retry: beginDomainSignIn, signOut: nil)
+                               retry: beginDomainSignIn, signOut: beginStatusSignOut)
             case let .signedIn(account):
                 if router.pendingDeepLinkIsCold {
                     // A cold notification holds the boot screen no longer
@@ -357,7 +357,7 @@ struct AppRoot: View {
     }
 
     private func beginDomainSignIn() {
-        guard signInAttempt.begin() else { return }
+        guard !model.signOutInProgress, signInAttempt.begin() else { return }
         Task {
             await model.continueDomainSignIn()
             signInAttempt.finish(signInOutcome)
@@ -382,6 +382,7 @@ struct AppRoot: View {
     }
 
     private func beginStatusSignOut() {
+        guard !signInAttempt.isInProgress, !model.signOutInProgress else { return }
         if model.statusRequiresRecoverySave {
             statusRecoverySheet = true
         } else {

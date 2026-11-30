@@ -46,6 +46,13 @@ import Security
         guard envelope?.revoking != true else { throw OIDCGrantFailure.reauthenticationRequired }
         return envelope?.grant
     }
+
+    /// Pending revocation blocks use of the grant, but local sign-out still
+    /// needs to remove that validated record without a network round trip.
+    func hasRecordForLocalSignOut() throws -> Bool {
+        try loadEnvelope() != nil
+    }
+
     private func loadEnvelope() throws -> Envelope? {
         var query = match
         query[kSecMatchLimit as String] = kSecMatchLimitOne

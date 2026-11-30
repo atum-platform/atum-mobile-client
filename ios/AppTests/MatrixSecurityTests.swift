@@ -526,6 +526,83 @@ final class MatrixSecurityTests: XCTestCase {
         gate.endSignOut()
     }
 
+    func testDomainStatusSignOutReturnsToWelcomeAndRemovesBothGrants() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = OIDCInstallationMarker(directory: directory.appendingPathComponent("identity"))
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let directories = MatrixStoreDirectory(root: directory.appendingPathComponent("matrix"))
+        let paths = try directories.createPrepared(generation: installation.generation)
+        for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+            try Data([1]).write(to: paths.data.appendingPathComponent(name),
+                                options: .completeFileProtectionUntilFirstUserAuthentication)
+        }
+
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let client = try await fixtureClient(endpoint, device: "PHONE", autoCrossSigning: false, oauth: true)
+        await client.encryption().waitForE2eeInitializationTasks()
+        let (clients, metadata) = try custodyConfiguration()
+        let envelope = try await custodyEnvelope(client: client, clients: clients, metadata: metadata,
+                                                 installation: installation)
+        let keychain = FixtureSignOutKeychain()
+        let matrixItem = MatrixCustodyRecord.match.merging([
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: try JSONEncoder().encode(envelope)
+        ]) { _, new in new }
+        XCTAssertEqual(keychain.add(matrixItem), errSecSuccess)
+
+        let generation = installation.generation
+        let grant = OIDCStoredGrant(generation: generation, issuer: metadata.issuer, clientID: clients.domain,
+                                    subject: envelope.subject, accessToken: "fixture-domain",
+                                    refreshToken: "fixture-domain-refresh", expiresAt: envelope.session.expiresAt,
+                                    phase: .ready, attempt: nil)
+        let pending = try JSONSerialization.jsonObject(with: JSONEncoder().encode(grant))
+        let domainItem: [String: Any] = [
+            kSecAttrService as String: OIDCDomainKeychain.service, kSecAttrAccount as String: generation.uuidString,
+            kSecAttrAccessGroup as String: OIDCDomainKeychain.accessGroup,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrSynchronizable as String: false,
+            kSecValueData as String: try JSONSerialization.data(withJSONObject: [
+                "version": 1, "grant": pending, "revoking": true
+            ])
+        ]
+        XCTAssertEqual(keychain.add(domainItem), errSecSuccess)
+
+        let reader = MatrixSessionReader(clients: clients, metadata: metadata, operations: keychain)
+        let ticket = try reader.loadCurrent()
+        let sessionStore = MatrixSessionKeychain(generation: generation, clients: clients,
+                                                 metadata: metadata, operations: keychain)
+        let domainStore = OIDCDomainKeychain(generation: generation, clients: clients,
+                                             metadata: metadata, operations: keychain)
+        let recovery = MatrixRecoveryKeychain(operations: keychain)
+        let runtime = try MatrixLiveRuntime(loopbackClient: client, ticket: ticket, reader: reader,
+                                            sessionStore: sessionStore,
+                                            recoverySaveStore: MatrixRecoverySaveStore(ticket: ticket, operations: keychain),
+                                            recoveryOperations: MatrixRecoveryOperationGate(), marker: marker)
+        let localSignOut = LocalSignOutCoordinator(marker: marker, directories: directories, keychain: keychain,
+                                                   journalDirectory: directory.appendingPathComponent("signout"))
+        let model = LiveAppModel(domainStatusRuntime: runtime, installation: installation,
+                                 sessionStore: sessionStore, domainStore: domainStore, marker: marker,
+                                 recovery: recovery, localSignOut: localSignOut)
+
+        XCTAssertEqual(model.stage, .domainRequired(.domainUnavailable))
+        XCTAssertThrowsError(try domainStore.load()) {
+            XCTAssertEqual($0 as? OIDCGrantFailure, .reauthenticationRequired)
+        }
+        let result = await model.signOutFromStatus(confirmedRecoverySaved: false)
+        guard case .signedOut = result else { return XCTFail("Domain status sign-out did not complete") }
+
+        XCTAssertEqual(model.stage, .signedOut(nil))
+        XCTAssertNoThrow(try reader.requireAbsent())
+        XCTAssertNoThrow(try domainStore.requireAbsentForExplicitSignIn())
+        XCTAssertNil(try marker.load())
+        XCTAssertFalse(directories.hasActiveStore(generation: generation))
+        XCTAssertTrue(keychain.isEmpty)
+    }
+
     func testPinnedBinaryResetDeletesRecoveryBeforeOAuthApproval() async throws {
         let server = try SecurityFixtureHomeserver()
         defer { server.stop() }
@@ -586,23 +663,10 @@ final class MatrixSecurityTests: XCTestCase {
 
         // Use the real SDK client, session guards and receipt codec with
         // isolated in-memory Keychain operations.
-        let clients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z")
-        let url = try XCTUnwrap(URL(string: "https://login.example.org"))
-        let metadata = MASMetadata(issuer: url.absoluteString, authorizationEndpoint: url,
-                                   tokenEndpoint: url, jwksURI: url, revocationEndpoint: url,
-                                   signingAlgorithms: ["ES256"])
-        let session = try client.session()
-        let stored = MatrixStoredSession(userID: session.userId, deviceID: session.deviceId,
-                                         homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
-                                         accessToken: session.accessToken, refreshToken: "fixture-refresh",
-                                         expiresAt: Date().addingTimeInterval(600))
-        let curveKey = await encryption.curve25519Key()
-        let signingKey = await encryption.ed25519Key()
-        let envelope = MatrixCustodyRecord.Envelope(
-            version: 1, installationID: UUID(), generation: UUID(), issuer: metadata.issuer,
-            subject: "fixture", session: stored, passphrase: Data(repeating: 42, count: 32).base64EncodedString(),
-            phase: .ready, deviceKeys: .init(curve: try XCTUnwrap(curveKey), ed: try XCTUnwrap(signingKey))
-        )
+        let (clients, metadata) = try custodyConfiguration()
+        let installation = OIDCInstallation(id: UUID(), generation: UUID())
+        let envelope = try await custodyEnvelope(client: client, clients: clients, metadata: metadata,
+                                                 installation: installation)
         let reader = MatrixSessionReader(clients: clients, metadata: metadata,
                                          operations: try FixtureCustodyReader(envelope))
         let ticket = try reader.loadCurrent()
@@ -612,6 +676,32 @@ final class MatrixSecurityTests: XCTestCase {
             sessionStore: MatrixSessionKeychain(generation: ticket.generation, clients: clients, metadata: metadata),
             recoverySaveStore: MatrixRecoverySaveStore(ticket: ticket, operations: keychain),
             recoveryOperations: gate
+        )
+    }
+
+    private func custodyConfiguration() throws -> (MASPublicClients, MASMetadata) {
+        let clients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z")
+        let url = try XCTUnwrap(URL(string: "https://login.example.org"))
+        let metadata = MASMetadata(issuer: url.absoluteString, authorizationEndpoint: url,
+                                   tokenEndpoint: url, jwksURI: url, revocationEndpoint: url,
+                                   signingAlgorithms: ["ES256"])
+        return (clients, metadata)
+    }
+
+    private func custodyEnvelope(client: Client, clients: MASPublicClients, metadata: MASMetadata,
+                                 installation: OIDCInstallation) async throws -> MatrixCustodyRecord.Envelope {
+        let session = try client.session()
+        let stored = MatrixStoredSession(userID: session.userId, deviceID: session.deviceId,
+                                         homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
+                                         accessToken: session.accessToken, refreshToken: "fixture-refresh",
+                                         expiresAt: Date().addingTimeInterval(600))
+        let encryption = client.encryption()
+        let curveKey = await encryption.curve25519Key()
+        let signingKey = await encryption.ed25519Key()
+        return MatrixCustodyRecord.Envelope(
+            version: 1, installationID: installation.id, generation: installation.generation, issuer: metadata.issuer,
+            subject: "fixture", session: stored, passphrase: Data(repeating: 42, count: 32).base64EncodedString(),
+            phase: .ready, deviceKeys: .init(curve: try XCTUnwrap(curveKey), ed: try XCTUnwrap(signingKey))
         )
     }
 
@@ -716,6 +806,55 @@ private struct FixtureCustodyReader: MatrixKeychainReading {
         }
         let item = attributes.merging([kSecValueData as String: encoded]) { _, new in new }
         return (errSecSuccess, item as CFDictionary)
+    }
+}
+
+private final class FixtureSignOutKeychain: OIDCKeychainOperations, MatrixKeychainReading, @unchecked Sendable {
+    private let lock = NSLock()
+    nonisolated(unsafe) private var records = [[String: Any]]()
+
+    var isEmpty: Bool { lock.withLock { records.isEmpty } }
+
+    nonisolated func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
+        lock.withLock {
+            let found = records.filter { matches($0, query) }
+            guard let first = found.first else { return (errSecItemNotFound, nil) }
+            if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
+                return (errSecSuccess, found as CFArray)
+            }
+            return (errSecSuccess, first as CFDictionary)
+        }
+    }
+
+    func add(_ attributes: [String: Any]) -> OSStatus {
+        lock.withLock {
+            guard !records.contains(where: { matches($0, attributes) }) else { return errSecDuplicateItem }
+            records.append(attributes)
+            return errSecSuccess
+        }
+    }
+
+    func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+        lock.withLock {
+            guard let index = records.firstIndex(where: { matches($0, query) }) else { return errSecItemNotFound }
+            records[index].merge(attributes) { _, new in new }
+            return errSecSuccess
+        }
+    }
+
+    func delete(_ query: [String: Any]) -> OSStatus {
+        lock.withLock {
+            guard let index = records.firstIndex(where: { matches($0, query) }) else { return errSecItemNotFound }
+            records.remove(at: index)
+            return errSecSuccess
+        }
+    }
+
+    private nonisolated func matches(_ item: [String: Any], _ query: [String: Any]) -> Bool {
+        [kSecAttrService, kSecAttrAccount, kSecAttrAccessGroup].allSatisfy { key in
+            guard let expected = query[key as String] as? String else { return true }
+            return item[key as String] as? String == expected
+        }
     }
 }
 

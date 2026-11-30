@@ -29,14 +29,18 @@ public final class LocalSignOutCoordinator {
     private let journalStore: LocalSignOutJournalStore
 
     public convenience init() throws {
-        let marker = OIDCInstallationMarker()
-        let directories = try MatrixStoreDirectory()
-        self.init(marker: marker, directories: directories,
-                  operations: SystemLocalSignOutOperations(marker: marker,
-                                                           directories: directories,
-                                                           keychain: SystemOIDCKeychain()),
+        self.init(marker: OIDCInstallationMarker(), directories: try MatrixStoreDirectory(),
+                  keychain: SystemOIDCKeychain(),
                   journalDirectory: URL.applicationSupportDirectory
                     .appendingPathComponent("AtumSignOut", isDirectory: true))
+    }
+
+    convenience init(marker: OIDCInstallationMarker, directories: MatrixStoreDirectory,
+                     keychain: any OIDCKeychainOperations, journalDirectory: URL) {
+        self.init(marker: marker, directories: directories,
+                  operations: SystemLocalSignOutOperations(marker: marker, directories: directories,
+                                                           keychain: keychain),
+                  journalDirectory: journalDirectory)
     }
 
     init(marker: OIDCInstallationMarker,
@@ -65,7 +69,7 @@ public final class LocalSignOutCoordinator {
             try sessionStore.recheck(session, marker: marker)
             _ = try directories.requireExisting(generation: installation.generation)
             guard try marker.load() == installation else { throw LocalSignOutFailure.identityChanged }
-            let domainPresent = try domainStore.load() != nil
+            let domainPresent = try domainStore.hasRecordForLocalSignOut()
             let recoveryPresent = try recoveryStore.currentInput(
                 session: session, sessionStore: sessionStore, marker: marker
             ) != nil

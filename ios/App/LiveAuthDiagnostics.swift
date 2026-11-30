@@ -4,11 +4,12 @@ import AtumNativeAPI
 import MatrixRustSDK
 import os
 
-/// Debug-device evidence only. The record contains a fixed phase and enum
-/// classification; it never serializes an Error, URL, browser callback,
-/// identity or credential.
+/// Fixed phase and error classification for device logs in all builds.
+/// Debug builds also retain the latest result in a local file.
 @MainActor
 enum LiveAuthDiagnostics {
+    private static let sessionLog = Logger(subsystem: "com.atum.mobile", category: "session")
+
     private static var file: URL {
         URL.documentsDirectory
             .appending(path: "LiveDiagnostics", directoryHint: .isDirectory)
@@ -21,12 +22,17 @@ enum LiveAuthDiagnostics {
         #endif
     }
 
-    static func record(phase: String, error: any Error) {
+    static func record(phase: StaticString, error: any Error) {
+        let phaseName = phase.description
+        let classification = code(error)
+        sessionLog.notice(
+            "atum.auth failure phase=\(phaseName, privacy: .public) code=\(classification, privacy: .public)"
+        )
         #if DEBUG
         let payload: [String: Any] = [
             "schemaVersion": 1,
-            "phase": phase,
-            "code": code(error)
+            "phase": phaseName,
+            "code": classification
         ]
         do {
             let directory = file.deletingLastPathComponent()
@@ -125,6 +131,26 @@ enum LiveAuthDiagnostics {
             case .invalidIdentity: "grant_invalid_identity"
             }
         }
+        if let value = error as? ContractViolation {
+            return switch value {
+            case .forbiddenField: "contract_forbidden_field"
+            case .unknownField: "contract_unknown_field"
+            case .missingField: "contract_missing_field"
+            case .invalidValue: "contract_invalid_value"
+            case .invariant: "contract_invariant"
+            case .statusMismatch: "contract_status_mismatch"
+            case .retryAfterRequired: "contract_retry_after_required"
+            }
+        }
+        if let value = error as? DecodingError {
+            return switch value {
+            case .keyNotFound: "decode_missing_field"
+            case .typeMismatch: "decode_type_mismatch"
+            case .valueNotFound: "decode_missing_value"
+            case .dataCorrupted: "decode_invalid_data"
+            @unknown default: "decode_unclassified"
+            }
+        }
         if let value = error as? MatrixRefreshFailure {
             return switch value {
             case .busy: "matrix_refresh_busy"
@@ -170,9 +196,7 @@ enum LiveAuthDiagnostics {
             return "sdk_recovery_other"
         }
         if error is CancellationError { return "cancelled" }
-        // The type name is a closed, compile-time set (for example an SDK
-        // error enum); it carries no message text or identifiers.
-        return "unclassified_" + String(describing: type(of: error))
+        return "unclassified"
     }
 }
 

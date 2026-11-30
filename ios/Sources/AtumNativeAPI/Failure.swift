@@ -1,6 +1,8 @@
 import Foundation
 
 public struct NativeErrorResponse: Decodable, Equatable, Sendable {
+    fileprivate static let allowsAdditionalFields = CodingUserInfoKey(rawValue: "AtumNativeAPI.openError")!
+
     public enum Code: String, Decodable, Sendable {
         case badRequest = "matrix_400", unauthenticated = "matrix_401", denied = "matrix_403", notFound = "matrix_404"
         case conflict = "matrix_409", rateLimited = "matrix_429", unavailable = "matrix_503"
@@ -14,7 +16,9 @@ public struct NativeErrorResponse: Decodable, Equatable, Sendable {
         public let hirePriceProtons: Int64?
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["reason", "launch_error", "hire"])
+            if decoder.userInfo[NativeErrorResponse.allowsAdditionalFields] == nil {
+                try c.closed(["reason", "launch_error", "hire"])
+            }
             reason = try c.optional("reason"); launchError = try c.optional("launch_error")
             for value in [reason, launchError].compactMap({ $0 }) {
                 _ = try checkedString(value, minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9_]*")
@@ -33,7 +37,9 @@ public struct NativeErrorResponse: Decodable, Equatable, Sendable {
     public let details: Details?
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["error", "details"])
+        if decoder.userInfo[Self.allowsAdditionalFields] == nil {
+            try c.closed(["error", "details"])
+        }
         error = try c.value("error"); details = try c.optional("details")
     }
 }
@@ -42,7 +48,13 @@ public struct NativeHTTPFailure: Equatable, Sendable {
     public let response: NativeErrorResponse
     public let retryAfterSeconds: Int64?
     public init(status: Int, headers: [String: String], body: Data) throws {
-        response = try NativeAPI.decode(NativeErrorResponse.self, from: body)
+        try self.init(status: status, headers: headers, body: body, allowsAdditionalFields: false)
+    }
+
+    init(status: Int, headers: [String: String], body: Data, allowsAdditionalFields: Bool) throws {
+        let userInfo: [CodingUserInfoKey: Any] = allowsAdditionalFields
+            ? [NativeErrorResponse.allowsAdditionalFields: true] : [:]
+        response = try NativeAPI.decode(NativeErrorResponse.self, from: body, userInfo: userInfo)
         guard status == response.error.status else { throw ContractViolation.statusMismatch }
         if response.error == .rateLimited {
             let values = headers.filter { $0.key.lowercased() == "retry-after" }.map(\.value)
