@@ -46,7 +46,8 @@ row). Parity means the live, rendered behaviour.
 | `VoiceWaveform`: 30 bars, `waveform[floor(i*n/30)]`, height `max(2, peak/45)` px in a 28 px row, played 0.9 / rest 0.32, `gap-0.5` | Same numbers; gap is `space(.s1) / 2` (2 pt) | `VoiceNotePresentation.bars/barHeight/isPlayed` |
 | Timeline `case 'voice'`: `w-72` bubble (own: `composer-human-message`, other: `matrix-chat-bubble`) holding the player and a save button | `VoiceNoteBubble`, at most 288 pt, own `bubbleOwn` / other `surface` fill and ink, the row's `BubbleMeta` time | `ios/App/Chat/Views/MessageBubbleRow.swift` (`.file` where `media.isVoice`) |
 | Received Ogg Opus | `access.file(media)` then `VoiceNoteAudio.playbackFile(ogg:)` off the main actor; non-Ogg audio plays as is | `VoiceNotePlayable.media` |
-| Several `<audio>` elements can play at once | **Phone decision:** one note at a time, and none while the microphone records (`VoiceNotePlaybackCoordinator`). iOS has one shared audio session and capture would fail under a playing note. | |
+| Several `<audio>` elements can play at once | **Phone decision:** one note at a time, and none while anything holds the shared `MicrophoneLease` (a voice note or dictation) (`VoiceNotePlaybackCoordinator`). iOS has one shared audio session and capture would fail under a playing note. | `ios/Sources/AtumChat/VoiceNotePlayback.swift` |
+| A note keeps playing when its row scrolls away | The coordinator holds the playing note, keyed by the row's ID (which the remote copy keeps), until it stops; leaving the chat stops it (`LiveConversationStore.close()`), as desktop unmounts the room | same |
 
 ## Decisions
 
@@ -61,7 +62,28 @@ row). Parity means the live, rendered behaviour.
 
 ## Engine hook (separate commit, for the coordinator to reconcile with VN1 fix r3)
 
-- New file `ios/Sources/AtumVoiceNote/ScriptedVoiceNoteRecorder.swift` (`#if DEBUG`): `VoiceNoteEngine.scripted(send:)` builds the real engine on a recorder that writes a 440 Hz tone in the capture format instead of opening the microphone. It touches no existing engine file, no upload/encryption path and not `MicrophoneLease` (it uses its own lease instance). Release builds compile none of it.
+- New file `ios/Sources/AtumVoiceNote/ScriptedVoiceNoteRecorder.swift` (`#if DEBUG`): `VoiceNoteEngine.scripted(send:)` builds the real engine on a recorder that writes a 440 Hz tone in the capture format instead of opening the microphone. It touches no existing engine file and no upload/encryption path. Release builds compile none of it.
+- Fix r2: the scripted engine takes `MicrophoneLease.shared` (was its own instance), as production does, so the playback coordinator and dictation see a scripted recording hold the microphone. One line in the VN2 hook file; no VN1 file changed.
+- No new engine API. The lease has no "is held" query, so the app probes it (`MicrophoneLease.isHeld` in `ios/App/Chat/VoiceNotes/VoiceNotePlayback.swift`): a free lease is acquired and released at once on the main actor, which no other holder can observe. If VN1 prefers, a one-line `public var isHeld: Bool { holder != nil }` on `MicrophoneLease` can replace the probe.
+
+## Fix round 2 (review r1, Opus: HOLD)
+
+Work branch `fix/r17-voice-note-ui-r2` from `origin/feat/r17-voice-note-ui` at `345b88af`
+(the local `feat/r17-voice-note-ui` is checked out in another worktree, so it was not
+moved; the coordinator fast-forwards it to this head at assembly).
+
+| # | Finding | Resolution |
+| --- | --- | --- |
+| 1 | VoiceOver said "Starting microphone…" whenever the ledge closed | Idle's ledge now has `Middle.empty` (no status line). The announcement moved to `VoiceNotePresentation.announcement(_:)`, which returns nil for a ledge that is not shown, so the one update in which a closing ledge still draws says nothing. Tests: `testIdleHasNoStatusAndNoAnnouncement`, `testAnnouncementsFollowDesktopStatusLines`. |
+| 2 | Playing a note during dictation broke dictation | `VoiceNotePlaybackCoordinator.mayPlay` reads the shared `MicrophoneLease` (no second flag; the old `captureActive` is gone). Playback is refused while anyone holds it, a playing note pauses on its next 50 ms tick if someone takes it, and the session is deactivated only when nobody holds it. Tests: `testAHeldLeaseRefusesPlaybackAndKeepsTheSession`, `testStoppingUnderALeaseHolderNeverDeactivatesTheSession`. |
+| 3 | A load finishing after Record switched the session mid-recording | `mayPlay` is checked again after the download/decode and before the session is touched; `stopAll()` (Record, Record again, dictation's mic, the engine entering `.starting`) cancels every in-flight load. Tests: `testALoadThatFinishesAfterRecordingStartsNeverPlays`, `testALeaseTakenDuringTheLoadIsCheckedBeforeTheSession`. |
+| 4 | The review error was squeezed into the row at AX sizes | **Decision: always on its own line under the row.** Desktop draws it inline after the player because its ledge is wide; a phone row (Discard 44 + player ≥ 176 + Send 44 pt) has no width for it at any text size, and the longer "Voice transcription is unavailable." wrapped into a sliver even at Large. Reading order is unchanged (row, then error). UI test with an AX5 screenshot: `testSendFailedAtAX5PutsTheErrorUnderTheRow` (`-AtumScriptedVoiceNoteSend fail`). |
+| 5 | A failed `play()` left the session active and the coordinator pointing at the player | Every failure after `willPlay` (session activation or `play()`) releases the player and runs `coordinator.didStop`, which clears `current` and deactivates the session. Tests: `testAFailedPlayRunsTheStopPath`, `testAFailedSessionActivationRunsTheStopPath`, `testAFailedLoadReportsAndTouchesNothing`. |
+| 6 | Scrolling a playing note away stopped it; the echo swap could restart it | Adopted the preferred fix. The coordinator owns the playing note (strong reference) keyed by the row's ID, which the remote copy keeps; a row scrolled back or re-created for the remote copy gets the same player from `coordinator.playback(key:)`. Views `attach()`/`detach()`; the last view going lets a non-playing note go, a playing one goes when it stops. The review preview (no key) still stops with the ledge. Leaving the chat stops it. Tests: `testAPlayingNoteOutlivesItsRowAndTheEchoSwap`, `testLeavingTheChatStopsADetachedNote`, `testTheReviewPreviewStopsWithTheLedge`. |
+| 7 | Errors drew in red | Status lines and the review error use `ink`, as desktop's `text-sm`/`text-xs` spans do. The recording dot stays `danger` (desktop `bg-red-500`). |
+| 8 | Admission resolved 3–4 times per render; the first created the engine in body | `ChatVoiceNotes` now has `available` (side-effect free, `LiveAppModel.admitsVoiceNotes(for:)`) and `engine` (creates and keeps it). The composer reads `available` once in `composerSurface` and passes it down (`pill(voiceStart:)`, `pillState(voiceStart:)`); `engine` is called only from the Record action. |
+| 9 | Record showed while a text message was sending | `showsStart(… sending:)`; the store keeps `hasSendInFlight` with each snapshot (`VoiceNotePresentation.sendInFlight`: a local echo still `.sending`, which is desktop's tap-to-server-accept window, since the phone queues a send at once). Tests: `testStartSitsBesideSendOnlyWithNothingToSend`, `testASendInFlightIsALocalEchoStillSending`. |
+| 10 | Tests | The playback core moved to `ios/Sources/AtumChat/VoiceNotePlayback.swift` behind `VoiceNoteAudioOutput`/`VoiceNoteAudioPlayer` ports (the app keeps the `AVAudioPlayer`/`AVAudioSession` adapter), so `swift test` covers it: `VoiceNotePlaybackTests` (11 cases: one at a time, refusal under a held lease, load-then-record cancellation, failure paths, detached playback). Consent UI test: `testConsentNotNowAsksAgainOnTheNextSendAndOKSends` (`-AtumScriptedVoiceNoteSend consent`). |
 
 ## Gaps and follow-ups
 

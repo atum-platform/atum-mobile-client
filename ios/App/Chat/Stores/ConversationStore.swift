@@ -180,6 +180,9 @@ final class LiveConversationStore: ConversationStore {
     private(set) var roomIsEncrypted: Bool?
     let mediaComposer: ChatMediaComposerState
     var voiceNoteEngine: VoiceNoteEngine?
+    /// R17 VN2: a message from this device is still on its way (desktop's
+    /// `sending`, which hides Record). Kept with the snapshot in `sync()`.
+    private(set) var hasSendInFlight = false
 
     var allowsVoiceNoteComposer: Bool {
         !isClosed && info.threadRootID == nil && info.context.companyTurnScope == nil
@@ -978,6 +981,9 @@ final class LiveConversationStore: ConversationStore {
         isClosed = true
         voiceNoteEngine?.cancel()
         voiceNoteEngine = nil
+        // A note scrolled out of view keeps playing while the chat is open;
+        // leaving the chat stops it (desktop unmounts the room's players).
+        VoiceNotePlaybackCoordinator.shared.stopAll()
         encryptionRefresh?.cancel()
         encryptionRefresh = nil
         roomMentionPowerTask?.cancel()
@@ -1397,6 +1403,8 @@ final class LiveConversationStore: ConversationStore {
                 if !hasTurnStopSnapshot { hasTurnStopSnapshot = true }
             }
             snapshot = next
+            let inFlight = VoiceNotePresentation.sendInFlight(next.rows)
+            if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
         }
         publishFollow()
         if core.scrollRequest != scrollRequest { scrollRequest = core.scrollRequest }

@@ -51,6 +51,9 @@ public enum VoiceNotePresentation {
 
     /// What sits in the ledge's middle, between Discard and the round button.
     public enum Middle: Equatable, Sendable {
+        /// Nothing: the ledge is closed (idle). Never a status line, so the
+        /// one update in which a closing ledge still draws says nothing.
+        case empty
         /// The red dot, the elapsed time and the live waveform.
         case meter
         /// The review player over the captured note.
@@ -85,7 +88,7 @@ public enum VoiceNotePresentation {
     public static func ledge(_ phase: Phase, available: Bool) -> Ledge {
         switch phase {
         case .idle:
-            return Ledge(isShown: false, middle: .status(.starting), reviewError: nil, consent: nil,
+            return Ledge(isShown: false, middle: .empty, reviewError: nil, consent: nil,
                          discardEnabled: false, showsRecordAgain: false, round: .none)
         case .starting:
             return Ledge(isShown: true, middle: .status(.starting), reviewError: nil, consent: nil,
@@ -112,14 +115,44 @@ public enum VoiceNotePresentation {
         }
     }
 
+    /// What VoiceOver hears for the ledge (desktop's `role="status"` lines).
+    public enum Announcement: Equatable, Sendable {
+        case copy(Copy)
+        case transcribeWith(VoiceNoteProvider)
+    }
+
+    /// The line VoiceOver hears when it changes: a review error, the status
+    /// line, or the consent question. A closed ledge says nothing, so
+    /// Send, Discard and a discarded recording never announce "Starting
+    /// microphone…".
+    public static func announcement(_ ledge: Ledge) -> Announcement? {
+        guard ledge.isShown else { return nil }
+        if let error = ledge.reviewError { return .copy(error) }
+        if case let .status(word) = ledge.middle { return .copy(word) }
+        if let provider = ledge.consent { return .transcribeWith(provider) }
+        return nil
+    }
+
     /// Desktop `MatrixVoiceStart` beside Send: only in an admitted room, with
-    /// nothing typed or attached, outside edit and reply, and never in place of
-    /// Send or Stop (owner 2026-11-29). The phone also keeps it away while
-    /// dictation holds the microphone.
+    /// nothing typed or attached, outside edit and reply, not while a message
+    /// is sending (desktop `!sending`), and never in place of Send or Stop
+    /// (owner 2026-11-29). The phone also keeps it away while dictation holds
+    /// the microphone.
     public static func showsStart(available: Bool, draft: String, hasAttachments: Bool, isEditing: Bool,
-                                  isReplying: Bool, showsTurnStop: Bool, dictationActive: Bool) -> Bool {
+                                  isReplying: Bool, showsTurnStop: Bool, dictationActive: Bool,
+                                  sending: Bool) -> Bool {
         available && !ComposerRules.canSend(draft) && !hasAttachments && !isEditing && !isReplying
-            && !showsTurnStop && !dictationActive
+            && !showsTurnStop && !dictationActive && !sending
+    }
+
+    /// Desktop's `sending` lasts from the tap until the server accepts the
+    /// message. The phone queues a send at once (B6), so the same window is a
+    /// message from this device still on its way.
+    public static func sendInFlight(_ rows: [ChatRow]) -> Bool {
+        rows.contains { row in
+            guard row.item.isLocalEcho, case .sending = row.item.delivery else { return false }
+            return true
+        }
     }
 
     /// Desktop `voiceTime`: whole seconds as `m:ss`.

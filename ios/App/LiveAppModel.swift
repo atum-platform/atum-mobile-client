@@ -3236,8 +3236,14 @@ final class LiveAppModel {
         }
     }
 
-    /// The UI asks once per open conversation. Closing the conversation
-    /// releases the recorder and any draft.
+    /// Whether the open conversation takes voice notes now. No side effects:
+    /// the composer reads it on every render (R17 VN2 fix r2).
+    func admitsVoiceNotes(for store: LiveConversationStore) -> Bool {
+        voiceNoteDestination(for: store) != nil
+    }
+
+    /// The UI asks when Record is tapped, never while a view is evaluated.
+    /// Closing the conversation releases the recorder and any draft.
     func voiceNoteEngine(for store: LiveConversationStore) -> VoiceNoteEngine? {
         guard let destination = voiceNoteDestination(for: store) else { return nil }
         if let engine = store.voiceNoteEngine { return engine }

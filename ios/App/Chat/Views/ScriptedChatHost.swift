@@ -155,9 +155,20 @@ struct ScriptedChatHost: View {
     /// a sent note is logged to `voice-note.txt` and the composer clears.
     private static var voiceNotes: ChatVoiceNotes? {
         ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedVoiceNoteFlag)
-        ? ChatVoiceNotes(engine: { store in
+        ? ChatVoiceNotes(available: { _ in true }, engine: { store in
             if let engine = store.voiceNoteEngine { return engine }
+            let answer = Self.voiceNoteSendAnswer
             let engine = VoiceNoteEngine.scripted { draft, provider in
+                switch answer {
+                case "fail":
+                    UITestProbe.append("failed", to: "voice-note.txt")
+                    throw VoiceNotePlaybackError.unavailable
+                case "consent" where provider == nil:
+                    UITestProbe.append("consent groq", to: "voice-note.txt")
+                    return .transcriptionRequired(.groq)
+                default:
+                    break
+                }
                 UITestProbe.append("sent \(draft.metadata.duration >= VoiceNoteFormat.minimumMilliseconds)"
                                    + " \(provider?.rawValue ?? "none")", to: "voice-note.txt")
                 return .sent
@@ -167,6 +178,13 @@ struct ScriptedChatHost: View {
         })
         : nil
     }
+    /// `-AtumScriptedVoiceNoteSend <fail|consent>`, or nil for a plain send.
+    private static let voiceNoteSendAnswer: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: AtumLaunchArguments.scriptedVoiceNoteSendFlag),
+              index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }()
     /// `-AtumScriptedOtherAssistant`: the scripted assistant is not the
     /// primary, so its card offers "Delete {name}…" and has no handle yet
     /// (AS-4, AS-5). `-AtumScriptedRetireFails` makes the retire call fail.

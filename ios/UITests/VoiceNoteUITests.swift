@@ -18,15 +18,32 @@ import XCTest
 /// - Timeline notes play in their bubbles, sent and received.
 final class VoiceNoteUITests: TranscriptUITestCase {
     @MainActor
-    private func launch(_ scenario: ScriptedScenario, voiceNotes: Bool = true) -> XCUIApplication {
+    private func launch(_ scenario: ScriptedScenario, voiceNotes: Bool = true, send: String? = nil,
+                        size: String = "UICTContentSizeCategoryL") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = AtumLaunchArguments.arguments(scenario: scenario)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
-               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+               "-UIPreferredContentSizeCategoryName", size]
             + probeArguments
             + (voiceNotes ? [AtumLaunchArguments.scriptedVoiceNoteFlag] : [])
+            + (send.map { [AtumLaunchArguments.scriptedVoiceNoteSendFlag, $0] } ?? [])
         app.launch()
         return app
+    }
+
+    /// Record about a second, then Stop, and wait for review's Send.
+    @MainActor
+    private func recordANote(_ app: XCUIApplication) -> XCUIElement {
+        let record = element(app, AccessibilityID.voiceNoteStart)
+        XCTAssertTrue(record.waitForExistence(timeout: 15), boundedHierarchy(app))
+        record.tap()
+        let time = element(app, AccessibilityID.voiceNoteTime)
+        XCTAssertTrue(time.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(waitFor(5) { time.label == "0:01" }, "the elapsed time runs: \(time.label)")
+        element(app, AccessibilityID.voiceNoteStop).tap()
+        let send = element(app, AccessibilityID.voiceNoteSend)
+        XCTAssertTrue(send.waitForExistence(timeout: 10), boundedHierarchy(app))
+        return send
     }
 
     @MainActor
@@ -118,6 +135,60 @@ final class VoiceNoteUITests: TranscriptUITestCase {
         send.tap()
         XCTAssertTrue(element(app, AccessibilityID.voiceNoteLedge).waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitFor(3) { self.probeLines("voice-note.txt").last?.text == "sent true none" })
+        XCTAssertTrue(element(app, AccessibilityID.composerSend).exists)
+    }
+
+    /// Fix r2, finding 4: at AX5 the send error reads on its own line under
+    /// the Discard, player and Send row, never squeezed into it.
+    @MainActor
+    func testSendFailedAtAX5PutsTheErrorUnderTheRow() {
+        let app = launch(.chatPeople, send: "fail", size: "UICTContentSizeCategoryAccessibilityXXXL")
+        let send = recordANote(app)
+        send.tap()
+        let status = element(app, AccessibilityID.voiceNoteStatus)
+        XCTAssertTrue(status.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(waitFor(3) { self.probeLines("voice-note.txt").last?.text == "failed" })
+        XCTAssertEqual(status.label, "Could not send. Try again.", "the export draws desktop English in vi")
+        let play = element(app, AccessibilityID.voiceNotePlay)
+        let discard = element(app, AccessibilityID.voiceNoteDiscard)
+        XCTAssertTrue(play.exists, "the note stays for a retry")
+        XCTAssertTrue(send.isEnabled, "Send retries")
+        XCTAssertGreaterThanOrEqual(status.frame.minY, max(send.frame.maxY, play.frame.maxY, discard.frame.maxY) - 1,
+                                    "the error is under the row")
+        XCTAssertLessThan(discard.frame.maxX, play.frame.minX)
+        XCTAssertLessThan(play.frame.maxX, send.frame.minX)
+        XCTAssertGreaterThan(status.frame.width, send.frame.width * 2, "the error has the ledge's width")
+        keepScreenshot("r17-vn2-send-failed-ax5", of: app)
+    }
+
+    /// Fix r2, finding 10: "Transcribe with Groq?" holds Send; Not now hides
+    /// it and the next Send asks again; OK sends with the provider.
+    @MainActor
+    func testConsentNotNowAsksAgainOnTheNextSendAndOKSends() {
+        let app = launch(.chatPeople, send: "consent")
+        let send = recordANote(app)
+        send.tap()
+        let consent = element(app, AccessibilityID.voiceNoteConsent)
+        let ok = element(app, AccessibilityID.voiceNoteConsentOK)
+        let notNow = element(app, AccessibilityID.voiceNoteConsentNotNow)
+        XCTAssertTrue(consent.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(ok.exists)
+        XCTAssertEqual(notNow.label, "Để sau")
+        XCTAssertFalse(send.isEnabled, "Send waits for an answer")
+        keepScreenshot("r17-vn2-consent", of: app)
+
+        notNow.tap()
+        XCTAssertTrue(consent.waitForNonExistence(timeout: 5), "Not now hides the question")
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        XCTAssertTrue(element(app, AccessibilityID.voiceNotePlay).exists, "the note stays")
+        XCTAssertFalse(probeLines("voice-note.txt").contains { $0.text.hasPrefix("sent") })
+
+        send.tap()
+        XCTAssertTrue(consent.waitForExistence(timeout: 5), "the next Send asks again")
+        XCTAssertTrue(waitFor(3) { self.probeLines("voice-note.txt").filter { $0.text == "consent groq" }.count == 2 })
+        ok.tap()
+        XCTAssertTrue(element(app, AccessibilityID.voiceNoteLedge).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitFor(3) { self.probeLines("voice-note.txt").last?.text == "sent true groq" })
         XCTAssertTrue(element(app, AccessibilityID.composerSend).exists)
     }
 

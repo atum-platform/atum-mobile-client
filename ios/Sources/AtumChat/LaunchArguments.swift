@@ -14,6 +14,9 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     /// R17 VN2: gives a scripted chat a voice-note engine whose recorder writes
     /// a tone (no microphone). Sent notes are logged to `voice-note.txt`.
     public static let scriptedVoiceNoteFlag = "-AtumScriptedVoiceNote"
+    /// `-AtumScriptedVoiceNoteSend <fail|consent>`: the scripted send fails
+    /// ("Could not send"), or asks to transcribe with Groq until OK confirms.
+    public static let scriptedVoiceNoteSendFlag = "-AtumScriptedVoiceNoteSend"
     /// `-AtumScriptedTurnStop <answer>` gives a scripted assistant chat a
     /// stop route that answers `stopped`, `stop_requested`, `completed` or
     /// `failed`; `failed-then-stopped` fails once, then stops. Without it a

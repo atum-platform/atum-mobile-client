@@ -2,185 +2,72 @@ import AtumChat
 import AtumVoiceNote
 import AVFoundation
 import Foundation
-import Observation
 
-/// The open chat's voice-note engine, from `LiveAppModel.voiceNoteEngine(for:)`.
-/// Nil means the room does not take voice notes now; the composer then hides
-/// its record control and disables Send in an open ledge.
+/// The open chat's voice-note admission and engine. `available` is read once
+/// per composer render and has no side effects; `engine` creates and keeps
+/// the room's engine and is called only from an action (Record), never while
+/// a view body is evaluated. Not available means the room does not take voice
+/// notes now: the composer hides Record and disables Send in an open ledge.
 struct ChatVoiceNotes {
+    let available: @MainActor (LiveConversationStore) -> Bool
     let engine: @MainActor (LiveConversationStore) -> VoiceNoteEngine?
 }
 
-/// A playable local file and whatever owns it (an SDK media handle, a
-/// staged conversion, the review's capture file). The owner lives as long as
-/// the player.
-struct VoiceNotePlayable {
-    let url: URL
-    let owner: AnyObject?
+extension VoiceNotePlaybackCoordinator {
+    /// The app's one coordinator: `AVAudioPlayer` on the shared session, and
+    /// the shared `MicrophoneLease` (voice notes and dictation both take it).
+    static let shared = VoiceNotePlaybackCoordinator(output: AVVoiceNoteAudioOutput(),
+                                                     microphoneBusy: { MicrophoneLease.shared.isHeld })
 }
 
-enum VoiceNotePlaybackError: Error { case unavailable }
-
-/// Desktop `MatrixVoicePlayer` on AVFoundation: loads on the first tap, then
-/// plays, pauses and seeks one `AVAudioPlayer`. The audio session takes
-/// `.playback` while playing (as Element X's `AudioPlayer` does) so a note is
-/// heard with the ring switch on, and is released after.
-@MainActor
-@Observable
-final class VoiceNotePlayback {
-    private(set) var playing = false
-    private(set) var loaded = false
-    private(set) var busy = false
-    private(set) var failed = false
-    private(set) var position: TimeInterval = 0
-    private(set) var length: TimeInterval
-
-    @ObservationIgnored private let load: @MainActor () async throws -> VoiceNotePlayable
-    @ObservationIgnored private var player: AVAudioPlayer?
-    @ObservationIgnored private var playable: VoiceNotePlayable?
-    @ObservationIgnored private var ticker: Task<Void, Never>?
-    @ObservationIgnored private var generation = 0
-
-    init(durationMilliseconds: Int?, load: @escaping @MainActor () async throws -> VoiceNotePlayable) {
-        length = Double(durationMilliseconds ?? 0) / 1000
-        self.load = load
-    }
-
-    var progress: Double { length > 0 ? min(1, position / length) : 0 }
-    var canSeek: Bool { loaded && length > 0 }
-
-    func toggle() async {
-        guard !busy else { return }
-        if playing {
-            pause()
-            return
-        }
-        guard VoiceNotePlaybackCoordinator.shared.mayPlay else { return }
-        busy = true
-        failed = false
-        generation += 1
-        let current = generation
-        do {
-            if player == nil {
-                let file = try await load()
-                guard current == generation else {
-                    busy = false
-                    return
-                }
-                let next = try AVAudioPlayer(contentsOf: file.url)
-                next.prepareToPlay()
-                playable = file
-                player = next
-                loaded = true
-                if next.duration.isFinite, next.duration > 0 { length = next.duration }
-            }
-            guard let player else { throw VoiceNotePlaybackError.unavailable }
-            VoiceNotePlaybackCoordinator.shared.willPlay(self)
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio)
-            try session.setActive(true)
-            guard player.play() else { throw VoiceNotePlaybackError.unavailable }
-            playing = true
-            busy = false
-            tick()
-        } catch {
-            guard current == generation else { return }
-            release()
-            busy = false
-            failed = true
-        }
-    }
-
-    func pause() {
-        player?.pause()
-        if let player { position = player.currentTime }
-        stopped()
-    }
-
-    func seek(toFraction fraction: Double) {
-        guard canSeek, let player else { return }
-        player.currentTime = max(0, min(1, fraction)) * length
-        position = player.currentTime
-    }
-
-    func seek(by seconds: TimeInterval) {
-        guard canSeek else { return }
-        seek(toFraction: (position + seconds) / length)
-    }
-
-    /// The view went away: stop and let go of the file.
-    func close() {
-        generation += 1
-        busy = false
-        release()
-    }
-
-    private func release() {
-        player?.stop()
-        stopped()
-        player = nil
-        playable = nil
-        loaded = false
-        position = 0
-    }
-
-    private func stopped() {
-        ticker?.cancel()
-        ticker = nil
-        guard playing else { return }
-        playing = false
-        VoiceNotePlaybackCoordinator.shared.didStop(self)
-    }
-
-    /// Follows the player at 20 Hz; an end or an interruption stops it.
-    private func tick() {
-        ticker?.cancel()
-        ticker = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-                guard !Task.isCancelled, let self, let player = self.player else { return }
-                if player.isPlaying {
-                    self.position = player.currentTime
-                } else {
-                    self.position = player.currentTime == 0 ? self.length : player.currentTime
-                    self.stopped()
-                    return
-                }
-            }
-        }
+extension MicrophoneLease {
+    /// Someone holds the microphone. The lease has no query of its own (VN1
+    /// engine, not edited here); a free lease is taken and handed straight
+    /// back on the main actor, so no other holder can see the probe.
+    var isHeld: Bool {
+        guard let token = acquire() else { return true }
+        release(token)
+        return false
     }
 }
 
-/// One note plays at a time, and none while the microphone records one.
+/// `AVAudioSession` in `.playback` while a note plays (as Element X's
+/// `AudioPlayer` does) so a note is heard with the ring switch on, released
+/// with `notifyOthersOnDeactivation` after.
 @MainActor
-final class VoiceNotePlaybackCoordinator {
-    static let shared = VoiceNotePlaybackCoordinator()
-
-    private weak var current: VoiceNotePlayback?
-    private(set) var captureActive = false
-
-    var mayPlay: Bool { !captureActive }
-
-    func willPlay(_ playback: VoiceNotePlayback) {
-        if let current, current !== playback { current.pause() }
-        current = playback
+final class AVVoiceNoteAudioOutput: VoiceNoteAudioOutput {
+    func player(contentsOf url: URL) throws -> any VoiceNoteAudioPlayer {
+        let player = try AVAudioPlayer(contentsOf: url)
+        player.prepareToPlay()
+        return AVVoiceNotePlayer(player)
     }
 
-    func didStop(_ playback: VoiceNotePlayback) {
-        guard current === playback else { return }
-        current = nil
+    func activate() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .spokenAudio)
+        try session.setActive(true)
+    }
+
+    func deactivate() {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
+}
 
-    /// Before the microphone opens (a voice note or dictation).
-    func stopAll() {
-        current?.pause()
-    }
+@MainActor
+private final class AVVoiceNotePlayer: VoiceNoteAudioPlayer {
+    private let player: AVAudioPlayer
 
-    func setCaptureActive(_ active: Bool) {
-        if active { stopAll() }
-        captureActive = active
+    init(_ player: AVAudioPlayer) { self.player = player }
+
+    var duration: TimeInterval { player.duration }
+    var currentTime: TimeInterval {
+        get { player.currentTime }
+        set { player.currentTime = newValue }
     }
+    var isPlaying: Bool { player.isPlaying }
+    func play() -> Bool { player.play() }
+    func pause() { player.pause() }
+    func stop() { player.stop() }
 }
 
 extension VoiceNotePlayable {

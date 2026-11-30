@@ -62,12 +62,17 @@ struct VoiceNotePlayerView: View {
     /// circle so the ledge keeps the pill's height); the target stays 44 pt.
     let controlHeight: CGFloat?
 
-    /// The player is this view's own; give the view a new `id` for another note.
+    /// From `VoiceNotePlaybackCoordinator`: the note already playing for this
+    /// `key` (a row scrolled back into view, or its local echo turned into
+    /// the remote copy), else a new one. Give the view a new `id` for another
+    /// note.
     @State private var playback: VoiceNotePlayback
     @State private var width: CGFloat = 0
 
-    init(design: LiveDesign, durationMilliseconds: Int?, waveform: [UInt16], target: CGFloat = 44,
-         identifier: String = AccessibilityID.voiceNotePlay, dragSeeks: Bool = false,
+    /// - Parameter key: the timeline row's ID, which the remote copy keeps;
+    ///   nil for the review's preview, which stops when the ledge goes.
+    init(design: LiveDesign, key: String? = nil, durationMilliseconds: Int?, waveform: [UInt16],
+         target: CGFloat = 44, identifier: String = AccessibilityID.voiceNotePlay, dragSeeks: Bool = false,
          controlHeight: CGFloat? = nil,
          load: @escaping @MainActor () async throws -> VoiceNotePlayable) {
         self.controlHeight = controlHeight
@@ -76,7 +81,8 @@ struct VoiceNotePlayerView: View {
         self.target = target
         self.identifier = identifier
         self.dragSeeks = dragSeeks
-        _playback = State(initialValue: VoiceNotePlayback(durationMilliseconds: durationMilliseconds, load: load))
+        _playback = State(initialValue: VoiceNotePlaybackCoordinator.shared.playback(
+            key: key, durationMilliseconds: durationMilliseconds, load: load))
     }
 
     var body: some View {
@@ -136,7 +142,10 @@ struct VoiceNotePlayerView: View {
         .onChange(of: playback.failed) { _, failed in
             if failed { AccessibilityNotification.Announcement(design.text(.playFailed)).post() }
         }
-        .onDisappear { playback.close() }
+        // Desktop keeps a note playing when it scrolls away: the coordinator
+        // holds a playing note until it stops; anything else is let go.
+        .onAppear { playback.attach() }
+        .onDisappear { playback.detach() }
     }
 
     private func seek(to x: CGFloat) {
@@ -173,7 +182,7 @@ struct VoiceNoteStartButton: View {
 /// Reports the engine's phase to the composer, which shows the ledge in place
 /// of its pill while a note is live; the pill keeps its identity (and the
 /// field its focus) whether or not the room has an engine yet. Notes stop
-/// playing while the microphone records.
+/// playing when the microphone opens.
 struct VoiceNotePhaseReader: View {
     @ObservedObject var engine: VoiceNoteEngine
     @Binding var phase: VoiceNotePresentation.Phase
@@ -183,12 +192,12 @@ struct VoiceNotePhaseReader: View {
             .accessibilityHidden(true)
             .onChange(of: engine.state.phase, initial: true) { _, value in
                 phase = value
-                VoiceNotePlaybackCoordinator.shared.setCaptureActive(value == .starting || value == .recording)
+                // The coordinator refuses playback while the shared
+                // microphone lease is held; this also drops a load that
+                // began before a start from elsewhere.
+                if value == .starting { VoiceNotePlaybackCoordinator.shared.stopAll() }
             }
-            .onDisappear {
-                phase = .idle
-                VoiceNotePlaybackCoordinator.shared.setCaptureActive(false)
-            }
+            .onDisappear { phase = .idle }
     }
 }
 
@@ -218,19 +227,26 @@ struct VoiceNoteLedgeView: View {
             HStack(spacing: design.kit.space(.s2)) {
                 discard(enabled: ledge.discardEnabled)
                 middle(ledge.middle)
-                if let error = ledge.reviewError {
-                    Text(design.text(error))
-                        .font(.caption)
-                        .foregroundStyle(design.color("danger", scheme: scheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier(AccessibilityID.voiceNoteStatus)
-                }
                 if ledge.showsRecordAgain {
                     VoiceNoteStartButton(design: design, circle: circle, target: target) { start() }
                 }
                 round(ledge.round)
             }
             .frame(minHeight: circle)
+            // Desktop draws the review error after the player inside its wide
+            // row. A phone row has no width for it beside the waveform and
+            // Send at any text size, so it reads on its own line under the
+            // row, in the same order and desktop's `text-xs` normal ink.
+            if let error = ledge.reviewError {
+                Text(design.text(error))
+                    .font(.caption)
+                    .foregroundStyle(design.color("ink", scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, design.kit.space(.s2))
+                    .padding(.bottom, design.kit.space(.s1))
+                    .accessibilityIdentifier(AccessibilityID.voiceNoteStatus)
+            }
         }
         .padding(.horizontal, design.kit.space(.s1))
         .padding(.vertical, design.kit.space(.s1))
@@ -238,8 +254,9 @@ struct VoiceNoteLedgeView: View {
         .chatMotion(.quick, value: ledge)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AccessibilityID.voiceNoteLedge)
-        .onChange(of: statusLine, initial: true) { _, line in
-            if let line { AccessibilityNotification.Announcement(line).post() }
+        .onChange(of: VoiceNotePresentation.announcement(ledge), initial: true) { _, line in
+            guard let line else { return }
+            AccessibilityNotification.Announcement(spoken(line)).post()
         }
     }
 
@@ -262,6 +279,8 @@ struct VoiceNoteLedgeView: View {
 
     @ViewBuilder private func middle(_ middle: VoiceNotePresentation.Middle) -> some View {
         switch middle {
+        case .empty:
+            EmptyView()
         case .meter:
             HStack(spacing: design.kit.space(.s2)) {
                 Circle()
@@ -281,7 +300,7 @@ struct VoiceNoteLedgeView: View {
         case .player:
             if let draft = engine.state.draft {
                 let preview = draft.preview
-                VoiceNotePlayerView(design: design, durationMilliseconds: draft.metadata.duration,
+                VoiceNotePlayerView(design: design, key: nil, durationMilliseconds: draft.metadata.duration,
                                     waveform: draft.metadata.waveform, target: target, dragSeeks: true,
                                     controlHeight: circle) {
                     VoiceNotePlayable(url: preview.url, owner: preview)
@@ -292,7 +311,8 @@ struct VoiceNoteLedgeView: View {
         case let .status(word):
             Text(design.text(word))
                 .font(.subheadline)
-                .foregroundStyle(design.color(isError(word) ? "danger" : "ink", scheme: scheme))
+                // Desktop draws every status line, errors included, in normal ink.
+                .foregroundStyle(design.color("ink", scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier(AccessibilityID.voiceNoteStatus)
@@ -414,16 +434,13 @@ struct VoiceNoteLedgeView: View {
         Task { await engine.start() }
     }
 
-    /// The status desktop marks `role="status"`, heard once when it changes.
-    private var statusLine: String? {
-        let ledge = self.ledge
-        if let error = ledge.reviewError { return design.text(error) }
-        if case let .status(word) = ledge.middle { return design.text(word) }
-        if let provider = ledge.consent { return design.transcribeWith(provider) }
-        return nil
+    /// The words of a line desktop marks `role="status"`.
+    private func spoken(_ line: VoiceNotePresentation.Announcement) -> String {
+        switch line {
+        case let .copy(word): design.text(word)
+        case let .transcribeWith(provider): design.transcribeWith(provider)
+        }
     }
-
-    private func isError(_ word: VoiceNoteWords) -> Bool { word != .starting && word != .preparing }
 
     /// Desktop's `size-2` recording dot.
     private static let dot: CGFloat = 8
@@ -451,11 +468,15 @@ struct VoiceNoteBubble: View {
             let design = theme.design
             let ink = trailing ? design.kit.color(.onBubbleOwn, scheme: scheme) : theme.color("ink", scheme)
             VStack(alignment: .trailing, spacing: 0) {
-                VoiceNotePlayerView(design: design, durationMilliseconds: media.voiceDurationMilliseconds,
+                VoiceNotePlayerView(design: design, key: row.id,
+                                    durationMilliseconds: media.voiceDurationMilliseconds,
                                     waveform: media.voiceWaveform,
                                     identifier: AccessibilityID.voiceNoteBubble(id: row.id),
                                     load: Self.loader(media: media, local: localMediaFiles[row.id], access: access))
-                // One player per note: a reused row with another note starts fresh.
+                // One view per note: a reused row with another note starts
+                // fresh. A note that is playing stays with the coordinator
+                // under the row's ID, so the remote copy replacing the local
+                // echo (a new `media`) picks the same player up.
                 .id(media)
                 if let meta { meta }
             }
