@@ -9,9 +9,15 @@ let package = Package(
                .library(name: "AtumNativeAPI", targets: ["AtumNativeAPI"]),
                .library(name: "AtumDrive", targets: ["AtumDrive"]),
                .library(name: "AtumChat", targets: ["AtumChat"]),
+               .library(name: "AtumVoiceNote", targets: ["AtumVoiceNote"]),
                .library(name: "AtumTelemetry", targets: ["AtumTelemetry"])],
+    dependencies: [
+        .package(url: "https://github.com/element-hq/swift-ogg.git", exact: "0.0.4"),
+        .package(url: "https://github.com/vector-im/opus-swift", exact: "0.8.4"),
+        .package(url: "https://github.com/vector-im/ogg-swift.git", exact: "0.8.3")
+    ],
     targets: [
-        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumDrive", "Sources/AtumChat", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
+        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
                 sources: ["Sources/AtumDesign"], resources: [.copy("Vendor/AtumDesign")]),
         .target(name: "AtumPrototype", dependencies: ["AtumDesign", "AtumNativeAPI"], path: "Sources/AtumPrototype", resources: [.copy("Fixtures")]),
         .target(name: "AtumNativeAPI", dependencies: ["AtumChat"], path: "Sources/AtumNativeAPI"),
@@ -19,9 +25,15 @@ let package = Package(
                 path: "Sources/AtumDrive", resources: [.copy("Resources/DriveStageACopy.json")]),
         // Pure chat core of the revamp (plan §2.2): no SDK, no SwiftUI, no UIKit.
         .target(name: "AtumChat", path: "Sources/AtumChat"),
+        .target(name: "AtumVoiceNoteOpus", dependencies: [
+            .product(name: "YbridOpus", package: "opus-swift"),
+            .product(name: "YbridOgg", package: "ogg-swift")
+        ]),
+        .target(name: "AtumVoiceNote", dependencies: ["AtumChat", "AtumVoiceNoteOpus",
+            .product(name: "SwiftOGG", package: "swift-ogg")]),
         .target(name: "AtumTelemetry", path: "Sources/AtumTelemetry"),
         .testTarget(name: "AtumDesignTests", dependencies: ["AtumDesign", "AtumPrototype", "AtumNativeAPI", "AtumChat"], path: "Tests",
-                    exclude: ["AtumChat", "AtumDrive", "AtumTelemetry"],
+                    exclude: ["AtumChat", "AtumDrive", "AtumTelemetry", "AtumVoiceNote"],
                     resources: [.copy("Fixtures/phone-enrollment"), .copy("Fixtures/model-choice-v1.3"),
                                 .copy("Fixtures/agent-home-v2.5"),
                                 .copy("Fixtures/live-platform-2026-10-28"),
@@ -35,6 +47,7 @@ let package = Package(
                                 .copy("Fixtures/store-v1.1"), .copy("Fixtures/plan-readiness"),
                                 .copy("Fixtures/look-pack-v1"), .copy("Fixtures/native-auth-http-v1")]),
         .testTarget(name: "AtumChatTests", dependencies: ["AtumChat"], path: "Tests/AtumChat"),
+        .testTarget(name: "AtumVoiceNoteTests", dependencies: ["AtumVoiceNote", "AtumChat"], path: "Tests/AtumVoiceNote"),
         .testTarget(name: "AtumDriveTests", dependencies: ["AtumDrive", "AtumNativeAPI"],
                     path: "Tests/AtumDrive"),
         .testTarget(name: "AtumTelemetryTests", dependencies: ["AtumTelemetry"],

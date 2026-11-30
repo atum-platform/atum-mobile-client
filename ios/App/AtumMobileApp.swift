@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import UserNotifications
 import AtumChat
+import AtumVoiceNote
 
 @main
 struct AtumMobileApp: App {
@@ -11,6 +12,7 @@ struct AtumMobileApp: App {
 
     init() {
         LiveReporting.shared.start()
+        VoiceNoteFile.cleanForLaunch()
         Task { await AttachmentPreparer.shared.cleanForLaunch() }
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments

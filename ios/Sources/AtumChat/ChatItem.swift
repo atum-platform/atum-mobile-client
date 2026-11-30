@@ -24,6 +24,8 @@ public struct ChatMedia: Equatable, Hashable, Sendable {
     /// Native message type survives missing or misleading MIME/filename data.
     public var nativeKind: MediaKind?
     public var isVoice: Bool
+    public var voiceDurationMilliseconds: Int?
+    public var voiceWaveform: [UInt16]
 
     public func presentationKind(fallbackFilename: String? = nil) -> MediaKind {
         nativeKind ?? MediaKind(mimetype: mimetype, filename: filename ?? fallbackFilename)
@@ -32,7 +34,8 @@ public struct ChatMedia: Equatable, Hashable, Sendable {
     public init(sourceHandle: String, thumbnailSourceHandle: String? = nil,
                 mimetype: String? = nil, filename: String? = nil,
                 isAnimated: Bool = false, byteSize: UInt64? = nil,
-                nativeKind: MediaKind? = nil, isVoice: Bool = false) {
+                nativeKind: MediaKind? = nil, isVoice: Bool = false,
+                voiceDurationMilliseconds: Int? = nil, voiceWaveform: [UInt16] = []) {
         self.sourceHandle = sourceHandle
         self.thumbnailSourceHandle = thumbnailSourceHandle
         self.mimetype = mimetype
@@ -41,6 +44,8 @@ public struct ChatMedia: Equatable, Hashable, Sendable {
         self.byteSize = byteSize
         self.nativeKind = nativeKind
         self.isVoice = isVoice
+        self.voiceDurationMilliseconds = voiceDurationMilliseconds
+        self.voiceWaveform = voiceWaveform
     }
 }
 

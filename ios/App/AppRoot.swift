@@ -1095,6 +1095,8 @@ struct AppRoot: View {
                     },
                     uploadLimit: { await model.maximumMediaUploadSize() }
                 ),
+                voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
+                                           engine: { model.voiceNoteEngine(for: $0) }),
                 loadMatrixThumbnail: { uri, pixelSide in
                     await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
                 },

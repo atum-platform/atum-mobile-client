@@ -54,6 +54,8 @@ struct ChatScreen: View {
     var onOpenAppBotTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var appOnboardingPresented = false
     var mediaAccess = ChatMediaAccess()
+    /// R17 VN2: the open chat's voice-note engine; nil draws no voice-note control.
+    var voiceNotes: ChatVoiceNotes? = nil
     var loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
     /// The account's first-run greeting, only for the default assistant's open
     /// chat while the account-wide marker is unseen.
@@ -478,7 +480,8 @@ struct ChatScreen: View {
                             modelVisible: modelVisible,
                             modelPickerPresented: $composerModelPresented,
                             turnStopActions: turnStop,
-                            placeholder: thread?.composerPlaceholder)
+                            placeholder: thread?.composerPlaceholder,
+                            voiceNotes: thread == nil ? voiceNotes : nil)
     }
 
     /// Add people (a new conversation with the larger group; not on a read-only

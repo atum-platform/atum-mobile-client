@@ -1,6 +1,7 @@
 import AtumChat
 import AtumDesign
 import AtumNativeAPI
+import AtumVoiceNote
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -44,6 +45,9 @@ struct ChatComposer: View {
     /// The field's prompt when the host names its own (a thread says "Reply",
     /// desktop `MatrixComposer` with `threadRootId`); nil keeps "Message {chat}".
     var placeholder: String? = nil
+    /// R17 VN2: the room's voice-note engine (live chats only); nil draws no
+    /// voice-note control.
+    var voiceNotes: ChatVoiceNotes? = nil
 
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
@@ -59,6 +63,8 @@ struct ChatComposer: View {
     @State private var photoSelection = [PhotosPickerItem]()
     @State private var attachSheetPresented = false
     @State private var dictation: ComposerDictation
+    /// R17 VN2: the voice-note engine's phase (`VoiceNotePhaseReader`).
+    @State private var voicePhase = VoiceNotePresentation.Phase.idle
     /// §3.4's 36 pt circle, grown with Dynamic Type (polish P3, audit issue 9)
     /// up to `maxCircle`, so the glyphs inside it can follow the text.
     @ScaledMetric(relativeTo: .body) private var scaledCircle: CGFloat = 36
@@ -69,7 +75,8 @@ struct ChatComposer: View {
          modelVisible: Bool,
          modelPickerPresented: Binding<Bool>,
          turnStopActions: AssistantTurnStopActions? = nil,
-         placeholder: String? = nil) {
+         placeholder: String? = nil,
+         voiceNotes: ChatVoiceNotes? = nil) {
         self.store = store
         self.design = design
         self.haptics = haptics
@@ -79,6 +86,7 @@ struct ChatComposer: View {
         self._modelPickerPresented = modelPickerPresented
         self.turnStopActions = turnStopActions
         self.placeholder = placeholder
+        self.voiceNotes = voiceNotes
         self._dictation = State(initialValue: ComposerDictation(
             engine: SpeechDictationEngine(localeIdentifier: design.locale)
         ))
@@ -103,7 +111,7 @@ struct ChatComposer: View {
                 ComposerTypingLine(store: store, design: design)
             }
             ComposerMentionPicker(store: store, design: design)
-            pill
+            composerSurface
         }
         // Polish P3 (audit issue 2): the lines above the pill (a refusal, the
         // stop notice, the typing line, the @ picker) come and go with a quick
@@ -174,7 +182,48 @@ struct ChatComposer: View {
         }
     }
 
-    private var pill: some View {
+    /// Desktop hides its composer surface and shows the voice-note ledge in
+    /// its place while a note is being recorded, reviewed or sent.
+    /// Admission is resolved once here per render (it has no side effects);
+    /// the engine itself is made by the Record action.
+    private var composerSurface: some View {
+        let voiceAvailable = voiceNotes?.available(store) ?? false
+        return Group {
+            if let engine = store.voiceNoteEngine, VoiceNotePresentation.ledge(voicePhase, available: true).isShown {
+                VoiceNoteLedgeView(engine: engine, design: design, available: voiceAvailable,
+                                   circle: circle, target: target, radius: pillRadius,
+                                   sent: { haptics.sent() })
+            } else {
+                pill(voiceStart: showsVoiceNoteStart(available: voiceAvailable))
+            }
+        }
+        .background {
+            if let engine = store.voiceNoteEngine { VoiceNotePhaseReader(engine: engine, phase: $voicePhase) }
+        }
+    }
+
+    /// Desktop `MatrixVoiceStart`'s conditions (people chats, or a cloud
+    /// assistant whose transcription the person allows).
+    private func showsVoiceNoteStart(available: Bool) -> Bool {
+        VoiceNotePresentation.showsStart(available: available, draft: store.draft,
+                                         hasAttachments: !store.mediaComposer.items.isEmpty,
+                                         isEditing: store.editTarget != nil,
+                                         isReplying: store.replyTarget != nil,
+                                         showsTurnStop: showsStopButton,
+                                         dictationActive: dictation.isActive,
+                                         sending: store.hasSendInFlight)
+    }
+
+    /// Record: the room's engine is made here, in the action, never while the
+    /// composer's body is evaluated.
+    private func startVoiceNote() {
+        guard let engine = voiceNotes?.engine(store) else { return }
+        focused = false
+        VoiceNotePlaybackCoordinator.shared.stopAll()
+        Task { await engine.start() }
+    }
+
+    private func pill(voiceStart: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             ComposerChipRow(store: store, design: design)
             AttachmentTray(state: store.mediaComposer, design: design)
@@ -198,6 +247,13 @@ struct ChatComposer: View {
                 if showsStopButton {
                     stopButton
                 } else {
+                    // Desktop `MatrixVoiceStart`: beside Send, never in
+                    // its place (owner 2026-11-29).
+                    if voiceStart {
+                        VoiceNoteStartButton(design: design, circle: circle, target: target,
+                                             start: startVoiceNote)
+                        .chatMotionTransition(ChatMotion.controlSwap)
+                    }
                     sendButton
                 }
             }
@@ -214,7 +270,7 @@ struct ChatComposer: View {
         // of swapping between frames. Outside the glass (fix round 2), so the
         // glass shape resizes in the same animation as what it holds and
         // nothing draws past its edge while a chip or the tray goes.
-        .chatMotion(.quick, value: pillState)
+        .chatMotion(.quick, value: pillState(voiceStart: voiceStart))
         // The glass pill itself, for U7 and U8 (where the newest row sits,
         // no height jump on focus); its controls stay their own elements. A
         // container's accessibility frame is otherwise the union of its
@@ -235,12 +291,13 @@ struct ChatComposer: View {
         var stop: AssistantTurnStop.Control
         var recording: Bool
         var attachments: Int
+        var voiceNote: Bool
     }
 
-    private var pillState: PillState {
+    private func pillState(voiceStart: Bool) -> PillState {
         PillState(reply: store.replyTarget, editing: store.editTarget != nil, send: canSend,
                   stop: stopControl, recording: dictation.isRecording,
-                  attachments: store.mediaComposer.items.count)
+                  attachments: store.mediaComposer.items.count, voiceNote: voiceStart)
     }
 
     /// What the lines above the pill show; a change animates (`Motion.quick`).
@@ -517,6 +574,7 @@ struct ChatComposer: View {
     private var micButton: some View {
         let recording = dictation.isRecording
         return Button {
+            VoiceNotePlaybackCoordinator.shared.stopAll()
             dictation.clearRefusal()
             dictation.toggle(draft: { store.draft }, setDraft: { store.draft = $0 })
         } label: {

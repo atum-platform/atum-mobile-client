@@ -353,13 +353,14 @@ final class ChatInfoUITests: TranscriptUITestCase {
         model.tap()
         let thinking = app.segmentedControls.matching(identifier: "phone.model.thinking").firstMatch
         XCTAssertTrue(thinking.waitForExistence(timeout: 3), boundedHierarchy(app))
-        // The saved level is Cân bằng (balanced); Kỹ is the thorough one.
-        XCTAssertTrue(thinking.buttons["Cân bằng"].isSelected)
-        thinking.buttons["Kỹ"].tap()
+        // The saved level is Medium; High is the next one up. Wave 4q names
+        // every Thinking level in English in all locales, as desktop does.
+        XCTAssertTrue(thinking.buttons["Medium"].isSelected)
+        thinking.buttons["High"].tap()
         XCTAssertTrue(waitFor(3) {
             probeLines("model-choice.txt").last?.text == "saved nguyet-thuc 2 high"
         }, "The thinking level did not reach the scripted save boundary\n\(boundedHierarchy(app))")
-        XCTAssertTrue(thinking.buttons["Kỹ"].isSelected)
+        XCTAssertTrue(thinking.buttons["High"].isSelected)
         // It is the same model: the check did not move.
         let current = app.buttons.matching(identifier: "phone.model.row.nguyet-thuc").firstMatch
         XCTAssertEqual(current.value as? String, "Đang dùng")

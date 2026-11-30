@@ -1,3 +1,4 @@
+import AtumVoiceNote
 import AVFoundation
 @testable import AtumMobile
 import Speech
@@ -268,18 +269,91 @@ final class SpeechDictationEngineTests: XCTestCase {
 
     private var updates = [DictationUpdate]()
 
-    private func rig(grace: Duration = .seconds(30)) -> Rig {
+    private func rig(grace: Duration = .seconds(30), microphone: MicrophoneLease = MicrophoneLease(),
+                     permission: @escaping @MainActor () async -> DictationAvailability = { .ready }) -> Rig {
         let session = FakeSession()
         let capture = FakeCapture()
         let recognizer = FakeRecognizer()
         let engine = SpeechDictationEngine(session: session, makeCapture: { capture },
-                                           recognizer: recognizer, finishGrace: grace)
+                                           recognizer: recognizer, finishGrace: grace,
+                                           microphone: microphone, permission: permission)
         updates = []
         return Rig(engine: engine, session: session, capture: capture, recognizer: recognizer)
     }
 
-    private func begin(_ rig: Rig) throws {
+    private func authorize(_ rig: Rig) async {
+        let availability = await rig.engine.authorize()
+        XCTAssertEqual(availability, .ready)
+    }
+
+    private func begin(_ rig: Rig) async throws {
+        await authorize(rig)
         try rig.engine.begin { [unowned self] in updates.append($0) }
+    }
+
+    func testPendingAuthorizationExcludesAnotherMicrophoneOwnerAndCancelsCleanly() async throws {
+        let microphone = MicrophoneLease.shared
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        var permission: CheckedContinuation<DictationAvailability, Never>?
+        let first = rig(microphone: microphone, permission: {
+            await withCheckedContinuation {
+                permission = $0
+                signal.yield()
+            }
+        })
+        let second = rig(microphone: microphone)
+        let voice = VoiceNoteEngine(canStart: { true }, send: { _, _ in .sent })
+        let pending = Task { await first.engine.authorize() }
+        var entries = entered.makeAsyncIterator()
+        await entries.next()
+
+        await voice.start()
+        if case .error(.recordFailed, draft: nil) = voice.state {} else {
+            XCTFail("A voice note must refuse while dictation is authorizing")
+        }
+        voice.cancel()
+        let unavailable = await second.engine.authorize()
+        XCTAssertEqual(unavailable, .unavailable)
+        second.engine.cancel()
+        XCTAssertEqual(second.session.deactivations, 0)
+        XCTAssertNil(microphone.acquire())
+
+        first.engine.cancel()
+        try await begin(second)
+        permission?.resume(returning: .ready)
+        let lateResult = await pending.value
+        XCTAssertEqual(lateResult, .unavailable)
+        first.engine.cancel()
+        XCTAssertEqual(first.session.activations, 0)
+        XCTAssertEqual(first.session.deactivations, 0)
+        XCTAssertEqual(second.session.deactivations, 0)
+        XCTAssertNil(microphone.acquire())
+
+        second.engine.finish()
+        XCTAssertEqual(second.session.deactivations, 1)
+        XCTAssertNotNil(microphone.acquire())
+        second.engine.cancel()
+        XCTAssertEqual(second.session.deactivations, 1)
+    }
+
+    func testCancelBeforeAuthorizationTaskStartsLeavesMicrophoneAvailable() async throws {
+        let microphone = MicrophoneLease()
+        let unexpectedPermission = expectation(description: "Cancelled dictation skips permission")
+        unexpectedPermission.isInverted = true
+        let cancelled = rig(microphone: microphone, permission: {
+            unexpectedPermission.fulfill()
+            return .ready
+        })
+        let composer = ComposerDictation(engine: cancelled.engine)
+        composer.toggle(draft: { "" }, setDraft: { _ in })
+        XCTAssertEqual(composer.state, .requesting)
+        composer.cancel()
+        await fulfillment(of: [unexpectedPermission], timeout: 0.1)
+        XCTAssertEqual(composer.state, .idle)
+        let next = rig(microphone: microphone)
+        let availability = await next.engine.authorize()
+        XCTAssertEqual(availability, .ready)
+        next.engine.cancel()
     }
 
     private var endedCount: Int {
@@ -307,9 +381,9 @@ final class SpeechDictationEngineTests: XCTestCase {
 
     // Transactional begin
 
-    func testBeginStartsSessionCaptureAndRecognition() throws {
+    func testBeginStartsSessionCaptureAndRecognition() async throws {
         let rig = rig()
-        try begin(rig)
+        try await begin(rig)
         XCTAssertEqual(rig.session.activations, 1)
         XCTAssertTrue(rig.session.observing)
         XCTAssertEqual(rig.capture.starts, 1)
@@ -317,20 +391,22 @@ final class SpeechDictationEngineTests: XCTestCase {
         XCTAssertEqual(rig.session.deactivations, 0)
     }
 
-    func testActivationFailureReleasesTheSession() {
+    func testActivationFailureReleasesTheSession() async {
         let rig = rig()
         rig.session.activateError = Boom()
-        XCTAssertThrowsError(try begin(rig))
+        await authorize(rig)
+        XCTAssertThrowsError(try rig.engine.begin { _ in })
         XCTAssertEqual(rig.session.deactivations, 1)
         XCTAssertFalse(rig.session.observing)
         XCTAssertEqual(rig.capture.starts, 0)
         XCTAssertEqual(rig.recognizer.started, 0)
     }
 
-    func testCaptureFailureAfterActivationDeactivatesAndStopsObserving() {
+    func testCaptureFailureAfterActivationDeactivatesAndStopsObserving() async {
         let rig = rig()
         rig.capture.startError = Boom()
-        XCTAssertThrowsError(try begin(rig))
+        await authorize(rig)
+        XCTAssertThrowsError(try rig.engine.begin { _ in })
         XCTAssertEqual(rig.session.deactivations, 1, "no leaked active session")
         XCTAssertFalse(rig.session.observing)
         XCTAssertEqual(rig.capture.stops, 1)
@@ -342,7 +418,7 @@ final class SpeechDictationEngineTests: XCTestCase {
 
     func testInterruptionStopsCaptureReleasesTheSessionAndEndsOnce() async throws {
         let rig = rig(grace: .milliseconds(20))
-        try begin(rig)
+        try await begin(rig)
         rig.recognizer.emit(.transcript("xin"))
         rig.session.post(.interruptionBegan)
         XCTAssertEqual(rig.capture.stops, 1)
@@ -358,7 +434,7 @@ final class SpeechDictationEngineTests: XCTestCase {
 
     func testRouteLossEndsOnceEvenIfTheRecogniserNeverAnswers() async throws {
         let rig = rig(grace: .milliseconds(20))
-        try begin(rig)
+        try await begin(rig)
         rig.session.post(.inputLost)
         XCTAssertEqual(endedCount, 0, "words in flight get the grace period")
         try await Task.sleep(for: .milliseconds(120))
@@ -369,7 +445,7 @@ final class SpeechDictationEngineTests: XCTestCase {
 
     func testCaptureConfigurationChangeEndsOnceAndReleasesTheSession() async throws {
         let rig = rig(grace: .milliseconds(20))
-        try begin(rig)
+        try await begin(rig)
         rig.recognizer.emit(.transcript("xin"))
         rig.capture.changeConfiguration()
         XCTAssertEqual(rig.capture.stops, 1)
@@ -382,9 +458,9 @@ final class SpeechDictationEngineTests: XCTestCase {
         XCTAssertTrue(rig.recognizer.task.cancelled)
     }
 
-    func testMediaServicesResetEndsAtOnceAsAFailure() throws {
+    func testMediaServicesResetEndsAtOnceAsAFailure() async throws {
         let rig = rig()
-        try begin(rig)
+        try await begin(rig)
         rig.session.post(.mediaServicesReset)
         XCTAssertEqual(updates, [.ended(failed: true)])
         XCTAssertEqual(rig.session.deactivations, 1)
@@ -394,9 +470,9 @@ final class SpeechDictationEngineTests: XCTestCase {
         XCTAssertEqual(endedCount, 1, "a late callback does not end it twice")
     }
 
-    func testCancelDeliversNothingAndLateCallbacksAreDropped() throws {
+    func testCancelDeliversNothingAndLateCallbacksAreDropped() async throws {
         let rig = rig()
-        try begin(rig)
+        try await begin(rig)
         rig.engine.cancel()
         rig.recognizer.emit(.transcript("muộn"))
         rig.recognizer.emit(.ended(failed: false))
@@ -408,7 +484,7 @@ final class SpeechDictationEngineTests: XCTestCase {
 
     func testFinishThenTheFinalResultEndsOnceAndTheGraceTimerStaysQuiet() async throws {
         let rig = rig(grace: .milliseconds(20))
-        try begin(rig)
+        try await begin(rig)
         rig.engine.finish()
         rig.engine.finish()
         XCTAssertEqual(rig.capture.stops, 1, "finish is idempotent")

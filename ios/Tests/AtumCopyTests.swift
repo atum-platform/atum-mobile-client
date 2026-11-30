@@ -197,10 +197,10 @@ final class AtumCopyTests: XCTestCase {
         let prefix = "src.matrix.model-picker-copy.COPY.efforts."
         let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
         let cases = [
-            ("none", ["Off", "Tắt", "オフ", "关闭", "關閉"]),
-            ("minimal", ["Instant", "Tức thì", "即答", "即时", "即時"]),
-            ("xhigh", ["Extra thorough", "Rất kỹ", "さらにじっくり", "更深入", "更深入"]),
-            ("max", ["Maximum", "Tối đa", "最大", "最大", "最大"]),
+            ("none", ["Off", "Off", "Off", "Off", "Off"]),
+            ("minimal", ["Minimal", "Minimal", "Minimal", "Minimal", "Minimal"]),
+            ("xhigh", ["Extra High", "Extra High", "Extra High", "Extra High", "Extra High"]),
+            ("max", ["Max", "Max", "Max", "Max", "Max"]),
         ]
         XCTAssertEqual(copy.locales, Set(locales))
         for (name, values) in cases {

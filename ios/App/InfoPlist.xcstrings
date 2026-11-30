@@ -40,31 +40,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum uses the microphone to turn your speech into text when you tap the mic."
+            "value": "Atum uses the microphone to turn your speech into text and to record voice notes."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum は、マイクボタンをタップしたときに、音声をテキストに変換するためにマイクを使用します。"
+            "value": "Atum は、音声をテキストに変換したり、ボイスメッセージを録音したりするためにマイクを使用します。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Atum dùng micrô để chuyển giọng nói của bạn thành chữ khi bạn bấm nút micrô."
+            "value": "Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "当你点按麦克风按钮时，Atum 会使用麦克风将你的语音转换为文字。"
+            "value": "Atum 会使用麦克风将你的语音转换为文字，并录制语音消息。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "當你點按麥克風按鈕時，Atum 會使用麥克風將你的語音轉換為文字。"
+            "value": "Atum 會使用麥克風將你的語音轉換為文字，並錄製語音訊息。"
           }
         }
       }

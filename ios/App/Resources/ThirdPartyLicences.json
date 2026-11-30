@@ -25,6 +25,11 @@
     "resource": "Sentry-THIRD_PARTY_NOTICES.txt"
   },
   {
+    "title": "Voice audio — SwiftOGG, YbridOpus, YbridOgg and their codec licences",
+    "bundle": "app",
+    "resource": "VoiceAudio-LICENSE.txt"
+  },
+  {
     "title": "Textual",
     "bundle": "app",
     "resource": "Textual-LICENSE.txt"

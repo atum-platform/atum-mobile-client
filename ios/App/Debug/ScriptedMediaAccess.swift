@@ -1,5 +1,6 @@
 #if DEBUG
 import AtumChat
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -100,6 +101,15 @@ enum ScriptedMediaAccess {
         let name = media.filename ?? "preview.dat"
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("atum-scripted-" + String(abs(media.sourceHandle.hashValue)) + "-" + name)
+        if media.isVoice {
+            // R17 VN2: a playable tone the note's length (no Ogg decoder runs).
+            let tone = url.appendingPathExtension("caf")
+            if !FileManager.default.fileExists(atPath: tone.path) {
+                guard (try? writeTone(to: tone, milliseconds: media.voiceDurationMilliseconds ?? 1_000)) != nil
+                else { return nil }
+            }
+            return LiveMediaFile(scriptedURL: tone)
+        }
         if !FileManager.default.fileExists(atPath: url.path) {
             do {
                 if media.mimetype == "application/pdf" {
@@ -122,6 +132,23 @@ enum ScriptedMediaAccess {
             }
         }
         return LiveMediaFile(scriptedURL: url)
+    }
+
+    private static func writeTone(to url: URL, milliseconds: Int) throws {
+        let rate = 48_000
+        let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM,
+                                                               AVSampleRateKey: rate,
+                                                               AVNumberOfChannelsKey: 1,
+                                                               AVLinearPCMBitDepthKey: 16],
+                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        let frames = max(1, milliseconds * rate / 1000)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(frames)),
+              let channel = buffer.floatChannelData?[0] else { return }
+        for frame in 0..<frames {
+            channel[frame] = Float(0.2 * sin(2 * Double.pi * 330 * Double(frame) / Double(rate)))
+        }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        try file.write(from: buffer)
     }
 }
 #endif
