@@ -74,5 +74,20 @@ row). Parity means the live, rendered behaviour.
 
 ## Checks
 
+Run 2026-11-30 on the branch rebased onto engine `714f0cf3`, one heavy build at a time,
+build output on `/Volumes/AtumTestFlight/dd/r17-vn2`.
+
+- `swift test -j 2 --filter 'VoiceNotePresentationTests|VoiceNoteCopyTests|VoiceNoteEngineTests|VoiceNoteFormatTests|AtumCopyTests|ProbeAndLaunchTests|ComposerAndMenuTests'`
+  (in `ios/`): exit 0, 45 test cases, 0 failures. The first run caught a missing
+  `import AtumChat` in the engine hook and the missing export key `copies.notNow`; both fixed.
+- `xcodebuild -scheme AtumMobile -destination generic/platform=iOS ... CODE_SIGNING_ALLOWED=NO build-for-testing`
+  (app, `AtumMobileTests`, `AtumMobileUITests`): `** TEST BUILD SUCCEEDED **`, exit 0. No new
+  warnings in the changed files.
+- The UI suite (`VoiceNoteUITests`, `R16L7ParityUITests`, `ChatInfoUITests`) was not run
+  locally (memory); hosted CI runs it.
+- `python3 scripts/design_lint.py`: OK, 0 new findings.
+- `python3 -m unittest tests.test_ios_project_sources tests.test_copy_keys_in_pin tests.test_import_design_exports`: OK.
+- `python3 scripts/public_guard.py --base origin/feat/r17-voice-note-engine --head HEAD`: exit 0.
+
 - The `chat.voice-notes` scenario uses the synthetic cast member Minh Anh: the public
   guard reads that other cast member's constant as a LAN host name.
