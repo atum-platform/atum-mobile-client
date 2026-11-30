@@ -96,6 +96,10 @@ final class ChatActionsSDKTests: XCTestCase {
         let room = try await client.joinRoomById(roomId: "!fixture:example.test")
         let cached = try await room.latestEncryptionState()
         XCTAssertEqual(cached, .notEncrypted)
+        // Building the timeline registers the room queue inside the SDK's
+        // Tokio runtime before the synchronous room queue methods access it.
+        _ = try await room.timelineWithConfiguration(configuration: SDKTimelineSource.configuration)
+        XCTAssertTrue(room.isSendQueueEnabled())
         room.enableSendQueue(enable: false)
         var bytes = Data(repeating: 0, count: 48)
         bytes.replaceSubrange(0..<4, with: "OggS".utf8)
@@ -143,6 +147,8 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(voice.audio?.duration, 0.5)
         let downloaded = try await client.getMediaContent(mediaSource: voice.source)
         XCTAssertEqual(downloaded, bytes)
+        room.enableSendQueue(enable: true)
+        XCTAssertTrue(room.isSendQueueEnabled())
         try await client.pause()
     }
 

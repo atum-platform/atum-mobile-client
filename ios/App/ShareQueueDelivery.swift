@@ -60,6 +60,7 @@ final class ShareQueueDelivery {
         guard eligible(), let (room, timeline) = target,
               room.membership() == .joined, room.successorRoom() == nil else { throw ShareQueueFailure.accountChanged }
         try session.runtime.requireCurrent()
+        // prepare() has awaited timeline creation, which registers the SDK's room queue.
         if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
         if let attachment {
             let handle = try Self.enqueue(attachment, caption: Self.caption(job, delivery), timeline: timeline)

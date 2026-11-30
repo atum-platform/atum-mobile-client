@@ -127,3 +127,23 @@ remains in the hosted quarantine. The selector resolves to the current test.
 - Local Xcode build and UI tests were not run (swap and disk below the
   local-build bar). The r17 client PR's hosted checks are the build, app-test
   and UI-test evidence.
+
+## 2026-12-01 room send-queue initialization
+
+- Hosted run [46524137829](https://github.com/atum-platform/atum-mobile-client/actions/runs/46524137829)
+  died in the voice-note fixture's cold `Room.enableSendQueue(false)`. The
+  `60db161a` Swift binding maps the crash at line 11909 to that setter. Both
+  room queue accessors can lazily spawn a monitored Tokio task, so calling
+  either first from Swift can abort the process.
+- The fixture now awaits timeline creation with the production configuration. The SDK's
+  [timeline builder](https://github.com/matrix-org/matrix-rust-sdk/blob/97a1589b70bd122c1d66e0d68ea008d8554076a5/crates/matrix-sdk-ui/src/timeline/builder.rs#L226-L228)
+  initializes the per-room queue and the client retains it. The fixture checks
+  both queue transitions and still verifies the encrypted upload, direct send,
+  wire metadata, readback and decryption with the queue disabled during send.
+- Resend and share delivery already await timeline construction before touching
+  the queue for that same room. Client upload-progress configuration writes an
+  atomic flag, and the client queue status subscription spawns via the SDK
+  runtime handle. The app changes document the timeline prerequisite.
+- Swift parsing with and without `DEBUG`, `git diff --check` and the six
+  `tests.test_ios_project_sources` tests exited 0. The branch's hosted
+  `App target and AppTests` check supplies simulator verification.
