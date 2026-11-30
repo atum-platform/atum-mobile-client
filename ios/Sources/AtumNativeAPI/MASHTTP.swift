@@ -187,7 +187,10 @@ public final class MASHTTP: Sendable {
     }
     func revoke(_ token: String, kind: RevocationKind, grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
         try grant.validate()
-        guard grant.issuer == metadata.issuer else { throw MASHTTPFailure.invalidRequest }
+        guard grant.issuer == metadata.issuer,
+              grant.sdkRevocationEndpoint.map({ $0.absoluteString == metadata.revocationEndpoint.absoluteString }) ?? true else {
+            throw MASHTTPFailure.invalidRequest
+        }
         let request = Self.revocationRequest(token, hint: kind.rawValue, clientID: grant.clientID, metadata: metadata)
         _ = try await json(request, acknowledgementOnly: true)
     }

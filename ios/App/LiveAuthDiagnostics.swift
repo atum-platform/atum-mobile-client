@@ -83,7 +83,7 @@ enum LiveAuthDiagnostics {
         #if DEBUG
         if let value = error as? MatrixSDKLoginFailure {
             return switch value {
-            case .unavailable: "sdk_oauth_unavailable"
+            case .lostResponseRecoveryUnavailable: "sdk_oauth_lost_response_recovery_unavailable"
             case .clientBuild: "sdk_oauth_build"
             case .authorization: "sdk_oauth_authorization"
             case .exchange: "sdk_oauth_exchange"

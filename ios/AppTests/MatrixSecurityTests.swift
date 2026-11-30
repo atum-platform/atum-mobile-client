@@ -21,6 +21,82 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertThrowsError(try delegate.confirmInitialSession(session))
     }
 
+    func testSDKOAuthStageWriteFailureStopsBeforeTokenInstallation() async throws {
+        let keychain = FixtureSignOutKeychain(failedAddService: OIDCRevocationJournal.service)
+        let custody = try makeSDKTokenCustody(keychain: keychain)
+        let session = Session(accessToken: "fixture-access", refreshToken: "fixture-refresh",
+            userId: "@synthetic:example.org", deviceId: "FIXTUREDEVICE", homeserverUrl: "https://example.org/",
+            oauthData: nil, slidingSyncVersion: .native)
+        var installed: Session?
+        do {
+            // The SDK's exchange tests exercise this same callback before
+            // setting session tokens. Inject only the Keychain write failure.
+            try await custody.stage(attemptId: custody.attemptID.uuidString,
+                                    accessToken: session.accessToken, refreshToken: session.refreshToken)
+            installed = session
+        } catch OAuthError.CustodyFailed {}
+        XCTAssertNil(installed)
+        XCTAssertFalse(custody.matches(session))
+        XCTAssertTrue(keychain.isEmpty)
+    }
+
+    func testSDKOAuthStageRejectsReadbackMismatch() async throws {
+        let keychain = FixtureSignOutKeychain(mismatchedReadbackService: OIDCRevocationJournal.service)
+        let custody = try makeSDKTokenCustody(keychain: keychain)
+        do {
+            try await custody.stage(attemptId: custody.attemptID.uuidString,
+                                    accessToken: "fixture-access", refreshToken: "fixture-refresh")
+            XCTFail("Staging accepted mismatched bytes")
+        } catch OAuthError.CustodyFailed {}
+        XCTAssertEqual(keychain.values(service: OIDCRevocationJournal.service).count, 1)
+        XCTAssertFalse(try OIDCRevocationJournal(operations: keychain).hasPendingRevocations())
+    }
+
+    func testSDKOAuthEndpointMismatchStopsWithZeroRequests() async throws {
+        let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
+        let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let client = try await ClientBuilder().homeserverUrl(url: endpoint)
+            .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh().build()
+        let (clients, _) = try custodyConfiguration()
+        let callback = MASPublicClients.callback
+        let metadata = MASMetadata(issuer: issuer.absoluteString, authorizationEndpoint: issuer.appendingPathComponent("authorize"),
+            tokenEndpoint: issuer.appendingPathComponent("different-token"), jwksURI: issuer.appendingPathComponent("keys"),
+            revocationEndpoint: issuer.appendingPathComponent("revoke"), signingAlgorithms: ["ES256"])
+        let config = OAuthConfiguration(clientName: "Atum", redirectUri: callback.absoluteString,
+            clientUri: issuer.absoluteString, logoUri: nil, tosUri: nil, policyUri: nil,
+            staticRegistrations: [issuer.absoluteString: clients.matrix])
+        let authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
+                                                         deviceId: "FIXTUREDEVICE", additionalScopes: ["openid"])
+        let authorizationURL = try XCTUnwrap(URLComponents(string: authorization.loginUrl()))
+        let state = try XCTUnwrap(authorizationURL.queryItems?.first { $0.name == "state" }?.value)
+        var response = try XCTUnwrap(URLComponents(url: callback, resolvingAgainstBaseURL: false))
+        response.queryItems = [URLQueryItem(name: "state", value: state), URLQueryItem(name: "code", value: "fixture-code")]
+        let callbackURL = try XCTUnwrap(response.url)
+        let keychain = FixtureSignOutKeychain()
+        let custody = try makeSDKTokenCustody(keychain: keychain, configuration: (clients, metadata))
+        let beforeCallback = server.requestCount
+        do {
+            try await custody.exchange(client: client, callback: callbackURL)
+            XCTFail("SDK accepted the mismatched token endpoint")
+        } catch OAuthError.EndpointMismatch {}
+        XCTAssertEqual(server.requestCount - beforeCallback, 0)
+        XCTAssertThrowsError(try client.session())
+        XCTAssertTrue(keychain.isEmpty)
+    }
+
+    private func makeSDKTokenCustody(keychain: FixtureSignOutKeychain,
+                                     configuration: (MASPublicClients, MASMetadata)? = nil) throws -> MatrixSDKTokenCustody {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let marker = OIDCInstallationMarker(testDirectory: directory)
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let (clients, metadata) = try configuration ?? custodyConfiguration()
+        return MatrixSDKTokenCustody(journal: OIDCRevocationJournal(operations: keychain), installation: installation,
+                                     marker: marker, clients: clients, metadata: metadata)
+    }
+
     private enum SDKMatrixAttempt {
         case gated, cancelled, refused(Int), whoamiMismatch, readyWrite
     }
@@ -75,7 +151,7 @@ final class MatrixSecurityTests: XCTestCase {
                     throw MatrixCustodyFailure.storageUnavailable
                 }
             )
-            let attempt: LiveAppModel.SDKMatrixLoginFixture = { onIssued, onCustodyOwnsGrant in
+            let attempt: LiveAppModel.SDKMatrixLoginFixture = { onCustodyOwnsGrant in
                 attempts += 1
                 if attempts > 1 { throw MASWebAuthFailure.cancelled }
                 if case .cancelled = scenario { throw MASWebAuthFailure.cancelled }
@@ -87,8 +163,10 @@ final class MatrixSecurityTests: XCTestCase {
                 let account = try await signIn.stageAccountForSDKBinding(installation: installation, store: accountStore) {}
                 let grant = MatrixSDKGrant(accessToken: access, refreshToken: refresh, userID: "@me:example.org",
                     deviceID: device, homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix)
-                onIssued(OIDCRevocationGrant(sdkMatrixAccessToken: access, refreshToken: refresh,
-                                             clients: clients, metadata: metadata))
+                let custody = MatrixSDKTokenCustody(journal: journal, installation: installation, marker: marker,
+                                                   clients: clients, metadata: metadata)
+                try await custody.stage(attemptId: custody.attemptID.uuidString, accessToken: access, refreshToken: refresh)
+                XCTAssertFalse(try journal.hasPendingRevocations())
                 let pending = try store.stageSDKGrant(grant, account: account, deviceID: device,
                     passphrase: store.reserveSDKStore(marker: marker), marker: marker)
                 let status: Int
@@ -958,7 +1036,8 @@ final class MatrixSecurityTests: XCTestCase {
                 }
             )
             let model = LiveAppModel(marker: marker, recovery: recovery, localSignOut: coordinator,
-                                     strandedArchive: archive, authFixture: fixture, oidcRevocations: revocations)
+                                     strandedArchive: archive, authFixture: fixture, oidcRevocations: revocations,
+                                     sdkMatrixLoginPilot: false)
             currentModel = model
             let oldKey = Data("synthetic orphan key bytes".utf8)
             func installOrphanKey() {
@@ -1541,6 +1620,7 @@ private final class NativeSAS: SessionVerificationControllerProtocol, @unchecked
 private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private enum Failure: Error { case unreachable }
     private let listener: NWListener
+    private let oauthIssuer: URL?
     private var requireSigningApproval: Bool
     private let queue = DispatchQueue(label: "MatrixSecurityTests.fixture")
     private var accountData: [String: [String: Any]] = [:]
@@ -1554,9 +1634,11 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private var backupCheckCount = 0
     private var initialAbsence = false
     private var deniesBackupChecks = false
+    private var receivedRequests = 0
 
-    init(requireSigningApproval: Bool = false) throws {
+    init(requireSigningApproval: Bool = false, oauthIssuer: URL? = nil) throws {
         self.requireSigningApproval = requireSigningApproval
+        self.oauthIssuer = oauthIssuer
         let config = NWParameters.tcp
         config.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: config)
@@ -1571,6 +1653,7 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     var hasDefaultStorageKey: Bool { queue.sync { accountData["m.secret_storage.default_key"]?["key"] != nil } }
     var plainMessages: [String] { queue.sync { messages } }
     var backupChecksBeforeFirstWrite: Int { queue.sync { backupCheckCount } }
+    var requestCount: Int { queue.sync { receivedRequests } }
 
     func seedExistingBackup(absentFirst: Bool) {
         queue.sync {
@@ -1647,6 +1730,7 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
         guard body.count >= length else { return false }
         let path = String(request[1]).split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
         let payload = (try? JSONSerialization.jsonObject(with: Data(body.prefix(length)))) as? [String: Any] ?? [:]
+        receivedRequests += 1
         let (status, response) = reply(method: String(request[0]), path: path, payload: payload)
         let responseData = (try? JSONSerialization.data(withJSONObject: response)) ?? Data("{}".utf8)
         let headers = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(responseData.count)\r\nConnection: close\r\n\r\n"
@@ -1661,7 +1745,16 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
             "errcode": "M_NOT_FOUND", "error": "Fixture resource does not exist"
         ])
         if path.hasSuffix("/versions") {
-            return (ok, ["versions": ["v1.17"], "unstable_features": [:]])
+            return (ok, ["versions": [oauthIssuer == nil ? "v1.17" : "v1.19"], "unstable_features": [:]])
+        }
+        if path.hasSuffix("/auth_metadata"), let oauthIssuer {
+            return (ok, ["issuer": oauthIssuer.absoluteString,
+                "authorization_endpoint": oauthIssuer.appendingPathComponent("authorize").absoluteString,
+                "token_endpoint": oauthIssuer.appendingPathComponent("token").absoluteString,
+                "revocation_endpoint": oauthIssuer.appendingPathComponent("revoke").absoluteString,
+                "response_types_supported": ["code"], "response_modes_supported": ["query", "fragment"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "code_challenge_methods_supported": ["S256"]])
         }
         if path.hasSuffix("/keys/query") {
             var keys: [String: Any] = ["failures": [:], "device_keys": ["@me:example.org": deviceKeys]]

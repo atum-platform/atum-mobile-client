@@ -119,6 +119,7 @@ final class LiveAppModel {
     #if DEBUG
     @ObservationIgnored private var sdkMatrixLoginEnabled = AtumDebugLaunch.sdkMatrixLoginPilot
     @ObservationIgnored private var sdkMatrixRetryRequiresSignIn = false
+    @ObservationIgnored private var sdkMatrixAdmissionInProgress = false
     #endif
     private let betaFeatureState = AccountBetaFeatures()
     /// Account-scoped presentation flag from the native /me response.
@@ -397,9 +398,7 @@ final class LiveAppModel {
     }
     @ObservationIgnored private var authFixture: AuthFixture?
     @ObservationIgnored private var statusFixtureRetry: (() -> LiveAppStage)?
-    typealias SDKMatrixLoginFixture = @MainActor (
-        _ onIssued: (OIDCRevocationGrant) -> Void, _ onCustodyOwnsGrant: () -> Void
-    ) async throws -> Never
+    typealias SDKMatrixLoginFixture = @MainActor (_ onCustodyOwnsGrant: () -> Void) async throws -> Never
     @ObservationIgnored private var sdkMatrixLoginFixture: SDKMatrixLoginFixture?
 
     init(marker: OIDCInstallationMarker, recovery: MatrixRecoveryKeychain,
@@ -5902,12 +5901,16 @@ final class LiveAppModel {
         sdkMatrixRetryRequiresSignIn = false
         var phase: StaticString = "sdk_matrix_preflight"
         var custodyOwnsGrant = false
-        var issuedGrant: OIDCRevocationGrant?
+        sdkMatrixAdmissionInProgress = true
+        defer {
+            sdkMatrixAdmissionInProgress = false
+            replayPendingOIDCRevocations()
+        }
         do {
             if let sdkMatrixLoginFixture {
-                try await sdkMatrixLoginFixture({ issuedGrant = $0 }, { custodyOwnsGrant = true })
+                try await sdkMatrixLoginFixture { custodyOwnsGrant = true }
             }
-            let exchange = try MatrixLiveRuntime.requireSDKOAuthExchange()
+            try MatrixLiveRuntime.requireSDKLostResponseRecovery()
             _ = try localSignOut?.resumePending()
             try requireCleanSignInNamespace()
             let (clients, metadata) = try await authenticationConfiguration()
@@ -5930,7 +5933,7 @@ final class LiveAppModel {
             let (runtime, domain) = try await MatrixLiveRuntime.createFromSDK(deviceID: Self.newDeviceID(), account: account,
                 clients: clients, metadata: metadata, presenter: presenter, transport: transport,
                 installation: installation, store: sessionStore, marker: marker, recoveryStore: recovery,
-                directories: MatrixStoreDirectory(), reader: reader, exchange: exchange, onIssued: { issuedGrant = $0 },
+                directories: MatrixStoreDirectory(), reader: reader, revocations: oidcRevocations,
                 onCustodyOwnsGrant: { custodyOwnsGrant = true }) { prepared in
                     phase = "sdk_matrix_account_binding"
                     self.stage = .preparingDevice
@@ -5944,13 +5947,6 @@ final class LiveAppModel {
             LiveReporting.shared.signInCompleted()
             LiveAuthDiagnostics.recordSuccess(phase: "sdk_matrix_authorization")
         } catch {
-            if !custodyOwnsGrant, let issuedGrant {
-                do {
-                    try oidcRevocations?.enqueue(issuedGrant)
-                } catch {
-                    LiveAuthDiagnostics.record(phase: "sdk_matrix_cleanup_queue", error: error)
-                }
-            }
             LiveAuthDiagnostics.record(phase: phase, error: error)
             let notice = rememberRetryWindow(Self.initialNotice(error) ?? .failed)
             if notice == .cancelled { LiveReporting.shared.signInCancelled() }
@@ -5958,7 +5954,6 @@ final class LiveAppModel {
             sdkMatrixRetryRequiresSignIn = !custodyOwnsGrant
             launchFailureOutcome = .retryLaunch
             stage = .unavailable
-            if !custodyOwnsGrant { replayPendingOIDCRevocations() }
         }
     }
     #endif
@@ -6286,7 +6281,14 @@ final class LiveAppModel {
         if let metadata, let clients {
             replayDomainQuarantine(clients: clients, metadata: metadata)
         }
-        guard let oidcRevocations, revocationReplayTask == nil else { return }
+        guard let oidcRevocations else { return }
+        #if DEBUG
+        if !sdkMatrixAdmissionInProgress {
+            do { try oidcRevocations.reconcileSDKGrants() }
+            catch { LiveAuthDiagnostics.record(phase: "sdk_matrix_cleanup_reconcile", error: error) }
+        }
+        #endif
+        guard revocationReplayTask == nil else { return }
         do { try strandedArchive.collectRevocations(using: oidcRevocations) }
         catch { LiveAuthDiagnostics.record(phase: "revocation_archive_replay", error: error) }
         do {

@@ -8,6 +8,10 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
     var refreshToken, accessToken: String?
     var uncertainRotation: Bool
     var recoverAt: Date?
+    var sdkRevocationEndpoint: URL?
+    // A staged pair is fenced from the ordinary revocation drain until the
+    // app has reconciled its installation's Matrix custody.
+    var sdkAdmissionGeneration: UUID?
 
     init(issuer: String, clientID: String, refreshToken: String?, accessToken: String?) {
         self.issuer = issuer
@@ -22,9 +26,10 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
                   refreshToken: delivery.grant.refreshToken, accessToken: delivery.grant.response.accessToken)
     }
 
-    public init(sdkMatrixAccessToken: String, refreshToken: String?, clients: MASPublicClients, metadata: MASMetadata) {
+    init(sdkMatrixAccessToken: String, refreshToken: String?, clients: MASPublicClients, metadata: MASMetadata) {
         self.init(issuer: metadata.issuer, clientID: clients.matrix,
                   refreshToken: refreshToken, accessToken: sdkMatrixAccessToken)
+        sdkRevocationEndpoint = metadata.revocationEndpoint
     }
 
     init(_ record: OIDCStoredGrant) {
@@ -39,6 +44,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
                   refreshToken: envelope.session.refreshToken, accessToken: envelope.session.accessToken)
         uncertainRotation = envelope.refreshAttempt != nil
         recoverAt = envelope.refreshRetryAt
+        sdkRevocationEndpoint = envelope.sdkRevocationEndpoint
     }
 
     public var description: String { "OIDCRevocationGrant(<secrets redacted>)" }
@@ -51,7 +57,10 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
                       CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
                   }
               }),
-              recoverAt.map({ uncertainRotation && refreshToken != nil && $0.timeIntervalSince1970.isFinite }) ?? true else {
+              recoverAt.map({ uncertainRotation && refreshToken != nil && $0.timeIntervalSince1970.isFinite }) ?? true,
+              sdkRevocationEndpoint.map({ MASMetadata.isHTTPS($0) && $0.query == nil &&
+                  $0.host == URL(string: issuer)?.host && $0.port == nil }) ?? true,
+              sdkAdmissionGeneration == nil || (accessToken != nil && sdkRevocationEndpoint != nil) else {
             throw OIDCGrantFailure.invalidResponse
         }
     }
@@ -101,11 +110,54 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         try grant.validate()
         let statuses = try entries()
         if statuses.contains(where: { $0.grant == grant }) { return }
-        let id = UUID()
+        _ = try insert(grant, id: UUID())
+    }
+
+    /// Called by the SDK before it installs the pair. Save in the main app's
+    /// private Keychain and require an exact read of the bytes just written.
+    public func stageSDKGrant(attempt: UUID, installation: OIDCInstallation, accessToken: String, refreshToken: String?,
+                              clients: MASPublicClients, metadata: MASMetadata) throws {
+        var grant = OIDCRevocationGrant(sdkMatrixAccessToken: accessToken, refreshToken: refreshToken,
+                                        clients: clients, metadata: metadata)
+        grant.sdkAdmissionGeneration = installation.generation
+        try grant.validate()
+        let data = try insert(grant, id: attempt)
+        let read = exact(attempt).merging([kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]) {
+            _, value in value
+        }
+        let (status, result) = operations.copy(read)
+        guard status == errSecSuccess, result as? Data == data else { throw OIDCGrantFailure.storageUnavailable }
+    }
+
+    /// Run only outside admission. Unreadable custody keeps its cleanup
+    /// record fenced. A ready envelope must hold the exact pair to retire it.
+    public func reconcileSDKGrants() throws {
+        for (id, grant) in try entries() {
+            guard let generation = grant.sdkAdmissionGeneration else { continue }
+            let envelope = try MatrixCustodyRecord.load(issuer: grant.issuer, clientID: grant.clientID, copy: operations.copy)
+            if let envelope, envelope.generation == generation, envelope.phase == .ready {
+                guard envelope.sdkOAuth == true, envelope.sdkRevocationEndpoint == grant.sdkRevocationEndpoint,
+                      envelope.session.accessToken == grant.accessToken,
+                      envelope.session.refreshToken == grant.refreshToken else { continue }
+                let status = operations.delete(exact(id))
+                guard status == errSecSuccess || status == errSecItemNotFound else {
+                    throw OIDCGrantFailure.storageUnavailable
+                }
+            } else {
+                var pending = grant
+                pending.sdkAdmissionGeneration = nil
+                try checkpoint(id, pending)
+            }
+        }
+    }
+
+    private func insert(_ grant: OIDCRevocationGrant, id: UUID) throws -> Data {
+        let data = try JSONEncoder().encode(grant)
         let record = query.merging([kSecAttrAccount as String: id.uuidString,
                                     kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-                                    kSecValueData as String: try JSONEncoder().encode(grant)]) { _, value in value }
+                                    kSecValueData as String: data]) { _, value in value }
         guard operations.add(record) == errSecSuccess else { throw OIDCGrantFailure.storageUnavailable }
+        return data
     }
 
     /// Sign-in failures can send directly if the cleanup journal itself is
@@ -129,7 +181,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
     }
 
     public func hasPendingRevocations() throws -> Bool {
-        try !entries().isEmpty
+        try entries().contains { $0.grant.sdkAdmissionGeneration == nil }
     }
 
     public func drain(using transport: MASHTTP, metadata: MASMetadata) async {
@@ -137,7 +189,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         draining = true
         defer { draining = false }
         do {
-            for (id, grant) in try entries() where grant.issuer == metadata.issuer {
+            for (id, grant) in try entries() where grant.issuer == metadata.issuer && grant.sdkAdmissionGeneration == nil {
                 do { try await deliver(id, grant: grant, metadata: metadata, using: transport) }
                 catch { Self.log.notice("atum.auth revocation=pending") }
             }

@@ -67,6 +67,33 @@ final class OIDCRevocationTests: XCTestCase {
 
     override func tearDown() { MASProtocol.state.reset(); super.tearDown() }
 
+    @MainActor func testSDKCleanupSurvivesRelaunchAndRefusesChangedRevocationEndpoint() async throws {
+        let issuer = try XCTUnwrap(URL(string: MASProduction.issuer))
+        let endpoint = issuer.appendingPathComponent("fixture-revoke")
+        let metadata = MASMetadata(issuer: issuer.absoluteString, authorizationEndpoint: issuer.appendingPathComponent("authorize"),
+            tokenEndpoint: issuer.appendingPathComponent("token"), jwksURI: issuer.appendingPathComponent("keys"),
+            revocationEndpoint: endpoint, signingAlgorithms: ["ES256"])
+        let clients = try MASProduction.clients()
+        let storage = Keychain()
+        let original = OIDCRevocationJournal(operations: storage)
+        try original.stageSDKGrant(attempt: UUID(), installation: OIDCInstallation(id: UUID(), generation: UUID()),
+                                   accessToken: "fixture-access", refreshToken: "fixture-refresh", clients: clients, metadata: metadata)
+        MASProtocol.state.handler = { _ in .init(headers: [:]) }
+        await original.drain(using: transport, metadata: metadata)
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        XCTAssertEqual(storage.grants.count, 1)
+
+        let reopened = OIDCRevocationJournal(operations: storage)
+        try reopened.reconcileSDKGrants()
+        let changedMetadata = try self.metadata()
+        await reopened.drain(using: transport, metadata: changedMetadata)
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        XCTAssertTrue(try reopened.hasPendingRevocations())
+        await reopened.drain(using: transport, metadata: metadata)
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [endpoint, endpoint])
+        XCTAssertFalse(try reopened.hasPendingRevocations())
+    }
+
     @MainActor func testOnlineRevokesBothGrantsAndClearsJournal() async throws {
         let metadata = try metadata(), clients = try MASProduction.clients()
         let storage = Keychain(), journal = OIDCRevocationJournal(operations: storage)

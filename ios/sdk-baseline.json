@@ -9,6 +9,6 @@
   "packageURL": "https://github.com/matrix-org/matrix-rust-components-swift.git",
   "binarySha256": "954420a70dee62f3c73a772d530b9668da17393da3bc71a219f0105006f93573",
   "iosLinkEvidence": null,
-  "supersededBy": "atum-platform/atum-matrix-rust-components-swift 26.10.15-atum.2 at 66c18d378d44d9ad61946f08b926514cccb14fb5 (immutable release 421614778 published 2026-10-23)",
+  "supersededBy": "atum-platform/atum-matrix-rust-components-swift 26.10.15-atum.3-rc1 at b79c41cc668edc8fec0646593595b34c71a03352",
   "publicProjection": "Historical private link/device acceptance evidence is not distributed and no runtime acceptance is inferred."
 }
