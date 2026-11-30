@@ -155,12 +155,13 @@ public final class MASHTTP: Sendable {
     /// The sole domain read allowed before account binding. Shell admits the
     /// domain grant or the pilot's combined bearer at this fixed endpoint.
     static let domainMeURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/me")!
-    func domainMe(accessToken: String) async throws -> OIDCMe {
+    func domainMe(accessToken: String, combinedRestore: Bool = false) async throws -> OIDCMe {
         var request = get(Self.domainMeURL)
         let authorization = "Bearer " + accessToken
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         return try await observed(.me) {
-            try NativeAPI.decode(OIDCMe.self, from: await json(request, bearer: authorization))
+            try NativeAPI.decode(OIDCMe.self, from: await json(request, bearer: authorization,
+                tokenRequest: combinedRestore ? .combinedRestore : .other))
         }
     }
     /// RFC7009 acknowledges an unknown/already-revoked token with HTTP200 and
@@ -456,7 +457,7 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
 }
 
 private enum MASRequestKind: Sendable {
-    case other, authorizationCode, refresh, matrixBinding
+    case other, authorizationCode, refresh, matrixBinding, combinedRestore
 }
 
 private struct MASResponseFailure {
@@ -477,7 +478,8 @@ private struct MASResponseFailure {
             return MASHTTPFailure.oauthRefused(refusal)
         }
         switch status {
-        case 401, 403: return MASHTTPFailure.authenticationRefused
+        case 401: return MASHTTPFailure.authenticationRefused
+        case 403 where kind != .combinedRestore: return MASHTTPFailure.authenticationRefused
         case 429: return MASHTTPFailure.rateLimited(retryAfterSeconds: MASHTTP.retryAfterSeconds(retryAfter))
         case 100...599: return MASHTTPFailure.httpStatus(status)
         default: return MASHTTPFailure.invalidResponse

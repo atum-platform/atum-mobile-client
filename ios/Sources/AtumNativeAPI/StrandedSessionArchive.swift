@@ -105,6 +105,18 @@ import Security
         return try !Self.inventory(Self.recovery, operations: operations).isEmpty
     }
 
+    /// A ready Matrix envelope binds local approval keys to the installation
+    /// even when the server is offline, a bearer was refused, or refresh is
+    /// journaled. An orphan or unfinished grant cannot name a cleanup owner.
+    public func phoneApprovalIdentity(installation: OIDCInstallation) throws -> (owner: String, deviceID: String)? {
+        guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
+        guard let envelope = try MatrixCustodyRecord.load(issuer: MASProduction.issuer,
+            clientID: MASProduction.matrixClientID, acceptingCombined: true,
+            ignoringUnrecognizedRecords: true, copy: operations.copy), envelope.phase == .ready,
+            envelope.installationID == installation.id, envelope.generation == installation.generation else { return nil }
+        return (envelope.session.userID, envelope.session.deviceID)
+    }
+
     /// Moves every Matrix custody and account-service record and the
     /// installation marker aside (see the type's notes), then checks that
     /// nothing is left to block a fresh sign-in. Throws `storageUnavailable`

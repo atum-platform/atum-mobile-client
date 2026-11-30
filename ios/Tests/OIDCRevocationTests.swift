@@ -7,6 +7,7 @@ final class OIDCRevocationTests: XCTestCase {
     @MainActor final class Keychain: OIDCKeychainOperations {
         var items: [[String: Any]] = []
         var failJournalAdd = false
+        var onUpdate: (() -> Void)?
 
         var grants: [OIDCRevocationGrant] {
             items.compactMap {
@@ -46,6 +47,7 @@ final class OIDCRevocationTests: XCTestCase {
         func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
             guard let index = items.firstIndex(where: { matches($0, query) }) else { return errSecItemNotFound }
             items[index].merge(attributes) { _, new in new }
+            onUpdate?()
             return errSecSuccess
         }
 
@@ -138,6 +140,28 @@ final class OIDCRevocationTests: XCTestCase {
         MASProtocol.state.handler = { _ in .init(headers: [:]) }
         await OIDCRevocationJournal(operations: storage).drain(using: transport, metadata: metadata)
         XCTAssertEqual(MASProtocol.state.requests.count, 1)
+        XCTAssertTrue(storage.grants.isEmpty)
+    }
+
+    @MainActor func testDrainTakesAnotherSnapshotWhenSignOutQueuesWorkMidPass() async throws {
+        let metadata = try metadata(), client = try MASProduction.clients().matrix
+        let storage = Keychain(), journal = OIDCRevocationJournal(operations: storage)
+        let signOutJournal = OIDCRevocationJournal(operations: storage)
+        let first = OIDCRevocationGrant(issuer: metadata.issuer, clientID: client,
+                                       refreshToken: "fixture-first-refresh", accessToken: "fixture-first-access")
+        let later = OIDCRevocationGrant(issuer: metadata.issuer, clientID: client,
+                                       refreshToken: "fixture-later-refresh", accessToken: "fixture-later-access")
+        try journal.enqueue(first)
+        storage.onUpdate = {
+            storage.onUpdate = nil
+            XCTAssertNoThrow(try signOutJournal.enqueue(later))
+            XCTAssertTrue(journal.requestFollowUpDrain())
+        }
+        MASProtocol.state.handler = { _ in .init(headers: [:]) }
+
+        await journal.drain(using: transport, metadata: metadata)
+
+        XCTAssertEqual(MASProtocol.state.requests.count, 4)
         XCTAssertTrue(storage.grants.isEmpty)
     }
 

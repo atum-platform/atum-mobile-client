@@ -97,7 +97,8 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
 @MainActor public final class OIDCRevocationJournal {
     static let service = "com.atum.mobile.oidc.revocation.v1"
     private let operations: any OIDCKeychainOperations
-    private var draining = false
+    private var drainingIssuer: String?
+    private var drainAgain = false
     private static let log = Logger(subsystem: "com.atum.mobile", category: "session")
 
     public convenience init() { self.init(operations: SystemOIDCKeychain()) }
@@ -112,6 +113,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         let statuses = try entries()
         if statuses.contains(where: { $0.grant == grant }) { return }
         _ = try insert(grant, id: UUID())
+        if drainingIssuer == grant.issuer { drainAgain = true }
     }
 
     /// Called by the SDK before it installs the pair. Save in the main app's
@@ -162,6 +164,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
                 var pending = grant
                 pending.sdkAdmissionGeneration = nil
                 try checkpoint(id, pending)
+                if drainingIssuer == pending.issuer { drainAgain = true }
             }
         }
     }
@@ -199,18 +202,30 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         try entries().contains { $0.grant.sdkAdmissionGeneration == nil }
     }
 
+    /// Local sign-out can write through another instance of this journal.
+    /// The running drain must take a new snapshot after such a write.
+    @discardableResult
+    public func requestFollowUpDrain() -> Bool {
+        guard drainingIssuer != nil else { return false }
+        drainAgain = true
+        return true
+    }
+
     public func drain(using transport: MASHTTP, metadata: MASMetadata) async {
-        guard !draining else { return }
-        draining = true
-        defer { draining = false }
-        do {
-            for (id, grant) in try entries() where grant.issuer == metadata.issuer && grant.sdkAdmissionGeneration == nil {
-                do { try await deliver(id, grant: grant, metadata: metadata, using: transport) }
-                catch { Self.log.notice("atum.auth revocation=pending") }
+        guard drainingIssuer == nil else { return }
+        drainingIssuer = metadata.issuer
+        defer { drainingIssuer = nil }
+        repeat {
+            drainAgain = false
+            do {
+                for (id, grant) in try entries() where grant.issuer == metadata.issuer && grant.sdkAdmissionGeneration == nil {
+                    do { try await deliver(id, grant: grant, metadata: metadata, using: transport) }
+                    catch { Self.log.notice("atum.auth revocation=pending") }
+                }
+            } catch {
+                Self.log.error("atum.auth revocation=journal_unavailable")
             }
-        } catch {
-            Self.log.error("atum.auth revocation=journal_unavailable")
-        }
+        } while drainAgain
     }
 
     private func deliver(_ id: UUID, grant: OIDCRevocationGrant, metadata: MASMetadata, using transport: MASHTTP) async throws {

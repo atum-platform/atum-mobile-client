@@ -187,7 +187,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             throw MatrixSDKBindingFailure.mismatch
         }
         try recheck(matrix, marker: marker)
-        let me = try await transport.domainMe(accessToken: matrix.session.accessToken)
+        let me = try await transport.domainMe(accessToken: matrix.session.accessToken, combinedRestore: true)
         let account = Self.account(from: me)
         try account.reconcile(matrix: matrix)
         try Task.checkCancellation()
@@ -278,6 +278,34 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     public func renewalExpiry(marker: OIDCInstallationMarker) throws -> Date {
         let record = try resumeGrantForRefresh(marker: marker).record
         return record.phase == .ready ? record.expiresAt : .distantPast
+    }
+
+    /// Shell and Drive share Matrix's journal and cross-process lease. A 401
+    /// only rotates the bearer that actually failed. If another caller (or
+    /// the notification extension) wins the lease, read its successor first.
+    public func refreshAccessToken(marker: OIDCInstallationMarker, minimumValidity: TimeInterval = 0,
+                                   rejecting: MatrixBearerRejection? = nil, using transport: MASHTTP,
+                                   preflight: @escaping OIDCGrantRefresh.Preflight = {}) async throws -> String {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while true {
+            try Task.checkCancellation()
+            do {
+                let resume = try resumeGrantForRefresh(marker: marker)
+                guard rejecting == nil || resume.record.clientID == MASProduction.combinedMatrixClientID else {
+                    throw OIDCGrantFailure.reauthenticationRequired
+                }
+                let refresh = try OIDCGrantRefresh(resuming: resume)
+                let token = try await refresh.accessToken(now: Date(), minimumValidity: minimumValidity,
+                                                          rejecting: rejecting, preflight: preflight) { request in
+                    try await transport.refresh(request, metadata: self.metadata)
+                }
+                try Task.checkCancellation()
+                return token
+            } catch let failure as MatrixRefreshFailure where rejecting != nil &&
+                (failure == .busy || failure == .recordChanged) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
     }
 
     /// Classify a stranded combined envelope even when a journaled refresh

@@ -81,6 +81,7 @@ enum MatrixCustodyRecord {
          kSecAttrSynchronizable as String: false, kSecUseDataProtectionKeychain as String: true]
     }
     static func load(issuer: String, clientID: String, acceptingCombined: Bool = false,
+                     ignoringUnrecognizedRecords: Bool = false,
                      copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         // Attributes-only presence check refuses legacy/coexisting survivors.
         // This inventory never selects an account or reads a legacy secret.
@@ -93,25 +94,32 @@ enum MatrixCustodyRecord {
         let (presence, items) = copy(inventory)
         if presence == errSecItemNotFound { return nil }
         if presence == errSecInteractionNotAllowed { throw MatrixRefreshFailure.keychainLocked }
-        guard presence == errSecSuccess, let attributes = items as? [[String: Any]], attributes.count == 1 else {
+        guard presence == errSecSuccess, let attributes = items as? [[String: Any]] else {
             throw MatrixCustodyFailure.storageUnavailable
         }
-        try validateAttributes(attributes[0])
+        guard attributes.count == 1, (try? validateAttributes(attributes[0])) != nil else {
+            if ignoringUnrecognizedRecords { return nil }
+            throw MatrixCustodyFailure.storageUnavailable
+        }
         var query = match
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true; query[kSecReturnData as String] = true
         let (status, value) = copy(query)
         if status == errSecInteractionNotAllowed { throw MatrixRefreshFailure.keychainLocked }
-        guard status == errSecSuccess, let item = value as? [String: Any],
-              let data = item[kSecValueData as String] as? Data, data.count <= 65_536 else {
-            throw MatrixCustodyFailure.storageUnavailable
-        }
-        try validateAttributes(item)
+        guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
         do {
+            guard let item = value as? [String: Any],
+                  let data = item[kSecValueData as String] as? Data, data.count <= 65_536 else {
+                throw MatrixCustodyFailure.storageUnavailable
+            }
+            try validateAttributes(item)
             let envelope = try JSONDecoder().decode(Envelope.self, from: data)
             try validate(envelope, issuer: issuer, clientID: clientID, acceptingCombined: acceptingCombined)
             return envelope
-        } catch { throw MatrixCustodyFailure.storageUnavailable }
+        } catch {
+            if ignoringUnrecognizedRecords { return nil }
+            throw MatrixCustodyFailure.storageUnavailable
+        }
     }
     private static func validateAttributes(_ attributes: [String: Any]) throws {
         let synchronizable = attributes[kSecAttrSynchronizable as String]

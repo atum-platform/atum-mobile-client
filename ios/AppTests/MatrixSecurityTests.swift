@@ -174,6 +174,133 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.matrixBindingURL), 2)
     }
 
+    func testCombinedStatusRetryRefreshRefusalStartsFreshSignIn() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var freshAttempts = 0
+        let fixture = try await makeStatusRecoveryFixture(root: root, combined: true, meStatus: 401,
+            freshSignIn: { _ in
+                freshAttempts += 1
+                throw MASWebAuthFailure.cancelled
+            })
+        AuthStageProtocol.install([
+            fixture.metadata.tokenEndpoint: .init(status: 400, body: Data(#"{"error":"invalid_grant"}"#.utf8))
+        ])
+
+        await fixture.model.bootstrap()
+        XCTAssertEqual(fixture.model.stage, .recoveryRequired)
+        XCTAssertEqual(fixture.script.tokenCalls, 0)
+        let needsConfirmation = await fixture.model.retryFromStatus()
+
+        XCTAssertFalse(needsConfirmation)
+        XCTAssertEqual(fixture.script.tokenCalls, 1)
+        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.domainMeURL), 1)
+        XCTAssertEqual(freshAttempts, 1)
+        XCTAssertNil(try fixture.marker.load())
+    }
+
+    func testStatusSignOutClearsPhoneApprovalsAfterFailedRestoreAndRetryForBothGrants() async throws {
+        let owner = "@me:example.org", device = "PHONE"
+        for combined in [true, false] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let registrations = try PhoneApprovalRegistrationStore(file: root.appendingPathComponent("registrations.json"))
+            let revocations = try PhoneRevocationQueue(file: root.appendingPathComponent("revocations.json"))
+            let server = PhoneApprovalScriptedServer(owner: owner)
+            let vault = PhoneApprovalSoftwareKeyVault()
+            let approvals = PhoneApprovalLifecycle(server: server, vault: vault, registrations: registrations,
+                                                    revocations: revocations)
+            _ = try await approvals.setUp(owner: owner, identity: .init(userID: owner, deviceID: device,
+                fingerprint: String(repeating: "c", count: 43)), device: .init(displayName: "iPhone", osVersion: "26.0",
+                authentication: .passcodeOnly), reason: "Turn on phone approvals")
+            let registration = await registrations.registration(owner: owner)
+            let registrationID = try XCTUnwrap(registration?.deviceServiceId)
+            XCTAssertEqual(vault.keyCount, 2)
+            await server.set(offline: true)
+            let fixture = try await makeStatusRecoveryFixture(root: root, combined: combined, meStatus: 503,
+                cleanup: { actualOwner, settings, actualDevice, client in
+                    XCTAssertEqual(actualOwner, owner)
+                    XCTAssertEqual(actualDevice, device)
+                    XCTAssertNil(settings)
+                    XCTAssertNil(client)
+                    return await approvals.signOut(owner: actualOwner, matrixDeviceID: actualDevice, hasClient: false)
+                })
+
+            await fixture.model.bootstrap()
+            XCTAssertEqual(fixture.model.stage, .recoveryRequired)
+            fixture.script.setOnline(false)
+            await fixture.model.retryFromStatus()
+            XCTAssertEqual(fixture.model.stage, .recoveryRequired)
+            vault.failDeletes = true
+            guard case .failed = await fixture.model.signOutFromStatus(confirmedRecoverySaved: false) else {
+                return XCTFail("Sign-out released custody while approval keys still existed")
+            }
+            XCTAssertNotNil(try fixture.marker.load())
+            XCTAssertEqual(vault.keyCount, 2)
+            vault.failDeletes = false
+            guard case .signedOut = await fixture.model.signOutFromStatus(confirmedRecoverySaved: false) else {
+                return XCTFail("Contextless sign-out failed")
+            }
+
+            XCTAssertEqual(vault.keyCount, 0)
+            let remaining = await registrations.registration(owner: owner)
+            let pending = await approvals.pendingRevocations(owner: owner)
+            XCTAssertNil(remaining)
+            XCTAssertEqual(pending, [registrationID])
+            XCTAssertNil(try fixture.marker.load())
+        }
+    }
+
+    private func makeStatusRecoveryFixture(root: URL, combined: Bool, meStatus: Int,
+        freshSignIn: LiveAppModel.SDKMatrixLoginFixture? = nil,
+        cleanup: @escaping LiveAppModel.PhoneApprovalCleanup = { _, _, _, _ in
+            PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
+                                       unresolvedAttempt: false, keysSuffice: true)
+        }) async throws -> (model: LiveAppModel, marker: OIDCInstallationMarker, script: AuthStageTransport, metadata: MASMetadata) {
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let keychain = FixtureSignOutKeychain()
+        let lock = root.appendingPathComponent("refresh.lock")
+        let archive = StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock)
+        let script = try AuthStageTransport()
+        script.setOnline(true)
+        let clients = try MASProduction.clients(combinedMatrixGrant: combined)
+        let metadata = try await MASProduction.metadata(using: script.transport)
+        let device = "PHONE"
+        try script.prepareCombinedProof(clients: clients, device: device, meStatus: meStatus)
+        let session = MatrixStoredSession(userID: "@me:example.org", deviceID: device,
+            homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
+            accessToken: "fixture-status-access", refreshToken: "fixture-status-refresh",
+            expiresAt: Date().addingTimeInterval(300))
+        let key = String(Data(repeating: 42, count: 32).base64EncodedString().dropLast())
+        let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id,
+            generation: installation.generation, issuer: metadata.issuer, subject: "fixture", session: session,
+            passphrase: Data(repeating: 42, count: 32).base64EncodedString(), phase: .ready,
+            deviceKeys: .init(curve: key, ed: key), sdkOAuth: combined ? true : nil,
+            sdkRevocationEndpoint: combined ? metadata.revocationEndpoint : nil)
+        let item = MatrixCustodyRecord.match.merging([
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: try JSONEncoder().encode(envelope)
+        ]) { _, new in new }
+        XCTAssertEqual(keychain.add(item), errSecSuccess)
+        let fixture = LiveAppModel.AuthFixture(transport: script.transport,
+            reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
+            stores: { generation, clients, metadata in
+                (MatrixSessionKeychain(generation: generation, clients: clients, metadata: metadata,
+                                       operations: keychain, refreshLockURL: lock),
+                 OIDCDomainKeychain(generation: generation, clients: clients, metadata: metadata, operations: keychain))
+            },
+            signIn: { _, _ in preconditionFailure("Unexpected legacy browser authorization") },
+            prepare: { _, _, _, _ in throw MatrixCustodyFailure.recoveryRequired },
+            resume: { _, _, _, _ in throw MatrixCustodyFailure.recoveryRequired })
+        let model = LiveAppModel(marker: marker, recovery: MatrixRecoveryKeychain(operations: keychain),
+            localSignOut: nil, strandedArchive: archive, authFixture: fixture,
+            sdkMatrixLoginFixture: freshSignIn, phoneApprovalCleanup: cleanup)
+        return (model, marker, script, metadata)
+    }
+
     private func exerciseSDKOAuthCallback(mismatchedEndpoint: Bool) async throws {
         let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
         let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)

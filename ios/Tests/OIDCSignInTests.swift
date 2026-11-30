@@ -605,8 +605,11 @@ final class OIDCSignInTests: XCTestCase {
         let restored = try await store.restoreCombinedAccount(matrix: reader.loadCurrent(), marker: fixture.marker,
                                                                using: fixture.transport)
         XCTAssertEqual(restored.account, prepared.account)
-        let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true })
-        let before = try await domain.authorize(forceRefresh: false)
+        let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
+            refreshRejectedBearer: { rejected in
+                try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected, using: fixture.transport)
+            })
+        let before = try await domain.authorize()
         XCTAssertEqual(before, grant.accessToken)
 
         // The same client reads the Matrix writer's latest pair, including
@@ -625,21 +628,61 @@ final class OIDCSignInTests: XCTestCase {
             XCTAssertEqual(request.url, metadata.tokenEndpoint)
             return try await fixture.transport.refresh(request, metadata: metadata)
         }
-        let after = try await domain.authorize(forceRefresh: false)
+        let after = try await domain.authorize()
         XCTAssertEqual(after, rotated)
         XCTAssertEqual(try reader.loadCurrent().session.accessToken, rotated)
+        MASProtocol.state.reset()
+        let successor = try await domain.authorize(rejecting: MatrixBearerRejection(accessToken: before))
+        XCTAssertEqual(successor, rotated)
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+
+        // A Drive-only 401 can rotate an otherwise unexpired grant. The retry
+        // sends the persisted successor and never spends a second refresh.
         let drive = try DriveClient(serverURL: XCTUnwrap(URL(string: "https://drive.atum.test")),
                                     domainClient: domain, protocolClasses: [MASProtocol.self])
+        let driveSuccessor = "fixture-combined-drive-successor"
+        let driveRefresh = try JSONSerialization.data(withJSONObject: [
+            "token_type": "Bearer", "access_token": driveSuccessor,
+            "refresh_token": "fixture-combined-drive-refresh", "expires_in": 300
+        ])
         MASProtocol.state.handler = { request in
+            if request.url == metadata.tokenEndpoint { return .json(driveRefresh) }
             XCTAssertEqual(request.url?.path, "/graph/v1.0/me/drives")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + rotated)
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer " + rotated {
+                return .init(status: 401)
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + driveSuccessor)
             return .json(Data(#"{"value":[{"id":"fixture-drive","name":"Personal","driveType":"personal"}]}"#.utf8))
         }
         let personal = try await drive.personalDrive()
         XCTAssertEqual(personal.id, "fixture-drive")
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url?.path), ["/graph/v1.0/me/drives", metadata.tokenEndpoint.path,
+                                                                    "/graph/v1.0/me/drives"])
+        XCTAssertEqual(try reader.loadCurrent().session.accessToken, driveSuccessor)
 
         let journal = OIDCRevocationJournal(operations: keychain)
         let archive = StrandedSessionArchive(marker: fixture.marker, operations: keychain, refreshLockURL: lock)
+        MASProtocol.state.reset()
+        MASProtocol.state.handler = { _ in
+            .init(status: 400, chunks: [Data(#"{"error":"invalid_grant"}"#.utf8)])
+        }
+        let latestRejection = MatrixBearerRejection(accessToken: driveSuccessor)
+        do {
+            _ = try await domain.authorize(rejecting: latestRejection)
+            XCTFail("A refused refresh authorized the rejected bearer")
+        } catch let failure as OIDCRefreshFailure {
+            XCTAssertTrue(failure.refusesGrant)
+        }
+        do {
+            _ = try await domain.authorize(rejecting: latestRejection)
+            XCTFail("A refused refresh was attempted again")
+        } catch let failure as OIDCGrantFailure {
+            XCTAssertEqual(failure, .refreshInterrupted)
+        }
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [metadata.tokenEndpoint])
+        let approvalIdentity = try archive.phoneApprovalIdentity(installation: fixture.installation)
+        XCTAssertEqual(approvalIdentity?.owner, fixture.matrixUser)
+        XCTAssertEqual(approvalIdentity?.deviceID, device)
         _ = try archive.archive(revocations: journal, expectedInstallation: fixture.installation)
         XCTAssertNoThrow(try reader.requireAbsent())
         XCTAssertNil(try fixture.marker.load())
@@ -652,7 +695,7 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertNotNil(archived["passphrase"])
         XCTAssertTrue(try journal.hasPendingRevocations())
         do {
-            _ = try await domain.authorize(forceRefresh: false)
+            _ = try await domain.authorize()
             XCTFail("Signed-out custody authorized a request")
         } catch let failure as MatrixCustodyFailure {
             XCTAssertEqual(failure, .recoveryRequired)

@@ -89,9 +89,10 @@ public struct AgentsRead: Sendable {
     /// Revalidates the live desk context on the main actor before each POST.
     public typealias DeskSendCheck = @MainActor @Sendable () -> Bool
     public typealias AuthenticationFailureObserver = @MainActor @Sendable (any Error) -> Void
-    private let authorization: Authorization
+    private let authorization: @MainActor @Sendable (MatrixBearerRejection?) async throws -> String
     private let storedAuthorization: StoredAuthorization
     private let authenticationFailureObserver: AuthenticationFailureObserver
+    private let combinedRejectionObserver: (@MainActor @Sendable (MatrixBearerRejection, any Error) -> Void)?
     private let protocolClasses: [URLProtocol.Type]?
 
     /// The caller supplies the opaque, Keychain-backed domain grant and its
@@ -100,8 +101,8 @@ public struct AgentsRead: Sendable {
                 preflight: @escaping OIDCGrantRefresh.Preflight = {},
                 exchange: @escaping OIDCGrantRefresh.Exchange,
                 onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
-        authorization = { forceRefresh in
-            if forceRefresh {
+        authorization = { rejected in
+            if rejected != nil {
                 return try await refresh.refresh(now: Date(), preflight: preflight, exchange: exchange)
             }
             return try await refresh.accessToken(now: Date(), preflight: preflight, exchange: exchange)
@@ -112,6 +113,7 @@ public struct AgentsRead: Sendable {
             refresh.storedAccessTokenWithoutRefresh(now: Date(), minimumValidity: Self.pollBearerMargin)
         }
         authenticationFailureObserver = onAuthenticationFailure
+        combinedRejectionObserver = nil
         protocolClasses = nil
     }
 
@@ -119,6 +121,8 @@ public struct AgentsRead: Sendable {
     /// Matrix renewal owner rotates it for both services, including the NSE.
     public init(combinedStore: MatrixSessionKeychain, marker: OIDCInstallationMarker,
                 isCurrent: @escaping @MainActor @Sendable () -> Bool,
+                refreshRejectedBearer: (@MainActor @Sendable (MatrixBearerRejection) async throws -> String)? = nil,
+                onBearerRejection: (@MainActor @Sendable (MatrixBearerRejection, any Error) -> Void)? = nil,
                 onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
         storedAuthorization = {
             guard isCurrent(), let ticket = try? combinedStore.resume(marker: marker),
@@ -126,10 +130,14 @@ public struct AgentsRead: Sendable {
                   ticket.session.expiresAt > Date().addingTimeInterval(Self.pollBearerMargin) else { return nil }
             return ticket.session.accessToken
         }
-        authorization = { forceRefresh in
+        authorization = { rejected in
             guard isCurrent() else { throw CancellationError() }
-            // A resource refusal cannot start an independent token rotation.
-            guard !forceRefresh else { throw NativeDomainClientFailure.authenticationRefused }
+            if let rejected {
+                guard let refreshRejectedBearer else { throw NativeDomainClientFailure.authenticationRefused }
+                let token = try await refreshRejectedBearer(rejected)
+                guard isCurrent() else { throw CancellationError() }
+                return token
+            }
             let ticket = try combinedStore.resume(marker: marker)
             guard ticket.usesCombinedGrant, ticket.session.expiresAt > Date() else {
                 throw OIDCGrantFailure.storageUnavailable
@@ -137,6 +145,7 @@ public struct AgentsRead: Sendable {
             return ticket.session.accessToken
         }
         authenticationFailureObserver = onAuthenticationFailure
+        combinedRejectionObserver = onBearerRejection
         protocolClasses = nil
     }
 
@@ -145,9 +154,10 @@ public struct AgentsRead: Sendable {
     init(testAuthorization: @escaping Authorization, protocolClasses: [URLProtocol.Type],
          testStoredAuthorization: @escaping StoredAuthorization = { nil },
          onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
-        authorization = testAuthorization
+        authorization = { try await testAuthorization($0 != nil) }
         storedAuthorization = testStoredAuthorization
         authenticationFailureObserver = onAuthenticationFailure
+        combinedRejectionObserver = nil
         self.protocolClasses = protocolClasses
     }
 
@@ -190,8 +200,9 @@ public struct AgentsRead: Sendable {
         let url = Self.baseURL.appendingPathComponent("store/apple/" + operation)
         guard Self.applePaths.contains(url.path), (operation == "transactions") == (body != nil)
         else { throw NativeDomainClientFailure.invalidRequest }
-        for forceRefresh in [false, true] {
-            let token = try await authorize(forceRefresh: forceRefresh)
+        var rejected: MatrixBearerRejection?
+        for _ in 0..<2 {
+            let token = try await authorize(rejecting: rejected)
             try requireActiveTask()
             let result = try await perform(url: url, token: token, method: body == nil ? "GET" : "POST",
                                            body: body, maximumRequestBodyBytes: 16_512,
@@ -200,9 +211,12 @@ public struct AgentsRead: Sendable {
             if (200..<300).contains(result.status) { return try decode(type, data: result.body) }
             let failure = try decode(ApplePurchaseError.self, data: result.body)
             guard result.status == failure.error.status else { throw NativeDomainClientFailure.invalidResponse }
-            if failure.error == .unauthenticated && !forceRefresh { continue }
             if failure.error == .unauthenticated {
-                authenticationFailureObserver(NativeDomainClientFailure.authenticationRefused)
+                if rejected == nil {
+                    rejected = MatrixBearerRejection(accessToken: token)
+                    continue
+                }
+                reportTerminalRejection(token)
             }
             throw failure
         }
@@ -1418,7 +1432,7 @@ public struct AgentsRead: Sendable {
         -> NativeDomainHTTPResponse {
         try requireActiveTask()
         let headers = [ChatGPTTraining.contractHeader: ChatGPTTraining.contract]
-        let token = try await authorize(forceRefresh: false, reportsAuthenticationFailure: false)
+        let token = try await authorize(reportsAuthenticationFailure: false)
         try requireActiveTask()
         let first = try await perform(url: ChatGPTTraining.url, token: token,
                                       method: method, body: body,
@@ -1427,7 +1441,8 @@ public struct AgentsRead: Sendable {
                                       extraHeaders: headers, isCurrent: isCurrent)
         try requireActiveTask()
         guard first.status == 401 else { return first }
-        let refreshed = try await authorize(forceRefresh: true, reportsAuthenticationFailure: false)
+        let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                            reportsAuthenticationFailure: false)
         try requireActiveTask()
         return try await perform(url: ChatGPTTraining.url, token: refreshed, method: method, body: body,
                                  maximumRequestBodyBytes: 1_024,
@@ -1657,8 +1672,7 @@ public struct AgentsRead: Sendable {
                           isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
         do { try Task.checkCancellation() }
         catch { throw NativeDomainClientFailure.cancelled }
-        let firstToken = try await authorize(forceRefresh: false,
-                                             reportsAuthenticationFailure: reportsAuthenticationFailure)
+        let firstToken = try await authorize(reportsAuthenticationFailure: reportsAuthenticationFailure)
         try requireActiveTask()
         let first = try await perform(url: url, token: firstToken, method: method, body: body,
                                       companyWire: companyWire,
@@ -1678,7 +1692,7 @@ public struct AgentsRead: Sendable {
         // A domain 401 is the only automatic retry. The coordinator enforces
         // single-flight rotation and persists the replacement before exposure.
         try requireActiveTask()
-        let refreshedToken = try await authorize(forceRefresh: true,
+        let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken),
                                                  reportsAuthenticationFailure: reportsAuthenticationFailure)
         try requireActiveTask()
         let second = try await perform(url: url, token: refreshedToken, method: method, body: body,
@@ -1696,7 +1710,7 @@ public struct AgentsRead: Sendable {
         )
         if reportsAuthenticationFailure,
            case let .http(http) = failure, http.response.error == .unauthenticated {
-            authenticationFailureObserver(failure)
+            reportTerminalRejection(refreshedToken, error: failure)
         }
         throw failure
     }
@@ -1709,7 +1723,7 @@ public struct AgentsRead: Sendable {
                                    canSend: DeskSendCheck? = nil) async throws -> NativeDomainHTTPResponse {
         do { try Task.checkCancellation() }
         catch { throw NativeDomainClientFailure.cancelled }
-        let firstToken = try await authorize(forceRefresh: false)
+        let firstToken = try await authorize()
         try requireActiveTask()
         let first = try await perform(url: url, token: firstToken, method: "POST", body: body,
                                       maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
@@ -1719,27 +1733,41 @@ public struct AgentsRead: Sendable {
 
         // A domain 401 is the only automatic retry. The coordinator enforces
         // single-flight rotation and persists the replacement before exposure.
-        let refreshedToken = try await authorize(forceRefresh: true)
+        let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken))
         try requireActiveTask()
         let second = try await perform(url: url, token: refreshedToken, method: "POST", body: body,
                                        maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
                                        extraHeaders: extraHeaders, canSend: canSend)
         try requireActiveTask()
         if second.status == 401 {
-            authenticationFailureObserver(NativeDomainClientFailure.authenticationRefused)
+            reportTerminalRejection(refreshedToken)
         }
         return second
     }
 
-    func authorize(forceRefresh: Bool, reportsAuthenticationFailure: Bool = true,
+    func authorize(rejecting rejected: MatrixBearerRejection? = nil, reportsAuthenticationFailure: Bool = true,
                    isCurrent: NativeDispatchGate = { true }) async throws -> String {
         guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
         do {
-            return try await authorization(forceRefresh)
+            return try await authorization(rejected)
         } catch {
-            if reportsAuthenticationFailure, isCurrent() { authenticationFailureObserver(error) }
+            if reportsAuthenticationFailure, isCurrent() {
+                if let rejected, let combinedRejectionObserver { combinedRejectionObserver(rejected, error) }
+                else { authenticationFailureObserver(error) }
+            }
             throw error
         }
+    }
+
+    func reportDriveRejection(_ token: String) {
+        combinedRejectionObserver?(MatrixBearerRejection(accessToken: token),
+                                   NativeDomainClientFailure.authenticationRefused)
+    }
+
+    private func reportTerminalRejection(_ token: String,
+                                         error: any Error = NativeDomainClientFailure.authenticationRefused) {
+        if let combinedRejectionObserver { combinedRejectionObserver(MatrixBearerRejection(accessToken: token), error) }
+        else { authenticationFailureObserver(error) }
     }
 
     private func requireActiveTask() throws {
@@ -1806,7 +1834,7 @@ public struct AgentsRead: Sendable {
         if workSelectionEffort { headers[WorkModelSelectionSnapshot.effortHeader] = "1" }
         let token: String
         if rotation {
-            token = try await authorize(forceRefresh: false, isCurrent: isCurrent)
+            token = try await authorize(isCurrent: isCurrent)
         } else {
             guard let stored = storedAuthorization() else { throw NativeDomainClientFailure.authenticationRefused }
             token = stored
@@ -1820,14 +1848,14 @@ public struct AgentsRead: Sendable {
         if result.status == 401, !rotation { throw NativeDomainClientFailure.authenticationRefused }
         if result.status == 401 {
             try requireActiveTask()
-            let refreshed = try await authorize(forceRefresh: true, isCurrent: isCurrent)
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
             try requireActiveTask()
             result = try await perform(url: url, token: refreshed, method: method,
                 body: method == "GET" ? nil : (request ?? Data()),
                 maximumRequestBodyBytes: 32_768, maximumResponseBodyBytes: 1_000_000,
                 extraHeaders: headers, isCurrent: isCurrent)
             if result.status == 401, isCurrent() {
-                authenticationFailureObserver(NativeDomainClientFailure.authenticationRefused)
+                reportTerminalRejection(refreshed)
             }
         }
         try requireActiveTask()
