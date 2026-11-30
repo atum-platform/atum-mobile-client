@@ -33,7 +33,9 @@ The Apache-2.0 Matrix Rust SDK consumes one-time callback state, matches the aut
 | Recovery required | Corrupt marker, orphan root or refused archive | Move to status on archive failure. Preserve and exit after storage recovers. |
 | Unavailable | Unreadable sign-out journal | Archive the journal and remaining local inventory. |
 
-Each row verifies a clean Welcome before restoring network and completing a new two-leg sign-in. Package tests separately fault the grant add, move and purge on either side of the mutation, fail the second revoke request, verify a late callback cannot reinstall a grant, and assert unrelated generations stay untouched. The S6 scripted UI case checks the expired status Sign out affordance.
+Each row verifies a clean Welcome before restoring network and completing a new two-leg sign-in. Package tests separately fault the grant add, binding, move and purge on either side of the mutation, fail the second revoke request, verify a late callback cannot reinstall a grant, and assert unrelated generations stay untouched. The S6 scripted UI case checks the expired status Sign out affordance.
+
+The app tests use DEBUG-only fixture directories for unsigned simulator runs. Those directories enforce the same attribution, readable-file, permission and rename checks. The product continues to require iOS data protection and backup exclusion.
 
 ## Local verification
 

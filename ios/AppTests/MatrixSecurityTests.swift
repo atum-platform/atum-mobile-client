@@ -526,22 +526,16 @@ final class MatrixSecurityTests: XCTestCase {
         gate.endSignOut()
     }
 
-    func testDomainStatusSignOutReturnsToWelcomeAndRemovesBothGrants() async throws {
-        // Hosted CI (run 46366215312): the fixture setup throws `storageUnavailable` before
-        // the model exists, so this never reached the sign-out path. The revoking-envelope
-        // sign-out it covers is audit finding F2, rebuilt with a working fixture in
-        // fix/auth-escape-recovery (AUTH-F1). Skipped, not deleted, so it stays visible.
-        throw XCTSkip("AUTH-F1 (audit F2): fixture setup fails on hosted CI; rebuilt in fix/auth-escape-recovery")
+    func testDomainStatusSignOutArchivesTheRevokingGrantAndPreservesHistory() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = OIDCInstallationMarker(directory: directory.appendingPathComponent("identity"))
+        let marker = OIDCInstallationMarker(testDirectory: directory.appendingPathComponent("identity"))
         let installation = try marker.createForExplicitSignIn(generation: UUID())
-        let directories = MatrixStoreDirectory(root: directory.appendingPathComponent("matrix"))
+        let directories = MatrixStoreDirectory(testRoot: directory.appendingPathComponent("matrix"))
         let paths = try directories.createPrepared(generation: installation.generation)
         for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
-            try Data([1]).write(to: paths.data.appendingPathComponent(name),
-                                options: .completeFileProtectionUntilFirstUserAuthentication)
+            try Data([1]).write(to: paths.data.appendingPathComponent(name))
         }
 
         let server = try SecurityFixtureHomeserver()
@@ -625,8 +619,8 @@ final class MatrixSecurityTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: directory) }
             let identity = directory.appendingPathComponent("identity")
             let journal = directory.appendingPathComponent("signout")
-            let marker = OIDCInstallationMarker(directory: identity)
-            let storeDirectory = MatrixStoreDirectory(root: directory.appendingPathComponent("matrix"))
+            let marker = OIDCInstallationMarker(testDirectory: identity)
+            let storeDirectory = MatrixStoreDirectory(testRoot: directory.appendingPathComponent("matrix"))
             let keychain = FixtureSignOutKeychain()
             let recovery = MatrixRecoveryKeychain(operations: keychain)
             let archive = StrandedSessionArchive(marker: marker, operations: keychain)
@@ -667,8 +661,7 @@ final class MatrixSecurityTests: XCTestCase {
                     if scenario == .prepareStorage && failAttempt { throw MatrixCustodyFailure.storageUnavailable }
                     let paths = try storeDirectory.createPrepared(generation: prepared.generation)
                     for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
-                        try Data([1]).write(to: paths.data.appendingPathComponent(name),
-                                            options: .completeFileProtectionUntilFirstUserAuthentication)
+                        try Data([1]).write(to: paths.data.appendingPathComponent(name))
                     }
                     let client = try await self.fixtureClient(endpoint, device: prepared.session.deviceID,
                                                               autoCrossSigning: false, oauth: true)

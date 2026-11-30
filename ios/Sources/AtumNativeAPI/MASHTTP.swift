@@ -340,7 +340,11 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
         if let overflow { finish(.failure(overflow)) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if error != nil { finish(.failure(MASHTTPFailure.transportUnavailable)); return }
+        if let error {
+            let failure: MASHTTPFailure = (error as? URLError)?.code == .cancelled ? .cancelled : .transportUnavailable
+            finish(.failure(failure))
+            return
+        }
         let result: Result<Data, any Error> = lock.withLock {
             guard acceptedResponse else { return .failure(MASHTTPFailure.invalidResponse) }
             guard oauthErrorResponse else { return .success(bytes) }

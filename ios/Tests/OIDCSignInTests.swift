@@ -20,7 +20,9 @@ final class OIDCSignInTests: XCTestCase {
             records.filter { $0[kSecAttrService as String] as? String == StrandedSessionArchive.domainArchiveService }
         }
         var failAdd = false
-        enum Fault: CaseIterable, Equatable { case beforeAdd, afterAdd, beforeMove, afterMove, beforeDelete, afterDelete }
+        enum Fault: CaseIterable, Equatable {
+            case beforeAdd, afterAdd, beforeBind, afterBind, beforeMove, afterMove, beforeDelete, afterDelete
+        }
         var fault: Fault?
 
         private func matches(_ item: [String: Any], _ query: [String: Any]) -> Bool {
@@ -45,10 +47,10 @@ final class OIDCSignInTests: XCTestCase {
         }
         func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
             let isMove = attributes[kSecAttrService as String] != nil
-            if isMove && consume(.beforeMove) { return errSecInteractionNotAllowed }
+            if consume(isMove ? .beforeMove : .beforeBind) { return errSecInteractionNotAllowed }
             guard let index = records.firstIndex(where: { matches($0, query) }) else { return errSecItemNotFound }
             records[index].merge(attributes) { _, new in new }
-            return isMove && consume(.afterMove) ? errSecInteractionNotAllowed : errSecSuccess
+            return consume(isMove ? .afterMove : .afterBind) ? errSecInteractionNotAllowed : errSecSuccess
         }
         func delete(_ query: [String: Any]) -> OSStatus {
             if consume(.beforeDelete) { return errSecInteractionNotAllowed }
@@ -556,7 +558,7 @@ final class OIDCSignInTests: XCTestCase {
             let fixture = try Fixture(directory: directory())
             let signIn = fixture.coordinator(), store = fixture.store()
             let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
-            fixture.meSubject = "different-subject"
+            if ![.beforeBind, .afterBind].contains(boundary) { fixture.meSubject = "different-subject" }
             fixture.revokeStatus = [.beforeDelete, .afterDelete].contains(boundary) ? 200 : 503
             fixture.operations.fault = boundary
             do {
@@ -575,8 +577,9 @@ final class OIDCSignInTests: XCTestCase {
             MASProtocol.state.reset()
             MASProtocol.state.handler = { _ in .init(headers: [:]) }
             try await reopened.revokeUnbound(using: fixture.transport)
-            XCTAssertEqual(MASProtocol.state.requests.count, boundary == .afterDelete ? 0 : 2)
-            XCTAssertTrue(fixture.operations.pending.isEmpty)
+            let hasReplayableHandle = ![.afterDelete, .afterBind].contains(boundary)
+            XCTAssertEqual(MASProtocol.state.requests.count, hasReplayableHandle ? 2 : 0)
+            XCTAssertEqual(fixture.operations.pending.count, boundary == .afterBind ? 1 : 0)
 
             fixture.meSubject = "synthetic-subject"
             fixture.revokeStatus = 200
