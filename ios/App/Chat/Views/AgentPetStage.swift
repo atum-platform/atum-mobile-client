@@ -456,6 +456,7 @@ private struct AgentPetActionsPanel<Buttons: View>: View {
         }
         .padding(kit.space(.s4))
         .frame(minWidth: 260)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.pet.actions")
     }
 }
