@@ -131360,31 +131360,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thorough"
+            "value": "High"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "じっくり"
+            "value": "High"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kỹ"
+            "value": "High"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "深入"
+            "value": "High"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "深入"
+            "value": "High"
           }
         }
       }
@@ -131394,31 +131394,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quick"
+            "value": "Low"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "速く"
+            "value": "Low"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nhanh"
+            "value": "Low"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "快速"
+            "value": "Low"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "快速"
+            "value": "Low"
           }
         }
       }
@@ -131428,31 +131428,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Maximum"
+            "value": "Max"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大"
+            "value": "Max"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tối đa"
+            "value": "Max"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大"
+            "value": "Max"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大"
+            "value": "Max"
           }
         }
       }
@@ -131462,31 +131462,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Balanced"
+            "value": "Medium"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "バランス"
+            "value": "Medium"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cân bằng"
+            "value": "Medium"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "均衡"
+            "value": "Medium"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "均衡"
+            "value": "Medium"
           }
         }
       }
@@ -131496,31 +131496,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instant"
+            "value": "Minimal"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "即答"
+            "value": "Minimal"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tức thì"
+            "value": "Minimal"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "即时"
+            "value": "Minimal"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "即時"
+            "value": "Minimal"
           }
         }
       }
@@ -131536,25 +131536,25 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "オフ"
+            "value": "Off"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tắt"
+            "value": "Off"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "关闭"
+            "value": "Off"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "關閉"
+            "value": "Off"
           }
         }
       }
@@ -131564,31 +131564,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Extra thorough"
+            "value": "Extra High"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "さらにじっくり"
+            "value": "Extra High"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rất kỹ"
+            "value": "Extra High"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "更深入"
+            "value": "Extra High"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "更深入"
+            "value": "Extra High"
           }
         }
       }
@@ -132584,31 +132584,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Uses more Protons than GPT-6.1 Terra."
+            "value": "Uses more Protons than Atum’s own models."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "GPT-6.1 Terra より多くの Proton を使います。"
+            "value": "Atum のモデルより多くの Proton を使います。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tốn nhiều Proton hơn GPT-6.1 Terra."
+            "value": "Tốn nhiều Proton hơn các mô hình của Atum."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "比 GPT-6.1 Terra 用更多 Proton。"
+            "value": "比 Atum 自己的模型用更多 Proton。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "比 GPT-6.1 Terra 用更多 Proton。"
+            "value": "比 Atum 自己的模型用更多 Proton。"
           }
         }
       }
@@ -149035,6 +149035,618 @@
           "stringUnit": {
             "state": "translated",
             "value": "新內容"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.discard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard voice note"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard voice note"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard voice note"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard voice note"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard voice note"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.microphoneDenied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in System Settings, then try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in System Settings, then try again."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in System Settings, then try again."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in System Settings, then try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in System Settings, then try again."
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.microphoneDeniedPhone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.ok": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.pause": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause voice note"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause voice note"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause voice note"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause voice note"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause voice note"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.play": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play voice note"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play voice note"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play voice note"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play voice note"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play voice note"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.playFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not play. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not play. Try again."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not play. Try again."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not play. Try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not play. Try again."
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.position": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice note playback position"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice note playback position"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice note playback position"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice note playback position"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice note playback position"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.preparing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing voice note…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing voice note…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing voice note…"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing voice note…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing voice note…"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.record": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record voice note"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record voice note"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record voice note"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record voice note"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record voice note"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.recordFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not record. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not record. Try again."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not record. Try again."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not record. Try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not record. Try again."
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.send": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send voice note"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send voice note"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send voice note"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send voice note"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send voice note"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.sendFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not send. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not send. Try again."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not send. Try again."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not send. Try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not send. Try again."
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.starting": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting microphone…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting microphone…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting microphone…"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting microphone…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting microphone…"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.stop": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop recording"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop recording"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop recording"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop recording"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop recording"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.tooShort": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record for at least half a second."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record for at least half a second."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record for at least half a second."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record for at least half a second."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record for at least half a second."
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.transcribeWith": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe with %1$@?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe with %1$@?"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe with %1$@?"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe with %1$@?"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe with %1$@?"
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.transcriptionUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice transcription is unavailable."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice transcription is unavailable."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice transcription is unavailable."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice transcription is unavailable."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice transcription is unavailable."
           }
         }
       }

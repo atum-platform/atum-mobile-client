@@ -8277,6 +8277,29 @@
     "src.matrix.updates.copy.copy.upToDate": [],
     "src.matrix.updates.copy.copy.updateProblem": [],
     "src.matrix.updates.copy.copy.whatsNew": [],
+    "src.matrix.voice-note.copy.copies.discard": [],
+    "src.matrix.voice-note.copy.copies.microphoneDenied": [],
+    "src.matrix.voice-note.copy.copies.microphoneDeniedPhone": [],
+    "src.matrix.voice-note.copy.copies.ok": [],
+    "src.matrix.voice-note.copy.copies.pause": [],
+    "src.matrix.voice-note.copy.copies.play": [],
+    "src.matrix.voice-note.copy.copies.playFailed": [],
+    "src.matrix.voice-note.copy.copies.position": [],
+    "src.matrix.voice-note.copy.copies.preparing": [],
+    "src.matrix.voice-note.copy.copies.record": [],
+    "src.matrix.voice-note.copy.copies.recordFailed": [],
+    "src.matrix.voice-note.copy.copies.send": [],
+    "src.matrix.voice-note.copy.copies.sendFailed": [],
+    "src.matrix.voice-note.copy.copies.starting": [],
+    "src.matrix.voice-note.copy.copies.stop": [],
+    "src.matrix.voice-note.copy.copies.tooShort": [],
+    "src.matrix.voice-note.copy.copies.transcribeWith": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionUnavailable": [],
     "src.matrix.workbench-copy.copy.about": [],
     "src.matrix.workbench-copy.copy.appOptions": [
       {
