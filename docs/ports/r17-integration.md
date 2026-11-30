@@ -147,3 +147,8 @@ remains in the hosted quarantine. The selector resolves to the current test.
 - Swift parsing with and without `DEBUG`, `git diff --check` and the six
   `tests.test_ios_project_sources` tests exited 0. The branch's hosted
   `App target and AppTests` check supplies simulator verification.
+- Hosted AppTests on `74fa1fa1` no longer panicked. The configured
+  production timeline asked the fixture homeserver for an endpoint it doesn't
+  serve (`M_NOT_FOUND`, "Fixture endpoint unavailable"). The test now builds
+  the plain `room.timeline()`, as the passing queue test does against the same
+  fixture. That registers the room's send queue in the same way.

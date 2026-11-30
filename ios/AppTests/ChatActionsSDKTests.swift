@@ -98,7 +98,9 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(cached, .notEncrypted)
         // Building the timeline registers the room queue inside the SDK's
         // Tokio runtime before the synchronous room queue methods access it.
-        _ = try await room.timelineWithConfiguration(configuration: SDKTimelineSource.configuration)
+        // The plain timeline, as in the queue test above: the fixture serves
+        // only the endpoints it needs, and it registers the same room queue.
+        _ = try await room.timeline()
         XCTAssertTrue(room.isSendQueueEnabled())
         room.enableSendQueue(enable: false)
         var bytes = Data(repeating: 0, count: 48)
