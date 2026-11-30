@@ -178,9 +178,11 @@ class CopyKeysInPinTests(unittest.TestCase):
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()
-        self.assertEqual(pin["revision"], "a0e27fd70c15ab741295288bc5b1e89d71e872bd")
-        self.assertEqual(pin["manifestSha256"], "3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0")
-        self.assertEqual(len(strings), 4360)
+        # R17 PET2: wave 4s (pets' sheets and engine), provisional pin on desktop
+        # `feat/mobile-export-wave4s-pets`; re-pin to merged desktop main at assembly.
+        self.assertEqual(pin["revision"], "6b3f800b6a06883b6a27f7f3e2b34c6df5c041b6")
+        self.assertEqual(pin["manifestSha256"], "cb8816fe51ec670cd50c1ef5b1c3c6bf4f4faa092b079f10b9fedeaa022a82c8")
+        self.assertEqual(len(strings), 4391)
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
         literals = list(key_literals())

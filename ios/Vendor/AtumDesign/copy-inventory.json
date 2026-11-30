@@ -2,6 +2,12 @@
   "schemaVersion": 1,
   "sources": [
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -16,6 +22,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -30,6 +42,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -44,6 +62,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -58,6 +82,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -246,6 +276,7 @@
     {
       "source": "apps/desktop/src/matrix/model-picker-copy.ts",
       "tables": [
+        "THINKING_HEADING",
         "COPY"
       ]
     },
@@ -419,6 +450,13 @@
       "source": "apps/desktop/src/matrix/video-consent-copy.ts",
       "tables": [
         "COPY"
+      ]
+    },
+    {
+      "note": "English fallback table (vi, ja, zh, zh-Hant read en, as desktop does): copies",
+      "source": "apps/desktop/src/matrix/voice-note/copy.ts",
+      "tables": [
+        "copies"
       ]
     },
     {

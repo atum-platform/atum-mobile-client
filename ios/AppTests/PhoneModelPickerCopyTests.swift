@@ -58,8 +58,9 @@ final class PhoneModelPickerCopyTests: XCTestCase {
                 XCTAssertNotEqual(name, level.rawValue, "\(locale) \(level)")
             }
         }
-        XCTAssertEqual(try pin.text(PhoneModelPickerCopy.effortKey(.xhigh), locale: "en"), "Extra thorough")
-        XCTAssertEqual(try pin.text(PhoneModelPickerCopy.effortKey(.minimal), locale: "vi"), "Tức thì")
+        // Wave 4q (desktop #195): desktop's provider labels, English in every locale.
+        XCTAssertEqual(try pin.text(PhoneModelPickerCopy.effortKey(.xhigh), locale: "en"), "Extra High")
+        XCTAssertEqual(try pin.text(PhoneModelPickerCopy.effortKey(.minimal), locale: "vi"), "Minimal")
     }
 
     func testPendingCopyIsWrittenInEveryLocaleThePinSupports() throws {

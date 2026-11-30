@@ -196,11 +196,13 @@ final class AtumCopyTests: XCTestCase {
         let copy = try AtumCopy()
         let prefix = "src.matrix.model-picker-copy.COPY.efforts."
         let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+        // Wave 4q (desktop #195): the levels read as desktop's provider
+        // labels, English in every locale (`PROVIDER_EFFORT_LABELS`).
         let cases = [
-            ("none", ["Off", "Tắt", "オフ", "关闭", "關閉"]),
-            ("minimal", ["Instant", "Tức thì", "即答", "即时", "即時"]),
-            ("xhigh", ["Extra thorough", "Rất kỹ", "さらにじっくり", "更深入", "更深入"]),
-            ("max", ["Maximum", "Tối đa", "最大", "最大", "最大"]),
+            ("none", Array(repeating: "Off", count: 5)),
+            ("minimal", Array(repeating: "Minimal", count: 5)),
+            ("xhigh", Array(repeating: "Extra High", count: 5)),
+            ("max", Array(repeating: "Max", count: 5)),
         ]
         XCTAssertEqual(copy.locales, Set(locales))
         for (name, values) in cases {
