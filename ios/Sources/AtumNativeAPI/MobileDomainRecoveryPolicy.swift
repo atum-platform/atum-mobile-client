@@ -11,6 +11,10 @@ public enum MobileDomainRecoveryState: Equatable, Sendable {
 
 public enum MobileDomainRecoveryPolicy {
     public static func state(for error: any Error) -> MobileDomainRecoveryState {
+        if let failure = error as? OIDCRefreshFailure {
+            return failure.refusesGrant || (failure.dispatch == .responded && !failure.canRecoverLostResponse)
+                ? .reauthenticationRequired : .temporarilyUnavailable
+        }
         if let failure = error as? OIDCGrantFailure {
             return switch failure {
             case .storageUnavailable:

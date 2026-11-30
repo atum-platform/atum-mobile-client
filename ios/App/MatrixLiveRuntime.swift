@@ -647,13 +647,7 @@ final class MatrixLiveRuntime {
     func endRecoverySignOut() { recoveryOperations.endSignOut() }
 
     func requireRecoverySignOutReceipt(allowUnfinishedRecovery: Bool) throws -> Bool {
-        do {
-            try requireCurrent()
-        } catch MatrixCustodyFailure.expired {
-            // Local deletion may proceed after access expiry with the exact
-            // stored ticket and installation still in custody.
-            try sessionStore.recheck(ticket, marker: marker)
-        }
+        try sessionStore.validateLocalTeardown(ticket, marker: marker)
         return try recoveryOperations.requireSignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery) {
             try recoverySignOutRecord()
         }

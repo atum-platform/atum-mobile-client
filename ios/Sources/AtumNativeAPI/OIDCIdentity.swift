@@ -18,9 +18,10 @@ public struct VerifiedOIDCIdentity: Sendable, Equatable {
 public struct OIDCVerifiedGrant: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let identity: VerifiedOIDCIdentity
     public let response: OIDCTokenResponse
+    public let refreshToken: String
     let requestedDeviceID: String?
-    fileprivate init(identity: VerifiedOIDCIdentity, response: OIDCTokenResponse, requestedDeviceID: String?) {
-        self.identity = identity; self.response = response; self.requestedDeviceID = requestedDeviceID
+    fileprivate init(identity: VerifiedOIDCIdentity, response: OIDCTokenResponse, refreshToken: String, requestedDeviceID: String?) {
+        self.identity = identity; self.response = response; self.refreshToken = refreshToken; self.requestedDeviceID = requestedDeviceID
     }
     public var description: String { "OIDCVerifiedGrant(<secrets redacted>)" }
     public var debugDescription: String { description }
@@ -28,9 +29,9 @@ public struct OIDCVerifiedGrant: Sendable, CustomStringConvertible, CustomDebugS
 
 extension OIDCAcceptedCallback {
     public func verifyGrant(_ response: OIDCTokenResponse, jwks: Data, metadata: MASMetadata, now: Date) throws -> OIDCVerifiedGrant {
-        guard let token = response.idToken else { throw OIDCFailure.invalidToken }
+        guard let token = response.idToken, let refreshToken = response.refreshToken else { throw OIDCFailure.invalidToken }
         let identity = try verifyIdentity(token, jwks: jwks, metadata: metadata, now: now, accessToken: response.accessToken)
-        return OIDCVerifiedGrant(identity: identity, response: response, requestedDeviceID: flow.requestedDeviceID)
+        return OIDCVerifiedGrant(identity: identity, response: response, refreshToken: refreshToken, requestedDeviceID: flow.requestedDeviceID)
     }
 }
 

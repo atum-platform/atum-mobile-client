@@ -146,6 +146,10 @@ enum LiveAuthDiagnostics {
             case .invalidIdentity: "grant_invalid_identity"
             }
         }
+        if let failure = error as? OIDCRefreshFailure {
+            let status = failure.status.map(String.init) ?? "none"
+            return "refresh_\(failure.stage.rawValue)_\(failure.dispatch.rawValue)_\(status)_\(failure.oauthCode?.rawValue ?? "none")"
+        }
         if let value = error as? ContractViolation {
             return switch value {
             case .forbiddenField: "contract_forbidden_field"

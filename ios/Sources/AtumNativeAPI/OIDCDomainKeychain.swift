@@ -9,6 +9,8 @@ import Security
     private let generation: UUID
     private let issuer, clientID, matrixClientID: String
     private let operations: any OIDCKeychainOperations
+    private var completingBinding = false
+    private var bindingRefresh: OIDCGrantRefresh?
 
     public convenience init(generation: UUID, clients: MASPublicClients, metadata: MASMetadata) {
         self.init(generation: generation, clients: clients, metadata: metadata, operations: SystemOIDCKeychain())
@@ -60,16 +62,134 @@ import Security
     /// A bound grant in the ordinary storage format belongs to the normal
     /// sign-out transaction. Move everything else out of that transaction's
     /// ready-grant path without decoding or deleting the stored bytes.
-    func quarantineUnusableForSignOut(generation expected: UUID) throws {
+    func quarantineUnusableForSignOut(generation expected: UUID, revocations: OIDCRevocationJournal?) throws {
         guard generation == expected else { throw OIDCGrantFailure.invalidIdentity }
         let items = try activeItems()
         guard !items.isEmpty else { return }
         if items.count == 1, let envelope = try? loadEnvelope(), envelope.binding != nil { return }
-        try quarantineActiveGeneration()
+        try quarantineActiveGeneration(revocations: revocations)
     }
 
-    public func quarantineActiveGeneration() throws {
-        _ = try StrandedSessionArchive.quarantineDomain(generation: generation, operations: operations)
+    public func quarantineActiveGeneration(revocations: OIDCRevocationJournal? = nil) throws {
+        _ = try StrandedSessionArchive.quarantineDomain(generation: generation, operations: operations,
+                                                        pendingRevocation: revocations != nil)
+    }
+
+    public func stopBindingRefreshForLocalTeardown() async {
+        await bindingRefresh?.stopRefreshForLocalTeardown()
+    }
+
+    /// Stage only an authorization-code grant already verified for this
+    /// installation and Matrix subject. Retain that proof independently of
+    /// the current tokens so a rotation can precede the /me read.
+    func stageBinding(_ record: OIDCStoredGrant, authorization: OIDCVerifiedGrant,
+                      installation: OIDCInstallation, matrixSubject: String) throws {
+        let identity = authorization.identity
+        try validate(record)
+        guard try loadEnvelope() == nil, installation.generation == generation,
+              identity.isAuthorizationCode, identity.issuer == issuer, identity.audience == clientID,
+              identity.subject == matrixSubject, record.subject == matrixSubject,
+              record.accessToken == authorization.response.accessToken,
+              record.refreshToken == authorization.refreshToken else {
+            throw OIDCGrantFailure.invalidIdentity
+        }
+        try persist(Envelope(version: 1, grant: record, binding: nil, bindingInstallationID: installation.id),
+                    replacing: false)
+    }
+
+    func pendingBinding(installation: OIDCInstallation, matrixSubject: String) throws -> OIDCStoredGrant? {
+        guard let current = try loadEnvelope(), current.revoking != true, current.binding == nil,
+              current.bindingInstallationID == installation.id, installation.generation == generation else { return nil }
+        guard current.grant.subject == matrixSubject else { throw OIDCGrantFailure.invalidIdentity }
+        return current.grant
+    }
+
+    public func hasPendingBinding(matrix: MatrixCustodyTicket, installation: OIDCInstallation) throws -> Bool {
+        try pendingBinding(installation: installation, matrixSubject: matrix.envelope.subject) != nil
+    }
+
+    public func finishPendingBinding(matrix: MatrixCustodyTicket, installation: OIDCInstallation,
+                                     using transport: MASHTTP, revocations: OIDCRevocationJournal?,
+                                     requireCurrent: () throws -> Void = {}) async throws -> OIDCDomainSignIn? {
+        guard matrix.envelope.generation == installation.generation,
+              matrix.envelope.installationID == installation.id,
+              matrix.envelope.issuer == issuer, matrix.envelope.session.clientID == matrixClientID else {
+            throw OIDCGrantFailure.invalidIdentity
+        }
+        _ = try matrix.requiredDeviceKeys()
+        return try await finishPendingBinding(matrixSubject: matrix.envelope.subject, installation: installation,
+                                             using: transport, revocations: revocations, requireCurrent: requireCurrent)
+    }
+
+    func finishPendingBinding(matrixSubject: String, installation: OIDCInstallation,
+                              using transport: MASHTTP, revocations: OIDCRevocationJournal?,
+                              requireCurrent: () throws -> Void) async throws -> OIDCDomainSignIn? {
+        try requireCurrent()
+        guard let pending = try pendingBinding(installation: installation, matrixSubject: matrixSubject) else { return nil }
+        guard !completingBinding else { throw OIDCGrantFailure.storageUnavailable }
+        completingBinding = true
+        defer { completingBinding = false; bindingRefresh = nil }
+        do {
+            let refresh = try OIDCGrantRefresh(store: self, metadata: metadata, record: pending, expectedScope: "openid")
+            bindingRefresh = refresh
+            let token = try await refresh.accessToken(now: Date()) { [metadata] request in
+                try await transport.refresh(request, metadata: metadata)
+            }
+            try requireCurrent()
+            guard let current = try pendingBinding(installation: installation, matrixSubject: matrixSubject),
+                  current.accessToken == token else { throw OIDCGrantFailure.invalidIdentity }
+            let me = try await transport.domainMe(accessToken: token)
+            try Task.checkCancellation()
+            try requireCurrent()
+            let binding: OIDCAccountBinding
+            do {
+                binding = try completeBinding(current, me: me, installation: installation, matrixSubject: matrixSubject)
+            } catch OIDCGrantFailure.storageUnavailable {
+                // A partly successful Keychain mutation may have published a
+                // binding. Move/revoke only when the envelope is still pending.
+                await Task {
+                    guard let pending = try? pendingBinding(installation: installation, matrixSubject: matrixSubject),
+                          pending == current else { return }
+                    await cleanUpFailedGrant(current, using: transport, revocations: revocations)
+                }.value
+                throw OIDCGrantFailure.storageUnavailable
+            }
+            return OIDCDomainSignIn(binding: binding, refresh: refresh, betaFeatures: me.betaFeatures)
+        } catch {
+            if Task.isCancelled || error is CancellationError || Self.shouldAbandonBinding(after: error) {
+                // If writeback actually bound the grant, preserve the bound
+                // envelope. If it is still pending, move it out of live custody.
+                let cleanup = Task {
+                    guard let current = try? pendingBinding(installation: installation, matrixSubject: matrixSubject) else { return }
+                    await cleanUpFailedGrant(current, using: transport, revocations: revocations)
+                }
+                await cleanup.value
+            }
+            throw error
+        }
+    }
+
+    private static func shouldAbandonBinding(after error: any Error) -> Bool {
+        if let failure = error as? OIDCGrantFailure, failure == .storageUnavailable { return false }
+        if MobileDomainRecoveryPolicy.state(for: error) == .reauthenticationRequired { return true }
+        if case .httpStatus(let status) = error as? MASHTTPFailure {
+            return status == 401 || status == 403
+        }
+        return error is ContractViolation || error is DecodingError
+    }
+
+    func completeBinding(_ record: OIDCStoredGrant, me: OIDCMe, installation: OIDCInstallation,
+                         matrixSubject: String) throws -> OIDCAccountBinding {
+        guard try pendingBinding(installation: installation, matrixSubject: matrixSubject) == record,
+              record.phase == .ready, me.issuer == issuer, me.subject == matrixSubject else {
+            throw OIDCFailure.subjectMismatch
+        }
+        let verified = OIDCAccountBinding(issuer: issuer, subject: matrixSubject, principal: me.principal,
+                                         matrixClientID: matrixClientID, domainClientID: clientID)
+        let binding = BoundAccount(installationID: installation.id, generation: generation, issuer: issuer,
+            subject: matrixSubject, principal: me.principal, matrixClientID: matrixClientID, domainClientID: clientID)
+        try persist(Envelope(version: 1, grant: record, binding: binding), replacing: true)
+        return verified
     }
 
     private func loadEnvelope() throws -> Envelope? {
@@ -90,7 +210,10 @@ import Security
         }
         do {
             let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-            guard envelope.version == 1, envelope.revoking != true || envelope.binding == nil else { throw OIDCGrantFailure.storageUnavailable }
+            guard envelope.version == 1, envelope.revoking != true || envelope.binding == nil,
+                  envelope.bindingInstallationID == nil || (envelope.binding == nil && envelope.revoking != true) else {
+                throw OIDCGrantFailure.storageUnavailable
+            }
             try validate(envelope.grant)
             if let binding = envelope.binding {
                 guard binding.generation == generation, binding.issuer == issuer,
@@ -108,7 +231,8 @@ import Security
         // Rotation preserves the verified binding; raw storage cannot create,
         // erase or switch its subject/principal/installation provenance.
         guard existing?.binding.map({ $0.subject == record.subject }) ?? true else { throw OIDCGrantFailure.storageUnavailable }
-        try persist(Envelope(version: 1, grant: record, binding: existing?.binding), replacing: existing != nil)
+        try persist(Envelope(version: 1, grant: record, binding: existing?.binding,
+                             bindingInstallationID: existing?.bindingInstallationID), replacing: existing != nil)
     }
 
     public func bind(_ verified: OIDCAccountBinding, domainGrant: OIDCVerifiedGrant, installation: OIDCInstallation) throws {
@@ -118,7 +242,7 @@ import Security
               domainGrant.identity.issuer == issuer, domainGrant.identity.subject == verified.subject,
               domainGrant.identity.audience == clientID,
               domainGrant.response.accessToken == existing.grant.accessToken,
-              domainGrant.response.refreshToken == existing.grant.refreshToken,
+              domainGrant.refreshToken == existing.grant.refreshToken,
               verified.subject == existing.grant.subject else { throw OIDCGrantFailure.invalidIdentity }
         let binding = BoundAccount(installationID: installation.id, generation: generation, issuer: verified.issuer,
             subject: verified.subject, principal: verified.principal, matrixClientID: matrixClientID, domainClientID: clientID)
@@ -134,8 +258,11 @@ import Security
               let envelope = try loadEnvelope(), envelope.revoking != true else {
             throw OIDCGrantFailure.reauthenticationRequired
         }
-        guard envelope.grant.phase == .ready else {
+        guard envelope.grant.canResumeRefresh else {
             throw OIDCGrantFailure.refreshInterrupted
+        }
+        if envelope.binding == nil, envelope.bindingInstallationID == installation.id {
+            throw OIDCGrantFailure.storageUnavailable // The existing quiet retry path finishes binding.
         }
         guard
               let binding = envelope.binding, binding.installationID == installation.id else {
@@ -182,6 +309,31 @@ import Security
         }
         try await Self.replayQuarantine(using: transport, clients: clientID, metadata: metadata,
                                         generation: generation, operations: operations)
+    }
+
+    func cleanUpFailedGrant(_ grant: OIDCStoredGrant, using transport: MASHTTP,
+                            revocations: OIDCRevocationJournal?) async {
+        if let revocations {
+            // Move a matching active record before transferring cleanup authority.
+            if let envelope = try? loadEnvelope(), envelope.grant == grant {
+                guard envelope.binding == nil else { return }
+                do {
+                    try quarantineActiveGeneration(revocations: revocations)
+                    try StrandedSessionArchive.collectRevocations(using: revocations, operations: operations)
+                    Task { await revocations.drain(using: transport, metadata: metadata) }
+                } catch { /* The lossless archive or active envelope retains custody for retry. */ }
+                return
+            }
+            await revocations.cleanUp(OIDCRevocationGrant(grant), metadata: metadata, using: transport)
+            return
+        }
+        let labels: [String]
+        do { labels = try quarantineFailedGrant(grant) }
+        catch {
+            try? await transport.revokeDomain(grant, metadata: metadata)
+            return
+        }
+        try? await replayFailedGrant(labels, using: transport)
     }
 
     /// Failed initial installation may observe another attempt's record. Move
@@ -231,7 +383,9 @@ import Security
         }
         var firstFailure: (any Error)?
         for account in accounts {
-            guard let original = account.split(separator: ".").last,
+            guard !account.hasPrefix(StrandedSessionArchive.pendingPrefix),
+                  !account.hasPrefix(StrandedSessionArchive.transferredPrefix),
+                  let original = account.split(separator: ".").last,
                   let originalGeneration = UUID(uuidString: String(original)),
                   generation == nil || generation == originalGeneration else { continue }
             do {
@@ -330,15 +484,19 @@ import Security
               !record.refreshToken.unicodeScalars.contains(where: CharacterSet.whitespacesAndNewlines.contains),
               record.expiresAt.timeIntervalSince1970.isFinite, record.expiresAt.timeIntervalSince1970 >= 0,
               record.expiresAt.timeIntervalSince1970 < Double(NativeAPI.maximumInteger),
-              (record.phase == .ready) == (record.attempt == nil) else { throw OIDCGrantFailure.storageUnavailable }
+              (record.phase == .ready) == (record.attempt == nil),
+              record.retryAt.map({ record.attempt != nil && $0.timeIntervalSince1970.isFinite }) ?? true else {
+            throw OIDCGrantFailure.storageUnavailable
+        }
     }
-    private struct Envelope: Codable, Equatable {
+    struct Envelope: Codable, Equatable {
         let version: Int
         let grant: OIDCStoredGrant
         let binding: BoundAccount?
         var revoking: Bool? = nil // Absent in previous v1 records; no migration/write on read.
+        var bindingInstallationID: UUID? = nil
     }
-    private struct BoundAccount: Codable, Equatable {
+    struct BoundAccount: Codable, Equatable {
         let installationID, generation: UUID
         let issuer, subject: String
         let principal: NativeID
