@@ -54,6 +54,7 @@ final class VoiceNotePresentationTests: XCTestCase {
         }
         XCTAssertEqual(P.Failure.microphoneDenied.copy, .microphoneDeniedPhone)
         XCTAssertEqual(P.Failure.tooShort.copy.key, "src.matrix.voice-note.copy.copies.tooShort")
+        XCTAssertEqual(P.Copy.notNow.key, "src.matrix.mobile-copy.mobilePhoneCopy.notNow")
 
         // Send failed or transcription unavailable: the note stays for retry.
         for failure in [P.Failure.sendFailed, .transcriptionUnavailable] {

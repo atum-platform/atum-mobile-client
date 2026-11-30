@@ -66,10 +66,11 @@ row). Parity means the live, rendered behaviour.
 ## Gaps and follow-ups
 
 1. **Microphone purpose string (release blocker for shipping voice notes).** `NSMicrophoneUsageDescription` is projected from the export key `src.matrix.mobile-copy.mobilePhoneCopy.microphoneUsage` (`scripts/generate-info-plist-localization.py`) and still says dictation only ("…to turn your speech into text when you tap the mic"). The words must come from the desktop export, so the phone cannot reword it here. **Desktop export follow-up:** reword `mobilePhoneCopy.microphoneUsage` in all five locales to cover voice notes, then re-pin and run the generator.
-2. **Export follow-up:** publish `MATRIX_VOICE_TRANSCRIPTION_NAMES` (at least `local` and `nous`) in the phone export.
-3. **Save from the bubble.** Desktop's voice row has `MatrixFileSave`; the phone bubble has no save button (other phone file rows open Quick Look, which has share). Deferred to the media lane.
-4. **Device checks** (owner/integration lane): microphone capture, review playback through the speaker with the ring switch on, iPhone ↔ desktop playback of sent and received notes, first-use assistant consent.
-5. The coordinator re-pins the design export to merged desktop main at assembly (`docs/ports/r17-copy-repin-wave4q.md`).
+2. **Export follow-up:** the export has no `src.matrix.voice-note.copy.copies.notNow` (checked at desktop `2ee373b7`, `b215b778` and main `56007e11`). The consent line's Not now reads the phone's exported `src.matrix.mobile-copy.mobilePhoneCopy.notNow` ("Not now"; vi "Để sau") until it lands. Desktop draws English "Not now" in every locale.
+3. **Export follow-up:** publish `MATRIX_VOICE_TRANSCRIPTION_NAMES` (at least `local` and `nous`) in the phone export.
+4. **Save from the bubble.** Desktop's voice row has `MatrixFileSave`; the phone bubble has no save button (other phone file rows open Quick Look, which has share). Deferred to the media lane.
+5. **Device checks** (owner/integration lane): microphone capture, review playback through the speaker with the ring switch on, iPhone ↔ desktop playback of sent and received notes, first-use assistant consent.
+6. The coordinator re-pins the design export to merged desktop main at assembly (`docs/ports/r17-copy-repin-wave4q.md`).
 
 ## Checks
 

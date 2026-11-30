@@ -16,7 +16,11 @@ public enum VoiceNotePresentation {
         case play, pause, position, playFailed
 
         public static let prefix = "src.matrix.voice-note.copy.copies."
-        public var key: String { Self.prefix + rawValue }
+        /// The desktop export omits `copies.notNow` (desktop `2ee373b7`, also
+        /// `b215b778` and main `56007e11`); the phone reads its own exported
+        /// "Not now" until the export carries it.
+        public static let phoneNotNow = "src.matrix.mobile-copy.mobilePhoneCopy.notNow"
+        public var key: String { self == .notNow ? Self.phoneNotNow : Self.prefix + rawValue }
     }
 
     /// What went wrong, as the engine reports it.
