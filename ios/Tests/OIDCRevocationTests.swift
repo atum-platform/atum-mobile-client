@@ -154,7 +154,8 @@ final class OIDCRevocationTests: XCTestCase {
         try journal.enqueue(first)
         storage.onUpdate = {
             storage.onUpdate = nil
-            XCTAssertNoThrow(try signOutJournal.enqueue(later))
+            do { try signOutJournal.enqueue(later) }
+            catch { return XCTFail("Sign-out could not queue the grant") }
             XCTAssertTrue(journal.requestFollowUpDrain())
         }
         MASProtocol.state.handler = { _ in .init(headers: [:]) }
