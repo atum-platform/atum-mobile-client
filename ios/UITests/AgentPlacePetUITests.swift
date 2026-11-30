@@ -98,6 +98,42 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
         }
     }
 
+    /// R17: a tap opens desktop's actions (`pet/actions.ts:112`); Hide saves
+    /// the account's binding off and she leaves at once; the card's Show
+    /// companion (desktop `popover.tsx:177`) brings her back.
+    @MainActor
+    func testCompanionHidesFromHerActionsAndShowsAgainFromTheCard() throws {
+        let app = launchChat(ScriptedScenario.chatBubbles.rawValue, extra: [Self.petFlag, "gigi"])
+        let pet = element(app, "chat.pet")
+        XCTAssertTrue(pet.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(pet.isHittable, "she takes a tap")
+        pet.tap()
+        let actions = element(app, "chat.pet.actions")
+        XCTAssertTrue(actions.waitForExistence(timeout: 3), boundedHierarchy(app))
+        for (id, words) in [("chat.pet.wave", "Vẫy tay"), ("chat.pet.sit", "Ngồi"), ("chat.pet.lounge", "Nằm nghỉ"),
+                            ("chat.pet.change", "Đổi thú cưng")] {
+            XCTAssertEqual(app.buttons[id].label, words)
+        }
+        let hide = app.buttons["chat.pet.hide"]
+        XCTAssertEqual(hide.label, "Ẩn")
+        keepScreenshot("r17-pet-actions", of: app)
+        hide.tap()
+        XCTAssertTrue(pet.waitForNonExistence(timeout: 3), "Hide left her on the stage")
+
+        let title = element(app, "chat.title")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        let visible = element(app, "assistant.card.pet.visible")
+        XCTAssertTrue(visible.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertEqual(visible.label, "Hiện thú cưng")
+        XCTAssertEqual(visible.value as? String, "0")
+        // The switch sits at the row's trailing end.
+        visible.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(waitFor(3) { (visible.value as? String) == "1" }, boundedHierarchy(app))
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(pet.waitForExistence(timeout: 5), "Show companion did not bring her back")
+    }
+
     @MainActor
     func testCompanionKeepsTheNewestMessageAndSendReachableAboveTheKeyboard() {
         let app = launchChat(ScriptedScenario.chatKeyboard.rawValue, extra: [

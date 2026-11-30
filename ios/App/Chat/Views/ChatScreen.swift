@@ -226,7 +226,9 @@ struct ChatScreen: View {
                                     // company channels and conversations (`app.tsx:6122`).
                                     if store.kind == .assistant, info?.company == nil,
                                        conversationChat == nil, firstRunContext == nil {
-                                        AgentPetStage(roomID: store.roomID, design: design)
+                                        AgentPetStage(roomID: store.roomID, design: design, away: covered,
+                                                      working: !store.typingNames.isEmpty,
+                                                      activity: store.snapshot.rows.count &* 31 &+ store.draft.count)
                                     }
                                     composer(modelVisible: !covered)
                                 }

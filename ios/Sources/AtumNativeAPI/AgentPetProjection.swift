@@ -143,6 +143,16 @@ public enum NativeDisplayPet: Codable, Equatable, Sendable {
     }
 }
 
+/// Desktop's Hide/Show (`pet/actions.ts:144`): the binding the action writes
+/// and whether the companion is drawn now.
+public struct AgentPetVisibility: Equatable, Sendable {
+    public let shown: Bool
+    public let binding: AgentPetSelection.Binding
+}
+
+/// Desktop's write errors (`pet/selection.ts:204-226`).
+public enum AgentPetWriteFailure: Equatable, Sendable { case conflict, unavailable }
+
 /// One assistant's read and retry timer, owned by a single signed-in account session.
 @available(macOS 14.0, *)
 @MainActor @Observable
@@ -157,9 +167,17 @@ public final class AgentPetReader {
     private let isCurrent: NativeDispatchGate
     private let readSelection: @MainActor () async throws -> AgentPetSelection
     private let readCatalog: @MainActor () async throws -> AgentPetCatalog
+    public typealias WriteSelection = @MainActor (_ expectedRevision: Int64, _ pet: AgentPetSelection.Binding)
+        async throws -> AgentPetSelection
+    private let writeSelection: WriteSelection?
     private let sleep: Sleep
     private let cacheDisplay: @MainActor (NativeDisplayValue<NativeDisplayPet>?) -> Void
     private var projection: AgentPetProjection?
+    /// The last saved selection this reader read or wrote; the write's fence.
+    private var selection: AgentPetSelection?
+    /// Set while a Hide or Show is being saved: the stage draws the asked-for state.
+    public private(set) var requestedShown: Bool?
+    public private(set) var writeFailure: AgentPetWriteFailure?
     private var lastKnownDisplay: NativeDisplayValue<NativeDisplayPet>?
     private var retired = false
     @ObservationIgnored private var request: Task<Void, Never>?
@@ -168,6 +186,28 @@ public final class AgentPetReader {
     @ObservationIgnored private var observers = 0
 
     public var value: AgentPetProjection? { scopeIsCurrent ? projection : nil }
+
+    /// The companion to draw: the live value, except that a Hide being saved
+    /// takes her away at once. Nothing is drawn until a read resolves, so a
+    /// hidden companion never shows, not even for a first frame.
+    public var shownCompanion: AgentPetProjection.Companion? {
+        requestedShown == false ? nil : value?.companion
+    }
+
+    /// Nil when this reader cannot save (no write route, no current read, a
+    /// save already running, or nothing a Hide or Show could name).
+    public var visibility: AgentPetVisibility? {
+        guard scopeIsCurrent, writeSelection != nil, requestedShown == nil, let selection,
+              let projection, projection != .loading, projection != .unavailable else { return nil }
+        let shown = projection.companion != nil
+        if let pet = selection.pet, let ref = pet.ref, ref != .other {
+            return AgentPetVisibility(shown: shown, binding: pet)
+        }
+        // Desktop's `defaultBinding`: the unsaved stand-in becomes an explicit pick.
+        guard case let .bundled(slug)? = projection.companion?.asset else { return nil }
+        return AgentPetVisibility(shown: shown, binding: .init(ref: .bundled(slug: slug), enabled: true,
+                                                               scale: AgentPetWrite.defaultScale))
+    }
     /// UI may draw this during a cold read or transient failure. The live
     /// value still distinguishes a loading, unavailable or expired selection.
     public var cachedDisplay: NativeDisplayValue<NativeDisplayPet>? {
@@ -182,6 +222,7 @@ public final class AgentPetReader {
     public init(agentPrincipal: String, isPrimary: Bool, isCurrent: @escaping NativeDispatchGate,
                 readSelection: @escaping @MainActor () async throws -> AgentPetSelection,
                 readCatalog: @escaping @MainActor () async throws -> AgentPetCatalog,
+                writeSelection: WriteSelection? = nil,
                 sleep: @escaping Sleep = { try await ContinuousClock().sleep(for: $0) },
                 seed: NativeDisplayValue<NativeDisplayPet>? = nil,
                 cacheDisplay: @escaping @MainActor (NativeDisplayValue<NativeDisplayPet>?) -> Void = { _ in }) {
@@ -190,6 +231,7 @@ public final class AgentPetReader {
         self.isCurrent = isCurrent
         self.readSelection = readSelection
         self.readCatalog = readCatalog
+        self.writeSelection = writeSelection
         self.sleep = sleep
         self.lastKnownDisplay = seed
         self.cacheDisplay = cacheDisplay
@@ -209,6 +251,8 @@ public final class AgentPetReader {
         cancelReads()
         failureIndex = 0
         projection = nil
+        selection = nil
+        requestedShown = nil
     }
 
     public func refreshIfObserved() {
@@ -240,6 +284,8 @@ public final class AgentPetReader {
         observers = 0
         cancelReads()
         lastKnownDisplay = nil
+        selection = nil
+        requestedShown = nil
         publish(nil)
     }
 
@@ -254,37 +300,96 @@ public final class AgentPetReader {
         defer { if !Task.isCancelled { request = nil } }
         guard scopeIsCurrent, !Task.isCancelled else { return }
         do {
-            let selection = try await readSelection()
-            guard scopeIsCurrent, !Task.isCancelled else { return }
-            guard selection.agent == agentPrincipal else { throw NativeDomainClientFailure.invalidResponse }
-            if let previous = lastKnownDisplay, !previous.value.matches(selection, isPrimary: isPrimary) {
-                updateDisplay(nil)
-            }
-            let catalog: AgentPetCatalog?
-            if AgentPetName.needsCatalog(selection, isPrimary: isPrimary) {
-                let response = try await readCatalog()
-                guard scopeIsCurrent, !Task.isCancelled else { return }
-                guard response.agent == agentPrincipal else { throw NativeDomainClientFailure.invalidResponse }
-                catalog = response
-            } else {
-                catalog = nil
-            }
-
-            failureIndex = 0
-            let value = AgentPetProjection.resolve(selection, catalog: catalog, isPrimary: isPrimary)
-            updateDisplay(NativeDisplayPet.from(value, selection: selection, catalog: catalog))
-            let remaining = Self.visitRemaining(selection, catalog: catalog)
-            if value.companion != nil, let remaining {
-                guard remaining > 0 else { return publish(.unavailable) }
-                schedule(after: .seconds(min(remaining + 1, 2_147_483)), expiresVisit: true)
-            }
-            publish(value)
+            try await apply(try await readSelection())
         } catch {
             guard scopeIsCurrent, !Task.isCancelled else { return }
             if NativeDisplaySnapshots.wasWithdrawn(error) { updateDisplay(nil) }
             publish(.unavailable)
             schedule(after: Self.retryDelays[failureIndex], expiresVisit: false)
             failureIndex = min(failureIndex + 1, Self.retryDelays.count - 1)
+        }
+    }
+
+    private func apply(_ selection: AgentPetSelection) async throws {
+        guard scopeIsCurrent, !Task.isCancelled else { return }
+        guard selection.agent == agentPrincipal else { throw NativeDomainClientFailure.invalidResponse }
+        if let previous = lastKnownDisplay, !previous.value.matches(selection, isPrimary: isPrimary) {
+            updateDisplay(nil)
+        }
+        let catalog: AgentPetCatalog?
+        if AgentPetName.needsCatalog(selection, isPrimary: isPrimary) {
+            let response = try await readCatalog()
+            guard scopeIsCurrent, !Task.isCancelled else { return }
+            guard response.agent == agentPrincipal else { throw NativeDomainClientFailure.invalidResponse }
+            catalog = response
+        } else {
+            catalog = nil
+        }
+
+        failureIndex = 0
+        self.selection = selection
+        let value = AgentPetProjection.resolve(selection, catalog: catalog, isPrimary: isPrimary)
+        updateDisplay(NativeDisplayPet.from(value, selection: selection, catalog: catalog))
+        let remaining = Self.visitRemaining(selection, catalog: catalog)
+        if value.companion != nil, let remaining {
+            guard remaining > 0 else { return publish(.unavailable) }
+            schedule(after: .seconds(min(remaining + 1, 2_147_483)), expiresVisit: true)
+        }
+        publish(value)
+    }
+
+    /// Desktop's Hide/Show (`pet/actions.ts:144`, `selection.ts:184`): one
+    /// revision-fenced write of the same binding with `enabled` flipped. A
+    /// Hide takes her off the stage at once. A conflict is final; any other
+    /// failure may still have landed, so one fresh read decides.
+    public func setShown(_ shown: Bool) async {
+        guard let write = writeSelection, let visibility, visibility.shown != shown,
+              let selection else { return }
+        let binding = AgentPetSelection.Binding(ref: visibility.binding.ref, enabled: shown,
+                                                scale: visibility.binding.scale)
+        writeFailure = nil
+        requestedShown = shown
+        cancelReads()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.save(binding, revision: selection.revision, write: write)
+        }
+        request = task
+        await task.value
+    }
+
+    private func save(_ binding: AgentPetSelection.Binding, revision: Int64, write: WriteSelection) async {
+        defer {
+            if !Task.isCancelled {
+                request = nil
+                requestedShown = nil
+            }
+        }
+        guard scopeIsCurrent, !Task.isCancelled else { return }
+        do {
+            let saved = try await write(revision, binding)
+            guard scopeIsCurrent, !Task.isCancelled else { return }
+            guard saved.agent == agentPrincipal, saved.pet == binding,
+                  (revision...revision + 1).contains(saved.revision) else {
+                throw NativeDomainClientFailure.invalidResponse
+            }
+            try await apply(saved)
+        } catch {
+            guard scopeIsCurrent, !Task.isCancelled else { return }
+            let conflict = if case let NativeDomainClientFailure.http(failure) = error {
+                failure.response.error == .conflict
+            } else { false }
+            do {
+                let current = try await readSelection()
+                guard scopeIsCurrent, !Task.isCancelled else { return }
+                try await apply(current)
+                if conflict || current.pet != binding {
+                    writeFailure = conflict || current.revision != revision ? .conflict : .unavailable
+                }
+            } catch {
+                guard scopeIsCurrent, !Task.isCancelled else { return }
+                writeFailure = conflict ? .conflict : .unavailable
+            }
         }
     }
 

@@ -36,6 +36,13 @@ enum Motion: CaseIterable, Sendable {
         reduceMotion ? .easeInOut(duration: Self.reducedDuration) : animation
     }
 
+    /// The chat companion's walk (R17): desktop moves her linearly at her
+    /// sprite's pace (`shared/pet-engine/motion.ts:40`), so the curve is not
+    /// a token. Never used under Reduce Motion: she does not walk then.
+    static func travel(duration: TimeInterval) -> Animation {
+        .linear(duration: max(0, duration))
+    }
+
     /// The transition to pair with a token: `base`, or a plain fade under Reduce Motion.
     static func transition(_ base: AnyTransition, reduceMotion: Bool) -> AnyTransition {
         reduceMotion ? .opacity : base

@@ -41,6 +41,11 @@ final class LiveAssistantProjections {
                                  isCurrent: isCurrent,
                                  readSelection: { try await client.agentPet(assistantID: agent.id) },
                                  readCatalog: { try await client.agentPetCatalog(assistantID: agent.id) },
+                                 writeSelection: { revision, pet in
+                                     try await client.writeAgentPet(
+                                         assistantID: agent.id, agent: agent.principal.rawValue,
+                                         value: try AgentPetWrite(expectedRevision: revision, pet: pet))
+                                 },
                                  seed: cachedPet(for: key),
                                  cacheDisplay: { entry in
                                      guard let (snapshots, generation) = cache else { return }

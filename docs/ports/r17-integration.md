@@ -64,3 +64,13 @@ assembly. PET depends on desktop wave 4s.
 - Merged LOOK-EDGE (`fix/chat-look-under-header`, `0f6847cb`) without textual
   conflicts. Chat Look renders under the glass header and the transcript uses
   the system soft effect on both vertical scroll edges.
+- Merged PET1/PET2 (`feat/r17-pet-sprites`, `66aca7f2`). The companion uses the
+  exported stage tuning and sprite sheets, and Hide/Show uses the account's pet
+  binding. Resolved six file conflicts. Kept the final desktop lock, manifest
+  and pin assertion over PET2's provisional repin (`2c8bc3e6`). Re-ran the
+  importer against `a43bea60` to preserve the exact vendor tree, including
+  ASR-C1. Kept the integration versions of `PhoneModelPickerCopyTests`,
+  `AtumCopyTests` and `ChatInfoUITests`, which cover the current T3 Reasoning
+  page and the shared wave 4q copy. The provisional UI assertion targeted the
+  previous segmented control. The existing account and sign-in screens retain
+  their branch-provided copy wiring.

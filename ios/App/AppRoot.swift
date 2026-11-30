@@ -678,7 +678,7 @@ struct AppRoot: View {
         .environment(\.protonTopUp, model.protonTopUp)
         // W4-AK2: the place icon beside each assistant's name and its chat companion.
         .environment(\.assistantPlaces, model.assistantPlaceReads)
-        .environment(\.assistantCompanions, model.assistantCompanionReads)
+        .environment(\.assistantCompanions, model.assistantCompanionReads.opening { [router] in router.openStore(shelf: $0) })
         .task(id: rosterSnapshot) {
             rosterStore.apply(rosterSnapshot)
             validatePendingPush()
