@@ -10,3 +10,5 @@ AUTH-F2 is merged with the following resolutions.
 - `OIDCDomainKeychain.swift` uses exact-generation quarantine for Retry and unusable sign-out custody. Pending archive labels survive a failed queue transfer. Legacy failed-grant replay remains compatible.
 - `OIDCSignIn.swift` combines installation and callback fences with resumable verified domain binding and failed-delivery cleanup.
 - `StrandedSessionArchive.swift` keeps the lossless moves, including damaged local identity material, and durably flags eligible grants for the revocation journal.
+
+AUTH-F3 resolves the `MatrixSecurityTests.swift` conflict by retaining F1's executable offline tests and consolidating both lanes on F3's shared Keychain fixture, with F1's archive-failure injection. The 24 platform fixtures, replay tests, decoder checks, and release checklist are included.

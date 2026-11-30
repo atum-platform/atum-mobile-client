@@ -1,7 +1,14 @@
 import Foundation
 
 public struct NativeErrorResponse: Decodable, Equatable, Sendable {
-    fileprivate static let allowsAdditionalFields = CodingUserInfoKey(rawValue: "AtumNativeAPI.openError")!
+    /// Versioned Company refusals carry a closed set of public facts.
+    private static let requiresClosedFields = CodingUserInfoKey(rawValue: "AtumNativeAPI.closedError")!
+
+    static func decode(_ data: Data, requiresClosedFields: Bool) throws -> Self {
+        let userInfo: [CodingUserInfoKey: Any] = requiresClosedFields
+            ? [Self.requiresClosedFields: true] : [:]
+        return try NativeAPI.decode(Self.self, from: data, userInfo: userInfo)
+    }
 
     public enum Code: String, Decodable, Sendable {
         case badRequest = "matrix_400", unauthenticated = "matrix_401", denied = "matrix_403", notFound = "matrix_404"
@@ -15,8 +22,8 @@ public struct NativeErrorResponse: Decodable, Equatable, Sendable {
         /// Protons. A malformed price is absent, never a failed refusal.
         public let hirePriceProtons: Int64?
         public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: Field.self)
-            if decoder.userInfo[NativeErrorResponse.allowsAdditionalFields] == nil {
+            let c = try decoder.openFields()
+            if decoder.userInfo[NativeErrorResponse.requiresClosedFields] != nil {
                 try c.closed(["reason", "launch_error", "hire"])
             }
             reason = try c.optional("reason"); launchError = try c.optional("launch_error")
@@ -36,8 +43,8 @@ public struct NativeErrorResponse: Decodable, Equatable, Sendable {
     public let error: Code
     public let details: Details?
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        if decoder.userInfo[Self.allowsAdditionalFields] == nil {
+        let c = try decoder.openFields()
+        if decoder.userInfo[Self.requiresClosedFields] != nil {
             try c.closed(["error", "details"])
         }
         error = try c.value("error"); details = try c.optional("details")
@@ -48,13 +55,11 @@ public struct NativeHTTPFailure: Equatable, Sendable {
     public let response: NativeErrorResponse
     public let retryAfterSeconds: Int64?
     public init(status: Int, headers: [String: String], body: Data) throws {
-        try self.init(status: status, headers: headers, body: body, allowsAdditionalFields: false)
+        try self.init(status: status, headers: headers, body: body, requiresClosedFields: false)
     }
 
-    init(status: Int, headers: [String: String], body: Data, allowsAdditionalFields: Bool) throws {
-        let userInfo: [CodingUserInfoKey: Any] = allowsAdditionalFields
-            ? [NativeErrorResponse.allowsAdditionalFields: true] : [:]
-        response = try NativeAPI.decode(NativeErrorResponse.self, from: body, userInfo: userInfo)
+    init(status: Int, headers: [String: String], body: Data, requiresClosedFields: Bool) throws {
+        response = try NativeErrorResponse.decode(body, requiresClosedFields: requiresClosedFields)
         guard status == response.error.status else { throw ContractViolation.statusMismatch }
         if response.error == .rateLimited {
             let values = headers.filter { $0.key.lowercased() == "retry-after" }.map(\.value)

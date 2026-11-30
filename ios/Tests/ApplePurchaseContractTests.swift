@@ -20,7 +20,7 @@ final class ApplePurchaseContractTests: XCTestCase {
         XCTAssertEqual(credit.balances?.available, 100_000_000_000)
     }
 
-    func testV12CapErrorIsAClosedRefusalWithoutGuessedOutcome() throws {
+    func testV12CapErrorRecognizesItsRefusalWithoutGuessedOutcome() throws {
         let data = try ApplePurchaseV12TestData.data("sandbox-cap.error")
         let error = try NativeAPI.decode(ApplePurchaseError.self, from: data)
         XCTAssertEqual(error.error, .closed); XCTAssertEqual(error.error.status, 403)
@@ -113,6 +113,49 @@ final class ApplePurchaseContractTests: XCTestCase {
                 throw ContractViolation.invariant
             }
             state = next
+        }
+    }
+
+    func testV12ErrorExtensionsDoNotChangeTheRefusal() throws {
+        let bytes = try ApplePurchaseV12TestData.data("sandbox-cap.error")
+        var body = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        var details = try XCTUnwrap(body["details"] as? [String: Any])
+        details["futureMetadata"] = ["version": 2]
+        body["details"] = details
+        body["traceHint"] = "synthetic"
+        let extended = try JSONSerialization.data(withJSONObject: body)
+        XCTAssertEqual(try NativeAPI.decode(ApplePurchaseError.self, from: extended),
+                       try NativeAPI.decode(ApplePurchaseError.self, from: bytes))
+        details["futureMetadata"] = ["clientSecret": "fixture-only"]
+        body["details"] = details
+        XCTAssertThrowsError(try NativeAPI.decode(ApplePurchaseError.self,
+            from: JSONSerialization.data(withJSONObject: body))) {
+            XCTAssertEqual($0 as? ContractViolation, .forbiddenField)
+        }
+    }
+
+    func testV12MoneyAndAccountAuthorityRejectAddedFields() throws {
+        func assertClosed<T: Decodable>(_ type: T.Type, _ bytes: Data,
+                                        mutate: (inout [String: Any]) throws -> Void) throws {
+            XCTAssertNoThrow(try NativeAPI.decode(type, from: bytes))
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            try mutate(&object)
+            XCTAssertThrowsError(try NativeAPI.decode(type, from: JSONSerialization.data(withJSONObject: object))) {
+                XCTAssertEqual($0 as? ContractViolation, .unknownField)
+            }
+        }
+        try assertClosed(AppleProductsResponse.self, ApplePurchaseV12TestData.data("allowlisted-products.response")) {
+            var products = try XCTUnwrap($0["products"] as? [[String: Any]])
+            products[0]["futureAmount"] = 1
+            $0["products"] = products
+        }
+        try assertClosed(AppleTransactionResponse.self, ApplePurchaseV12TestData.data("sandbox-credited.response")) {
+            var credit = try XCTUnwrap($0["credited"] as? [String: Any])
+            credit["futureAmount"] = 1
+            $0["credited"] = credit
+        }
+        try assertClosed(AppleAccountTokenResponse.self, ApplePurchaseTestData.data(.accountToken)) {
+            $0["futureAuthority"] = true
         }
     }
 

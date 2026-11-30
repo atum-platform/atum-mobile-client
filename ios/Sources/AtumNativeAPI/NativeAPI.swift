@@ -4,7 +4,8 @@ import Foundation
 public enum NativeAPI {
     public static let maximumInteger: Int64 = 9_007_199_254_740_991
     private static let forbiddenCredentialFields: Set<String> = [
-        "accessToken", "refreshToken", "token", "credential", "password", "leaseToken", "recoveryKey"
+        "accessToken", "access_token", "refreshToken", "refresh_token", "idToken", "id_token",
+        "clientSecret", "client_secret", "token", "credential", "password", "leaseToken", "recoveryKey"
     ]
 
     public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {

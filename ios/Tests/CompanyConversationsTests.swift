@@ -139,7 +139,7 @@ final class CompanyConversationsTests: XCTestCase {
     /// A refusal is understood when its body is the closed error shape, and a
     /// reason (if any) is one of the conversation family's for that status.
     private func errorIsUnderstood(_ data: Data, requiresReason: Bool) -> Bool {
-        guard let response = try? NativeAPI.decode(NativeErrorResponse.self, from: data) else { return false }
+        guard let response = try? NativeErrorResponse.decode(data, requiresClosedFields: true) else { return false }
         let error = CompanyAPIError(.http(NativeHTTPFailureStub.make(response)))
         let refusal = ConversationRefusal(error)
         if case .plain = refusal { return !requiresReason && response.details == nil }

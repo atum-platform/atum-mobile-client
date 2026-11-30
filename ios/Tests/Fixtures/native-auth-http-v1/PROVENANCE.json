@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "platformCommit": "5977b6aeea77feb06863ac4e29e54b00632792c2",
+  "generator": "ATUM_WRITE_NATIVE_AUTH_FIXTURES=1 pnpm --filter shell exec vitest run src/lib/__tests__/native-auth-contract.test.ts",
+  "responseSHA256": "5a9737fa51b39863c29911e7e0ac6df51ccf4d5f2856eae5185e96e8824c6d8b"
+}

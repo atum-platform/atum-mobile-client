@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E67F4F242309499F97E81DE1 /* FixtureSignOutKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */; };
 		00760029C103D9E9BE3762B1 /* LiveMatrixSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C556E604E3FCF2BBD412F45D /* LiveMatrixSession.swift */; };
 		018C2AB6FE456B5406B8819E /* ConnectionGlyph.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8892D5382728FCA1137C973 /* ConnectionGlyph.swift */; };
 		02927E05A7B82D005884500F /* ChatMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF4B8E8C5CC0221C7DA59E66 /* ChatMenuModel.swift */; };
@@ -487,6 +488,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Tests/Support/FixtureSignOutKeychain.swift; sourceTree = "<group>"; };
 		000C5802F5DA2B1CD68F6163 /* MathFonts-MIT-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "MathFonts-MIT-LICENSE.txt"; sourceTree = "<group>"; };
 		00AA1C01CBCBF54986F755DA /* S6SystemUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = S6SystemUITests.swift; sourceTree = "<group>"; };
 		00AB21F5CFF8004E21E6065F /* AppBotNoticeProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBotNoticeProjection.swift; sourceTree = "<group>"; };
@@ -1291,6 +1293,7 @@
 				9ED76AAAC68E9E8ACDC0CEBD /* LiveAppWalletRefreshTests.swift */,
 				9FC8D43205624A8E684CCA3D /* LiveAssistantProjectionsTests.swift */,
 				CFF427D5D77AC7F04517C150 /* LocalSearchSDKTests.swift */,
+				E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */,
 				F737DF0C006DA9757C7EEEAE /* MatrixSecurityTests.swift */,
 				40DA5F2CEEAC1181EEA12718 /* MotionTests.swift */,
 				7A089BD15DABA8DA7F9824A7 /* PhoneModelPickerCopyTests.swift */,
@@ -2030,6 +2033,7 @@
 				9E74246D4E184509565448D8 /* LiveAppWalletRefreshTests.swift in Sources */,
 				19F0FAC657A520263D94BDCD /* LiveAssistantProjectionsTests.swift in Sources */,
 				F7F11DC06637D24B45FF0322 /* LocalSearchSDKTests.swift in Sources */,
+				E67F4F242309499F97E81DE1 /* FixtureSignOutKeychain.swift in Sources */,
 				F5CE948812ED557427545F3A /* MatrixSecurityTests.swift in Sources */,
 				12770A1F8B90DA5BC012F32F /* MotionTests.swift in Sources */,
 				C07919F944724210419EC5BF /* PhoneModelPickerCopyTests.swift in Sources */,
