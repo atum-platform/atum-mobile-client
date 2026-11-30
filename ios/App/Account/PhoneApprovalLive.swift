@@ -57,7 +57,7 @@ enum PhoneApprovalLive {
     /// revoke on the server whatever is bound to this Matrix device).
     /// Credentials may go only when the result allows it.
     static func signOut(owner: String, model: PhoneApprovalSettingsModel?, matrixDeviceID: String?,
-                        server: PhoneApprovalServer?) async -> Bool {
+                        server: PhoneApprovalServer?) async -> PhoneApprovalSignOutResult {
         let result: PhoneApprovalSignOutResult
         if let model, model.owner == owner {
             result = await model.signOut(matrixDeviceID: matrixDeviceID)
@@ -71,7 +71,7 @@ enum PhoneApprovalLive {
         if !result.allowsSignOut {
             phoneApprovalLog.error("Sign-out held: phone approval cleanup not settled (keys \(result.keysDeleted), recorded \(result.revocationRecorded), revoked \(result.serverRevoked))")
         }
-        return result.allowsSignOut
+        return result
     }
 }
 

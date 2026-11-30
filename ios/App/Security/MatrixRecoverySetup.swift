@@ -86,11 +86,17 @@ final class MatrixRecoveryOperationGate {
         guard !signingOut else { throw MatrixSecurityFailure.busy }
     }
 
-    func requireSignOutReceipt(allowUnfinishedRecovery: Bool = false,
+    func requireSignOutReceipt(allowUnfinishedRecovery: Bool = false, retainingPendingRecovery: UUID? = nil,
                                _ read: () throws -> MatrixRecoverySaveStore.Record?) throws -> Bool {
         guard signingOut else { throw MatrixSecurityFailure.busy }
         let record = try read()
-        if let id = record?.pendingSaveID { throw RecoverySignOutInterruption.pendingSave(id) }
+        if let id = record?.pendingSaveID {
+            guard id == retainingPendingRecovery else { throw RecoverySignOutInterruption.pendingSave(id) }
+            return true
+        }
+        if let retainingPendingRecovery, record?.id != retainingPendingRecovery {
+            throw MatrixSecurityFailure.recoveryKeyUnavailable
+        }
         guard !operationInFlight || allowUnfinishedRecovery else {
             throw RecoverySignOutInterruption.operationTimedOut
         }

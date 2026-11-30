@@ -649,9 +649,11 @@ final class MatrixLiveRuntime {
 
     func endRecoverySignOut() { recoveryOperations.endSignOut() }
 
-    func requireRecoverySignOutReceipt(allowUnfinishedRecovery: Bool) throws -> Bool {
+    func requireRecoverySignOutReceipt(allowUnfinishedRecovery: Bool,
+                                       retainingPendingRecovery: UUID? = nil) throws -> Bool {
         try sessionStore.validateLocalTeardown(ticket, marker: marker)
-        return try recoveryOperations.requireSignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery) {
+        return try recoveryOperations.requireSignOutReceipt(allowUnfinishedRecovery: allowUnfinishedRecovery,
+                                                             retainingPendingRecovery: retainingPendingRecovery) {
             try recoverySignOutRecord()
         }
     }

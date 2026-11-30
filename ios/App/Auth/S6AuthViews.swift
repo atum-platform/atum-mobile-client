@@ -260,6 +260,11 @@ struct S6StatusScreen: View {
                 copy("src.matrix.mobile-device-copy.mobileDeviceCopy.signInStatesCancelledText")
             case .failed:
                 copy("src.matrix.chat-copy.copies.errorGeneric")
+            case .phoneApprovalCleanupRequired:
+                // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked
+                design.copy.contains("src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked")
+                    ? copy("src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked")
+                    : "Unlock this iPhone and try signing out again, or sign in to finish turning off phone approvals."
             case .domainUnavailable, .refused, .rateLimited, .network, .schema, .storage:
                 copy("src.matrix.mobile-device-copy.mobileDeviceCopy.browserSignInStatesDomainUnavailableText")
             }

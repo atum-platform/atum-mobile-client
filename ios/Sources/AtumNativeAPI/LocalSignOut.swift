@@ -130,7 +130,7 @@ public final class LocalSignOutCoordinator {
     /// journal. An invalid journal and its unscoped items stay archived.
     public func archiveJournalAfterRecovery() throws {
         guard !marker.hasActiveInstallationFile() else { throw LocalSignOutFailure.identityChanged }
-        if let value = try? journalStore.load(), revocations != nil {
+        if let value = try journalStore.load(ignoringCorruptContents: true) {
             try operations.archiveStagedGrants(value)
         }
         try journalStore.archive()
@@ -320,7 +320,15 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 
     func stage(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws {
         switch step {
-        case .matrix, .domain, .recovery, .recoverySave:
+        case .matrix:
+            // A recovery archive may already have moved the installation
+            // marker while its journal was unreadable. Only the transaction's
+            // own marker can authorize replay in the absence of an active one.
+            guard try marker.canReplaySignOut(value.installation, transactionID: value.transactionID) else {
+                throw LocalSignOutFailure.identityChanged
+            }
+            try move(from: step.originalRecord(value), to: step.quarantineRecord(value))
+        case .domain, .recovery, .recoverySave:
             try move(from: step.originalRecord(value), to: step.quarantineRecord(value))
         case .store:
             try directories.quarantineForSignOut(generation: value.generation,
@@ -505,16 +513,24 @@ struct LocalSignOutJournalStore {
     let directory: URL
     private var file: URL { directory.appendingPathComponent("transaction-v1.json") }
 
-    func load() throws -> LocalSignOutJournal? {
+    func load(ignoringCorruptContents: Bool = false) throws -> LocalSignOutJournal? {
+        let data: Data
         do {
-            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-            let data = try Data(contentsOf: file)
+            data = try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw LocalSignOutFailure.storageUnavailable
+        }
+        do {
             guard data.count <= 16_384 else { throw LocalSignOutFailure.storageUnavailable }
             let value = try JSONDecoder().decode(LocalSignOutJournal.self, from: data)
             try value.validate()
             return value
-        } catch let failure as LocalSignOutFailure { throw failure }
-        catch { throw LocalSignOutFailure.storageUnavailable }
+        } catch {
+            if ignoringCorruptContents { return nil }
+            throw LocalSignOutFailure.storageUnavailable
+        }
     }
 
     func save(_ value: LocalSignOutJournal) throws {

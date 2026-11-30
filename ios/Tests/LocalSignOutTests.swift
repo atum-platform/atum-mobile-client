@@ -73,6 +73,16 @@ final class LocalSignOutTests: XCTestCase {
 
     @MainActor
     func testRecoveryExitTransfersStagedGrantsBeforeRetiringInterruptedJournal() throws {
+        try checkRecoveryExitTransfersStagedGrants(interruptRead: false)
+    }
+
+    @MainActor
+    func testRecoveryExitKeepsUnreadableJournalPendingThenTransfersStagedGrants() throws {
+        try checkRecoveryExitTransfersStagedGrants(interruptRead: true)
+    }
+
+    @MainActor
+    private func checkRecoveryExitTransfersStagedGrants(interruptRead: Bool) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let marker = OIDCInstallationMarker(directory: root.appendingPathComponent("identity"))
@@ -83,8 +93,9 @@ final class LocalSignOutTests: XCTestCase {
         let keychain = FixtureSignOutKeychain()
         let revocations = OIDCRevocationJournal(operations: keychain)
         let archive = StrandedSessionArchive(marker: marker, operations: keychain)
+        let directories = MatrixStoreDirectory(root: root.appendingPathComponent("store"))
         let coordinator = LocalSignOutCoordinator(
-            marker: marker, directories: MatrixStoreDirectory(root: root.appendingPathComponent("missing-store")),
+            marker: marker, directories: directories,
             keychain: keychain, journalDirectory: journal.directory, revocations: revocations
         )
         let clients = try MASProduction.clients()
@@ -125,6 +136,24 @@ final class LocalSignOutTests: XCTestCase {
         XCTAssertThrowsError(try coordinator.resumePending(), "The missing SDK store prevents staging replay")
         XCTAssertEqual(try journal.load()?.phase, .staging)
         _ = try archive.archive(revocations: revocations, expectedInstallation: installation)
+        if interruptRead {
+            let file = journal.directory.appendingPathComponent("transaction-v1.json")
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+            XCTAssertThrowsError(try coordinator.archiveJournalAfterRecovery()) {
+                XCTAssertEqual($0 as? LocalSignOutFailure, .storageUnavailable)
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            XCTAssertEqual(keychain.values(service: quarantine).count, 3)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            XCTAssertEqual(try journal.load()?.transactionID, value.transactionID)
+
+            let paths = try directories.createPrepared(generation: installation.generation)
+            for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+                try Data([1]).write(to: paths.data.appendingPathComponent(name))
+            }
+            XCTAssertThrowsError(try coordinator.resumePending())
+            XCTAssertTrue(directories.hasActiveStore(generation: installation.generation))
+        }
         try coordinator.archiveJournalAfterRecovery()
         XCTAssertNil(try journal.load())
         XCTAssertEqual(keychain.values(service: quarantine).count, 1)

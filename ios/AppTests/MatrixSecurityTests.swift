@@ -527,6 +527,22 @@ final class MatrixSecurityTests: XCTestCase {
     }
 
     func testDomainStatusSignOutArchivesTheRevokingGrantAndPreservesHistory() async throws {
+        try await checkDomainStatusSignOut(.pendingRecovery)
+    }
+
+    func testDomainStatusSignOutOffersRecoveryWhenPhoneKeyDeletionIsUnconfirmed() async throws {
+        try await checkDomainStatusSignOut(.approvalCleanupRequired)
+    }
+
+    func testDomainStatusSignOutUsesBoundGrantForPhoneSweepWithoutAProductClient() async throws {
+        try await checkDomainStatusSignOut(.approvalSweep)
+    }
+
+    private enum DomainStatusSignOutScenario {
+        case pendingRecovery, approvalCleanupRequired, approvalSweep
+    }
+
+    private func checkDomainStatusSignOut(_ scenario: DomainStatusSignOutScenario) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -558,15 +574,19 @@ final class MatrixSecurityTests: XCTestCase {
                                     subject: envelope.subject, accessToken: "fixture-domain",
                                     refreshToken: "fixture-domain-refresh", expiresAt: envelope.session.expiresAt,
                                     phase: .ready, attempt: nil)
-        let pending = try JSONSerialization.jsonObject(with: JSONEncoder().encode(grant))
+        let binding: OIDCDomainKeychain.BoundAccount? = scenario == .approvalSweep
+            ? .init(installationID: installation.id, generation: generation, issuer: metadata.issuer,
+                    subject: envelope.subject, principal: try NativeID("12345678-1234-1234-1234-123456789abc"),
+                    matrixClientID: clients.matrix, domainClientID: clients.domain)
+            : nil
+        let domainEnvelope = OIDCDomainKeychain.Envelope(version: 1, grant: grant, binding: binding,
+                                                         revoking: binding == nil ? true : nil)
         let domainItem: [String: Any] = [
             kSecAttrService as String: OIDCDomainKeychain.service, kSecAttrAccount as String: generation.uuidString,
             kSecAttrAccessGroup as String: OIDCDomainKeychain.accessGroup,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecAttrSynchronizable as String: false,
-            kSecValueData as String: try JSONSerialization.data(withJSONObject: [
-                "version": 1, "grant": pending, "revoking": true
-            ])
+            kSecValueData as String: try JSONEncoder().encode(domainEnvelope)
         ]
         XCTAssertEqual(keychain.add(domainItem), errSecSuccess)
 
@@ -578,21 +598,42 @@ final class MatrixSecurityTests: XCTestCase {
         let domainStore = OIDCDomainKeychain(generation: generation, clients: clients,
                                              metadata: metadata, operations: keychain)
         let recovery = MatrixRecoveryKeychain(operations: keychain)
+        let receiptStore = MatrixRecoverySaveStore(ticket: ticket, operations: keychain)
         let runtime = try MatrixLiveRuntime(loopbackClient: client, ticket: ticket, reader: reader,
                                             sessionStore: sessionStore,
-                                            recoverySaveStore: MatrixRecoverySaveStore(ticket: ticket, operations: keychain),
+                                            recoverySaveStore: receiptStore,
                                             recoveryOperations: MatrixRecoveryOperationGate(), marker: marker)
         let localSignOut = LocalSignOutCoordinator(marker: marker, directories: directories, keychain: keychain,
                                                    journalDirectory: directory.appendingPathComponent("signout"))
+        var cleanupCalls = 0
         let model = LiveAppModel(domainStatusRuntime: runtime, installation: installation,
                                  sessionStore: sessionStore, domainStore: domainStore, marker: marker,
                                  recovery: recovery, localSignOut: localSignOut,
-                                 strandedArchive: StrandedSessionArchive(marker: marker, operations: keychain))
+                                 strandedArchive: StrandedSessionArchive(marker: marker, operations: keychain),
+                                 phoneApprovalCleanup: { owner, settings, device, server in
+            cleanupCalls += 1
+            XCTAssertEqual(owner, ticket.session.userID)
+            XCTAssertEqual(device, ticket.session.deviceID)
+            XCTAssertNil(settings)
+            XCTAssertEqual(server != nil, scenario == .approvalSweep)
+            return PhoneApprovalSignOutResult(
+                keysDeleted: scenario == .pendingRecovery || cleanupCalls > 1,
+                revocationRecorded: scenario == .approvalSweep, serverRevoked: scenario == .approvalSweep,
+                unresolvedAttempt: false, keysSuffice: server == nil
+            )
+        })
 
         XCTAssertEqual(model.stage, .domainRequired(.domainUnavailable))
-        XCTAssertThrowsError(try domainStore.load()) {
-            XCTAssertEqual($0 as? OIDCGrantFailure, .reauthenticationRequired)
+        if binding == nil {
+            XCTAssertThrowsError(try domainStore.load()) {
+                XCTAssertEqual($0 as? OIDCGrantFailure, .reauthenticationRequired)
+            }
         }
+        let pendingID = UUID()
+        if scenario == .pendingRecovery {
+            try receiptStore.write(id: pendingID, storageKeyID: nil, pendingKey: "fixture-unsaved-recovery-key")
+        }
+        let pendingReceipt = try receiptStore.read()
         let rotated = MatrixStoredSession(userID: envelope.session.userID, deviceID: envelope.session.deviceID,
             homeserver: envelope.session.homeserver, clientID: envelope.session.clientID,
             accessToken: "fixture-nse-access", refreshToken: "fixture-nse-refresh", expiresAt: envelope.session.expiresAt)
@@ -602,16 +643,49 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertEqual(keychain.update(MatrixCustodyRecord.match,
             attributes: [kSecValueData as String: try JSONEncoder().encode(rotatedEnvelope)]), errSecSuccess)
         XCTAssertThrowsError(try sessionStore.recheck(ticket, marker: marker))
-        let preflight = try await runtime.recoverySignOutInterruption()
-        XCTAssertNil(preflight, "Token rotation should leave the local receipt readable")
-        let result = await model.signOutFromStatus(confirmedRecoverySaved: false)
-        guard case .signedOut = result else { return XCTFail("Domain status sign-out did not complete") }
+        if scenario == .pendingRecovery {
+            let preflight = try await runtime.recoverySignOutInterruption()
+            XCTAssertEqual(preflight, .pendingSave(pendingID), "Token rotation should leave the receipt readable")
+            XCTAssertThrowsError(try runtime.withRecoveryKey(pendingID) { _ in () }) {
+                XCTAssertEqual($0 as? MatrixSecurityFailure, .sessionUnavailable)
+            }
+            do {
+                try await runtime.confirmRecoveryKeySaved(pendingID)
+                XCTFail("The stale runtime should not confirm the pending key as saved")
+            } catch let failure as MatrixSecurityFailure {
+                XCTAssertEqual(failure, .sessionUnavailable)
+            }
+            let retry = await model.signOutFromStatus(confirmedRecoverySaved: false, allowUnfinishedRecovery: true)
+            guard case let .interrupted(.pendingSave(id)) = retry, id == pendingID else {
+                return XCTFail("The timeout override should still require an explicit choice for the pending key")
+            }
+            let unrelatedReceipt = await model.signOutKeepingRecovery(UUID())
+            XCTAssertFalse(unrelatedReceipt)
+            XCTAssertEqual(cleanupCalls, 0)
+            let signedOut = await model.signOutKeepingRecovery(pendingID)
+            XCTAssertTrue(signedOut)
+        } else {
+            let result = await model.signOutFromStatus(confirmedRecoverySaved: false)
+            if scenario == .approvalCleanupRequired {
+                guard case .failed = result else { return XCTFail("Sign-out should hold while approval remains uncertain") }
+                XCTAssertEqual(model.stage, .domainRequired(.phoneApprovalCleanupRequired))
+                XCTAssertEqual(try marker.load(), installation)
+                XCTAssertNoThrow(try sessionStore.validateLocalTeardown(ticket, marker: marker))
+                XCTAssertTrue(keychain.values(service: StrandedSessionArchive.matrixArchiveService).isEmpty)
+                let retry = await model.signOutFromStatus(confirmedRecoverySaved: false)
+                guard case .signedOut = retry else { return XCTFail("Retry should reach Welcome when key deletion is confirmed") }
+            } else {
+                guard case .signedOut = result else { return XCTFail("Confirmed device sweep should release sign-out") }
+            }
+        }
 
         XCTAssertEqual(model.stage, .signedOut(nil))
+        XCTAssertEqual(cleanupCalls, scenario == .approvalCleanupRequired ? 2 : 1)
         XCTAssertNoThrow(try reader.requireAbsent())
         XCTAssertNoThrow(try domainStore.requireAbsentForExplicitSignIn())
         XCTAssertNil(try marker.load())
         XCTAssertTrue(directories.hasActiveStore(generation: generation), "Preserve the encrypted history")
+        XCTAssertEqual(try receiptStore.read() == pendingReceipt, true, "Preserve the exact pending key without displaying it")
         XCTAssertEqual(keychain.values(service: StrandedSessionArchive.domainArchiveService).count, 1)
         XCTAssertEqual(keychain.values(service: StrandedSessionArchive.matrixArchiveService).count, 1)
     }

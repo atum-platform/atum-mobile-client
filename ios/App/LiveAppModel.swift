@@ -18,6 +18,7 @@ enum LiveSignInNotice: Equatable {
     /// cancelling. The Welcome screen shows the generic error line.
     case failed
     case domainUnavailable
+    case phoneApprovalCleanupRequired
     case subjectMismatch
     case refused
     case rateLimited(retryAfterSeconds: Int)
@@ -33,7 +34,7 @@ extension LiveSignInNotice {
         switch self {
         case .cancelled: .cancelled
         case .failed, .refused, .rateLimited, .network, .schema, .storage, .subjectMismatch: .failed
-        case .domainUnavailable: .idle
+        case .domainUnavailable, .phoneApprovalCleanupRequired: .idle
         }
     }
 }
@@ -290,6 +291,9 @@ final class LiveAppModel {
     private let recoverySavedStore = LiveRecoverySavedStore()
     @ObservationIgnored private let localSignOut: LocalSignOutCoordinator?
     private let usesLiveAccountCleanup: Bool
+    typealias PhoneApprovalCleanup = @MainActor (String, PhoneApprovalSettingsModel?, String?, PhoneApprovalServer?)
+        async -> PhoneApprovalSignOutResult
+    @ObservationIgnored private let phoneApprovalCleanup: PhoneApprovalCleanup
     private let transport: MASHTTP
     @ObservationIgnored private var domainQuarantineReplayTask: Task<Void, Never>?
     @ObservationIgnored private var domainQuarantineRetryUntil: Date?
@@ -371,6 +375,7 @@ final class LiveAppModel {
         transport = MASHTTP(observe: LiveAuthDiagnostics.transport)
         localSignOut = try? LocalSignOutCoordinator()
         usesLiveAccountCleanup = true
+        phoneApprovalCleanup = PhoneApprovalLive.signOut
         oidcRevocations = OIDCRevocationJournal()
         self.domainClient = domainClient
     }
@@ -391,12 +396,17 @@ final class LiveAppModel {
 
     init(marker: OIDCInstallationMarker, recovery: MatrixRecoveryKeychain,
          localSignOut: LocalSignOutCoordinator?, strandedArchive: StrandedSessionArchive,
-         authFixture: AuthFixture? = nil, oidcRevocations: OIDCRevocationJournal? = nil) {
+         authFixture: AuthFixture? = nil, oidcRevocations: OIDCRevocationJournal? = nil,
+         phoneApprovalCleanup: @escaping PhoneApprovalCleanup = { _, _, _, _ in
+             PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
+                                        unresolvedAttempt: false, keysSuffice: true)
+         }) {
         self.marker = marker
         self.recovery = recovery
         self.strandedArchive = strandedArchive
         self.localSignOut = localSignOut
         usesLiveAccountCleanup = false
+        self.phoneApprovalCleanup = phoneApprovalCleanup
         self.authFixture = authFixture
         self.oidcRevocations = oidcRevocations
         transport = authFixture?.transport ?? MASHTTP(observe: LiveAuthDiagnostics.transport)
@@ -413,9 +423,10 @@ final class LiveAppModel {
     convenience init(domainStatusRuntime: MatrixLiveRuntime, installation: OIDCInstallation,
                      sessionStore: MatrixSessionKeychain, domainStore: OIDCDomainKeychain,
                      marker: OIDCInstallationMarker, recovery: MatrixRecoveryKeychain,
-                     localSignOut: LocalSignOutCoordinator, strandedArchive: StrandedSessionArchive) {
+                     localSignOut: LocalSignOutCoordinator, strandedArchive: StrandedSessionArchive,
+                     phoneApprovalCleanup: @escaping PhoneApprovalCleanup) {
         self.init(marker: marker, recovery: recovery, localSignOut: localSignOut,
-                  strandedArchive: strandedArchive)
+                  strandedArchive: strandedArchive, phoneApprovalCleanup: phoneApprovalCleanup)
         context = Context(installation: installation, sessionStore: sessionStore,
                           domainStore: domainStore, runtime: domainStatusRuntime, domainRefresh: nil)
         stage = .domainRequired(.domainUnavailable)
@@ -886,19 +897,34 @@ final class LiveAppModel {
         )
     }
 
+    /// Explicit recovery exit from the pending-key sheet. Both forms of
+    /// recovery key and the SDK store stay in their installation's custody.
+    func signOutKeepingRecovery(_ pendingSaveID: UUID) async -> Bool {
+        if case .signedOut = await signOut(confirmedRecoverySaved: false, preserveHistory: true,
+                                          retainingPendingRecovery: pendingSaveID) {
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    func signOut(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false) async -> AccountSignOutResult {
+        await signOut(confirmedRecoverySaved: confirmedRecoverySaved, allowUnfinishedRecovery: allowUnfinishedRecovery,
+                      preserveHistory: false)
+    }
+
     /// S6 local sign-out. The view has already obtained any required explicit
     /// save confirmation. Remote token revocation is deliberately not part of
     /// this local data-loss boundary.
-    @discardableResult
-    func signOut(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false,
-                 preserveHistory: Bool = false) async -> AccountSignOutResult {
+    private func signOut(confirmedRecoverySaved: Bool, allowUnfinishedRecovery: Bool = false,
+                         preserveHistory: Bool, retainingPendingRecovery: UUID? = nil) async -> AccountSignOutResult {
         guard !isBusy, bootstrapTask == nil, !signOutInProgress, let installation = context?.installation else {
             signOutFailureToken &+= 1
             return .failed
         }
         let requiresRecoverySave = preserveHistory ? statusRequiresRecoverySave
             : holdsRecoveryKey && !recoveryKeySavedOnThisPhone
-        if requiresRecoverySave && !confirmedRecoverySaved {
+        if requiresRecoverySave && !confirmedRecoverySaved && retainingPendingRecovery == nil {
             signOutFailureToken &+= 1
             return .failed
         }
@@ -910,7 +936,9 @@ final class LiveAppModel {
             return .failed
         }
         do {
-            try await current.runtime.beginRecoverySignOut(allowUnfinishedRecovery: allowUnfinishedRecovery)
+            try await current.runtime.beginRecoverySignOut(
+                allowUnfinishedRecovery: allowUnfinishedRecovery || retainingPendingRecovery != nil
+            )
         } catch let interruption as RecoverySignOutInterruption {
             signOutInProgress = false
             return .interrupted(interruption)
@@ -923,11 +951,12 @@ final class LiveAppModel {
         func checkedReceipt() throws -> Bool {
             do {
                 return try current.runtime.requireRecoverySignOutReceipt(
-                    allowUnfinishedRecovery: allowUnfinishedRecovery
+                    allowUnfinishedRecovery: allowUnfinishedRecovery,
+                    retainingPendingRecovery: retainingPendingRecovery
                 )
             } catch let interruption as RecoverySignOutInterruption {
                 throw interruption
-            } catch where preserveHistory {
+            } catch where preserveHistory && retainingPendingRecovery == nil {
                 // The recovery save receipt is installation-scoped and stays
                 // in custody. An unreadable receipt cannot authorize a purge.
                 LiveAuthDiagnostics.record(phase: "recovery_archive_receipt", error: error)
@@ -958,16 +987,20 @@ final class LiveAppModel {
         // registrations while the bearer still works (or record them for the
         // next sign-in) and delete every approval key. Sign-out is held while
         // a usable key could survive it (see PhoneApprovalSignOutResult).
-        if usesLiveAccountCleanup {
-            guard await PhoneApprovalLive.signOut(owner: current.runtime.ticket.session.userID,
-                                                  model: phoneApprovals,
-                                                  matrixDeviceID: current.runtime.ticket.session.deviceID,
-                                                  server: domainClient) else {
-                personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
-                signOutInProgress = false
-                signOutFailureToken &+= 1
-                return .failed
+        let approvalServer = domainClient ?? makePhoneApprovalCleanupClient(current)
+        let approvalCleanup = await phoneApprovalCleanup(current.runtime.ticket.session.userID,
+                                                         domainClient == nil ? nil : phoneApprovals,
+                                                         current.runtime.ticket.session.deviceID, approvalServer)
+        guard approvalCleanup.allowsSignOut else {
+            personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
+            if preserveHistory, domainClient == nil {
+                // Keep the Matrix installation available for same-account
+                // authorization or another cleanup attempt after unlock.
+                stage = .domainRequired(.phoneApprovalCleanupRequired)
             }
+            signOutInProgress = false
+            signOutFailureToken &+= 1
+            return .failed
         }
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
@@ -6331,6 +6364,22 @@ final class LiveAppModel {
                 self?.domainAuthenticationFailed(error)
             }
         )
+    }
+
+    /// A status screen can have a verified bound grant before the product
+    /// client exists. Use its current bearer for device cleanup without
+    /// starting a refresh or publishing a product client.
+    private func makePhoneApprovalCleanupClient(_ current: Context) -> NativeDomainClient? {
+        do {
+            let resume = try current.domainStore.resume(installation: marker)
+            try resume.account.reconcile(matrix: current.runtime.ticket)
+            let refresh = try OIDCGrantRefresh(resuming: resume)
+            guard refresh.storedAccessTokenWithoutRefresh(now: Date(), minimumValidity: 0) != nil else { return nil }
+            return NativeDomainClient(refresh: refresh, preflight: { throw CancellationError() },
+                                      exchange: { _ in throw CancellationError() })
+        } catch {
+            return nil
+        }
     }
 
     private func domainAuthenticationFailed(_ error: any Error) {

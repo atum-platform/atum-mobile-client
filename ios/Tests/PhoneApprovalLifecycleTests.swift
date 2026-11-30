@@ -738,6 +738,24 @@ extension PhoneApprovalLifecycleTests {
         XCTAssertTrue(revoked.serverRevoked)
         XCTAssertTrue(revoked.allowsSignOut, "the server revoked the key that is still here")
     }
+
+    func testDeviceSweepRevokesOnlyTheVerifiedPhoneWhenKeyDeletionIsUnconfirmed() async throws {
+        let server = PhoneApprovalScriptedServer(owner: owner)
+        let current = try phone(server: server)
+        let other = try phone("b", server: server)
+        _ = try await setUp(current, device: "PHONEA")
+        _ = try await setUp(other, device: "PHONEB")
+        // No local registration row so the current phone has to be found
+        // by its verified Matrix device ID.
+        let cleanup = try phone("cleanup", server: server, vault: current.vault)
+        cleanup.vault.failDeletes = true
+        let result = await cleanup.lifecycle.signOut(owner: owner, matrixDeviceID: "PHONEA")
+        XCTAssertFalse(result.keysDeleted)
+        XCTAssertTrue(result.serverRevoked)
+        XCTAssertTrue(result.allowsSignOut)
+        let remaining = await server.activePhones()
+        XCTAssertEqual(remaining.map(\.matrix.deviceId), ["PHONEB"])
+    }
 }
 
 /// Review round 2 (14 Nov): what the first fixes still let through.

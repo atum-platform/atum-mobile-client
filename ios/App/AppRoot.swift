@@ -278,7 +278,8 @@ struct AppRoot: View {
                                             return true
                                         }),
                                         onSaved: {},
-                                        close: { statusPendingRecoverySave = nil })
+                                        close: { statusPendingRecoverySave = nil },
+                                        keepRecoveryAndSignOut: { await model.signOutKeepingRecovery(pending.id) })
                 }
                 .atumDesign(design)
             }
@@ -397,7 +398,7 @@ struct AppRoot: View {
         case .signedOut: break
         case .interrupted(.pendingSave(let id)): statusPendingRecoverySave = PendingRecoverySave(id: id)
         case .interrupted(.operationTimedOut): statusRecoverySignOutTimedOut = true
-        case .failed: statusSignOutError = true
+        case .failed: statusSignOutError = model.stage != .domainRequired(.phoneApprovalCleanupRequired)
         }
     }
 
@@ -833,7 +834,8 @@ struct AppRoot: View {
             deviceSignOutURL: { await model.deviceSignOutURL(deviceID: $0) },
             phoneApprovals: model.phoneApprovals,
             accountConnections: model.accountConnectionsActions(),
-            security: securityActions
+            security: securityActions,
+            signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) }
         )
     }
 

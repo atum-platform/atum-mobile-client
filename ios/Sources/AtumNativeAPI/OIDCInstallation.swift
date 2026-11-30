@@ -164,6 +164,11 @@ public struct OIDCInstallation: Sendable, Equatable {
         FileManager.default.fileExists(atPath: file.path)
     }
 
+    func canReplaySignOut(_ installation: OIDCInstallation, transactionID: UUID) throws -> Bool {
+        if let active = try load() { return active == installation }
+        return FileManager.default.fileExists(atPath: signOutFile(transactionID).path)
+    }
+
     private func signOutFile(_ id: UUID) -> URL {
         directory.appendingPathComponent("signed-out", isDirectory: true)
             .appendingPathComponent("installation-\(id.uuidString).json")

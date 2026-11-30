@@ -301,7 +301,10 @@ struct AccountScreen: View {
                             return true
                         }),
                         onSaved: {},
-                        close: { unsavedKeyBeforeSignOut = nil }
+                        close: { unsavedKeyBeforeSignOut = nil },
+                        keepRecoveryAndSignOut: actions.signOutKeepingRecovery.map { keepRecovery in
+                            { @MainActor @Sendable [id = pending.id] in await keepRecovery(id) }
+                        }
                     )
                 }
                 .atumDesign(design)

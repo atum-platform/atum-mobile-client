@@ -230,6 +230,7 @@ struct AccountActions {
     /// Settings › Encrypted messages › Private chats (ML5). Nil hides the row
     /// and keeps sign-out exactly as before.
     var security: SecurityActions? = nil
+    var signOutKeepingRecovery: (@MainActor @Sendable (UUID) async -> Bool)? = nil
 }
 
 /// The desktop's display-name rule (`matrixProfileDisplayName`,
