@@ -22,6 +22,11 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
                   refreshToken: delivery.grant.refreshToken, accessToken: delivery.grant.response.accessToken)
     }
 
+    public init(sdkMatrixAccessToken: String, refreshToken: String?, clients: MASPublicClients, metadata: MASMetadata) {
+        self.init(issuer: metadata.issuer, clientID: clients.matrix,
+                  refreshToken: refreshToken, accessToken: sdkMatrixAccessToken)
+    }
+
     init(_ record: OIDCStoredGrant) {
         self.init(issuer: record.issuer, clientID: record.clientID,
                   refreshToken: record.refreshToken, accessToken: record.accessToken)

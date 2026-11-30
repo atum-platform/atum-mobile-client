@@ -134,6 +134,105 @@ final class MatrixLiveRuntime {
         }
     }
 
+    #if DEBUG
+    static func createFromSDK(deviceID: String, account: OIDCVerifiedGrant,
+                              clients: MASPublicClients, metadata: MASMetadata, presenter: MASWebAuthPresenter,
+                              transport: MASHTTP, revocations: OIDCRevocationJournal,
+                              installation: OIDCInstallation, store: MatrixSessionKeychain,
+                              marker: OIDCInstallationMarker, recoveryStore: MatrixRecoveryKeychain,
+                              directories: MatrixStoreDirectory, reader: MatrixSessionReader,
+                              finishAccount: (MatrixCustodyTicket) async throws -> OIDCDomainSignIn
+    ) async throws -> (MatrixLiveRuntime, OIDCDomainSignIn) {
+        try await transport.requireMatrixOAuthMetadata(metadata)
+        try Task.checkCancellation()
+        let homeserver = MatrixAuthenticatedDevice.homeserver
+        let passphrase = try store.reserveSDKStore(marker: marker)
+        let paths = try directories.createPrepared(generation: installation.generation)
+        let delegate = MatrixLiveSessionDelegate(session: nil)
+        let (client, searchAvailable) = try await build(paths: paths, homeserver: homeserver,
+            passphrase: passphrase, generation: installation.generation, delegate: delegate)
+        guard client.homeserver() == homeserver else { throw OIDCFailure.invalidConfiguration }
+        let config = OAuthConfiguration(clientName: "Atum", redirectUri: MASPublicClients.callback.absoluteString,
+            clientUri: homeserver, logoUri: nil, tosUri: nil, policyUri: nil,
+            staticRegistrations: [homeserver: clients.matrix, metadata.issuer: clients.matrix])
+        let authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
+                                                         deviceId: deviceID, additionalScopes: ["openid"])
+        var submitted = false
+        do {
+            let (url, state) = try checkedSDKAuthorizationURL(authorization.loginUrl(), deviceID: deviceID,
+                                                               clientID: clients.matrix, endpoint: metadata.authorizationEndpoint)
+            let callback = try await presenter.authorizeSDK(url, state: state, issuer: metadata.issuer)
+            try Task.checkCancellation()
+            guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
+            submitted = true
+            try await client.loginWithOauthCallback(callbackUrl: callback.absoluteString)
+            let session = try client.session()
+            guard let refresh = session.refreshToken, let oauthData = session.oauthData,
+                  let registration = try? JSONDecoder().decode([String: String].self, from: Data(oauthData.utf8)),
+                  registration == ["client_id": clients.matrix], session.slidingSyncVersion == .native,
+                  try client.userId() == session.userId, try client.deviceId() == session.deviceId else {
+                throw MatrixSDKBindingFailure.mismatch
+            }
+            let grant = MatrixSDKGrant(accessToken: session.accessToken, refreshToken: refresh, userID: session.userId,
+                                       deviceID: session.deviceId, homeserver: session.homeserverUrl, clientID: clients.matrix)
+            let pending = try store.stageSDKGrant(grant, account: account, deviceID: deviceID,
+                                                  passphrase: passphrase, marker: marker)
+            let proven = try await store.proveSDKGrant(pending, account: account, marker: marker, using: transport)
+            let domain = try await finishAccount(proven)
+            try Task.checkCancellation()
+            guard try client.session() == session,
+                  let curve = await client.encryption().curve25519Key(),
+                  let ed = await client.encryption().ed25519Key() else { throw MatrixLiveRuntimeFailure.identityMismatch }
+            _ = try directories.requireExisting(generation: installation.generation)
+            try Task.checkCancellation()
+            try delegate.confirmInitialSession(session)
+            let ready = try store.commitPrepared(proven, marker: marker, curve25519: curve, ed25519: ed)
+            try delegate.activate(reader: reader, ticket: ready)
+            try delegate.requireCurrent()
+            let runtime = MatrixLiveRuntime(client: client, ticket: ready, isLocalSearchAvailable: searchAvailable,
+                reader: reader, delegate: delegate, sessionStore: store, marker: marker, recoveryStore: recoveryStore)
+            return (runtime, domain)
+        } catch {
+            let shouldLogOut = submitted
+            await Task {
+                await client.abortOauthAuth(authorizationData: authorization)
+                if shouldLogOut {
+                    // Even when SDK whoami failed before session() can expose
+                    // tokens, the SDK may still have the pair for OAuth logout.
+                    if let session = try? client.session() {
+                        await revocations.cleanUp(OIDCRevocationGrant(sdkMatrixAccessToken: session.accessToken,
+                            refreshToken: session.refreshToken, clients: clients, metadata: metadata),
+                            metadata: metadata, using: transport)
+                    }
+                    do { try await client.logout() }
+                    catch { LiveAuthDiagnostics.record(phase: "sdk_matrix_logout", error: error) }
+                }
+                try? await client.pause()
+            }.value
+            throw error
+        }
+    }
+
+    private static func checkedSDKAuthorizationURL(_ raw: String, deviceID: String, clientID: String,
+                                                   endpoint: URL) throws -> (URL, String) {
+        guard let url = URL(string: raw), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = parts.queryItems, Set(items.map(\.name)).count == items.count else {
+            throw OIDCFailure.invalidConfiguration
+        }
+        parts.query = nil
+        let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        let scope = fields["scope"]?.split(separator: " ").map(String.init) ?? []
+        guard parts.url == endpoint,
+              fields["client_id"] == clientID, fields["redirect_uri"] == MASPublicClients.callback.absoluteString,
+              fields["response_type"] == "code", fields["code_challenge_method"] == "S256",
+              fields["code_challenge"]?.isEmpty == false, let state = fields["state"], !state.isEmpty,
+              scope.count == 3, Set(scope) == ["openid", "urn:matrix:client:api:*", "urn:matrix:client:device:" + deviceID] else {
+            throw OIDCFailure.invalidConfiguration
+        }
+        return (url, state)
+    }
+    #endif
+
     static func resume(ticket: MatrixCustodyTicket,
                        store: MatrixSessionKeychain,
                        marker: OIDCInstallationMarker,
@@ -963,11 +1062,17 @@ final class MatrixLiveRuntime {
 
     private static func build(paths: MatrixStorePaths, ticket: MatrixCustodyTicket,
                               delegate: MatrixLiveSessionDelegate) async throws -> (Client, Bool) {
+        try await build(paths: paths, homeserver: ticket.session.homeserver, passphrase: ticket.passphrase,
+                        generation: ticket.generation, delegate: delegate)
+    }
+
+    private static func build(paths: MatrixStorePaths, homeserver: String, passphrase: String, generation: UUID,
+                              delegate: MatrixLiveSessionDelegate) async throws -> (Client, Bool) {
         let sqlite = SqliteStoreBuilder(dataPath: paths.data.path,
                                         cachePath: paths.cache.path)
-            .passphrase(passphrase: ticket.passphrase)
+            .passphrase(passphrase: passphrase)
         let builder = ClientBuilder()
-            .homeserverUrl(url: ticket.session.homeserver)
+            .homeserverUrl(url: homeserver)
             .disableWellKnownLookup(disableWellKnownLookup: true)
             .sqliteStore(config: sqlite)
             .disableAutomaticTokenRefresh()
@@ -978,14 +1083,14 @@ final class MatrixLiveRuntime {
             .autoEnableBackups(autoEnableBackups: false)
             .slidingSyncVersionBuilder(versionBuilder: .native)
             .crossProcessLockConfig(crossProcessLockConfig: .multiProcess(
-                holderName: "atum-main-" + ticket.generation.uuidString))
+                holderName: "atum-main-" + generation.uuidString))
             .setSessionDelegate(sessionDelegate: delegate)
             .requestConfig(config: RequestConfig(retryLimit: 2,
                                                   timeout: 30_000,
                                                   maxConcurrentRequests: 8,
                                                   maxRetryTime: 30_000))
         return try await MatrixLocalSearchStore.build(builder, cacheDirectory: paths.cache,
-                                                     sessionSecret: ticket.passphrase)
+                                                     sessionSecret: passphrase)
     }
 }
 
@@ -1008,12 +1113,23 @@ private final class MatrixLiveRecoveryObserver: RecoveryStateListener, @unchecke
 /// first local restore no network/sync operation is exposed; after the custody
 /// record is promoted, every retrieval rechecks that exact ready envelope.
 final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendable {
-    let session: Session
     private let lock = NSLock()
+    private var session: Session?
     private var authority: (MatrixSessionReader, MatrixCustodyTicket)?
     private var unexpectedMutation = false
 
-    init(session: Session) { self.session = session }
+    init(session: Session?) { self.session = session }
+
+    #if DEBUG
+    func confirmInitialSession(_ session: Session) throws {
+        try lock.withLock {
+            guard self.session == nil, !unexpectedMutation else {
+                throw MatrixLiveRuntimeFailure.unexpectedSessionMutation
+            }
+            self.session = session
+        }
+    }
+    #endif
 
     func activate(reader: MatrixSessionReader, ticket: MatrixCustodyTicket) throws {
         try reader.recheck(ticket)
@@ -1021,16 +1137,16 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
     }
 
     func retrieveSessionFromKeychain(userId: String) throws -> Session {
-        guard userId == session.userId else { throw MatrixCustodyFailure.invalidIdentity }
-        if let current = lock.withLock({ authority }) {
+        let (session, authority) = lock.withLock { (session, authority) }
+        guard let session, userId == session.userId else { throw MatrixCustodyFailure.invalidIdentity }
+        if let current = authority {
             try current.0.recheck(current.1)
         }
         return session
     }
 
     func saveSessionInKeychain(session value: Session) {
-        guard value != session else { return }
-        lock.withLock { unexpectedMutation = true }
+        lock.withLock { if value != session { unexpectedMutation = true } }
     }
 
     func requireCurrent() throws {

@@ -67,7 +67,12 @@ final class OIDCSignInTests: XCTestCase {
 
     @MainActor private final class MatrixOperations: OIDCKeychainOperations {
         var item: [String: Any]?
+        var failAdd = false
+        var loseAddReadback = false
+        var loseUpdateReadback = false
+        private var refuseRead = false
         func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
+            if refuseRead { refuseRead = false; return (errSecInteractionNotAllowed, nil) }
             guard let item else { return (errSecItemNotFound, nil) }
             if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
                 var attributes = item
@@ -77,11 +82,14 @@ final class OIDCSignInTests: XCTestCase {
             return (errSecSuccess, item as CFDictionary)
         }
         func add(_ attributes: [String: Any]) -> OSStatus {
+            if failAdd { return errSecInteractionNotAllowed }
             guard item == nil else { return errSecDuplicateItem }
+            refuseRead = loseAddReadback
             item = attributes; return errSecSuccess
         }
         func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
             guard item != nil else { return errSecItemNotFound }
+            refuseRead = loseUpdateReadback
             item?.merge(attributes) { _, new in new }; return errSecSuccess
         }
         func delete(_ query: [String: Any]) -> OSStatus { XCTFail("Matrix custody must survive domain retry"); return errSecParam }
@@ -148,6 +156,34 @@ final class OIDCSignInTests: XCTestCase {
         }
         func reader() -> MatrixSessionReader {
             MatrixSessionReader(clients: clients, metadata: metadata, operations: preflight)
+        }
+        func readyMatrix(using signIn: OIDCSignIn) async throws -> MatrixCustodyTicket {
+            let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: reader())
+            return try commitMatrix(matrix)
+        }
+        func commitMatrix(_ matrix: OIDCMatrixSignIn) throws -> MatrixCustodyTicket {
+            let store = MatrixSessionKeychain(generation: installation.generation, clients: clients,
+                                              metadata: metadata, operations: MatrixOperations())
+            let prepared = try store.prepare(device: matrix.device, marker: marker,
+                                             requestStartedAt: matrix.delivery.requestStartedAt)
+            let key = Data(repeating: 42, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
+            return try store.commitPrepared(prepared, marker: marker, curve25519: key, ed25519: key)
+        }
+        func replayDomainQuarantine() async throws {
+            try await OIDCDomainKeychain.replayQuarantine(using: transport, clients: clients.domain,
+                metadata: metadata, generation: installation.generation, operations: operations)
+        }
+        func sdkGrant() -> MatrixSDKGrant {
+            .init(accessToken: "sdk-matrix-access", refreshToken: "sdk-matrix-refresh",
+                  userID: matrixUser, deviceID: "P2-DEVICE", homeserver: MatrixAuthenticatedDevice.homeserver,
+                  clientID: clients.matrix)
+        }
+        func sdkBinding(overrides: [String: Any] = [:]) throws -> Data {
+            let now = Int64(Date().timeIntervalSince1970)
+            let fields: [String: Any] = ["issuer": metadata.issuer, "subject": domainSubject,
+                "clientId": clients.matrix, "deviceId": "P2-DEVICE", "expiresAt": now + 120,
+                "notBefore": now - 1, "scopeFamily": "matrix"]
+            return try JSONSerialization.data(withJSONObject: fields.merging(overrides) { _, incoming in incoming })
         }
         func custodyTicket(phase: MatrixCustodyRecord.Phase, installationID: UUID? = nil,
                            generation: UUID? = nil, issuer: String? = nil,
@@ -343,7 +379,7 @@ final class OIDCSignInTests: XCTestCase {
     @MainActor func testActualTransportTwoGrantsBindBeforeDomainReadinessAndPersistForRelaunch() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
         fixture.betaFeatures = true
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         let domain = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store)
         XCTAssertEqual(domain.binding.principal.rawValue, fixture.principal)
         XCTAssertTrue(domain.betaFeatures)
@@ -355,7 +391,7 @@ final class OIDCSignInTests: XCTestCase {
         )) {
             XCTAssertEqual($0 as? OIDCFailure, .subjectMismatch)
         }
-        XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")
+        XCTAssertEqual(matrix.session.deviceID, "P2-DEVICE")
         XCTAssertEqual(fixture.flows.activeCount, 0)
         XCTAssertEqual(fixture.issued.count, 2)
         XCTAssertNotEqual(fixture.issued[0].state, fixture.issued[1].state)
@@ -370,6 +406,117 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(fixture.operations.item?[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
         XCTAssertEqual(fixture.operations.item?[kSecAttrAccessGroup as String] as? String, OIDCDomainKeychain.accessGroup)
         XCTAssertFalse(fixture.operations.item?[kSecAttrSynchronizable as String] as? Bool ?? true)
+    }
+
+    @MainActor func testSDKMatrixSignInUsesProofBeforeAccountAndReadyCustody() async throws {
+        let root = try directory()
+        let fixture = try Fixture(directory: root), signIn = fixture.coordinator(), domain = fixture.store()
+        let operations = MatrixOperations()
+        let store = MatrixSessionKeychain(generation: fixture.installation.generation, clients: fixture.clients,
+                                          metadata: fixture.metadata, operations: operations,
+                                          refreshLockURL: root.appendingPathComponent("matrix-refresh.lock"))
+        let account = try await signIn.stageAccountForSDKBinding(installation: fixture.installation, store: domain) {}
+        XCTAssertEqual(fixture.issued.map(\.kind), [.domain])
+        XCTAssertThrowsError(try domain.resume(installation: fixture.marker))
+        XCTAssertFalse(MASProtocol.state.requests.contains { $0.url == MASHTTP.domainMeURL })
+        let passphrase = try store.reserveSDKStore(marker: fixture.marker)
+        let pending = try store.stageSDKGrant(fixture.sdkGrant(), account: account, deviceID: "P2-DEVICE",
+                                              passphrase: passphrase, marker: fixture.marker)
+        let key = Data(repeating: 42, count: 32).base64EncodedString().dropLast().description
+        XCTAssertThrowsError(try store.commitPrepared(pending, marker: fixture.marker, curve25519: key, ed25519: key))
+        let proof = try fixture.sdkBinding()
+        let bindingURL = URL(string: "matrix-binding", relativeTo: MASHTTP.domainMeURL)!.absoluteURL
+        let domainHandler = try XCTUnwrap(MASProtocol.state.handler)
+        MASProtocol.state.handler = { request in request.url == bindingURL ? .json(proof) : domainHandler(request) }
+        let proven = try await store.proveSDKGrant(pending, account: account, marker: fixture.marker, using: fixture.transport)
+        XCTAssertThrowsError(try store.resume(marker: fixture.marker))
+        let result = try await signIn.finishAccountForSDKBinding(matrix: proven, installation: fixture.installation,
+                                                                store: domain) {
+            try store.recheck(proven, marker: fixture.marker)
+        }
+        XCTAssertEqual(result.binding.principal.rawValue, fixture.principal)
+        let requests = MASProtocol.state.requests
+        XCTAssertEqual(requests.map(\.url), [fixture.metadata.tokenEndpoint, fixture.metadata.jwksURI,
+            bindingURL, MatrixAuthenticatedDevice.whoamiURL, MASHTTP.domainMeURL])
+        XCTAssertEqual(requests[2].httpMethod, "POST")
+        XCTAssertNil(requests[2].httpBody)
+        XCTAssertNil(requests[2].httpBodyStream)
+        XCTAssertEqual(requests[2].value(forHTTPHeaderField: "Authorization"), "Bearer p2-access-" + fixture.clients.domain)
+        XCTAssertEqual(requests[2].value(forHTTPHeaderField: "X-Atum-Matrix-Authorization"), "Bearer sdk-matrix-access")
+        XCTAssertEqual(requests[3].value(forHTTPHeaderField: "Authorization"), "Bearer sdk-matrix-access")
+        let ready = try store.commitPrepared(proven, marker: fixture.marker, curve25519: key, ed25519: key)
+        XCTAssertEqual(try store.resume(marker: fixture.marker).session, ready.session)
+        XCTAssertEqual(try store.resumeGrantForRefresh(marker: fixture.marker).expectedScope,
+                       "openid urn:matrix:client:api:* urn:matrix:client:device:P2-DEVICE")
+    }
+
+    @MainActor func testSDKMatrixProofRefusesMismatchesAndKeepsSessionPending() async throws {
+        let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator()
+        let store = MatrixSessionKeychain(generation: fixture.installation.generation, clients: fixture.clients,
+                                          metadata: fixture.metadata, operations: MatrixOperations())
+        let account = try await signIn.stageAccountForSDKBinding(installation: fixture.installation, store: fixture.store()) {}
+        let pending = try store.stageSDKGrant(fixture.sdkGrant(), account: account, deviceID: "P2-DEVICE",
+            passphrase: store.reserveSDKStore(marker: fixture.marker), marker: fixture.marker)
+        let bindingURL = URL(string: "matrix-binding", relativeTo: MASHTTP.domainMeURL)!.absoluteURL
+        let whoamiMismatch = try JSONSerialization.data(withJSONObject: ["user_id": fixture.matrixUser, "device_id": "WRONG"])
+        let userMismatch = Data(#"{"user_id":"@other:example.org","device_id":"P2-DEVICE"}"#.utf8)
+        let cases: [(Data, Int, Data, MatrixSDKBindingFailure)] = [
+            (try fixture.sdkBinding(overrides: ["issuer": "https://other.example/"]), 200, Data(), .mismatch),
+            (try fixture.sdkBinding(overrides: ["subject": "different"]), 200, Data(), .mismatch),
+            (try fixture.sdkBinding(overrides: ["clientId": fixture.clients.domain]), 200, Data(), .mismatch),
+            (try fixture.sdkBinding(overrides: ["deviceId": "WRONG"]), 200, Data(), .mismatch),
+            (try fixture.sdkBinding(overrides: ["expiresAt": 190, "notBefore": 100]), 200, Data(), .mismatch),
+            (try fixture.sdkBinding(), 200, whoamiMismatch, .mismatch),
+            (try fixture.sdkBinding(), 200, userMismatch, .mismatch),
+            (Data(#"{"error":"matrix_401"}"#.utf8), 401, Data(), .refused(401)),
+            (Data(#"{"error":"matrix_404"}"#.utf8), 404, Data(), .refused(404))
+        ]
+        for (proof, status, whoami, failure) in cases {
+            MASProtocol.state.reset()
+            MASProtocol.state.handler = { request in
+                request.url == bindingURL ? .init(status: status, chunks: [proof]) : .json(whoami)
+            }
+            do {
+                _ = try await store.proveSDKGrant(pending, account: account, marker: fixture.marker, using: fixture.transport)
+                XCTFail("Refused SDK grant acquired proof")
+            } catch { XCTAssertEqual(error as? MatrixSDKBindingFailure, failure) }
+            XCTAssertThrowsError(try store.resume(marker: fixture.marker))
+            XCTAssertNoThrow(try store.recheck(pending, marker: fixture.marker))
+            XCTAssertEqual(MASProtocol.state.requests.count, whoami.isEmpty ? 1 : 2)
+        }
+    }
+
+    @MainActor func testSDKMatrixGrantRequiresStageAndProofReadback() async throws {
+        let fixture = try Fixture(directory: directory()), stage = fixture.coordinator(), operations = MatrixOperations()
+        let store = MatrixSessionKeychain(generation: fixture.installation.generation, clients: fixture.clients,
+                                          metadata: fixture.metadata, operations: operations)
+        let account = try await stage.stageAccountForSDKBinding(installation: fixture.installation, store: fixture.store()) {}
+        let passphrase = try store.reserveSDKStore(marker: fixture.marker)
+        operations.failAdd = true
+        XCTAssertThrowsError(try store.stageSDKGrant(fixture.sdkGrant(), account: account, deviceID: "P2-DEVICE",
+                                                    passphrase: passphrase, marker: fixture.marker))
+        XCTAssertNil(operations.item)
+        operations.failAdd = false
+        operations.loseAddReadback = true
+        XCTAssertThrowsError(try store.stageSDKGrant(fixture.sdkGrant(), account: account, deviceID: "P2-DEVICE",
+                                                    passphrase: passphrase, marker: fixture.marker))
+        XCTAssertNotNil(operations.item)
+        XCTAssertThrowsError(try store.resume(marker: fixture.marker))
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [fixture.metadata.tokenEndpoint, fixture.metadata.jwksURI])
+
+        operations.item = nil
+        operations.loseAddReadback = false
+        let pending = try store.stageSDKGrant(fixture.sdkGrant(), account: account, deviceID: "P2-DEVICE",
+                                              passphrase: passphrase, marker: fixture.marker)
+        operations.loseUpdateReadback = true
+        let proof = try fixture.sdkBinding()
+        let whoami = try JSONSerialization.data(withJSONObject: ["user_id": fixture.matrixUser, "device_id": "P2-DEVICE"])
+        MASProtocol.state.handler = { $0.url == MatrixAuthenticatedDevice.whoamiURL ? .json(whoami) : .json(proof) }
+        do {
+            _ = try await store.proveSDKGrant(pending, account: account, marker: fixture.marker, using: fixture.transport)
+            XCTFail("A write without readback released a proven ticket")
+        } catch { XCTAssertEqual(error as? MatrixCustodyFailure, .storageUnavailable) }
+        XCTAssertThrowsError(try store.resume(marker: fixture.marker))
     }
 
     @MainActor func testGeneratedContractSignOutThenFreshSignInWithAnotherAccount() async throws {
@@ -538,7 +685,7 @@ final class OIDCSignInTests: XCTestCase {
             let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
             if mismatch == "id-token" { fixture.domainSubject = "other-subject" }
             else { fixture.meSubject = "other-subject" }
-            let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+            let matrix = try await fixture.readyMatrix(using: signIn)
             do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store); XCTFail("Mismatch linked") }
             catch { XCTAssertEqual(error as? OIDCFailure, .subjectMismatch) }
             let requests = MASProtocol.state.requests, revocations = requests.filter { $0.url == fixture.metadata.revocationEndpoint }
@@ -546,7 +693,7 @@ final class OIDCSignInTests: XCTestCase {
             XCTAssertEqual(requests.filter { $0.url == MASHTTP.domainMeURL }.count, mismatch == "id-token" ? 0 : 1)
             XCTAssertNil(try store.load()); XCTAssertNil(fixture.operations.item)
             XCTAssertEqual(try fixture.marker.load(), fixture.installation)
-            XCTAssertEqual(matrix.device.userID, "@p2-synthetic:atum.invalid")
+            XCTAssertEqual(matrix.session.userID, "@p2-synthetic:atum.invalid")
             XCTAssertEqual(fixture.flows.activeCount, 0)
         }
     }
@@ -554,7 +701,7 @@ final class OIDCSignInTests: XCTestCase {
     @MainActor func testFailedRevocationIsIsolatedFromTheActiveNamespaceUntilAck() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
         fixture.meSubject = "other-subject"; fixture.revokeStatus = 503
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store); XCTFail("Mismatch linked") }
         catch { XCTAssertEqual(error as? OIDCFailure, .subjectMismatch) }
         let raw = try XCTUnwrap(fixture.operations.pending.first?[kSecValueData as String] as? Data)
@@ -575,14 +722,14 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(fixture.operations.pending.count, 1)
         MASProtocol.state.reset()
         MASProtocol.state.handler = { _ in .init(headers: [:]) }
-        try await next.revokeUnbound(using: fixture.transport)
+        try await fixture.replayDomainQuarantine()
         XCTAssertEqual(MASProtocol.state.requests.count, 2)
         XCTAssertTrue(MASProtocol.state.requests.allSatisfy { $0.url == fixture.metadata.revocationEndpoint })
         XCTAssertNil(try next.load())
         XCTAssertFalse(try next.hasRecordForLocalSignOut())
-        try await fixture.store().revokeUnbound(using: fixture.transport)
+        try await fixture.replayDomainQuarantine()
         XCTAssertEqual(MASProtocol.state.requests.count, 2) // No duplicate cleanup after removal.
-        XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")
+        XCTAssertEqual(matrix.session.deviceID, "P2-DEVICE")
     }
 
     @MainActor func testFailedRevocationSurvivesNewStoreAndRefusesExposureOrRemovalUntilAck() async throws {
@@ -603,9 +750,10 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertThrowsError(try reopened.requireEmptyForSignIn(installation: fixture.installation,
                                                                 clients: fixture.clients, metadata: fixture.metadata))
 
+        try reopened.quarantineActiveGeneration()
         MASProtocol.state.handler = { _ in .init(status: 503) }
         do {
-            try await reopened.revokeUnbound(using: fixture.transport)
+            try await fixture.replayDomainQuarantine()
             XCTFail("An unacknowledged grant was discarded")
         } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
 
@@ -615,21 +763,21 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertNoThrow(try afterRelaunch.requireAbsentForExplicitSignIn())
         MASProtocol.state.reset()
         MASProtocol.state.handler = { _ in .init(headers: [:]) }
-        try await afterRelaunch.revokeUnbound(using: fixture.transport)
-        try await fixture.store().revokeUnbound(using: fixture.transport)
+        try await fixture.replayDomainQuarantine()
+        try await fixture.replayDomainQuarantine()
         XCTAssertEqual(MASProtocol.state.requests.map(\.url), Array(repeating: fixture.metadata.revocationEndpoint, count: 2))
         XCTAssertTrue(fixture.operations.pending.isEmpty)
     }
 
     @MainActor func testDeniedDomainBrowserKeepsVerifiedMatrixAndDoesNotCreateDomainRecord() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         fixture.denyDomain = true
         do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store); XCTFail("Denied browser linked") }
         catch { XCTAssertEqual(error as? OIDCFailure, .authorizationDenied) }
         XCTAssertNil(try store.load()); XCTAssertEqual(fixture.flows.activeCount, 0)
         XCTAssertEqual(MASProtocol.state.requests.count, 3)
-        XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")
+        XCTAssertEqual(matrix.session.deviceID, "P2-DEVICE")
     }
 
     @MainActor func testDeniedDomainCanRetryFromReadyMatrixCustodyAfterTransientGrantIsDiscarded() async throws {
@@ -734,7 +882,7 @@ final class OIDCSignInTests: XCTestCase {
 
     @MainActor func testSecondRevocationFailureKeepsJournalAndExplicitReplayRetriesBothTokens() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         fixture.meSubject = "other-subject"; fixture.revokeStatus = 503
         do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store) }
         catch { XCTAssertEqual(error as? OIDCFailure, .subjectMismatch) }
@@ -742,12 +890,12 @@ final class OIDCSignInTests: XCTestCase {
         MASProtocol.state.handler = { _ in
             .init(status: MASProtocol.state.requests.count == 1 ? 200 : 503, headers: [:])
         }
-        do { try await fixture.store().revokeUnbound(using: fixture.transport); XCTFail("Partial cleanup removed journal") }
+        do { try await fixture.replayDomainQuarantine(); XCTFail("Partial cleanup removed journal") }
         catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
         XCTAssertNil(try store.load())
         XCTAssertEqual(fixture.operations.pending.count, 1)
         MASProtocol.state.reset(); MASProtocol.state.handler = { _ in .init(headers: [:]) }
-        try await fixture.store().revokeUnbound(using: fixture.transport)
+        try await fixture.replayDomainQuarantine()
         XCTAssertEqual(MASProtocol.state.requests.count, 2)
         XCTAssertNil(try store.load())
     }
@@ -756,7 +904,7 @@ final class OIDCSignInTests: XCTestCase {
         for boundary in Operations.Fault.allCases {
             let fixture = try Fixture(directory: directory())
             let signIn = fixture.coordinator(), store = fixture.store()
-            let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+            let matrix = try await fixture.readyMatrix(using: signIn)
             if ![.beforeBind, .afterBind].contains(boundary) { fixture.meSubject = "different-subject" }
             fixture.revokeStatus = [.beforeDelete, .afterDelete].contains(boundary) ? 200 : 503
             fixture.operations.fault = boundary
@@ -775,7 +923,7 @@ final class OIDCSignInTests: XCTestCase {
 
             MASProtocol.state.reset()
             MASProtocol.state.handler = { _ in .init(headers: [:]) }
-            try await reopened.revokeUnbound(using: fixture.transport)
+            try await fixture.replayDomainQuarantine()
             let hasReplayableHandle = ![.afterDelete, .afterBind].contains(boundary)
             XCTAssertEqual(MASProtocol.state.requests.count, hasReplayableHandle ? 2 : 0)
             XCTAssertEqual(fixture.operations.pending.count, boundary == .afterBind ? 1 : 0)
@@ -790,7 +938,7 @@ final class OIDCSignInTests: XCTestCase {
     @MainActor func testMalformedExactGenerationMovesWithoutReadingTokensAndCanSignInAgain() async throws {
         let fixture = try Fixture(directory: directory())
         let signIn = fixture.coordinator(), store = fixture.store()
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         let bytes = Data("synthetic unreadable envelope".utf8)
         let foreignGeneration = UUID()
         let attributes: [String: Any] = [
@@ -812,7 +960,7 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(fixture.operations.item?[kSecAttrAccount as String] as? String, foreignGeneration.uuidString)
         XCTAssertEqual(fixture.operations.pending.first?[kSecValueData as String] as? Data, bytes)
         MASProtocol.state.reset()
-        try await store.revokeUnbound(using: fixture.transport)
+        try await fixture.replayDomainQuarantine()
         XCTAssertTrue(MASProtocol.state.requests.isEmpty)
         XCTAssertEqual(fixture.operations.pending.count, 1)
 
@@ -917,7 +1065,7 @@ final class OIDCSignInTests: XCTestCase {
 
     @MainActor func testCancellationAfterGrantCannotBindAndCleanupRunsOutsideCancelledTask() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         let started = expectation(description: "Authenticated me started")
         fixture.domainMeReply = .init(held: true); fixture.onMe = { started.fulfill() }
         let attempt = Task { try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store) }
@@ -927,12 +1075,12 @@ final class OIDCSignInTests: XCTestCase {
         catch { XCTAssertEqual(error as? MASHTTPFailure, .cancelled) }
         XCTAssertNil(try store.load())
         XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == fixture.metadata.revocationEndpoint }.count, 2)
-        XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")
+        XCTAssertEqual(matrix.session.deviceID, "P2-DEVICE")
     }
 
     @MainActor func testStorageFailureNeverSendsMeOrExposesDomainReadiness() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         fixture.operations.failAdd = true
         do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store); XCTFail("Failed storage became ready") }
         catch { XCTAssertEqual(error as? OIDCGrantFailure, .storageUnavailable) }
@@ -943,7 +1091,7 @@ final class OIDCSignInTests: XCTestCase {
 
     @MainActor func testAnotherAttemptPublishedDuringBrowserIsNeverRevokedByRefusedInstallation() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
-        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let matrix = try await fixture.readyMatrix(using: signIn)
         let existing = OIDCStoredGrant(generation: fixture.installation.generation, issuer: fixture.metadata.issuer,
             clientID: fixture.clients.domain, subject: "other-in-flight-subject", accessToken: "other-access",
             refreshToken: "other-refresh", expiresAt: Date().addingTimeInterval(120), phase: .ready, attempt: nil)
@@ -953,18 +1101,26 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(try store.load(), existing)
         XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == fixture.metadata.revocationEndpoint }.count, 2)
         XCTAssertFalse(MASProtocol.state.requests.contains { $0.url == MASHTTP.domainMeURL })
-        XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")
+        XCTAssertEqual(matrix.session.deviceID, "P2-DEVICE")
     }
 
-    @MainActor func testMatrixGrantCannotAuthorizeDomainReadAndRedirectDoesNotLeakBearer() async throws {
-        let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator()
+    @MainActor func testMatrixGrantCannotStageDomainCustodyAndRedirectDoesNotLeakBearer() async throws {
+        let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
         let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let grant = matrix.delivery.grant
+        let record = OIDCStoredGrant(generation: fixture.installation.generation, issuer: fixture.metadata.issuer,
+            clientID: fixture.clients.domain, subject: grant.identity.subject, accessToken: grant.response.accessToken,
+            refreshToken: grant.refreshToken, expiresAt: Date().addingTimeInterval(300), phase: .ready, attempt: nil)
         MASProtocol.state.reset()
-        do { _ = try await fixture.transport.domainMe(grant: matrix.delivery.grant); XCTFail("Matrix grant admitted") }
-        catch { XCTAssertEqual(error as? OIDCGrantFailure, .invalidIdentity) }
+        XCTAssertThrowsError(try store.stageBinding(record, authorization: grant, installation: fixture.installation,
+                                                     matrixSubject: grant.identity.subject)) {
+            XCTAssertEqual($0 as? OIDCGrantFailure, .invalidIdentity)
+        }
         XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        XCTAssertNil(try store.load())
         fixture.domainMeReply = .init(redirect: URL(string: "https://foreign.test/token-target")!)
-        do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: fixture.store()); XCTFail("Redirect followed") }
+        let ready = try fixture.commitMatrix(matrix)
+        do { _ = try await signIn.domain(matrix: ready, installation: fixture.installation, store: store); XCTFail("Redirect followed") }
         catch { XCTAssertEqual(error as? MASHTTPFailure, .redirectRefused) }
         XCTAssertFalse(MASProtocol.state.requests.contains { $0.url?.host == "foreign.test" })
     }

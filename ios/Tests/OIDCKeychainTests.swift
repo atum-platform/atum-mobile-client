@@ -51,7 +51,7 @@ final class OIDCKeychainTests: XCTestCase {
         OIDCDomainKeychain(generation: generation, clients: try clients(), metadata: try metadata(), operations: operations)
     }
 
-    @MainActor private func proof(clients other: MASPublicClients? = nil, principal: String = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", access: String = "synthetic-access") throws -> (binding: OIDCAccountBinding, grant: OIDCVerifiedGrant) {
+    @MainActor private func proof(clients other: MASPublicClients? = nil, access: String = "synthetic-access") throws -> OIDCVerifiedGrant {
         let clients = try other ?? self.clients(), metadata = try metadata(), flows = OIDCFlows(), key = P256.Signing.PrivateKey()
         let publicKey = key.publicKey.x963Representation
         let jwks = try JSONSerialization.data(withJSONObject: ["keys": [["kty": "EC", "kid": "ephemeral", "crv": "P-256",
@@ -64,21 +64,25 @@ final class OIDCKeychainTests: XCTestCase {
             let token = input + "." + (try key.signature(for: Data(input.utf8))).rawRepresentation.base64URL
             return token
         }
-        let matrix = try flows.begin(.matrix(deviceID: "P2-DEVICE"), clients: clients, metadata: metadata)
         let domain = try flows.begin(.domain, clients: clients, metadata: metadata)
         var callback = URLComponents(url: MASPublicClients.callback, resolvingAgainstBaseURL: false)!
         callback.queryItems = [.init(name: "state", value: domain.state), .init(name: "code", value: "synthetic-code")]
         let accepted = try flows.consume(callback.url!)
         let response = try OIDCTokenResponse.decode(JSONSerialization.data(withJSONObject: ["token_type": "Bearer",
             "access_token": access, "refresh_token": "synthetic-refresh", "expires_in": 200, "scope": "openid", "id_token": token(domain)]))
-        let grant = try accepted.verifyGrant(response, jwks: jwks, metadata: metadata, now: Date(timeIntervalSince1970: 100))
-        let me = try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: [
-            "issuer": metadata.issuer, "subject": "synthetic-subject", "principal": principal]))
-        let matrixIdentity = try OIDCVerifier.verify(token(matrix), jwks: jwks, for: matrix, metadata: metadata, now: Date(timeIntervalSince1970: 100))
-        return (try OIDCAccountBinding.bind(matrix: matrixIdentity, domain: grant.identity, me: me, clients: clients), grant)
+        return try accepted.verifyGrant(response, jwks: jwks, metadata: metadata, now: Date(timeIntervalSince1970: 100))
     }
-    @MainActor private func binding(clients: MASPublicClients? = nil, principal: String = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa") throws -> OIDCAccountBinding {
-        try proof(clients: clients, principal: principal).binding
+
+    private func me(principal: String = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa") throws -> OIDCMe {
+        try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: [
+            "issuer": try metadata().issuer, "subject": "synthetic-subject", "principal": principal]))
+    }
+
+    @MainActor @discardableResult
+    private func installBound(_ store: OIDCDomainKeychain, installation: OIDCInstallation) throws -> OIDCAccountBinding {
+        let record = try record(installation.generation)
+        try store.stageBinding(record, authorization: proof(), installation: installation, matrixSubject: record.subject)
+        return try store.completeBinding(record, me: me(), installation: installation, matrixSubject: record.subject)
     }
 
     @MainActor func testMarkerReadingDoesNotCreateAndExplicitCreationCannotReplace() throws {
@@ -121,8 +125,7 @@ final class OIDCKeychainTests: XCTestCase {
         let installation = try marker.createForExplicitSignIn(generation: generation)
         let domainOperations = Operations(), driveOperations = Operations()
         let domain = try store(generation, domainOperations)
-        try domain.save(record(generation))
-        try domain.bind(binding(), domainGrant: proof().grant, installation: installation)
+        try installBound(domain, installation: installation)
         let account = try domain.resume(installation: marker).account
         let legacy = OIDCDriveKeychain(generation: generation, account: account,
                                        metadata: try metadata(), operations: driveOperations)
@@ -182,8 +185,8 @@ final class OIDCKeychainTests: XCTestCase {
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
         try store.save(record(generation))
         XCTAssertThrowsError(try store.resume(installation: marker)) // Raw persisted facts are not provenance.
-        let binding = try binding()
-        try store.bind(binding, domainGrant: proof().grant, installation: installation)
+        try store.remove()
+        let binding = try installBound(store, installation: installation)
         let resumed = try self.store(generation, operations).resume(installation: marker)
         XCTAssertEqual(resumed.account.issuer, binding.issuer); XCTAssertEqual(resumed.account.subject, binding.subject)
         XCTAssertEqual(resumed.account.principal, binding.principal)
@@ -212,7 +215,7 @@ final class OIDCKeychainTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: directory) }
             let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
             let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
-            try store.save(record(generation)); try store.bind(binding(), domainGrant: proof().grant, installation: installation)
+            try installBound(store, installation: installation)
             let controller = try OIDCGrantRefresh(resuming: store.resume(installation: marker))
             let before = operations.item![kSecValueData as String] as! Data
             try marker.remove(installation)
@@ -232,19 +235,21 @@ final class OIDCKeychainTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
-        try store.save(record(generation))
-        let otherClients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5X", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5X")
-        XCTAssertThrowsError(try store.bind(binding(clients: otherClients), domainGrant: proof(clients: otherClients).grant, installation: installation))
-        let foreignResponse = try proof(access: "other-response-access")
-        XCTAssertThrowsError(try store.bind(foreignResponse.binding, domainGrant: foreignResponse.grant, installation: installation))
-        XCTAssertThrowsError(try store.resume(installation: marker))
-        operations.failure = "update"
-        XCTAssertThrowsError(try store.bind(binding(), domainGrant: proof().grant, installation: installation))
-        operations.failure = nil; XCTAssertThrowsError(try store.resume(installation: marker))
-        try store.bind(binding(), domainGrant: proof().grant, installation: installation)
-        let before = operations.item![kSecValueData as String] as! Data
-        XCTAssertThrowsError(try store.bind(binding(principal: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"), domainGrant: proof().grant, installation: installation))
         let initial = try record(generation)
+        let otherClients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5X", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5X")
+        for grant in [try proof(clients: otherClients), try proof(access: "other-response-access")] {
+            XCTAssertThrowsError(try store.stageBinding(initial, authorization: grant,
+                installation: installation, matrixSubject: initial.subject))
+        }
+        XCTAssertThrowsError(try store.resume(installation: marker))
+        try store.stageBinding(initial, authorization: proof(), installation: installation, matrixSubject: initial.subject)
+        operations.failure = "update"
+        XCTAssertThrowsError(try store.completeBinding(initial, me: me(), installation: installation, matrixSubject: initial.subject))
+        operations.failure = nil; XCTAssertThrowsError(try store.resume(installation: marker))
+        _ = try store.completeBinding(initial, me: me(), installation: installation, matrixSubject: initial.subject)
+        let before = operations.item![kSecValueData as String] as! Data
+        XCTAssertThrowsError(try store.completeBinding(initial, me: me(principal: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+                                                        installation: installation, matrixSubject: initial.subject))
         let other = OIDCStoredGrant(generation: generation, issuer: initial.issuer, clientID: initial.clientID,
             subject: "foreign-subject", accessToken: initial.accessToken, refreshToken: initial.refreshToken,
             expiresAt: initial.expiresAt, phase: .ready, attempt: nil)
@@ -257,7 +262,7 @@ final class OIDCKeychainTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
-        try store.save(record(generation)); try store.bind(binding(), domainGrant: proof().grant, installation: installation)
+        try installBound(store, installation: installation)
         let resume = try store.resume(installation: marker)
         for changed in ["good", "issuer", "subject", "principal"] {
             let me = try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: [
@@ -284,7 +289,9 @@ final class OIDCKeychainTests: XCTestCase {
             XCTAssertEqual($0 as? OIDCGrantFailure, .refreshInterrupted)
         }
         XCTAssertThrowsError(try OIDCGrantRefresh(resuming: resume))
-        XCTAssertThrowsError(try store.bind(binding(), domainGrant: proof().grant, installation: installation))
+        let spending = try XCTUnwrap(store.load())
+        XCTAssertThrowsError(try store.completeBinding(spending, me: me(), installation: installation,
+                                                        matrixSubject: spending.subject))
         XCTAssertEqual(try store.load()?.phase, .spending)
     }
 
@@ -293,8 +300,7 @@ final class OIDCKeychainTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
-        let proof = try proof()
-        try store.save(record(generation)); try store.bind(proof.binding, domainGrant: proof.grant, installation: installation)
+        try installBound(store, installation: installation)
         let controller = try OIDCGrantRefresh(resuming: store.resume(installation: marker))
         let response = try OIDCTokenResponse.decode(JSONSerialization.data(withJSONObject: ["token_type": "Bearer", "scope": "openid",
             "access_token": "new-access-must-not-escape", "refresh_token": "new-refresh", "expires_in": 120]))

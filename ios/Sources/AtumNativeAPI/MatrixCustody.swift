@@ -8,7 +8,7 @@ public enum MatrixCustodyFailure: Error, Equatable {
 /// Minted only by the bounded authenticated HTTP adapter. It retains the exact
 /// verified grant response, so callers cannot substitute a different token pair.
 public struct MatrixAuthenticatedDevice: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    static let homeserver = "https://chat.atumplatform.com/"
+    public static let homeserver = "https://chat.atumplatform.com/"
     static let whoamiURL = URL(string: homeserver + "_matrix/client/v3/account/whoami")!
     let grant: OIDCVerifiedGrant
     public let userID, deviceID: String
@@ -19,6 +19,12 @@ public struct MatrixAuthenticatedDevice: Sendable, CustomStringConvertible, Cust
             return Self(grant: grant, userID: payload.user, deviceID: payload.device)
         } catch let error as OIDCFailure { throw error }
         catch { throw MatrixCustodyFailure.invalidIdentity }
+    }
+    static func verifySDKWhoami(_ data: Data, session: MatrixStoredSession) throws {
+        let payload = try NativeAPI.decode(Whoami.self, from: data)
+        guard payload.user == session.userID, payload.device == session.deviceID else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
     }
     private struct Whoami: Decodable {
         let user, device: String
@@ -84,18 +90,79 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         guard requestStartedAt.timeIntervalSince1970.isFinite, requestStartedAt.timeIntervalSince1970 >= 0,
               expiry.timeIntervalSince1970.isFinite, expiry.timeIntervalSince1970 < Double(NativeAPI.maximumInteger),
               try load() == nil else { throw MatrixCustodyFailure.storageUnavailable }
-        var bytes = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw MatrixCustodyFailure.storageUnavailable
-        }
+        let passphrase = try Self.newPassphrase()
         let session = MatrixStoredSession(userID: device.userID, deviceID: device.deviceID,
             homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
             accessToken: grant.response.accessToken, refreshToken: grant.refreshToken, expiresAt: expiry)
         let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id, generation: generation,
             issuer: grant.identity.issuer, subject: grant.identity.subject, session: session,
-            passphrase: Data(bytes).base64EncodedString(), phase: .prepared, deviceKeys: nil,
+            passphrase: passphrase, phase: .prepared, deviceKeys: nil,
             refreshAttempt: nil)
         try persist(envelope, replacing: false)
+        return MatrixCustodyTicket(envelope: envelope)
+    }
+
+    public func reserveSDKStore(marker: OIDCInstallationMarker) throws -> String {
+        guard try marker.load()?.generation == generation, try load() == nil else {
+            throw MatrixCustodyFailure.recoveryRequired
+        }
+        return try Self.newPassphrase()
+    }
+
+    private static func newPassphrase() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw MatrixCustodyFailure.storageUnavailable
+        }
+        return Data(bytes).base64EncodedString()
+    }
+
+    /// Stage the exact pair before its next network use. Epoch zero marks a
+    /// pending proof and cannot be promoted to a usable Matrix session.
+    public func stageSDKGrant(_ grant: MatrixSDKGrant, account: OIDCVerifiedGrant, deviceID: String,
+                              passphrase: String, marker: OIDCInstallationMarker) throws -> MatrixCustodyTicket {
+        guard let installation = try marker.load(), installation.generation == generation,
+              try load() == nil else { throw MatrixCustodyFailure.recoveryRequired }
+        guard account.identity.isAuthorizationCode, account.identity.issuer == metadata.issuer,
+              account.identity.audience == clients.domain, account.requestedDeviceID == nil,
+              grant.clientID == clients.matrix, grant.deviceID == deviceID,
+              grant.homeserver == MatrixAuthenticatedDevice.homeserver else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
+        let session = MatrixStoredSession(userID: grant.userID, deviceID: grant.deviceID, homeserver: grant.homeserver,
+            clientID: grant.clientID, accessToken: grant.accessToken, refreshToken: grant.refreshToken,
+            expiresAt: Date(timeIntervalSince1970: 0))
+        let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id, generation: generation,
+            issuer: metadata.issuer, subject: account.identity.subject, session: session, passphrase: passphrase,
+            phase: .prepared, deviceKeys: nil, sdkOAuth: true)
+        try persist(envelope, replacing: false)
+        return MatrixCustodyTicket(envelope: envelope)
+    }
+
+    public func proveSDKGrant(_ pending: MatrixCustodyTicket, account: OIDCVerifiedGrant,
+                              marker: OIDCInstallationMarker, using transport: MASHTTP) async throws -> MatrixCustodyTicket {
+        try recheck(pending, marker: marker)
+        let old = pending.envelope
+        guard old.sdkOAuth == true, old.phase == .prepared, old.session.expiresAt.timeIntervalSince1970 == 0,
+              account.identity.isAuthorizationCode, account.identity.subject == old.subject,
+              account.identity.issuer == old.issuer, account.identity.audience == clients.domain else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
+        let session = old.session
+        let proof = try await transport.matrixBinding(domainAccessToken: account.response.accessToken,
+                                                      matrixAccessToken: session.accessToken)
+        let expiry = try proof.expiry(issuer: old.issuer, subject: old.subject, clientID: clients.matrix,
+                                     deviceID: session.deviceID, now: Date())
+        try recheck(pending, marker: marker)
+        try await transport.verifySDKDevice(session)
+        try Task.checkCancellation()
+        try recheck(pending, marker: marker)
+        let verified = MatrixStoredSession(userID: session.userID, deviceID: session.deviceID, homeserver: session.homeserver,
+            clientID: session.clientID, accessToken: session.accessToken, refreshToken: session.refreshToken, expiresAt: expiry)
+        let envelope = MatrixCustodyRecord.Envelope(version: old.version, installationID: old.installationID,
+            generation: old.generation, issuer: old.issuer, subject: old.subject, session: verified,
+            passphrase: old.passphrase, phase: .prepared, deviceKeys: nil, sdkOAuth: true)
+        try persist(envelope, replacing: true)
         return MatrixCustodyTicket(envelope: envelope)
     }
 
@@ -133,7 +200,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         let store = RefreshStore(keychain: self, marker: marker, installation: installation, identity: envelope)
         return OIDCMatrixResume(store: store, metadata: metadata,
                                 record: Self.grantRecord(envelope),
-                                expectedScope: Self.scope(deviceID: envelope.session.deviceID))
+                                expectedScope: Self.scope(envelope))
     }
 
     /// Renewal may recover a journaled spend. Only a ready access token can
@@ -177,7 +244,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         let installation = OIDCInstallation(id: envelope.installationID, generation: envelope.generation)
         return OIDCMatrixResume(store: RefreshStore(keychain: self, marker: nil, installation: installation, identity: envelope, strictSnapshot: true),
                                metadata: metadata, record: Self.grantRecord(envelope),
-                               expectedScope: Self.scope(deviceID: envelope.session.deviceID),
+                               expectedScope: Self.scope(envelope),
                                cancelOnCallerCancellation: true)
     }
 
@@ -189,12 +256,13 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
                                onReadyWrite: () -> Void = {}) throws -> MatrixCustodyTicket {
         try recheck(ticket, marker: marker)
         guard ticket.envelope.phase == .prepared,
+              ticket.envelope.sdkOAuth != true || ticket.session.expiresAt > Date(),
               MatrixCustodyRecord.validKey(curve25519), MatrixCustodyRecord.validKey(ed25519) else { throw MatrixCustodyFailure.recoveryRequired }
         let old = ticket.envelope
         let ready = MatrixCustodyRecord.Envelope(version: old.version, installationID: old.installationID, generation: old.generation,
             issuer: old.issuer, subject: old.subject, session: old.session, passphrase: old.passphrase,
             phase: .ready, deviceKeys: .init(curve: curve25519, ed: ed25519),
-            refreshAttempt: nil)
+            refreshAttempt: nil, sdkOAuth: old.sdkOAuth)
         try persist(ready, replacing: true, onWrite: onReadyWrite)
         return MatrixCustodyTicket(envelope: ready)
     }
@@ -218,8 +286,9 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         guard envelope == nil || envelope?.generation == generation else { throw MatrixCustodyFailure.recoveryRequired }
         return envelope
     }
-    private static func scope(deviceID: String) -> String {
-        "openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:" + deviceID
+    private static func scope(_ envelope: MatrixCustodyRecord.Envelope) -> String {
+        let prefix = envelope.sdkOAuth == true ? "urn:matrix:client:" : "urn:matrix:org.matrix.msc2967.client:"
+        return "openid " + prefix + "api:* " + prefix + "device:" + envelope.session.deviceID
     }
     private static func grantRecord(_ envelope: MatrixCustodyRecord.Envelope) -> OIDCStoredGrant {
         OIDCStoredGrant(generation: envelope.generation, issuer: envelope.issuer,
@@ -268,7 +337,8 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             installationID: current.installationID, generation: current.generation,
             issuer: current.issuer, subject: current.subject, session: session,
             passphrase: current.passphrase, phase: current.phase,
-            deviceKeys: current.deviceKeys, refreshAttempt: record.attempt, refreshRetryAt: record.retryAt)
+            deviceKeys: current.deviceKeys, refreshAttempt: record.attempt, refreshRetryAt: record.retryAt,
+            sdkOAuth: current.sdkOAuth)
         try persist(updated, replacing: true)
     }
     private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool,

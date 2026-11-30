@@ -9,6 +9,19 @@ import XCTest
 
 @MainActor
 final class MatrixSecurityTests: XCTestCase {
+    #if DEBUG
+    func testSDKOAuthVoidSaveCannotInstallAnUnconfirmedSession() {
+        let session = Session(accessToken: "synthetic-access", refreshToken: "synthetic-refresh",
+            userId: "@synthetic:example.org", deviceId: "EXAMPLEDEVICE", homeserverUrl: "https://example.org/",
+            oauthData: nil, slidingSyncVersion: .native)
+        let delegate = MatrixLiveSessionDelegate(session: nil)
+        XCTAssertThrowsError(try delegate.retrieveSessionFromKeychain(userId: session.userId))
+        delegate.saveSessionInKeychain(session: session)
+        XCTAssertThrowsError(try delegate.retrieveSessionFromKeychain(userId: session.userId))
+        XCTAssertThrowsError(try delegate.confirmInitialSession(session))
+    }
+    #endif
+
     func testSASRequiresMatchingCurrentEmojiAndNativeCompletion() async throws {
         let native = NativeSAS()
         let controller = makeController(native)

@@ -157,5 +157,6 @@ enum MatrixCustodyRecord {
         let deviceKeys: DeviceKeys?
         var refreshAttempt: UUID? = nil
         var refreshRetryAt: Date? = nil
+        var sdkOAuth: Bool? = nil
     }
 }

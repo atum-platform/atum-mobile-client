@@ -30,8 +30,7 @@ enum MASWebAuthFailure: Error, Equatable {
     private let flows: OIDCFlows
     private var session: ASWebAuthenticationSession?
     private var attempt: UUID?
-    private var state: String?
-    private var continuation: CheckedContinuation<OIDCAcceptedCallback, any Error>?
+    private var complete: ((Result<URL, any Error>) -> Void)?
 
     init(anchor: ASPresentationAnchor, flows: OIDCFlows) { self.anchor = anchor; self.flows = flows }
 
@@ -45,30 +44,10 @@ enum MASWebAuthFailure: Error, Equatable {
     func authorize(_ flow: OIDCFlow) async throws -> OIDCAcceptedCallback {
         guard session == nil else { throw OIDCFailure.browserBusy }
         guard flows.isIssued(flow.state) else { throw OIDCFailure.unknownOrUsedState }
-        guard anchor.isKeyWindow, anchor.windowScene?.activationState == .foregroundActive else {
-            flows.cancel(flow.state); throw OIDCFailure.browserUnavailable
-        }
         do {
-            return try await withTaskCancellationHandler {
-                try Task.checkCancellation()
-                return try await withCheckedThrowingContinuation { pending in
-                    let id = UUID()
-                    attempt = id; state = flow.state; continuation = pending
-                    let browser = ASWebAuthenticationSession(url: flow.authorizationURL,
-                        callback: .https(host: MASPublicClients.callback.host!, path: MASPublicClients.callback.path)) { [weak self] url, error in
-                        // Provider/OS errors and callback URLs never enter diagnostics.
-                        let failure = Self.browserFailure(error)
-                        Task { @MainActor in self?.finish(id, url: url, failure: failure) }
-                    }
-                    browser.presentationContextProvider = self
-                    browser.prefersEphemeralWebBrowserSession = false
-                    session = browser
-                    if !browser.start() {
-                        finish(id, url: nil, failure: OIDCFailure.browserUnavailable)
-                    }
-                }
-            } onCancel: {
-                Task { @MainActor [weak self] in self?.cancel(expectedState: flow.state) }
+            return try await present(flow.authorizationURL) { url in
+                do { return try self.flows.consume(url, expectedState: flow.state) }
+                catch OIDCFailure.invalidCallback { throw Self.classifyInvalidCallback(url) }
             }
         } catch {
             // Also handles cancellation before the browser/continuation exists.
@@ -77,35 +56,82 @@ enum MASWebAuthFailure: Error, Equatable {
         }
     }
 
+    #if DEBUG
+    func authorizeSDK(_ url: URL, state: String, issuer: String) async throws -> URL {
+        try await present(url) { callback in
+            guard var parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+                  parts.scheme == "https", parts.host == MASPublicClients.callback.host,
+                  parts.port == nil, parts.user == nil, parts.password == nil,
+                  parts.percentEncodedPath == MASPublicClients.callback.path else {
+                throw Self.classifyInvalidCallback(callback)
+            }
+            let items = parts.queryItems ?? []
+            guard items.count <= 16, Set(items.map(\.name)).count == items.count,
+                  items.first(where: { $0.name == "state" })?.value == state else {
+                throw OIDCFailure.unknownOrUsedState
+            }
+            if let supplied = items.first(where: { $0.name == "iss" }), supplied.value != issuer {
+                throw OIDCFailure.invalidCallback
+            }
+            if let error = items.first(where: { $0.name == "error" }) {
+                guard !items.contains(where: { $0.name == "code" }) else { throw OIDCFailure.invalidCallback }
+                if error.value == "access_denied" { throw OIDCFailure.authorizationDenied }
+                throw OIDCFailure.providerResponseInvalid
+            }
+            guard let code = items.first(where: { $0.name == "code" })?.value,
+                  (1...8192).contains(code.utf8.count),
+                  !code.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                throw OIDCFailure.invalidCallback
+            }
+            parts.fragment = nil
+            guard let checked = parts.url else { throw OIDCFailure.invalidCallback }
+            return checked
+        }
+    }
+    #endif
+
+    private func present<T: Sendable>(_ url: URL, accept: @escaping (URL) throws -> T) async throws -> T {
+        guard session == nil else { throw OIDCFailure.browserBusy }
+        guard anchor.isKeyWindow, anchor.windowScene?.activationState == .foregroundActive else {
+            throw OIDCFailure.browserUnavailable
+        }
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { pending in
+                attempt = id
+                complete = { result in pending.resume(with: result.flatMap { callback in Result { try accept(callback) } }) }
+                let browser = ASWebAuthenticationSession(url: url,
+                    callback: .https(host: MASPublicClients.callback.host!, path: MASPublicClients.callback.path)) { [weak self] url, error in
+                    // Provider/OS errors and callback URLs never enter diagnostics.
+                    let failure = Self.browserFailure(error)
+                    Task { @MainActor in self?.finish(id, url: url, failure: failure) }
+                }
+                browser.presentationContextProvider = self
+                browser.prefersEphemeralWebBrowserSession = false
+                session = browser
+                if !browser.start() {
+                    finish(id, url: nil, failure: OIDCFailure.browserUnavailable)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancel(expected: id) }
+        }
+    }
+
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { anchor }
 
-    func cancel() { cancel(expectedState: state) }
-    private func cancel(expectedState: String?) {
-        guard expectedState != nil, expectedState == state, let attempt else { return }
+    func cancel() { if let attempt { cancel(expected: attempt) } }
+    private func cancel(expected: UUID) {
+        guard expected == attempt else { return }
         let browser = session
-        finish(attempt, url: nil, failure: MASWebAuthFailure.cancelled)
+        finish(expected, url: nil, failure: MASWebAuthFailure.cancelled)
         browser?.cancel()
     }
     private func finish(_ id: UUID, url: URL?, failure: any Error) {
-        guard id == attempt, let pending = continuation, let state else { return }
-        session = nil; attempt = nil; continuation = nil; self.state = nil
-        do {
-            guard let url else { throw failure }
-            pending.resume(returning: try flows.consume(url, expectedState: state))
-        } catch let error as OIDCFailure {
-            flows.cancel(state)
-            if error == .invalidCallback, let url {
-                pending.resume(throwing: Self.classifyInvalidCallback(url))
-            } else {
-                pending.resume(throwing: error)
-            }
-        } catch let error as MASWebAuthFailure {
-            flows.cancel(state)
-            pending.resume(throwing: error)
-        } catch {
-            flows.cancel(state)
-            pending.resume(throwing: OIDCFailure.invalidCallback)
-        }
+        guard id == attempt, let complete else { return }
+        session = nil; attempt = nil; self.complete = nil
+        complete(url.map(Result.success) ?? .failure(failure))
     }
 
     nonisolated private static func browserFailure(_ error: (any Error)?) -> MASWebAuthFailure {

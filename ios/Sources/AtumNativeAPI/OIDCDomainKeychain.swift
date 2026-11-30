@@ -260,21 +260,6 @@ import Security
                              bindingInstallationID: existing?.bindingInstallationID), replacing: existing != nil)
     }
 
-    public func bind(_ verified: OIDCAccountBinding, domainGrant: OIDCVerifiedGrant, installation: OIDCInstallation) throws {
-        guard let existing = try loadEnvelope(), existing.revoking != true, existing.grant.phase == .ready,
-              installation.generation == generation, verified.issuer == issuer,
-              verified.matrixClientID == matrixClientID, verified.domainClientID == clientID,
-              domainGrant.identity.issuer == issuer, domainGrant.identity.subject == verified.subject,
-              domainGrant.identity.audience == clientID,
-              domainGrant.response.accessToken == existing.grant.accessToken,
-              domainGrant.refreshToken == existing.grant.refreshToken,
-              verified.subject == existing.grant.subject else { throw OIDCGrantFailure.invalidIdentity }
-        let binding = BoundAccount(installationID: installation.id, generation: generation, issuer: verified.issuer,
-            subject: verified.subject, principal: verified.principal, matrixClientID: matrixClientID, domainClientID: clientID)
-        guard existing.binding == nil || existing.binding == binding else { throw OIDCGrantFailure.invalidIdentity }
-        if existing.binding == binding { return }
-        try persist(Envelope(version: 1, grant: existing.grant, binding: binding), replacing: true)
-    }
 
     /// Returns local provenance, never a new VerifiedOIDCIdentity. A fresh
     /// install, unbound fixture record or interrupted spend cannot resume.
@@ -325,16 +310,6 @@ import Security
         try deleteRecord()
     }
 
-    /// Move a legacy unbound record before dispatch. A failed acknowledgement
-    /// leaves any replayable tokens in the private quarantine namespace.
-    public func revokeUnbound(using transport: MASHTTP) async throws {
-        if let current = try loadEnvelope() {
-            guard current.binding == nil else { throw OIDCGrantFailure.invalidIdentity }
-            try quarantineActiveGeneration()
-        }
-        try await Self.replayQuarantine(using: transport, clients: clientID, metadata: metadata,
-                                        generation: generation, operations: operations)
-    }
 
     func cleanUpFailedGrant(_ grant: OIDCStoredGrant, using transport: MASHTTP,
                             revocations: OIDCRevocationJournal?) async {
@@ -400,7 +375,7 @@ import Security
 
     private static var replaying: Set<String> = []
 
-    private static func replayQuarantine(using transport: MASHTTP, clients: String, metadata: MASMetadata,
+    static func replayQuarantine(using transport: MASHTTP, clients: String, metadata: MASMetadata,
                                          generation: UUID? = nil, labels: [String]? = nil,
                                          operations: any OIDCKeychainOperations) async throws {
         let accounts: [String]

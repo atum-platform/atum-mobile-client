@@ -252,8 +252,6 @@ final class OIDCTests: XCTestCase {
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(registry.activeCount, 1)
         XCTAssertThrowsError(try registry.consume(callback(matrix)))
-        try matrix.checkWhoAmI(deviceID: "P2-DEVICE")
-        XCTAssertThrowsError(try matrix.checkWhoAmI(deviceID: "OTHER"))
         XCTAssertThrowsError(try registry.begin(.matrix(deviceID: "* openid"), clients: client, metadata: metadata))
         registry.cancel(domain.state)
         XCTAssertEqual(registry.activeCount, 0)
@@ -366,16 +364,11 @@ final class OIDCTests: XCTestCase {
         XCTAssertThrowsError(try OIDCVerifier.verify(jwt(claims(flow), key: key), jwks: duplicate, for: flow, metadata: metadata, now: Date(timeIntervalSince1970: 100)))
     }
 
-    @MainActor func testThreeWayVerifiedBindingAndDomainIndependence() throws {
-        let registry = OIDCFlows(), metadata = try metadata(), client = try clients(), key = P256.Signing.PrivateKey(), keys = try jwks(key)
-        let matrix = try registry.begin(.matrix(deviceID: "P2-DEVICE"), clients: client, metadata: metadata)
-        let domain = try registry.begin(.domain, clients: client, metadata: metadata)
-        let matrixID = try OIDCVerifier.verify(jwt(claims(matrix), key: key), jwks: keys, for: matrix, metadata: metadata, now: Date(timeIntervalSince1970: 100))
-        let domainID = try OIDCVerifier.verify(jwt(claims(domain), key: key), jwks: keys, for: domain, metadata: metadata, now: Date(timeIntervalSince1970: 100))
-        func me(_ subject: String) throws -> OIDCMe {
-            try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: ["issuer": metadata.issuer, "subject": subject, "principal": "00000000-0000-4000-8000-038d3d87b15e"]))
-        }
-        let binding = try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: me("synthetic-subject"), clients: client)
+    func testDomainLifecycleAndOptionalBetaFlag() throws {
+        let metadata = try metadata(), clients = try self.clients()
+        let principal = try NativeID("00000000-0000-4000-8000-038d3d87b15e")
+        let binding = OIDCAccountBinding(issuer: metadata.issuer, subject: "synthetic-subject", principal: principal,
+                                         matrixClientID: clients.matrix, domainClientID: clients.domain)
         // Platform #946: `/me` gains `betaFeatures`; older servers omit it.
         func meJSON(_ extra: [String: Any]) throws -> OIDCMe {
             var body: [String: Any] = ["issuer": metadata.issuer, "subject": "synthetic-subject", "principal": "00000000-0000-4000-8000-038d3d87b15e"]
@@ -385,15 +378,11 @@ final class OIDCTests: XCTestCase {
         XCTAssertFalse(try meJSON([:]).betaFeatures)
         XCTAssertTrue(try meJSON(["betaFeatures": true]).betaFeatures)
         XCTAssertFalse(try meJSON(["betaFeatures": false]).betaFeatures)
-        XCTAssertNoThrow(try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: meJSON(["betaFeatures": true]), clients: client))
         XCTAssertThrowsError(try meJSON(["betaFeatures": "yes"]))
-        XCTAssertThrowsError(try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: me("another-subject"), clients: client))
-        XCTAssertThrowsError(try OIDCAccountBinding.bind(matrix: domainID, domain: matrixID, me: me("synthetic-subject"), clients: client))
         var lifecycle = OIDCDomainLifecycle()
         XCTAssertFalse(lifecycle.activate(binding))
         XCTAssertTrue(lifecycle.start()); XCTAssertTrue(lifecycle.activate(binding))
         XCTAssertTrue(lifecycle.revokedElsewhere()); XCTAssertEqual(lifecycle.state, .reauthRequired)
-        XCTAssertEqual(matrixID.subject, "synthetic-subject") // Domain has no Matrix teardown operation.
         XCTAssertTrue(lifecycle.start()); XCTAssertTrue(lifecycle.cancel()); XCTAssertEqual(lifecycle.state, .signedOut)
         XCTAssertNil(lifecycle.binding)
     }

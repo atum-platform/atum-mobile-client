@@ -116,6 +116,9 @@ final class LiveAppModel {
         }
     }()
     private(set) var stage: LiveAppStage = .booting
+    #if DEBUG
+    @ObservationIgnored private var sdkMatrixLoginFailed = false
+    #endif
     private let betaFeatureState = AccountBetaFeatures()
     /// Account-scoped presentation flag from the native /me response.
     var betaFeatures: Bool {
@@ -1175,6 +1178,9 @@ final class LiveAppModel {
             if usesLiveAccountCleanup { await clearAccountCaches(accountID: nil) }
             signOutInProgress = false
             signInRetryUntil = nil
+            #if DEBUG
+            sdkMatrixLoginFailed = false
+            #endif
             stage = .signedOut(nil)
             LiveAuthDiagnostics.recordSuccess(phase: "stranded_session_archive")
             return .signedOut
@@ -5635,6 +5641,13 @@ final class LiveAppModel {
 
     func retryBootstrap() async {
         guard !isBusy, !signOutInProgress, bootstrapTask == nil else { return }
+        #if DEBUG
+        if sdkMatrixLoginFailed {
+            guard signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
+            if case .signedOut = await signOutFromStatus(confirmedRecoverySaved: false) { await signIn() }
+            return
+        }
+        #endif
         lastLaunchAttemptAt = Date()
         await runBootstrap(retryingFrom: stage)
     }
@@ -5750,6 +5763,12 @@ final class LiveAppModel {
     func signIn() async {
         guard case .signedOut = stage, !signOutInProgress, bootstrapTask == nil,
               signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
+        #if DEBUG
+        if AtumDebugLaunch.sdkMatrixLoginPilot, authFixture == nil {
+            await signInWithSDK()
+            return
+        }
+        #endif
         stage = .authorizingMatrix
         LiveAuthDiagnostics.clear()
         var failurePhase: StaticString = "matrix_preflight"
@@ -5856,6 +5875,59 @@ final class LiveAppModel {
             }
         }
     }
+
+    #if DEBUG
+    private func signInWithSDK() async {
+        stage = .authorizingDomain
+        LiveAuthDiagnostics.clear()
+        sdkMatrixLoginFailed = false
+        var phase: StaticString = "sdk_matrix_preflight"
+        do {
+            _ = try localSignOut?.resumePending()
+            try requireCleanSignInNamespace()
+            let (clients, metadata) = try await authenticationConfiguration()
+            try requireCleanSignInNamespace()
+            let reader = signInReader(clients: clients, metadata: metadata)
+            try reader.requireAbsent()
+            let presenter = try makeMASPresenter()
+            guard let oidcRevocations else { throw MatrixCustodyFailure.storageUnavailable }
+            let installation = try marker.createForExplicitSignIn(generation: UUID())
+            let (sessionStore, domainStore) = signInStores(generation: installation.generation,
+                                                          clients: clients, metadata: metadata)
+            let signIn = presenter.signIn(clients: clients, metadata: metadata, transport: transport,
+                                          revocations: oidcRevocations)
+            phase = "sdk_matrix_account_grant"
+            let account = try await signIn.stageAccountForSDKBinding(installation: installation, store: domainStore) {
+                guard try self.marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
+            }
+            phase = "sdk_matrix_authorization"
+            stage = .authorizingMatrix
+            let (runtime, domain) = try await MatrixLiveRuntime.createFromSDK(deviceID: Self.newDeviceID(), account: account,
+                clients: clients, metadata: metadata, presenter: presenter, transport: transport, revocations: oidcRevocations,
+                installation: installation, store: sessionStore, marker: marker, recoveryStore: recovery,
+                directories: MatrixStoreDirectory(), reader: reader) { prepared in
+                    phase = "sdk_matrix_account_binding"
+                    self.stage = .preparingDevice
+                    return try await signIn.finishAccountForSDKBinding(matrix: prepared, installation: installation,
+                        store: domainStore) { try sessionStore.recheck(prepared, marker: self.marker) }
+                }
+            let signedIn = Context(installation: installation, sessionStore: sessionStore, domainStore: domainStore,
+                                   runtime: runtime, domainRefresh: domain.refresh)
+            context = signedIn
+            publishSignedIn(signedIn, betaFeatures: domain.betaFeatures)
+            LiveReporting.shared.signInCompleted()
+            LiveAuthDiagnostics.recordSuccess(phase: "sdk_matrix_authorization")
+        } catch {
+            LiveAuthDiagnostics.record(phase: phase, error: error)
+            let notice = rememberRetryWindow(Self.initialNotice(error) ?? .failed)
+            if notice == .cancelled { LiveReporting.shared.signInCancelled() }
+            else { LiveReporting.shared.signInFailed() }
+            sdkMatrixLoginFailed = true
+            launchFailureOutcome = .retryLaunch
+            stage = .unavailable
+        }
+    }
+    #endif
 
     private func requireDomainInstallation(_ current: Context) throws {
         guard !signOutInProgress, context?.installation == current.installation,
@@ -6165,12 +6237,15 @@ final class LiveAppModel {
         #if DEBUG
         if let authFixture { return authFixture.signIn(clients, metadata) }
         #endif
+        return try makeMASPresenter()
+            .signIn(clients: clients, metadata: metadata, transport: transport, revocations: oidcRevocations)
+    }
+
+    private func makeMASPresenter() throws -> MASWebAuthPresenter {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let anchor = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow,
               anchor.isKeyWindow else { throw OIDCFailure.browserUnavailable }
-        let flows = OIDCFlows()
-        return MASWebAuthPresenter(anchor: anchor, flows: flows)
-            .signIn(clients: clients, metadata: metadata, transport: transport, revocations: oidcRevocations)
+        return MASWebAuthPresenter(anchor: anchor, flows: OIDCFlows())
     }
 
     private func replayPendingOIDCRevocations() {

@@ -80,6 +80,13 @@ enum LiveAuthDiagnostics {
     /// Closed classification of an error. It never includes the error's
     /// message, URL, identity or any credential.
     nonisolated static func code(_ error: any Error) -> String {
+        if let value = error as? MatrixSDKBindingFailure {
+            return switch value {
+            case .malformed: "matrix_binding_malformed"
+            case .mismatch: "matrix_binding_mismatch"
+            case .refused: "matrix_binding_refused"
+            }
+        }
         if let value = error as? MASWebAuthFailure {
             return switch value {
             case .cancelled: "browser_cancelled"
