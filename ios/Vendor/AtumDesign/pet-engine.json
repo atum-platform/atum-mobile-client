@@ -1,0 +1,735 @@
+{
+  "bundledPets": [
+    "gigi",
+    "cookie",
+    "bailey",
+    "mochi"
+  ],
+  "leap": {
+    "driftPx": 16,
+    "durationMs": 460,
+    "runUpMinPx": 40
+  },
+  "poses": {
+    "aliases": {
+      "carried": [
+        "carried"
+      ],
+      "failed": [
+        "failed"
+      ],
+      "idle": [
+        "idle"
+      ],
+      "jump": [
+        "jump",
+        "jumping"
+      ],
+      "lounging": [
+        "lounging"
+      ],
+      "review": [
+        "review"
+      ],
+      "run": [
+        "run",
+        "running"
+      ],
+      "sleep": [
+        "sleep"
+      ],
+      "waiting": [
+        "waiting"
+      ],
+      "wave": [
+        "wave",
+        "waving"
+      ]
+    },
+    "fallbacks": {
+      "carried": "idle",
+      "lounging": "waiting",
+      "sleep": "lounging"
+    }
+  },
+  "profiles": {
+    "float": {
+      "dwell": {
+        "maxMs": 18000,
+        "meanMs": 6000,
+        "minMs": 2500
+      },
+      "gestureChance": 0.18,
+      "gestureWeights": [
+        {
+          "pose": "waiting",
+          "weight": 0.5
+        },
+        {
+          "pose": "review",
+          "weight": 0.15
+        },
+        {
+          "pose": "wave",
+          "weight": 0.15
+        },
+        {
+          "pose": "lounging",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.1
+        }
+      ],
+      "hopChance": 0.2,
+      "hopHeight": 8,
+      "locomotion": "float",
+      "perchGestureWeights": [
+        {
+          "pose": "lounging",
+          "weight": 0.5
+        },
+        {
+          "pose": "waiting",
+          "weight": 0.25
+        },
+        {
+          "pose": "review",
+          "weight": 0.1
+        },
+        {
+          "pose": "wave",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.05
+        }
+      ],
+      "restChance": 0.75,
+      "routineChance": 0.1,
+      "routines": [
+        {
+          "name": "settle",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "end"
+            },
+            {
+              "kind": "pose",
+              "ms": 7000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 2200,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            }
+          ]
+        },
+        {
+          "name": "stretch",
+          "steps": [
+            {
+              "kind": "pose",
+              "ms": 5000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 1200,
+              "pose": "jump"
+            },
+            {
+              "kind": "walk",
+              "to": "far"
+            }
+          ]
+        },
+        {
+          "name": "patrol",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "far"
+            },
+            {
+              "kind": "pose",
+              "ms": 2000,
+              "pose": "waiting"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            },
+            {
+              "kind": "pose",
+              "ms": 1600,
+              "pose": "waiting"
+            }
+          ]
+        },
+        {
+          "name": "lookout",
+          "steps": [
+            {
+              "kind": "hop"
+            },
+            {
+              "kind": "pose",
+              "ms": 2400,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "pose",
+              "ms": 6000,
+              "pose": "lounging"
+            }
+          ]
+        }
+      ],
+      "speedPxPerSecond": 32
+    },
+    "fly": {
+      "dwell": {
+        "maxMs": 13000,
+        "meanMs": 4200,
+        "minMs": 1500
+      },
+      "gestureChance": 0.18,
+      "gestureWeights": [
+        {
+          "pose": "waiting",
+          "weight": 0.5
+        },
+        {
+          "pose": "review",
+          "weight": 0.15
+        },
+        {
+          "pose": "wave",
+          "weight": 0.15
+        },
+        {
+          "pose": "lounging",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.1
+        }
+      ],
+      "hopChance": 0.2,
+      "hopHeight": 32,
+      "locomotion": "fly",
+      "perchGestureWeights": [
+        {
+          "pose": "lounging",
+          "weight": 0.5
+        },
+        {
+          "pose": "waiting",
+          "weight": 0.25
+        },
+        {
+          "pose": "review",
+          "weight": 0.1
+        },
+        {
+          "pose": "wave",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.05
+        }
+      ],
+      "restChance": 0.5,
+      "routineChance": 0.1,
+      "routines": [
+        {
+          "name": "settle",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "end"
+            },
+            {
+              "kind": "pose",
+              "ms": 7000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 2200,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            }
+          ]
+        },
+        {
+          "name": "stretch",
+          "steps": [
+            {
+              "kind": "pose",
+              "ms": 5000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 1200,
+              "pose": "jump"
+            },
+            {
+              "kind": "walk",
+              "to": "far"
+            }
+          ]
+        },
+        {
+          "name": "patrol",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "far"
+            },
+            {
+              "kind": "pose",
+              "ms": 2000,
+              "pose": "waiting"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            },
+            {
+              "kind": "pose",
+              "ms": 1600,
+              "pose": "waiting"
+            }
+          ]
+        },
+        {
+          "name": "lookout",
+          "steps": [
+            {
+              "kind": "hop"
+            },
+            {
+              "kind": "pose",
+              "ms": 2400,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "pose",
+              "ms": 6000,
+              "pose": "lounging"
+            }
+          ]
+        }
+      ],
+      "speedPxPerSecond": 72
+    },
+    "hop": {
+      "dwell": {
+        "maxMs": 13000,
+        "meanMs": 4200,
+        "minMs": 1500
+      },
+      "gestureChance": 0.18,
+      "gestureWeights": [
+        {
+          "pose": "waiting",
+          "weight": 0.5
+        },
+        {
+          "pose": "review",
+          "weight": 0.15
+        },
+        {
+          "pose": "wave",
+          "weight": 0.15
+        },
+        {
+          "pose": "lounging",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.1
+        }
+      ],
+      "hopChance": 0.2,
+      "hopHeight": 18,
+      "locomotion": "hop",
+      "perchGestureWeights": [
+        {
+          "pose": "lounging",
+          "weight": 0.5
+        },
+        {
+          "pose": "waiting",
+          "weight": 0.25
+        },
+        {
+          "pose": "review",
+          "weight": 0.1
+        },
+        {
+          "pose": "wave",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.05
+        }
+      ],
+      "restChance": 0.55,
+      "routineChance": 0.1,
+      "routines": [
+        {
+          "name": "settle",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "end"
+            },
+            {
+              "kind": "pose",
+              "ms": 7000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 2200,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            }
+          ]
+        },
+        {
+          "name": "stretch",
+          "steps": [
+            {
+              "kind": "pose",
+              "ms": 5000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 1200,
+              "pose": "jump"
+            },
+            {
+              "kind": "walk",
+              "to": "far"
+            }
+          ]
+        },
+        {
+          "name": "patrol",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "far"
+            },
+            {
+              "kind": "pose",
+              "ms": 2000,
+              "pose": "waiting"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            },
+            {
+              "kind": "pose",
+              "ms": 1600,
+              "pose": "waiting"
+            }
+          ]
+        },
+        {
+          "name": "lookout",
+          "steps": [
+            {
+              "kind": "hop"
+            },
+            {
+              "kind": "pose",
+              "ms": 2400,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "pose",
+              "ms": 6000,
+              "pose": "lounging"
+            }
+          ]
+        }
+      ],
+      "speedPxPerSecond": 60
+    },
+    "walk": {
+      "dwell": {
+        "maxMs": 13000,
+        "meanMs": 4200,
+        "minMs": 1500
+      },
+      "gestureChance": 0.18,
+      "gestureWeights": [
+        {
+          "pose": "waiting",
+          "weight": 0.5
+        },
+        {
+          "pose": "review",
+          "weight": 0.15
+        },
+        {
+          "pose": "wave",
+          "weight": 0.15
+        },
+        {
+          "pose": "lounging",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.1
+        }
+      ],
+      "hopChance": 0.2,
+      "hopHeight": 24,
+      "locomotion": "walk",
+      "perchGestureWeights": [
+        {
+          "pose": "lounging",
+          "weight": 0.5
+        },
+        {
+          "pose": "waiting",
+          "weight": 0.25
+        },
+        {
+          "pose": "review",
+          "weight": 0.1
+        },
+        {
+          "pose": "wave",
+          "weight": 0.1
+        },
+        {
+          "pose": "jump",
+          "weight": 0.05
+        }
+      ],
+      "restChance": 0.62,
+      "routineChance": 0.1,
+      "routines": [
+        {
+          "name": "settle",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "end"
+            },
+            {
+              "kind": "pose",
+              "ms": 7000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 2200,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            }
+          ]
+        },
+        {
+          "name": "stretch",
+          "steps": [
+            {
+              "kind": "pose",
+              "ms": 5000,
+              "pose": "lounging"
+            },
+            {
+              "kind": "pose",
+              "ms": 1200,
+              "pose": "jump"
+            },
+            {
+              "kind": "walk",
+              "to": "far"
+            }
+          ]
+        },
+        {
+          "name": "patrol",
+          "steps": [
+            {
+              "kind": "walk",
+              "to": "far"
+            },
+            {
+              "kind": "pose",
+              "ms": 2000,
+              "pose": "waiting"
+            },
+            {
+              "kind": "walk",
+              "to": "back"
+            },
+            {
+              "kind": "pose",
+              "ms": 1600,
+              "pose": "waiting"
+            }
+          ]
+        },
+        {
+          "name": "lookout",
+          "steps": [
+            {
+              "kind": "hop"
+            },
+            {
+              "kind": "pose",
+              "ms": 2400,
+              "pose": "waiting"
+            },
+            {
+              "kind": "pose",
+              "ms": 1400,
+              "pose": "review"
+            },
+            {
+              "kind": "pose",
+              "ms": 6000,
+              "pose": "lounging"
+            }
+          ]
+        }
+      ],
+      "speedPxPerSecond": 48
+    }
+  },
+  "roam": {
+    "controlGapPx": 8,
+    "defaultHeightPx": 96,
+    "maxHeightPx": 180,
+    "referencePx": 208,
+    "sizeExponent": 0.4,
+    "stridePerLoop": 0.8
+  },
+  "scale": {
+    "default": 1,
+    "drawDefault": 0.33
+  },
+  "schemaVersion": 1,
+  "sleepAfterMs": 180000,
+  "sources": [
+    "apps/desktop/shared/atum-account-preferences.ts",
+    "apps/desktop/shared/matrix-pet.ts",
+    "apps/desktop/shared/pet-engine/behaviour.ts",
+    "apps/desktop/shared/pet-engine/decide.ts",
+    "apps/desktop/shared/pet-engine/lane.ts",
+    "apps/desktop/shared/pet-engine/profile.ts",
+    "apps/desktop/shared/pet.ts"
+  ],
+  "stage": {
+    "maxHeight": {
+      "lane": 220,
+      "overlay": 260,
+      "window": 240
+    },
+    "referenceOpaqueRatio": 0.5721153846153846
+  },
+  "stroll": {
+    "minFraction": 0.45,
+    "minPx": 110,
+    "towardRoom": 0.85
+  },
+  "tempo": {
+    "idle": {
+      "max": 1.15,
+      "min": 0.9
+    },
+    "jump": {
+      "max": 1,
+      "min": 1
+    },
+    "lounging": {
+      "max": 1.5,
+      "min": 1.25
+    },
+    "review": {
+      "max": 1.1,
+      "min": 1
+    },
+    "run": {
+      "max": 1,
+      "min": 1
+    },
+    "waiting": {
+      "max": 1.2,
+      "min": 1
+    },
+    "wave": {
+      "max": 1.05,
+      "min": 0.95
+    }
+  }
+}

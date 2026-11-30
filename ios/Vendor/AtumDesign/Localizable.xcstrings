@@ -37765,6 +37765,142 @@
         }
       }
     },
+    "desktop.settings.appearance.pet.off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフ"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉"
+          }
+        }
+      }
+    },
+    "desktop.settings.appearance.pet.on": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オン"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟"
+          }
+        }
+      }
+    },
+    "desktop.settings.appearance.pet.roamDesc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Let the pet wander the window on its own while idle."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アイドル中にペットがウィンドウ内を自由に歩き回ります。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Let the pet wander the window on its own while idle."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空闲时让宠物自己在窗口内四处走动。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閒置時讓寵物自己在視窗內四處走動。"
+          }
+        }
+      }
+    },
+    "desktop.settings.appearance.pet.roamTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roam"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "散歩"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roam"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "漫游"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "漫遊"
+          }
+        }
+      }
+    },
     "desktop.surfaces.comingSoon": {
       "localizations": {
         "en": {
@@ -112839,6 +112975,550 @@
         }
       }
     },
+    "src.matrix.mobile-copy.mobilePhoneCopy.appleLinkBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You’ll be able to sign in to this Atum account with Apple. Your current way to sign in keeps working."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Atum アカウントに Apple でサインインできるようになります。現在のサインイン方法も引き続き使えます。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bạn sẽ có thể đăng nhập vào tài khoản Atum này bằng Apple. Cách đăng nhập hiện tại vẫn dùng được."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你将可以通过 Apple 登录此 Atum 账号。当前的登录方式仍然可用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你將可以透過 Apple 登入此 Atum 帳號。目前的登入方式仍可使用。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.appleLinkDone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple is connected. You can now sign in with Apple."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple を接続しました。Apple でサインインできるようになりました。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã kết nối Apple. Giờ bạn có thể đăng nhập bằng Apple."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接 Apple。现在你可以通过 Apple 登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已連結 Apple。現在你可以透過 Apple 登入。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.appleLinkFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple wasn’t connected. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple を接続できませんでした。もう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa kết nối được Apple. Hãy thử lại."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能连接 Apple。请重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能連結 Apple。請重試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.appleLinkTaken": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Apple Account is already connected to another Atum account. Nothing was changed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Apple アカウントはすでに別の Atum アカウントに接続されています。変更は行われていません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tài khoản Apple này đã được kết nối với một tài khoản Atum khác. Chưa có gì thay đổi."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Apple 账户已连接到另一个 Atum 账号。没有任何更改。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Apple 帳號已連結到另一個 Atum 帳號。沒有任何變更。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.appleLinkTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Apple to this account?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアカウントに Apple を接続しますか？"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết nối Apple với tài khoản này?"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 Apple 连接到此账号？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將 Apple 連結到此帳號？"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.appleLinkWrongAccount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That sign-in reached a different Atum account. Nothing was connected. Try again while signed in to this account."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別の Atum アカウントにサインインしました。何も接続されていません。このアカウントにサインインした状態で、もう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lần đăng nhập đó vào một tài khoản Atum khác. Chưa kết nối gì. Hãy thử lại khi đang đăng nhập vào tài khoản này."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录的是另一个 Atum 账号，未连接任何内容。请在登录此账号的状态下重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登入的是另一個 Atum 帳號，未連結任何內容。請在登入此帳號的狀態下重試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.connectApple": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Apple"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple を接続"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết nối Apple"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接 Apple"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連結 Apple"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionAlreadyRequested": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deletion was already requested for this account."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアカウントの削除はすでに申請されています。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tài khoản này đã được yêu cầu xóa."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此账号已提交删除请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此帳號已送出刪除要求。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionBalance": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your balance: %1$@ Protons"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残高：%1$@ Protons"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Số dư của bạn: %1$@ Proton"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的余额：%1$@ Proton"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的餘額：%1$@ Proton"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionBlockedTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Before you delete your account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントを削除する前に"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trước khi xóa tài khoản"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除账号之前"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除帳號之前"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionCheckProgress": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check progress"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進行状況を確認"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểm tra tiến độ"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看进度"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看進度"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionCompleteBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can close this screen."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この画面は閉じてかまいません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bạn có thể đóng màn hình này."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你可以关闭此页面。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你可以關閉此頁面。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionCompletesBy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completes by %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ までに完了"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoàn tất chậm nhất vào %1$@"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最迟 %1$@ 完成"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最遲 %1$@ 完成"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionConfirmBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This can’t be undone. You’ll be signed out and won’t be able to sign in to this account again. Everything under “To be deleted” will be deleted, and what’s listed under “Retained” is kept as described."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この操作は取り消せません。サインアウトされ、このアカウントには二度とサインインできなくなります。「削除される項目」の内容は削除され、「保持される項目」の内容は記載のとおり保持されます。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bạn không thể hoàn tác. Bạn sẽ bị đăng xuất và không thể đăng nhập lại vào tài khoản này. Mọi mục trong “Nội dung sẽ xóa” sẽ bị xóa, còn các mục trong “Nội dung được giữ” được giữ lại như đã nêu."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此操作无法撤销。你将被退出登录，并且无法再登录此账号。“将删除的内容”中列出的内容将被删除，“保留的内容”中列出的内容会按说明保留。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此操作無法復原。你將被登出，並且無法再登入此帳號。「將刪除的內容」中列出的內容將被刪除，「保留的內容」中列出的內容會按說明保留。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionContact": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lost track of a deletion, or have a question about one? Write to privacy@atumplatform.com."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除の状況がわからない場合や質問がある場合は、privacy@atumplatform.com までご連絡ください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mất dấu yêu cầu xóa hoặc có thắc mắc? Hãy viết cho privacy@atumplatform.com."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到删除进度或有疑问？请发邮件至 privacy@atumplatform.com。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到刪除進度或有疑問？請寄信至 privacy@atumplatform.com。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deletion wasn’t requested. Nothing was changed. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除は申請されませんでした。変更は行われていません。もう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa gửi được yêu cầu xóa. Chưa có gì thay đổi. Hãy thử lại."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能提交删除请求。没有任何更改。请重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能送出刪除要求。沒有任何變更。請重試。"
+          }
+        }
+      }
+    },
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionHelp": {
       "localizations": {
         "en": {
@@ -112873,6 +113553,278 @@
         }
       }
     },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionProgressCheckFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t check progress. Deletion continues. Try again later."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進行状況を確認できませんでした。削除は続行されます。しばらくしてからもう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không kiểm tra được tiến độ. Quá trình xóa vẫn tiếp tục. Hãy thử lại sau."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法查看进度。删除仍在继续。请稍后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法查看進度。刪除仍在繼續。請稍後重試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionRateLimited": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many attempts. Wait a moment, then try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "試行回数が多すぎます。少し待ってから、もう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bạn đã thử quá nhiều lần. Hãy đợi một lát rồi thử lại."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尝试次数过多。请稍候再试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "嘗試次數過多。請稍候再試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionReauthWrongAccount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That sign-in reached a different account. Sign in with the account you want to delete."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のアカウントにサインインしました。削除したいアカウントでサインインしてください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lần đăng nhập đó vào một tài khoản khác. Hãy đăng nhập bằng tài khoản bạn muốn xóa."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录的是另一个账号。请使用你要删除的账号登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登入的是另一個帳號。請使用你要刪除的帳號登入。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionRefundAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request a refund"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返金を申請"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yêu cầu hoàn tiền"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "申请退款"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "申請退款"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionRefundEligible": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A purchase may be eligible for a refund. If you’d like a refund, you can request one before deleting."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返金の対象となる可能性のある購入があります。返金をご希望の場合は、削除する前に申請できます。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Một giao dịch mua có thể đủ điều kiện hoàn tiền. Nếu muốn hoàn tiền, bạn có thể yêu cầu trước khi xóa tài khoản."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一笔购买可能符合退款条件。如果你想退款，可以在删除账号前申请。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一筆購買可能符合退款條件。如果你想退款，可以在刪除帳號前申請。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionStatusFailed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load the deletion details. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除の詳細を読み込めませんでした。もう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không tải được thông tin xóa tài khoản. Hãy thử lại."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载删除详情。请重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法載入刪除詳情。請重試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionSubmitting": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requesting deletion…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除を申請しています…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang gửi yêu cầu xóa…"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在提交删除请求…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在送出刪除要求…"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionTimeline": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "We aim to finish within 24 hours. Deletion always completes within 30 days."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "24 時間以内の完了を目指しています。削除は必ず 30 日以内に完了します。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chúng tôi cố gắng hoàn tất trong 24 giờ. Việc xóa luôn hoàn tất trong vòng 30 ngày."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我们力争在 24 小时内完成。删除最迟会在 30 天内完成。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我們力求在 24 小時內完成。刪除最遲會在 30 天內完成。"
+          }
+        }
+      }
+    },
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionTitle": {
       "localizations": {
         "en": {
@@ -112903,6 +113855,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "刪除帳號？"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account deletion isn’t available right now. Try again later."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在アカウントを削除できません。しばらくしてからもう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiện chưa thể xóa tài khoản. Hãy thử lại sau."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前无法删除账号。请稍后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前無法刪除帳號。請稍後重試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionUnconfirmed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "We couldn’t confirm your request. Your account may already be scheduled for deletion. Try again to find out. Trying again won’t send a second request."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "申請を確認できませんでした。アカウントの削除がすでに予定されている可能性があります。もう一度お試しいただくと確認できます。再試行しても申請が二重になることはありません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa xác nhận được yêu cầu của bạn. Tài khoản có thể đã được lên lịch xóa. Hãy thử lại để kiểm tra. Thử lại sẽ không gửi thêm yêu cầu thứ hai."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认你的请求。你的账号可能已安排删除。请重试以确认。重试不会提交第二个请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法確認你的要求。你的帳號可能已排定刪除。請重試以確認。重試不會送出第二個要求。"
           }
         }
       }
@@ -113957,6 +114977,346 @@
           "stringUnit": {
             "state": "translated",
             "value": "這把金鑰可在你下次登入時重新開啟舊訊息。請先在安全的位置儲存一份副本。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInAppleRefused": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple didn’t complete the sign-in. Try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple でのサインインが完了しませんでした。もう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple chưa hoàn tất đăng nhập. Hãy thử lại."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 未完成登录。请重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 未完成登入。請重試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInAppleUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in with Apple isn’t available right now. Try again later, or use another way to sign in."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在「Appleでサインイン」は利用できません。しばらくしてからもう一度お試しいただくか、別の方法でサインインしてください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiện chưa thể Đăng nhập bằng Apple. Hãy thử lại sau hoặc dùng cách đăng nhập khác."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“通过 Apple 登录”目前不可用。请稍后重试，或使用其他方式登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「使用 Apple 登入」目前無法使用。請稍後重試，或使用其他方式登入。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInEmailInUseAction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to your account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントにサインイン"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đăng nhập vào tài khoản của bạn"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录你的账号"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登入你的帳號"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInEmailInUseBody": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This email already belongs to an Atum account. Sign in to that account, then connect Apple in Settings › Account."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメールアドレスはすでに Atum アカウントで使われています。そのアカウントにサインインしてから、設定 › アカウントで Apple を接続してください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Email này đã thuộc về một tài khoản Atum. Hãy đăng nhập vào tài khoản đó, rồi kết nối Apple trong Cài đặt › Tài khoản."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此邮箱已属于一个 Atum 账号。请登录该账号，然后在“设置 › 账号”中连接 Apple。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此電子郵件已屬於一個 Atum 帳號。請登入該帳號，然後在「設定 › 帳號」中連結 Apple。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInEmailInUseTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You already have an Atum account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum アカウントをすでにお持ちです"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bạn đã có tài khoản Atum"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你已有 Atum 账号"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你已有 Atum 帳號"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInFinishAccount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish account sign-in"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントのサインインを完了"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hoàn tất đăng nhập tài khoản"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成账号登录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成帳號登入"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInFinishingAccount": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finishing sign-in with your Atum account"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum アカウントでのサインインを完了しています"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang hoàn tất đăng nhập bằng tài khoản Atum"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在使用你的 Atum 账号完成登录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在使用你的 Atum 帳號完成登入"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInMethodConnected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続済み"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã kết nối"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已連結"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInMethodsHelp": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can sign in to this account with any connected method."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続済みのどの方法でも、このアカウントにサインインできます。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bạn có thể đăng nhập vào tài khoản này bằng bất kỳ cách nào đã kết nối."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你可以使用任一已连接的方式登录此账号。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你可以使用任一已連結的方式登入此帳號。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.signInMethodsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected sign-in methods"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続済みのサインイン方法"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cách đăng nhập đã kết nối"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连接的登录方式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已連結的登入方式"
           }
         }
       }
@@ -123200,31 +124560,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deletion is in progress. You can check here until it is complete."
+            "value": "You’re signed out on this iPhone. Deletion is in progress, and you can check here until it’s complete."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "削除を実行中です。完了までここで確認できます。"
+            "value": "このiPhoneからサインアウトしました。削除を実行中です。完了までここで確認できます。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đang xóa tài khoản. Bạn có thể kiểm tra tại đây đến khi hoàn tất."
+            "value": "Bạn đã đăng xuất trên iPhone này. Đang xóa tài khoản, bạn có thể kiểm tra tại đây đến khi hoàn tất."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除正在进行中。完成前可在此查看。"
+            "value": "你已在此 iPhone 上退出登录。删除正在进行中，完成前可在此查看。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "刪除正在進行中。完成前可在此查看。"
+            "value": "你已在此 iPhone 上登出。刪除正在進行中，完成前可在此查看。"
           }
         }
       }
@@ -123472,31 +124832,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deletion can continue. You may need to disconnect Atum in Apple Settings."
+            "value": "Deletion can continue. Afterwards, remove Atum from Sign in with Apple in your Apple Account settings."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "削除は続行できます。Apple設定でAtumの連携解除が必要な場合があります。"
+            "value": "削除は続行できます。完了後、Appleアカウントの設定で「Appleでサインイン」からAtumを削除してください。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bạn vẫn có thể tiếp tục xóa. Có thể cần ngắt kết nối Atum trong Cài đặt Apple."
+            "value": "Bạn vẫn có thể tiếp tục xóa. Sau đó, hãy gỡ Atum khỏi Đăng nhập bằng Apple trong cài đặt Tài khoản Apple."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除可以继续。你可能需要在 Apple 设置中断开 Atum。"
+            "value": "删除可以继续。之后，请在 Apple 账户设置的“通过 Apple 登录”中移除 Atum。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "刪除可以繼續。你可能需要在 Apple 設定中斷開 Atum。"
+            "value": "刪除可以繼續。之後，請在 Apple 帳號設定的「使用 Apple 登入」中移除 Atum。"
           }
         }
       }
@@ -123608,31 +124968,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Account, encrypted server history, cloud workspace and enrolment. Deletion completes within 30 days."
+            "value": "Your account and profile, encrypted chat history on our servers, your Atum Drive files, and your assistants and cloud workspace."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "アカウント、サーバー上の暗号化履歴、クラウドワークスペース、登録。削除は30日以内に完了します。"
+            "value": "アカウントとプロフィール、サーバー上の暗号化されたチャット履歴、Atum Driveのファイル、アシスタントとクラウドワークスペース。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tài khoản, lịch sử mã hóa trên máy chủ, không gian đám mây và đăng ký. Hoàn tất xóa trong 30 ngày."
+            "value": "Tài khoản và hồ sơ, lịch sử trò chuyện mã hóa trên máy chủ, tệp trong Atum Drive, trợ lý và không gian đám mây của bạn."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "帐户、服务器上的加密历史、云端工作区和注册。删除将在 30 天内完成。"
+            "value": "帐户和个人资料、服务器上的加密聊天记录、Atum Drive 文件，以及你的助理和云端工作区。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "帳戶、伺服器上的加密歷史、雲端工作區和註冊。刪除將在 30 天內完成。"
+            "value": "帳戶和個人資料、伺服器上的加密聊天記錄、Atum Drive 檔案，以及你的助理和雲端工作區。"
           }
         }
       }
@@ -123676,31 +125036,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Required billing records: up to 10 years. Backups: up to 30 days. Error reports where user deletion is unavailable: up to 90 days. Copies others received, local Mac memory and credentials may remain."
+            "value": "Required purchase and usage records: up to 10 years. Content-free deletion receipts: as long as those records. Records of which app was asked and when (no message text): 90 days after they’re settled. Backups: up to 30 days. Server logs: short-term, aiming for 30 days at most. Error reports and feedback that can’t be deleted per person: up to 90 days. Abuse reports are kept for safety. Messages and comments others already received, including apps in your chats and your comments on Atum updates posts, stay with them, and people who join later won’t see them. Memory and credentials kept only on your Mac stay until you remove them there. To remove website waitlist or contact messages, ask us."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "必要な請求記録：最大10年。バックアップ：最大30日。ユーザー単位の削除ができないエラー報告：最大90日。他者が受信したコピー、Mac上のメモリーや認証情報は残る場合があります。"
+            "value": "必要な購入・利用記録：最大10年。内容を含まない削除の受領記録：それらの記録と同じ期間。どのアプリにいつ依頼したかの記録（メッセージ本文は含みません）：精算後90日。バックアップ：最大30日。サーバーログ：短期間、最大30日を目安。ユーザー単位で削除できないエラー報告とフィードバック：最大90日。不正利用の報告は安全のために保持されます。他の人がすでに受け取ったメッセージやコメント（チャット内のアプリや、Atumのお知らせ投稿へのあなたのコメントを含む）は相手の側に残り、後から参加した人には表示されません。Macだけに保存されたメモリーや認証情報は、Macで削除するまで残ります。ウェブサイトの順番待ちリストやお問い合わせのメッセージの削除は、お問い合わせください。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hồ sơ thanh toán bắt buộc: tối đa 10 năm. Bản sao lưu: tối đa 30 ngày. Báo cáo lỗi chưa thể xóa theo người dùng: tối đa 90 ngày. Bản sao người khác đã nhận, bộ nhớ và thông tin xác thực trên máy Mac có thể còn."
+            "value": "Hồ sơ mua hàng và sử dụng bắt buộc: tối đa 10 năm. Biên nhận xóa không chứa nội dung: giữ cùng thời hạn với các hồ sơ đó. Hồ sơ cho biết ứng dụng nào được yêu cầu và khi nào (không có nội dung tin nhắn): 90 ngày sau khi được đối soát. Bản sao lưu: tối đa 30 ngày. Nhật ký máy chủ: ngắn hạn, cố gắng không quá 30 ngày. Báo cáo lỗi và phản hồi chưa thể xóa theo người dùng: tối đa 90 ngày. Báo cáo lạm dụng được giữ vì lý do an toàn. Tin nhắn và bình luận người khác đã nhận, kể cả ứng dụng trong cuộc trò chuyện của bạn và bình luận của bạn dưới bài đăng cập nhật của Atum, vẫn ở lại với họ, và người tham gia sau sẽ không thấy. Bộ nhớ và thông tin xác thực chỉ lưu trên máy Mac vẫn còn cho đến khi bạn xóa chúng trên máy đó. Để xóa tin nhắn liên hệ hoặc đăng ký danh sách chờ trên trang web, hãy liên hệ với chúng tôi."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "必需的账单记录：最长 10 年。备份：最长 30 天。无法按用户删除的错误报告：最长 90 天。他人已收到的副本、Mac 上的记忆和凭证可能保留。"
+            "value": "必需的购买和使用记录：最长 10 年。不含内容的删除回执：与上述记录保留同样长的时间。哪个应用在何时被请求的记录（不含消息正文）：结算后 90 天。备份：最长 30 天。服务器日志：短期保留，力求不超过 30 天。无法按用户删除的错误报告和反馈：最长 90 天。滥用举报会出于安全原因保留。他人已收到的消息和评论（包括你聊天中的应用，以及你在 Atum 动态帖子下的评论）会保留在对方那里，之后加入的人看不到。仅存于 Mac 上的记忆和凭证会保留，直到你在 Mac 上将其移除。如需删除网站候补名单或联系留言，请联系我们。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "必需的帳單記錄：最長 10 年。備份：最長 30 天。無法按使用者刪除的錯誤報告：最長 90 天。他人已收到的副本、Mac 上的記憶和憑證可能保留。"
+            "value": "必需的購買和使用記錄：最長 10 年。不含內容的刪除回條：與上述記錄保留同樣長的時間。哪個應用程式在何時被要求的記錄（不含訊息內文）：結算後 90 天。備份：最長 30 天。伺服器日誌：短期保留，力求不超過 30 天。無法按使用者刪除的錯誤報告和意見回饋：最長 90 天。濫用檢舉會基於安全原因保留。他人已收到的訊息和留言（包括你聊天中的應用程式，以及你在 Atum 動態貼文下的留言）會保留在對方那裡，之後加入的人看不到。僅存於 Mac 上的記憶和憑證會保留，直到你在 Mac 上將其移除。如需刪除網站候補名單或聯絡訊息，請與我們聯絡。"
           }
         }
       }
@@ -123744,31 +125104,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Unused balance is removed. The server shows whether the fourteen-day refund conditions apply and links to the refund request before deletion."
+            "value": "If a purchase can be refunded, you can request the refund before you delete. Apple handles App Store refunds. Protons left in your balance end when your account is deleted."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "未使用の残高は削除されます。14日間の返金条件が適用されるかはサーバーに表示され、削除前に返金要求へのリンクがあります。"
+            "value": "返金の対象となる購入がある場合は、削除の前に返金を申請できます。App Storeでの購入の返金はAppleが行います。残っているProtonは、アカウントの削除とともに失効します。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Số dư chưa dùng sẽ bị xóa. Máy chủ cho biết điều kiện hoàn tiền trong mười bốn ngày có áp dụng không và cung cấp liên kết yêu cầu hoàn tiền trước khi xóa."
+            "value": "Nếu giao dịch mua đủ điều kiện hoàn tiền, bạn có thể yêu cầu hoàn tiền trước khi xóa. Apple xử lý hoàn tiền cho giao dịch trên App Store. Số Proton còn lại sẽ hết hiệu lực khi tài khoản bị xóa."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "未使用的余额将被移除。服务器会显示十四天退款条件是否适用，并在删除前提供退款请求链接。"
+            "value": "如有符合退款条件的购买，你可以在删除前申请退款。App Store 购买的退款由 Apple 处理。余额中剩余的 Proton 会在帐户删除时失效。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "未使用的餘額將被移除。伺服器會顯示十四天退款條件是否適用，並在刪除前提供退款要求連結。"
+            "value": "如有符合退款條件的購買，你可以在刪除前申請退款。App Store 購買的退款由 Apple 處理。餘額中剩餘的 Proton 會在帳戶刪除時失效。"
           }
         }
       }

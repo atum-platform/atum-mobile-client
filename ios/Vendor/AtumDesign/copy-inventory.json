@@ -2,6 +2,12 @@
   "schemaVersion": 1,
   "sources": [
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -16,6 +22,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -30,6 +42,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -44,6 +62,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",
@@ -58,6 +82,12 @@
       ]
     },
     {
+      "picks": [
+        "settings.appearance.pet.off",
+        "settings.appearance.pet.on",
+        "settings.appearance.pet.roamDesc",
+        "settings.appearance.pet.roamTitle"
+      ],
       "scopes": [
         "atum",
         "common",

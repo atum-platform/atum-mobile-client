@@ -56,3 +56,5 @@ assembly. PET depends on desktop wave 4s.
   `origin/main` at `ee1778c8` (PR #127, AUTH-A3b) without textual conflicts.
   The project includes both the voice-note product and `MatrixSDKExchangeStore.swift`,
   with the SDK pin and sign-in recovery from `main`.
+- Imported the desktop PR #213 merge at `a43bea60`. See the
+  [wave 4s and ASR-C1 repin record](r17-copy-repin-wave4s.md).

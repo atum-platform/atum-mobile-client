@@ -1,0 +1,644 @@
+{
+  "items": {
+    "pet/bailey": {
+      "anchor": {
+        "centerX": 95.5,
+        "footY": 195
+      },
+      "bounds": {
+        "carried": {
+          "height": 125,
+          "width": 127,
+          "x": 32,
+          "y": 78
+        },
+        "failed": {
+          "height": 127,
+          "width": 133,
+          "x": 26,
+          "y": 78
+        },
+        "idle": {
+          "height": 117,
+          "width": 127,
+          "x": 32,
+          "y": 78
+        },
+        "jumping": {
+          "height": 153,
+          "width": 127,
+          "x": 32,
+          "y": 52
+        },
+        "look-0": {
+          "height": 117,
+          "width": 133,
+          "x": 26,
+          "y": 78
+        },
+        "look-1": {
+          "height": 117,
+          "width": 127,
+          "x": 32,
+          "y": 78
+        },
+        "lounging": {
+          "height": 98,
+          "width": 127,
+          "x": 32,
+          "y": 103
+        },
+        "review": {
+          "height": 117,
+          "width": 133,
+          "x": 26,
+          "y": 78
+        },
+        "running": {
+          "height": 122,
+          "width": 139,
+          "x": 32,
+          "y": 73
+        },
+        "running-left": {
+          "height": 122,
+          "width": 151,
+          "x": 26,
+          "y": 73
+        },
+        "running-right": {
+          "height": 122,
+          "width": 151,
+          "x": 15,
+          "y": 73
+        },
+        "sleep": {
+          "height": 98,
+          "width": 127,
+          "x": 32,
+          "y": 103
+        },
+        "waiting": {
+          "height": 103,
+          "width": 133,
+          "x": 32,
+          "y": 92
+        },
+        "waving": {
+          "height": 117,
+          "width": 127,
+          "x": 32,
+          "y": 83
+        }
+      },
+      "displayName": "Bailey",
+      "extraRows": [
+        "sleep",
+        "carried"
+      ],
+      "frameH": 208,
+      "frameW": 192,
+      "framesByRow": {
+        "carried": 4,
+        "failed": 8,
+        "idle": 6,
+        "jumping": 5,
+        "look-0": 8,
+        "look-1": 7,
+        "lounging": 6,
+        "review": 6,
+        "running": 6,
+        "running-left": 8,
+        "running-right": 8,
+        "sleep": 6,
+        "waiting": 6,
+        "waving": 4
+      },
+      "framesByState": {
+        "carried": 4,
+        "failed": 6,
+        "idle": 6,
+        "jump": 5,
+        "lounging": 6,
+        "review": 6,
+        "run": 6,
+        "sleep": 6,
+        "waiting": 6,
+        "wave": 4
+      },
+      "framesPerState": 6,
+      "locomotion": "walk",
+      "loopMs": 1100,
+      "manifest": "apps/desktop/assets/pets/bailey/pet.json",
+      "manifestSha256": "dba0d6e4fe193e1273c0b349d839cdfbff284c8e61079d9e3fb0b5c8b956518b",
+      "mime": "image/webp",
+      "resource": "pets/bailey/spritesheet.webp",
+      "sha256": "fae9a5f686f1adf70ac4a5420589adb7a3d6dcb108d861b6a91e1099f027397c",
+      "sheet": {
+        "height": 2912,
+        "width": 1536
+      },
+      "size": 2,
+      "sizeClass": {
+        "naturalHeightPt": 210
+      },
+      "slug": "bailey",
+      "source": "apps/desktop/assets/pets/bailey/spritesheet.webp",
+      "stateRows": [
+        "idle",
+        "running-right",
+        "running-left",
+        "waving",
+        "jumping",
+        "failed",
+        "waiting",
+        "running",
+        "review",
+        "lounging",
+        "look-0",
+        "look-1",
+        "sleep",
+        "carried"
+      ]
+    },
+    "pet/cookie": {
+      "anchor": {
+        "centerX": 95.5,
+        "footY": 195
+      },
+      "bounds": {
+        "carried": {
+          "height": 110,
+          "width": 139,
+          "x": 26,
+          "y": 93
+        },
+        "failed": {
+          "height": 112,
+          "width": 139,
+          "x": 26,
+          "y": 93
+        },
+        "idle": {
+          "height": 107,
+          "width": 139,
+          "x": 26,
+          "y": 88
+        },
+        "jumping": {
+          "height": 147,
+          "width": 139,
+          "x": 26,
+          "y": 58
+        },
+        "look-0": {
+          "height": 103,
+          "width": 145,
+          "x": 20,
+          "y": 92
+        },
+        "look-1": {
+          "height": 108,
+          "width": 139,
+          "x": 26,
+          "y": 87
+        },
+        "lounging": {
+          "height": 93,
+          "width": 139,
+          "x": 26,
+          "y": 108
+        },
+        "review": {
+          "height": 102,
+          "width": 139,
+          "x": 26,
+          "y": 93
+        },
+        "running": {
+          "height": 110,
+          "width": 145,
+          "x": 26,
+          "y": 85
+        },
+        "running-left": {
+          "height": 110,
+          "width": 145,
+          "x": 26,
+          "y": 85
+        },
+        "running-right": {
+          "height": 110,
+          "width": 145,
+          "x": 21,
+          "y": 85
+        },
+        "sleep": {
+          "height": 90,
+          "width": 139,
+          "x": 26,
+          "y": 111
+        },
+        "waiting": {
+          "height": 110,
+          "width": 139,
+          "x": 26,
+          "y": 95
+        },
+        "waving": {
+          "height": 109,
+          "width": 139,
+          "x": 26,
+          "y": 91
+        }
+      },
+      "displayName": "Cookie",
+      "extraRows": [
+        "sleep",
+        "carried"
+      ],
+      "frameH": 208,
+      "frameW": 192,
+      "framesByRow": {
+        "carried": 4,
+        "failed": 8,
+        "idle": 6,
+        "jumping": 5,
+        "look-0": 8,
+        "look-1": 7,
+        "lounging": 6,
+        "review": 6,
+        "running": 6,
+        "running-left": 8,
+        "running-right": 8,
+        "sleep": 6,
+        "waiting": 6,
+        "waving": 4
+      },
+      "framesByState": {
+        "carried": 4,
+        "failed": 6,
+        "idle": 6,
+        "jump": 5,
+        "lounging": 6,
+        "review": 6,
+        "run": 6,
+        "sleep": 6,
+        "waiting": 6,
+        "wave": 4
+      },
+      "framesPerState": 6,
+      "locomotion": "walk",
+      "loopMs": 1100,
+      "manifest": "apps/desktop/assets/pets/cookie/pet.json",
+      "manifestSha256": "1e087fe70e556ecab7fa0ef5c84d6d4f50f210cfadc65e1b6940caccff01050e",
+      "mime": "image/webp",
+      "resource": "pets/cookie/spritesheet.webp",
+      "sha256": "073a192dc094c7161b9a1a776adfb26fb7c617d78fa40d7f9a8647ea137da3b3",
+      "sheet": {
+        "height": 2912,
+        "width": 1536
+      },
+      "size": 0.85,
+      "slug": "cookie",
+      "source": "apps/desktop/assets/pets/cookie/spritesheet.webp",
+      "stateRows": [
+        "idle",
+        "running-right",
+        "running-left",
+        "waving",
+        "jumping",
+        "failed",
+        "waiting",
+        "running",
+        "review",
+        "lounging",
+        "look-0",
+        "look-1",
+        "sleep",
+        "carried"
+      ]
+    },
+    "pet/gigi": {
+      "anchor": {
+        "centerX": 95.5,
+        "footY": 195
+      },
+      "bounds": {
+        "carried": {
+          "height": 121,
+          "width": 139,
+          "x": 26,
+          "y": 82
+        },
+        "failed": {
+          "height": 124,
+          "width": 139,
+          "x": 26,
+          "y": 81
+        },
+        "idle": {
+          "height": 119,
+          "width": 139,
+          "x": 26,
+          "y": 76
+        },
+        "jumping": {
+          "height": 156,
+          "width": 139,
+          "x": 26,
+          "y": 49
+        },
+        "look-0": {
+          "height": 116,
+          "width": 145,
+          "x": 20,
+          "y": 79
+        },
+        "look-1": {
+          "height": 116,
+          "width": 139,
+          "x": 26,
+          "y": 79
+        },
+        "lounging": {
+          "height": 98,
+          "width": 139,
+          "x": 26,
+          "y": 103
+        },
+        "review": {
+          "height": 119,
+          "width": 139,
+          "x": 26,
+          "y": 76
+        },
+        "running": {
+          "height": 129,
+          "width": 145,
+          "x": 26,
+          "y": 66
+        },
+        "running-left": {
+          "height": 129,
+          "width": 145,
+          "x": 26,
+          "y": 66
+        },
+        "running-right": {
+          "height": 129,
+          "width": 145,
+          "x": 21,
+          "y": 66
+        },
+        "sleep": {
+          "height": 98,
+          "width": 139,
+          "x": 26,
+          "y": 103
+        },
+        "waiting": {
+          "height": 130,
+          "width": 145,
+          "x": 26,
+          "y": 75
+        },
+        "waving": {
+          "height": 129,
+          "width": 139,
+          "x": 26,
+          "y": 71
+        }
+      },
+      "displayName": "Gigi",
+      "extraRows": [
+        "sleep",
+        "carried"
+      ],
+      "frameH": 208,
+      "frameW": 192,
+      "framesByRow": {
+        "carried": 4,
+        "failed": 8,
+        "idle": 6,
+        "jumping": 5,
+        "look-0": 8,
+        "look-1": 7,
+        "lounging": 6,
+        "review": 6,
+        "running": 6,
+        "running-left": 8,
+        "running-right": 8,
+        "sleep": 6,
+        "waiting": 6,
+        "waving": 4
+      },
+      "framesByState": {
+        "carried": 4,
+        "failed": 6,
+        "idle": 6,
+        "jump": 5,
+        "lounging": 6,
+        "review": 6,
+        "run": 6,
+        "sleep": 6,
+        "waiting": 6,
+        "wave": 4
+      },
+      "framesPerState": 6,
+      "locomotion": "walk",
+      "loopMs": 1100,
+      "manifest": "apps/desktop/assets/pets/gigi/pet.json",
+      "manifestSha256": "cfa560ce9146e10c7760a197882a402ae700f85d9b981c9bb420cedaa3f1142d",
+      "mime": "image/webp",
+      "resource": "pets/gigi/spritesheet.webp",
+      "sha256": "7c06f7a92adad5d6fc6f05d0fd2b6e7bf62893569b417202bf6d0877ff287eda",
+      "sheet": {
+        "height": 2912,
+        "width": 1536
+      },
+      "size": 1,
+      "slug": "gigi",
+      "source": "apps/desktop/assets/pets/gigi/spritesheet.webp",
+      "stateRows": [
+        "idle",
+        "running-right",
+        "running-left",
+        "waving",
+        "jumping",
+        "failed",
+        "waiting",
+        "running",
+        "review",
+        "lounging",
+        "look-0",
+        "look-1",
+        "sleep",
+        "carried"
+      ]
+    },
+    "pet/mochi": {
+      "anchor": {
+        "centerX": 95.5,
+        "footY": 195
+      },
+      "bounds": {
+        "carried": {
+          "height": 122,
+          "width": 133,
+          "x": 29,
+          "y": 81
+        },
+        "failed": {
+          "height": 134,
+          "width": 133,
+          "x": 29,
+          "y": 71
+        },
+        "idle": {
+          "height": 129,
+          "width": 133,
+          "x": 29,
+          "y": 66
+        },
+        "jumping": {
+          "height": 159,
+          "width": 133,
+          "x": 29,
+          "y": 46
+        },
+        "look-0": {
+          "height": 124,
+          "width": 139,
+          "x": 23,
+          "y": 71
+        },
+        "look-1": {
+          "height": 124,
+          "width": 133,
+          "x": 29,
+          "y": 71
+        },
+        "lounging": {
+          "height": 102,
+          "width": 139,
+          "x": 29,
+          "y": 99
+        },
+        "review": {
+          "height": 129,
+          "width": 133,
+          "x": 29,
+          "y": 66
+        },
+        "running": {
+          "height": 139,
+          "width": 139,
+          "x": 35,
+          "y": 56
+        },
+        "running-left": {
+          "height": 139,
+          "width": 139,
+          "x": 35,
+          "y": 56
+        },
+        "running-right": {
+          "height": 139,
+          "width": 139,
+          "x": 18,
+          "y": 56
+        },
+        "sleep": {
+          "height": 99,
+          "width": 133,
+          "x": 29,
+          "y": 102
+        },
+        "waiting": {
+          "height": 140,
+          "width": 145,
+          "x": 29,
+          "y": 65
+        },
+        "waving": {
+          "height": 139,
+          "width": 133,
+          "x": 29,
+          "y": 61
+        }
+      },
+      "displayName": "Mochi",
+      "extraRows": [
+        "sleep",
+        "carried"
+      ],
+      "frameH": 208,
+      "frameW": 192,
+      "framesByRow": {
+        "carried": 4,
+        "failed": 8,
+        "idle": 6,
+        "jumping": 5,
+        "look-0": 8,
+        "look-1": 7,
+        "lounging": 6,
+        "review": 6,
+        "running": 6,
+        "running-left": 8,
+        "running-right": 8,
+        "sleep": 6,
+        "waiting": 6,
+        "waving": 4
+      },
+      "framesByState": {
+        "carried": 4,
+        "failed": 6,
+        "idle": 6,
+        "jump": 5,
+        "lounging": 6,
+        "review": 6,
+        "run": 6,
+        "sleep": 6,
+        "waiting": 6,
+        "wave": 4
+      },
+      "framesPerState": 6,
+      "locomotion": "walk",
+      "loopMs": 1100,
+      "manifest": "apps/desktop/assets/pets/mochi/pet.json",
+      "manifestSha256": "e2e899dd7d2993378fe4270cbd9e3a0aeb92a8d17270fde4e13265513435bad5",
+      "mime": "image/webp",
+      "resource": "pets/mochi/spritesheet.webp",
+      "sha256": "709742b3f2269ab6760c71dd53641601c58398fa5a7f3876a7aeacaa811ce98d",
+      "sheet": {
+        "height": 2912,
+        "width": 1536
+      },
+      "size": 1.1,
+      "sizeClass": {
+        "naturalHeightPt": 100
+      },
+      "slug": "mochi",
+      "source": "apps/desktop/assets/pets/mochi/spritesheet.webp",
+      "stateRows": [
+        "idle",
+        "running-right",
+        "running-left",
+        "waving",
+        "jumping",
+        "failed",
+        "waiting",
+        "running",
+        "review",
+        "lounging",
+        "look-0",
+        "look-1",
+        "sleep",
+        "carried"
+      ]
+    }
+  },
+  "reader": "hermes_cli/atum_pet_sprite.py",
+  "schemaVersion": 1
+}
