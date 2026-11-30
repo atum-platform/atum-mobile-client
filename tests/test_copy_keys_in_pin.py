@@ -45,10 +45,10 @@ PENDING = {
     "src.matrix.model-picker-copy.COPY.options",
     "src.matrix.model-picker-copy.COPY.provider",
     "src.matrix.model-picker-copy.COPY.allProviders",
-    "src.matrix.model-picker-copy.COPY.save",
-    "src.matrix.model-picker-copy.COPY.done",
     "src.matrix.model-picker-copy.COPY.unavailable",
     "src.matrix.model-picker-copy.COPY.modelLoading",
+    "src.matrix.model-picker-copy.COPY.modelCount.one",
+    "src.matrix.model-picker-copy.COPY.modelCount.other",
 
     # Recovery sign-out timeout
     "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait",

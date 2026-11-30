@@ -105,11 +105,11 @@ The rules in `PhoneModelPickerCatalog` were grafted function by function. Each k
 4. **No Legacy badge and no "Show legacy models" item.** No phone-visible contract carries a legacy flag.
 5. **Favorites stay on the phone,** in `ModelPickerPreferencesStore` per account and destination, not in T3's server settings. This is part of Atum's data path. Existing stars still work.
 6. **Save waits for the write.** T3's commit is local and instant. Atum's is a fenced network write, and closing the sheet retires every pending pick. So the check spins until the write lands, then the sheet closes. A failed or conflicting write keeps the sheet open with the existing "Your choice was not saved" note, and the model stays staged.
-7. **A staged ChatGPT, OpenCode Go or Work model shows no Options.** Atum knows the levels only for its own models (the 1.1 offer). A subscription pick writes the catalog's own level, as before. When the destination write is used (a subscription is saved), a staged Atum level is limited to low, medium or high, which is all that contract accepts.
+7. **A staged ChatGPT, OpenCode Go or Work model shows no Options.** Atum knows the levels only for its own models (the 1.1 offer). A subscription pick writes the catalog's own level, as before. When the destination write is used (a subscription is saved), a staged Atum model's Reasoning page offers only low, medium and high, which is all that contract accepts (`PhoneModelPickerProjection.stagedThinking(_:model:destinationWrite:)`), so no level is shown that Save would drop.
 8. **The subtitle slot** shows Atum's catalog line (the line-up tagline, or why a subscription model cannot run now). In T3 this slot holds the sub-provider.
 9. **The search and filter bar is Atum's glass bar at the foot.** It is placed where T3's iPhone mail-style toolbar puts search and filter, but it is not the native toolbar. The filter glyph is Atum's `funnel` / `funnelFilled`, which stands in for T3's `line.3.horizontal.decrease` and its filled form.
 10. **Colours.** Atum has no accent colour, so the starred star and the check use ink. Before r17 a starred star was the desktop's amber.
-11. **Words.** T3 translates its chrome words, and so does the phone. The new keys are `options`, `provider`, `allProviders`, `save`, `done` and `unavailable`. They are pending in `PhoneModelPickerPendingCopy` for all five locales and listed in `tests/test_copy_keys_in_pin.py` `PENDING` until the desktop export carries them. Existing keys are reused where they say the same thing (search placeholder, clear search, favorites only, Default, the empty states). The reasoning words and "Reasoning" stay English everywhere, as T3 shows them.
+11. **Words.** T3 translates its chrome words, and so does the phone. The new keys are `options`, `provider`, `allProviders`, `unavailable` and `modelCount.one` / `modelCount.other` (a provider header's "{count} models" for VoiceOver). The check's Save and Done reuse the pinned `desktop.common.save` and `desktop.common.done`. They are pending in `PhoneModelPickerPendingCopy` for all five locales and listed in `tests/test_copy_keys_in_pin.py` `PENDING` until the desktop export carries them. Existing keys are reused where they say the same thing (search placeholder, clear search, favorites only, Default, the empty states). The reasoning words and "Reasoning" stay English everywhere, as T3 shows them.
 12. **"Thinking longer uses more Protons."** Atum's cost note now sits in T3's choice-row description slot, on High, Extra High and Max. Atum's per-level help lines (`COPY.effortHelp.*`) are gone, because T3's levels have none.
 13. **Surfaces T3 does not have, kept so nothing reachable is lost:**
     - the destination and provider read lines, with Try again
@@ -120,10 +120,12 @@ The rules in `PhoneModelPickerCatalog` were grafted function by function. Each k
     - the ChatGPT training-off card
 
     Each now uses T3's header and row styles.
-14. **The ChatGPT training card replaces the list while it asks.** After Confirm, the list comes back on the saved choice and the sheet stays open. Done closes it.
-15. **The chip's summary is its accessibility value,** not part of its label. VoiceOver reads it in the same place, and the chip keeps its model-name label, which the first-frame and moniker rules rely on.
+14. **The ChatGPT training card replaces the list while it asks.** It stands in for the list's Save: once Confirm's write lands, the sheet closes (the card's pushed page goes back to the card), as a Save from the list does. A refused write brings the list back with the "not saved" note.
+15. **The chip's summary is its accessibility value,** not part of its label. VoiceOver reads it in the same place, and the chip keeps its model-name label, which the first-frame and moniker rules rely on. At accessibility text sizes the chip draws the name only (with layout priority) and leaves the level to VoiceOver's value, so the name is never squeezed out.
 16. **The assistant card's picker is a pushed page,** so it has no leading ✕. Its check reads Done or Save, and a landed Save goes back to the card.
 17. **Removed Atum picker features:** the "Defaults & favorites" section, the Subscriptions group and the 29 Nov short list ("Show all models"). T3 has none of them. Its folded non-primary providers do the short list's job.
+18. **Rows at accessibility text sizes** keep the phone's stacked layout: the Default and Unavailable badges go under the name, and the name and subtitle wrap. Normal sizes keep T3's one line.
+19. **Provider headers for VoiceOver.** A foldable header reads "{provider}, {count} models" (T3's label) and exposes expanded or collapsed through a disclosure `accessibilityRepresentation`, since SwiftUI has no expanded trait of its own. The star reads "Add to favorites: {provider}, {model}", as T3's does.
 
 ## Verification (30 Nov 2026)
 
@@ -134,8 +136,17 @@ The rules in `PhoneModelPickerCatalog` were grafted function by function. Each k
 - `xcodebuild build-for-testing -scheme AtumMobile -destination "generic/platform=iOS Simulator" ARCHS=arm64` (DerivedData on `/Volumes/AtumTestFlight`, under the shared build lock, started at 1.59 GB free swap): TEST BUILD SUCCEEDED, exit 0. The first attempt without `ARCHS=arm64` failed only at linking the vendored Matrix Rust SDK for x86_64. That failure has nothing to do with this change.
 - Not run here: the simulator, the UI tests and screenshots. The Mac's swap was marginal, and UI runs belong to the coordinator. The updated UI tests compile. `PhoneModelPickerCatalogUITests` (renamed from `PhoneModelPickerShortlistUITests`), `PhoneModelPickerWorkUITests`, `ChatInfoUITests`, `ChatGPTTrainingUITests` and `ComposerAndMenuUITests` now stage a row, then Save. A new `ChatInfoUITests.testAssistantComposerSavesAStagedModelAtItsStagedReasoningLevel` covers the staged reasoning level. The two card-picker tests in `ChatInfoUITests` assume the card's Model row names "GPT-6.1 Terra" after Save; confirm that on the hosted run.
 
+## Fix round r1 (UI review, 30 Nov 2026)
+
+The Opus UI review held the first cut. Fixed: the reasoning-row UI tests now accept the level word followed by the cost note (P1-1); rows stack at accessibility sizes (P2-2); staged levels are filtered to what the destination write saves (P2-3); Save and Done use the pinned common words (P3-4); the star and provider-header VoiceOver words (P3-5, P3-6); the training card's landed write closes the sheet (P3-7); the chip at accessibility sizes (P3-8); and the design-lint baseline is locked (P3-9: the picker file has no raw values).
+
+**Deferred (P3-10):** `confirm()` still waits a fixed 400 ms for the container to begin a save before it gives the check back. A pick the container refuses starts no save, so the timer is the only signal. A container callback that answers "started" or "refused" would replace it. That is follow-up work, not part of this round.
+
+Verification for this round: `python3 scripts/design_lint.py` and `python3 scripts/public_guard.py --base origin/main --head HEAD` (exit codes in the session handoff), `python3 -m unittest tests.test_copy_keys_in_pin tests.test_design_lint`, and a `swiftc -typecheck` of `AtumChat` + `AtumNativeAPI` with the projection change. `swift test` and `xcodebuild` did not run: the Mac had under 1.5 GB of free swap. Hosted CI covers the App target, the AppTests and the UI tests.
+
 ## Follow-up
 
-- Export the six new chrome keys from the desktop (`export:mobile`), then drop them from `PENDING`.
+- The 400 ms save-start check (P3-10 above).
+- Export the new chrome keys from the desktop (`export:mobile`), then drop them from `PENDING`.
 - If the owner wants T3's native iOS search toolbar, replace the glass bar with `.searchable` and a bottom-bar placement.
 - If a contract later carries a speed tier, legacy flag or hidden models, add T3's matching row, badge or toggle.

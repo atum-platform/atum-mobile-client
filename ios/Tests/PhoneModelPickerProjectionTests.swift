@@ -326,6 +326,17 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
                                                                model: "nguyet-thuc"), "one level is no choice")
     }
 
+    func testAStagedModelSavedThroughTheDestinationOffersOnlyTheLevelsThatWriteCarries() throws {
+        let snapshot = try readySnapshot(effort: "high", efforts: ["low", "medium", "high", "xhigh", "max"])
+        let staged = try XCTUnwrap(PhoneModelPickerProjection.stagedThinking(snapshot, model: "nguyet-thuc",
+                                                                             destinationWrite: true))
+        XCTAssertEqual(staged.levels, [.low, .medium, .high], "no level the destination write would drop")
+        XCTAssertEqual(staged.current, .medium)
+        XCTAssertNil(PhoneModelPickerProjection.stagedThinking(try readySnapshot(efforts: ["medium", "max"]),
+                                                               model: "nguyet-thuc", destinationWrite: true),
+                     "one savable level is no choice")
+    }
+
     func testTheChipSummarisesTheLevelOfTheModelItNames() throws {
         let snapshot = try readySnapshot(effort: "high")
         let atum = PhoneModelPickerProjection.ChipFace(name: "GPT-6 Luna", source: .atum, model: "nguyet-thuc")

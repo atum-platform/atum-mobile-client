@@ -11,7 +11,7 @@ final class PhoneModelPickerCopyTests: XCTestCase {
     /// The arguments the view passes with each key.
     private func arguments(for key: PhonePickerCopyKey) -> [AtumCopy.Argument] {
         switch key {
-        case .planAccount, .filterWith: [.text("X")]
+        case .planAccount, .filterWith, .modelCountOne, .modelCountOther: [.text("X")]
         case .planUnavailableNoMac: [.text("ChatGPT")]
         case .planUnavailableReconnect: [.text("OpenCode Go")]
         default: []
@@ -92,16 +92,15 @@ final class PhoneModelPickerCopyTests: XCTestCase {
     /// words until the desktop export does (next wave).
     func testT3sPickerChromeIsLocalizedInEveryShippedLocale() {
         let expected: [String: [String]] = [
-            "en": ["Options", "Provider", "All providers", "Save", "Done", "Unavailable", "Loading model…"],
-            "vi": ["Tùy chọn", "Nhà cung cấp", "Mọi nhà cung cấp", "Lưu", "Xong", "Không khả dụng",
+            "en": ["Options", "Provider", "All providers", "Unavailable", "Loading model…"],
+            "vi": ["Tùy chọn", "Nhà cung cấp", "Mọi nhà cung cấp", "Không khả dụng",
                    "Đang tải mô hình…"],
-            "ja": ["オプション", "プロバイダー", "すべてのプロバイダー", "保存", "完了", "利用不可",
+            "ja": ["オプション", "プロバイダー", "すべてのプロバイダー", "利用不可",
                    "モデルを読み込んでいます…"],
-            "zh": ["选项", "提供方", "所有提供方", "保存", "完成", "不可用", "正在加载模型…"],
-            "zh-Hant": ["選項", "提供者", "所有提供者", "儲存", "完成", "無法使用", "正在載入模型…"],
+            "zh": ["选项", "提供方", "所有提供方", "不可用", "正在加载模型…"],
+            "zh-Hant": ["選項", "提供者", "所有提供者", "無法使用", "正在載入模型…"],
         ]
-        let keys: [PhonePickerCopyKey] = [.options, .provider, .allProviders, .save, .done, .unavailable,
-                                          .modelLoading]
+        let keys: [PhonePickerCopyKey] = [.options, .provider, .allProviders, .unavailable, .modelLoading]
         XCTAssertEqual(Set(PhoneModelPickerPendingCopy.locales), Set(expected.keys))
         for (locale, words) in expected {
             XCTAssertEqual(keys.map { PhoneModelPickerPendingCopy.text($0, locale: locale) }, words, locale)
@@ -121,6 +120,15 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         for key in PhonePickerCopyKey.allCases {
             XCTAssertFalse(PhoneModelPickerPendingCopy.text(key, locale: "vi").contains("20×"))
         }
+    }
+
+    func testAProviderHeaderCountsItsModelsWithThePluralForm() {
+        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.modelCountOne, arguments: [.text("1")], locale: "en"),
+                       "1 model")
+        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.modelCountOther, arguments: [.text("3")], locale: "en"),
+                       "3 models")
+        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.modelCountOther, arguments: [.text("3")], locale: "vi"),
+                       "3 mô hình")
     }
 
     func testALocaleWithoutATableReadsEnglishNeverTheKey() {
@@ -170,9 +178,10 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         for level in ManagedModelEffort.allCases {
             XCTAssertFalse(copy.effortName(level).isEmpty, "\(level)")
         }
-        // The words the section headers and read-only rows borrow from the pin.
-        for key in ["desktop.common.expand", "desktop.common.collapse"] {
-            XCTAssertFalse(design.text(key).isEmpty, key)
-        }
+        // A folded provider's header names its model count.
+        XCTAssertFalse(copy.modelCount(3).isEmpty)
+        // The bar check's Save and Done are the pin's common words.
+        XCTAssertEqual(copy.save, try design.copy.text("desktop.common.save", locale: design.locale))
+        XCTAssertEqual(copy.done, try design.copy.text("desktop.common.done", locale: design.locale))
     }
 }

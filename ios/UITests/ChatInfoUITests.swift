@@ -370,7 +370,9 @@ final class ChatInfoUITests: TranscriptUITestCase {
         reasoning.tap()
         let high = app.buttons.matching(identifier: "phone.model.reasoning.high").firstMatch
         XCTAssertTrue(high.waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertEqual(high.label, "High", "T3's word, in English in every locale")
+        // The row reads the level's word, then its cost note when it has one.
+        XCTAssertTrue(Self.isLevelLabel(high.label, word: "High"),
+                      "T3's word, in English in every locale: \(high.label)")
         high.tap()
         XCTAssertTrue(waitFor(5) { reasoning.exists && reasoning.label.contains("High") }, boundedHierarchy(app))
         XCTAssertFalse(probeLines("model-choice.txt").contains { $0.text.hasPrefix("saved nhat-thuc") },
@@ -402,7 +404,8 @@ final class ChatInfoUITests: TranscriptUITestCase {
         XCTAssertTrue(medium.waitForExistence(timeout: 5), boundedHierarchy(app))
         XCTAssertTrue(medium.isSelected)
         for (id, word) in [("low", "Low"), ("medium", "Medium"), ("high", "High")] {
-            XCTAssertEqual(app.buttons.matching(identifier: "phone.model.reasoning." + id).firstMatch.label, word)
+            let label = app.buttons.matching(identifier: "phone.model.reasoning." + id).firstMatch.label
+            XCTAssertTrue(Self.isLevelLabel(label, word: word), label)
         }
         XCTAssertFalse(app.staticTexts["Cân bằng"].exists, "no invented level names")
         app.buttons.matching(identifier: "phone.model.reasoning.high").firstMatch.tap()
@@ -413,6 +416,13 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // It is the same model: the check did not move.
         let current = app.buttons.matching(identifier: "phone.model.row.nguyet-thuc").firstMatch
         XCTAssertEqual(current.value as? String, "Đang dùng")
+    }
+
+    /// A reasoning row's label: the level's word alone, or the word and then the
+    /// row's note (High and above carry the cost note), as XCUITest joins a
+    /// button's texts with ", ".
+    private static func isLevelLabel(_ label: String, word: String) -> Bool {
+        label == word || label.hasPrefix(word + ", ")
     }
 
     /// A personal group's panel (M2): name, topic and "N members"

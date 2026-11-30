@@ -653,12 +653,23 @@ public enum PhoneModelPickerProjection {
     /// (`ThreadSettingsSheet.tsx:526-531`). It starts at the level a pick of
     /// that model writes today (`selectionEffort`). Nil when the offer does not
     /// list the model as ready, or it has one level only.
-    public static func stagedThinking(_ snapshot: ManagedModelSnapshot, model: String) -> Thinking? {
+    ///
+    /// `destinationWrite` is set when Save will go through the destination
+    /// contract (the saved choice is a subscription's): that contract writes
+    /// `destinationEfforts` only, so only those levels are offered, and the
+    /// start shows no check when a pick would not write one of them.
+    public static func stagedThinking(_ snapshot: ManagedModelSnapshot, model: String,
+                                      destinationWrite: Bool = false) -> Thinking? {
         guard let offer = snapshot.models.first(where: { $0.alias == model }),
-              offer.eligibility == .ready, offer.efforts.count > 1,
+              offer.eligibility == .ready,
               let start = offer.selectionEffort else { return nil }
-        return Thinking(model: offer.alias, levels: offer.efforts, current: start)
+        let levels = destinationWrite ? offer.efforts.filter(destinationEfforts.contains) : offer.efforts
+        guard levels.count > 1 else { return nil }
+        return Thinking(model: offer.alias, levels: levels, current: levels.contains(start) ? start : nil)
     }
+
+    /// The levels the destination contract (`destination_choice_set`) writes.
+    public static let destinationEfforts: [ManagedModelEffort] = [.low, .medium, .high]
 
     /// The offer can drive thinking only when its choice agrees with the
     /// selected Atum row. The offer and destination have separate revisions.

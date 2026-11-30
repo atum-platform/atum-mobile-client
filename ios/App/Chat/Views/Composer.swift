@@ -683,7 +683,10 @@ private struct ComposerModelChoiceButton: View {
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(1)
                         .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
-                    if let summary {
+                        .layoutPriority(1)
+                    // At accessibility sizes the name keeps the room: the level
+                    // is not drawn there, and VoiceOver still reads it as the value.
+                    if let summary, !dynamicTypeSize.isAccessibilitySize {
                         Text(verbatim: summary)
                             .font(.caption)
                             .foregroundStyle(atum.color(.muted, scheme: scheme))

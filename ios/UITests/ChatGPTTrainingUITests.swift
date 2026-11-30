@@ -76,6 +76,12 @@ final class ChatGPTTrainingUITests: WS3UITestCase {
         keepEvidence("training-card-ticked-\(tag)", of: app)
         confirm.tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: Self.waitSeconds), "Confirm did not close the card")
+        // The card stood in for Save: once its write lands the sheet closes, as
+        // a Save from the list does. Reopen it to see the pick checked.
+        let close = element(app, "composer.model.close")
+        XCTAssertTrue(close.waitForNonExistence(timeout: Self.waitSeconds), "the landed write did not close the sheet")
+        chip.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: Self.waitSeconds), "the model sheet did not reopen")
         let picked = revealPlanModel(app)
         XCTAssertTrue(picked.wait(for: \.isSelected, toEqual: true, timeout: Self.waitSeconds),
                       "Confirm must select the ChatGPT model")

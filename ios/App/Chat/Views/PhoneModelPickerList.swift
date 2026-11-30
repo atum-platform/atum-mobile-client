@@ -320,15 +320,22 @@ struct PhoneModelPickerList: View {
         .textCase(nil)
         .frame(minHeight: design.kit.phoneControlHeight(.regular))
         if section.collapsible {
-            Button {
-                expansionOverrides = PhoneModelPickerCatalog.toggling(section.key, in: expansionOverrides)
-            } label: {
+            Button { toggleSection(section.key) } label: {
                 content.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(section.label)
-            .accessibilityValue(section.collapsed ? "\(section.modelCount)" : "")
-            .accessibilityHint(design.text(section.collapsed ? "desktop.common.expand" : "desktop.common.collapse"))
+            // T3 reads "{provider}, {count} models" with `accessibilityState.expanded`.
+            // SwiftUI has no expanded trait of its own, so VoiceOver gets a
+            // disclosure's: the system says expanded or collapsed (its own value,
+            // so the count rides in the label, as T3's does) and toggles it.
+            .accessibilityRepresentation {
+                DisclosureGroup(isExpanded: Binding(get: { !section.collapsed },
+                                                    set: { _ in toggleSection(section.key) })) {
+                    EmptyView()
+                } label: {
+                    Text(verbatim: section.label + ", " + copy.modelCount(section.modelCount))
+                }
+            }
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("phone.model.section.\(section.key)")
         } else {
@@ -337,6 +344,11 @@ struct PhoneModelPickerList: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("phone.model.section.\(section.key)")
         }
+    }
+
+    /// T3 `onToggleProvider`: fold or open one provider.
+    private func toggleSection(_ key: String) {
+        expansionOverrides = PhoneModelPickerCatalog.toggling(key, in: expansionOverrides)
     }
 
     /// The empty catalog's words (`ThreadSettingsSheet.tsx:1156-1169`).
@@ -373,7 +385,7 @@ struct PhoneModelPickerList: View {
                             Text(verbatim: entry.subtitle)
                                 .font(.caption)
                                 .foregroundStyle(atum.color(.muted, scheme: scheme))
-                                .lineLimit(1)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -399,31 +411,48 @@ struct PhoneModelPickerList: View {
         .listRowBackground(atum.color(.cell, scheme: scheme))
     }
 
+    /// The name with its badges: T3's one line at normal sizes. At
+    /// accessibility sizes the badges go under the name and the name wraps,
+    /// as the phone's picker always drew it there.
     @ViewBuilder
     private func nameLine(_ entry: Entry) -> some View {
-        let parts = HStack(spacing: design.kit.space(.s2)) {
-            Text(verbatim: entry.label)
-                .font(.body.weight(.medium))
-                .foregroundStyle(atum.color(entry.isDisabled ? .soft : .ink, scheme: scheme))
-                .lineLimit(1)
-            if entry.isDefault {
-                Text(verbatim: copy.text(.badgeDefault))
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(atum.color(.muted, scheme: scheme))
-                    .padding(.horizontal, design.kit.space(.s1) + 2) // design-lint: allow: T3 badge px-1.5 (6 pt)
-                    .padding(.vertical, 2) // design-lint: allow: T3 badge py-0.5 (2 pt)
-                    .background(atum.color(.bubble, scheme: scheme),
-                                in: RoundedRectangle(cornerRadius: design.kit.radius(.xs), style: .continuous))
-                    .fixedSize()
+        let name = Text(verbatim: entry.label)
+            .font(.body.weight(.medium))
+            .foregroundStyle(atum.color(entry.isDisabled ? .soft : .ink, scheme: scheme))
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
+                name
+                if entry.isDefault || entry.isUnavailable {
+                    HStack(spacing: design.kit.space(.s2)) { badges(entry) }
+                }
             }
-            if entry.isUnavailable {
-                Text(verbatim: copy.text(.unavailable))
-                    .font(.caption)
-                    .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    .fixedSize()
+        } else {
+            HStack(spacing: design.kit.space(.s2)) {
+                name
+                badges(entry)
             }
         }
-        parts
+    }
+
+    @ViewBuilder
+    private func badges(_ entry: Entry) -> some View {
+        if entry.isDefault {
+            Text(verbatim: copy.text(.badgeDefault))
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .padding(.horizontal, design.kit.space(.s1) + 2) // design-lint: allow: T3 badge px-1.5 (6 pt)
+                .padding(.vertical, 2) // design-lint: allow: T3 badge py-0.5 (2 pt)
+                .background(atum.color(.bubble, scheme: scheme),
+                            in: RoundedRectangle(cornerRadius: design.kit.radius(.xs), style: .continuous))
+                .fixedSize()
+        }
+        if entry.isUnavailable {
+            Text(verbatim: copy.text(.unavailable))
+                .font(.caption)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize()
+        }
     }
 
     private func starButton(_ entry: Entry) -> some View {
@@ -436,7 +465,9 @@ struct PhoneModelPickerList: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(copy.text(favorite ? .unfavorite : .favorite) + ": " + entry.label)
+        // T3: "Add to favorites: {provider}, {model}".
+        .accessibilityLabel(copy.text(favorite ? .unfavorite : .favorite) + ": "
+            + label(forConnection: entry.providerKey) + ", " + entry.label)
         .accessibilityAddTraits(favorite ? .isSelected : [])
         .accessibilityIdentifier("phone.model.favorite.\(entry.favoriteKey)")
     }
@@ -478,7 +509,7 @@ struct PhoneModelPickerList: View {
     private var confirmButton: some View {
         if committing {
             ProgressView()
-                .accessibilityLabel(copy.text(.save))
+                .accessibilityLabel(copy.save)
                 .accessibilityIdentifier("phone.model.confirm")
         } else {
             Button { confirm() } label: {
@@ -486,7 +517,7 @@ struct PhoneModelPickerList: View {
             }
             .buttonStyle(.glassProminent)
             .disabled(busy)
-            .accessibilityLabel(copy.text(pending == nil ? .done : .save))
+            .accessibilityLabel(pending == nil ? copy.done : copy.save)
             .accessibilityIdentifier("phone.model.confirm")
         }
     }

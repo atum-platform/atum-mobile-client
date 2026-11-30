@@ -57,12 +57,14 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case options = "src.matrix.model-picker-copy.COPY.options"
     case provider = "src.matrix.model-picker-copy.COPY.provider"
     case allProviders = "src.matrix.model-picker-copy.COPY.allProviders"
-    case save = "src.matrix.model-picker-copy.COPY.save"
-    case done = "src.matrix.model-picker-copy.COPY.done"
     case unavailable = "src.matrix.model-picker-copy.COPY.unavailable"
     /// One model whose name is not known yet (the chip, the card's Model row,
     /// an Atum row): desktop #186 `COPY.modelLoading`, not in the export yet.
     case modelLoading = "src.matrix.model-picker-copy.COPY.modelLoading"
+    /// A provider header's model count for VoiceOver (T3 `ProviderHeader`
+    /// "{provider}, {count} models"); phone-first, pending like the chrome.
+    case modelCountOne = "src.matrix.model-picker-copy.COPY.modelCount.one"
+    case modelCountOther = "src.matrix.model-picker-copy.COPY.modelCount.other"
 }
 
 enum PhoneModelPickerStateCopyKey: String, CaseIterable {
@@ -87,6 +89,16 @@ struct PhoneModelPickerCopy {
     }
 
     func state(_ key: PhoneModelPickerStateCopyKey) -> String { design.text(key.rawValue) }
+
+    /// "{count} models", in the locale's number format (T3's plural copy).
+    func modelCount(_ count: Int) -> String {
+        let number = count.formatted(.number.locale(Locale(identifier: design.locale)))
+        return text(count == 1 ? .modelCountOne : .modelCountOther, [.text(number)])
+    }
+
+    /// The bar check's Save and Done: the pinned desktop export's common words.
+    var save: String { design.text("desktop.common.save") }
+    var done: String { design.text("desktop.common.done") }
 
     /// The desktop chip's availability warning, with its provider's service name.
     func planWarning(_ reason: PhoneModelPickerProjection.ChipFace.PlanUnavailable) -> String {
@@ -148,7 +160,8 @@ enum PhoneModelPickerPendingCopy {
     static let keys: [PhonePickerCopyKey] = [
         .badgeDefault, .favoritesOnly, .filter, .filterWith,
         .taglineEveryday, .taglineHard, .taglineFlagship, .subscriptions,
-        .options, .provider, .allProviders, .save, .done, .unavailable, .modelLoading,
+        .options, .provider, .allProviders, .unavailable, .modelLoading,
+        .modelCountOne, .modelCountOther,
     ]
 
     private static let tables: [String: [PhonePickerCopyKey: String]] = [
@@ -164,10 +177,10 @@ enum PhoneModelPickerPendingCopy {
             .options: "Options",
             .provider: "Provider",
             .allProviders: "All providers",
-            .save: "Save",
-            .done: "Done",
             .unavailable: "Unavailable",
             .modelLoading: "Loading model…",
+            .modelCountOne: "%1$@ model",
+            .modelCountOther: "%1$@ models",
         ],
         "vi": [
             .badgeDefault: "Mặc định",
@@ -181,10 +194,10 @@ enum PhoneModelPickerPendingCopy {
             .options: "Tùy chọn",
             .provider: "Nhà cung cấp",
             .allProviders: "Mọi nhà cung cấp",
-            .save: "Lưu",
-            .done: "Xong",
             .unavailable: "Không khả dụng",
             .modelLoading: "Đang tải mô hình…",
+            .modelCountOne: "%1$@ mô hình",
+            .modelCountOther: "%1$@ mô hình",
         ],
         "ja": [
             .badgeDefault: "デフォルト",
@@ -198,10 +211,10 @@ enum PhoneModelPickerPendingCopy {
             .options: "オプション",
             .provider: "プロバイダー",
             .allProviders: "すべてのプロバイダー",
-            .save: "保存",
-            .done: "完了",
             .unavailable: "利用不可",
             .modelLoading: "モデルを読み込んでいます…",
+            .modelCountOne: "%1$@ 個のモデル",
+            .modelCountOther: "%1$@ 個のモデル",
         ],
         "zh": [
             .badgeDefault: "默认",
@@ -215,10 +228,10 @@ enum PhoneModelPickerPendingCopy {
             .options: "选项",
             .provider: "提供方",
             .allProviders: "所有提供方",
-            .save: "保存",
-            .done: "完成",
             .unavailable: "不可用",
             .modelLoading: "正在加载模型…",
+            .modelCountOne: "%1$@ 个模型",
+            .modelCountOther: "%1$@ 个模型",
         ],
         "zh-Hant": [
             .badgeDefault: "預設",
@@ -232,10 +245,10 @@ enum PhoneModelPickerPendingCopy {
             .options: "選項",
             .provider: "提供者",
             .allProviders: "所有提供者",
-            .save: "儲存",
-            .done: "完成",
             .unavailable: "無法使用",
             .modelLoading: "正在載入模型…",
+            .modelCountOne: "%1$@ 個模型",
+            .modelCountOther: "%1$@ 個模型",
         ],
     ]
 
