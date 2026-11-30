@@ -54,7 +54,11 @@ and `desktop.common.close`. They are added to `ChatCopyKey`
    difference from desktop, whose opaque title band keeps the window's theme.
    The first port stopped the art at the bar, like desktop. Under glass that
    left a hard ledge of plain ground beneath the header in every chat with a
-   look. The owner reported it on TestFlight r17a. The bar's
+   look. The owner reported it on TestFlight r17a. A second ledge showed in
+   every chat, with or without a look. The transcript pinned only its bottom
+   scroll edge to `.soft`, and the top edge's `automatic` drew the hard style
+   (a divider line and a flat band) under the glass bar. `TranscriptView` now
+   sets `.soft` for both vertical edges. The bar's
    items keep Atum's scheme on their own glass. Nothing else draws a look
    behind a bar: the app panel's ground is its `presentationBackground` (the
    whole sheet), and the picker tiles are previews. Group threads, the agent
