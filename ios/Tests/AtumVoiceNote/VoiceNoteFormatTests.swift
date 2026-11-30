@@ -29,11 +29,75 @@ final class VoiceNoteFormatTests: XCTestCase {
         }
         XCTAssertEqual(finalGranule, UInt64(preSkip + 24_123))
 
-        let source = VoiceNoteFile(extension: "ogg")
+        let source = try VoiceNoteFile(extension: "ogg")
         try bytes.write(to: source.url)
         let preview = try VoiceNoteAudio.playbackFile(ogg: source.url)
         let file = try AVAudioFile(forReading: preview.url)
         XCTAssertEqual(Double(file.length) / file.processingFormat.sampleRate, 24_123.0 / 48_000, accuracy: 0.03)
+    }
+
+    func testPlaybackRejectsMalformedOggAndOpusMetadata() throws {
+        let draft = try VoiceNoteAudio.finish(makeCapture())
+        let original = draft.bytes
+        let headerEnd = oggPageEnd(in: original, start: 0)
+        let tagsEnd = oggPageEnd(in: original, start: headerEnd)
+        let source = try VoiceNoteFile(extension: "ogg")
+
+        var invalidChannels = original
+        invalidChannels[28 + 9] = 0
+        updateOggChecksum(&invalidChannels, pageStart: 0, pageEnd: headerEnd)
+        var invalidRate = original
+        invalidRate[28 + 15] = 0x80
+        updateOggChecksum(&invalidRate, pageStart: 0, pageEnd: headerEnd)
+        var invalidGranule = original
+        invalidGranule.replaceSubrange((tagsEnd + 6)..<(tagsEnd + 14), with: [255, 255, 255, 255, 255, 255, 255, 127])
+        updateOggChecksum(&invalidGranule, pageStart: tagsEnd, pageEnd: oggPageEnd(in: original, start: tagsEnd))
+        let truncated = Data(original.dropLast())
+
+        for (name, bytes) in [("channel count", invalidChannels), ("sample rate", invalidRate),
+                              ("granule position", invalidGranule), ("truncated page", truncated),
+                              ("no audio", Data(original.prefix(tagsEnd)))] {
+            try bytes.write(to: source.url)
+            XCTAssertThrowsError(try VoiceNoteAudio.playbackFile(ogg: source.url), name) { error in
+                guard case VoiceNoteAudioError.invalidAudio = error else { return XCTFail("\(name): \(error)") }
+            }
+        }
+    }
+
+    func testLaunchRemovesOnlyVoiceNoteStaging() throws {
+        let staged = try VoiceNoteFile(extension: "caf")
+        let adjacent = staged.url.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: adjacent) }
+        try Data([1]).write(to: staged.url)
+        try Data([2]).write(to: adjacent)
+        VoiceNoteFile.cleanForLaunch()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.url.path))
+        XCTAssertEqual(try Data(contentsOf: adjacent), Data([2]))
+        let next = try VoiceNoteFile(extension: "caf")
+        try Data([3]).write(to: next.url)
+        XCTAssertEqual(try Data(contentsOf: next.url), Data([3]))
+    }
+
+    private func oggPageEnd(in data: Data, start: Int) -> Int {
+        let tableStart = start + 27
+        let tableEnd = tableStart + Int(data[tableStart - 1])
+        return tableEnd + data[tableStart..<tableEnd].reduce(0) { $0 + Int($1) }
+    }
+
+    private func updateOggChecksum(_ data: inout Data, pageStart: Int, pageEnd: Int) {
+        let crcStart = pageStart + 22
+        data.resetBytes(in: crcStart..<(crcStart + 4))
+        var crc: UInt32 = 0
+        for byte in data[pageStart..<pageEnd] {
+            crc ^= UInt32(byte) << 24
+            for _ in 0..<8 {
+                crc = (crc << 1) ^ (crc & 0x8000_0000 == 0 ? 0 : 0x04c1_1db7)
+            }
+        }
+        for offset in 0..<4 {
+            data[crcStart + offset] = UInt8(truncatingIfNeeded: crc >> (8 * offset))
+        }
     }
 
     func testDesktopBucketBoundariesAndMetadataLimits() {

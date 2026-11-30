@@ -113,8 +113,19 @@ final class ChatActionsSDKTests: XCTestCase {
         let errorHandle = client.subscribeToSendQueueStatus(listener: errors)
         defer { errorHandle.cancel() }
 
+        let currentState = Data("""
+            [
+                {"type":"m.room.create","state_key":"","content":{"type":"io.atum.assistant"}},
+                {"type":"m.room.member","state_key":"@me:example.test","content":{"membership":"join"}},
+                {"type":"m.room.member","state_key":"@agent:example.test","content":{"membership":"join"}},
+                {"type":"m.room.history_visibility","state_key":"","content":{"history_visibility":"joined"}},
+                {"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}
+            ]
+            """.utf8)
+        let verified = try XCTUnwrap(VoiceNoteAssistantRoom(roomID: room.id(), owner: room.ownUserId(),
+                                                            assistant: "@agent:example.test", state: currentState))
         do {
-            try await source.send(voiceNote: note, provider: .groq, verifiedEncrypted: true, canQueue: { true })
+            try await source.send(voiceNote: note, provider: .groq, verifiedEncrypted: verified.encrypted, canQueue: { true })
             XCTFail("A stale plaintext cache must not enqueue into a verified encrypted room")
         } catch VoiceNoteMatrixError.unavailable {
             XCTAssertNil(server.latestUpload)

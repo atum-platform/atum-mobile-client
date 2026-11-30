@@ -5,6 +5,47 @@ import XCTest
 
 @MainActor
 final class VoiceNoteEngineTests: XCTestCase {
+    func testOverlappingPermissionAndStaleTeardownDoNotTouchAnotherOwner() async throws {
+        let microphone = MicrophoneLease()
+        let recorder = TestRecorder()
+        var permission: CheckedContinuation<Void, Never>?
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        recorder.onPermission = {
+            await withCheckedContinuation {
+                permission = $0
+                signal.yield()
+            }
+        }
+        let otherRecorder = TestRecorder()
+        let engine = VoiceNoteEngine(recorder: recorder, microphone: microphone) { _, _ in .queued }
+        let other = VoiceNoteEngine(recorder: otherRecorder, microphone: microphone) { _, _ in .queued }
+        let start = Task { await engine.start() }
+        var entries = entered.makeAsyncIterator()
+        await entries.next()
+
+        await other.start()
+        guard case .error(.recordFailed, draft: nil) = other.state else { return XCTFail() }
+        XCTAssertEqual(otherRecorder.permissionCount, 0)
+        other.cancel()
+        XCTAssertEqual(otherRecorder.cancelCount, 0)
+        XCTAssertNil(microphone.acquire())
+
+        engine.cancel()
+        await other.start()
+        permission?.resume()
+        await start.value
+        engine.cancel()
+        guard case .recording = other.state else { return XCTFail() }
+        XCTAssertEqual(recorder.startCount, 0)
+        XCTAssertEqual(recorder.cancelCount, 1)
+        XCTAssertEqual(otherRecorder.cancelCount, 0)
+        XCTAssertNil(microphone.acquire())
+
+        other.cancel()
+        XCTAssertEqual(otherRecorder.cancelCount, 1)
+        XCTAssertNotNil(microphone.acquire())
+    }
+
     func testPermissionDenialAndCancelDuringPermissionPrompt() async {
         let recorder = TestRecorder()
         recorder.allowed = false
@@ -146,13 +187,16 @@ private enum TestError: Error { case refused }
 @MainActor
 private final class TestRecorder: VoiceNoteRecording {
     var allowed = true
-    var onPermission: (() -> Void)?
+    var onPermission: (() async -> Void)?
     var file: VoiceNoteFile?
     var update: (@MainActor (VoiceNoteCaptureUpdate) -> Void)?
     private(set) var startCount = 0
+    private(set) var cancelCount = 0
+    private(set) var permissionCount = 0
 
     func requestPermission() async -> Bool {
-        onPermission?()
+        permissionCount += 1
+        await onPermission?()
         return allowed
     }
 
@@ -169,13 +213,14 @@ private final class TestRecorder: VoiceNoteRecording {
     }
 
     func cancel() {
+        cancelCount += 1
         file = nil
         update = nil
     }
 }
 
 func makeCapture(frames: AVAudioFrameCount = 24_000, amplitude: Float = -0.25) throws -> VoiceNoteFile {
-    let capture = VoiceNoteFile(extension: "caf")
+    let capture = try VoiceNoteFile(extension: "caf")
     let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
     let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
     let channel = try XCTUnwrap(buffer.floatChannelData?[0])

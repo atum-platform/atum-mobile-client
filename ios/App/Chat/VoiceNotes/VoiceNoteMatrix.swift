@@ -93,15 +93,8 @@ extension LiveMatrixSession {
 
         let candidates = try await withThrowingTaskGroup(of: VoiceNoteAssistantRoom?.self) { group in
             for id in joined where id != target {
-                group.addTask { @MainActor in
-                    // The create event is immutable. Unknown rooms still need a server read.
-                    if let cached = try self.runtime.client.getRoom(roomId: id),
-                       let create = try? await cached.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
-                       let fields = (try? JSONSerialization.jsonObject(with: Data(create.contentJson.utf8))) as? [String: Any],
-                       fields["type"] as? String != "io.atum.assistant" {
-                        return nil
-                    }
-                    return try await self.readVoiceNoteAssistantRoom(id, owner: owner, assistant: assistantID, isTarget: false)
+                group.addTask { @Sendable in
+                    try await self.readVoiceNoteAssistantCandidate(id, owner: owner, assistant: assistantID)
                 }
             }
             var rooms: [VoiceNoteAssistantRoom] = []
@@ -116,6 +109,18 @@ extension LiveMatrixSession {
             throw VoiceNoteMatrixError.unavailable
         }
         return current.encrypted
+    }
+
+    private func readVoiceNoteAssistantCandidate(_ id: String, owner: String,
+                                                assistant: String) async throws -> VoiceNoteAssistantRoom? {
+        // The create event is immutable. Unknown rooms still need a server read.
+        if let cached = try runtime.client.getRoom(roomId: id),
+           let create = try? await cached.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+           let fields = (try? JSONSerialization.jsonObject(with: Data(create.contentJson.utf8))) as? [String: Any],
+           fields["type"] as? String != "io.atum.assistant" {
+            return nil
+        }
+        return try await readVoiceNoteAssistantRoom(id, owner: owner, assistant: assistant, isTarget: false)
     }
 
     private func readVoiceNoteAssistantRoom(_ id: String, owner: String, assistant: String,

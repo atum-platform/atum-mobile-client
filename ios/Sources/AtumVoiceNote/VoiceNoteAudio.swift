@@ -6,12 +6,22 @@ import SwiftOGG
 
 /// Owns an app-created temporary file for as long as preview or encoding uses it.
 public final class VoiceNoteFile: Sendable {
+    private static var staging: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("atum-voice-notes", isDirectory: true)
+    }
+
     public let url: URL
 
-    init(extension pathExtension: String) {
-        url = FileManager.default.temporaryDirectory
+    init(extension pathExtension: String) throws {
+        try FileManager.default.createDirectory(at: Self.staging, withIntermediateDirectories: true)
+        url = Self.staging
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(pathExtension)
+    }
+
+    /// Discard any files from the previous process before capture can start.
+    public static func cleanForLaunch() {
+        try? FileManager.default.removeItem(at: staging)
     }
 
     deinit {
@@ -28,6 +38,8 @@ public enum VoiceNoteAudio {
     static let sampleRate = 48_000
     static let meterMilliseconds = 80
     private static let analyserFrames = 2048
+    private static let maximumOggBytes = 16 * 1_024 * 1_024
+    private static let maximumFrames = VoiceNoteFormat.maximumMilliseconds * sampleRate / 1000
 
     static var captureSettings: [String: Any] {
         [
@@ -38,11 +50,26 @@ public enum VoiceNoteAudio {
         ]
     }
 
-    /// Converts an SDK-downloaded Ogg file to a file AVFoundation can play.
+    /// Stages a playable copy of an SDK-downloaded Ogg file. Use the system
+    /// Ogg reader when available, otherwise convert to M4A.
     /// The caller retains the returned owner for the lifetime of its player.
     public static func playbackFile(ogg source: URL) throws -> VoiceNoteFile {
-        let result = VoiceNoteFile(extension: "m4a")
-        try OGGConverter.convertOpusOGGToM4aFile(src: source, dest: result.url)
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        guard let bytes = try input.read(upToCount: maximumOggBytes + 1), bytes.count <= maximumOggBytes,
+              bytes.withUnsafeBytes({ buffer in
+                  atum_voice_note_can_decode(buffer.bindMemory(to: UInt8.self).baseAddress, bytes.count, Int32(maximumFrames))
+              }) else {
+            throw VoiceNoteAudioError.invalidAudio
+        }
+        // Give SwiftOGG exactly the bytes that passed the metadata checks.
+        let validated = try VoiceNoteFile(extension: "ogg")
+        try bytes.write(to: validated.url)
+        if let file = try? AVAudioFile(forReading: validated.url), file.length > 0 {
+            return validated
+        }
+        let result = try VoiceNoteFile(extension: "m4a")
+        try OGGConverter.convertOpusOGGToM4aFile(src: validated.url, dest: result.url)
         return result
     }
 
@@ -51,7 +78,6 @@ public enum VoiceNoteAudio {
         guard file.processingFormat.sampleRate == Double(sampleRate),
               file.processingFormat.channelCount == 1 else { throw VoiceNoteAudioError.invalidAudio }
 
-        let maximumFrames = VoiceNoteFormat.maximumMilliseconds * sampleRate / 1000
         let frameCount = Int(min(file.length, Int64(maximumFrames)))
         let duration = Int((Double(frameCount) * 1000 / Double(sampleRate)).rounded())
         guard frameCount >= VoiceNoteFormat.minimumMilliseconds * sampleRate / 1000 else {
@@ -72,7 +98,7 @@ public enum VoiceNoteAudio {
             throw VoiceNoteAudioError.invalidAudio
         }
 
-        let ogg = VoiceNoteFile(extension: "ogg")
+        let ogg = try VoiceNoteFile(extension: "ogg")
         guard let output = fopen(ogg.url.path, "wb") else { throw VoiceNoteAudioError.invalidAudio }
         let status = atum_voice_note_encode(channel, Int32(frameCount), output)
         let closeStatus = fclose(output)

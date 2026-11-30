@@ -27,36 +27,30 @@ private final class AVVoiceNoteRecorder: NSObject, VoiceNoteRecording, AVAudioRe
 
     func start(update: @escaping @MainActor (VoiceNoteCaptureUpdate) -> Void) throws {
         previousCategory = (session.category, session.mode, session.categoryOptions)
-        do {
-            try session.setCategory(.record, mode: .measurement, options: [])
-            try session.setActive(true)
-            let file = VoiceNoteFile(extension: "caf")
-            let recorder = try AVAudioRecorder(url: file.url, settings: VoiceNoteAudio.captureSettings)
-            recorder.delegate = self
-            recorder.isMeteringEnabled = true
-            guard recorder.record(forDuration: Double(VoiceNoteFormat.maximumMilliseconds) / 1000) else {
-                throw VoiceNoteAudioError.invalidAudio
+        try session.setCategory(.record, mode: .measurement, options: [])
+        try session.setActive(true)
+        let file = try VoiceNoteFile(extension: "caf")
+        let recorder = try AVAudioRecorder(url: file.url, settings: VoiceNoteAudio.captureSettings)
+        recorder.delegate = self
+        recorder.isMeteringEnabled = true
+        guard recorder.record(forDuration: Double(VoiceNoteFormat.maximumMilliseconds) / 1000) else {
+            throw VoiceNoteAudioError.invalidAudio
+        }
+        self.recorder = recorder
+        capture = file
+        self.update = update
+        observeRecording(ObjectIdentifier(recorder))
+        meterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(VoiceNoteAudio.meterMilliseconds))
+                guard !Task.isCancelled, let self else { return }
+                self.sample()
             }
-            self.recorder = recorder
-            capture = file
-            self.update = update
-            observeRecording(ObjectIdentifier(recorder))
-            meterTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(VoiceNoteAudio.meterMilliseconds))
-                    guard !Task.isCancelled, let self else { return }
-                    self.sample()
-                }
-            }
-        } catch {
-            cancel()
-            throw error
         }
     }
 
     func stop() {
         guard let capture, let update else { return }
-        cancel()
         update(.stopped(capture))
     }
 
@@ -87,9 +81,7 @@ private final class AVVoiceNoteRecorder: NSObject, VoiceNoteRecording, AVAudioRe
     }
 
     private func fail() {
-        let callback = update
-        cancel()
-        callback?(.failed)
+        update?(.failed)
     }
 
     private func observeRecording(_ identity: ObjectIdentifier) {

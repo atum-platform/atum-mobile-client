@@ -94,3 +94,106 @@ int atum_voice_note_encode(const float *pcm, int frame_count, FILE *output) {
     opus_encoder_destroy(encoder);
     return result;
 }
+
+// SwiftOGG 0.0.4 converts OpusHead's unsigned input rate to Int32 and
+// multiplies each signed granule by the sample rate using checked arithmetic.
+static bool safe_opus_head(const ogg_packet *packet) {
+    const unsigned char *head = packet->packet;
+    return packet->bytes == 19 && memcmp(head, "OpusHead", 8) == 0 &&
+        head[8] == 1 && (head[9] == 1 || head[9] == 2) && head[18] == 0 &&
+        (head[15] & 0x80) == 0;
+}
+
+static bool check_pages(ogg_sync_state *sync, size_t size, int maximum_frames) {
+    ogg_page page;
+    long consumed = ogg_sync_pageseek(sync, &page);
+    if (consumed <= 0 || !ogg_page_bos(&page)) {
+        return false;
+    }
+    const int serial = ogg_page_serialno(&page);
+    ogg_stream_state stream;
+    if (ogg_stream_init(&stream, serial) != 0) {
+        return false;
+    }
+
+    int packets = 0;
+    int64_t frames = 0;
+    // Pre-skip is a UInt16. A final packet can add up to 120 ms of padding.
+    const int64_t frame_limit = (int64_t)maximum_frames + UINT16_MAX + sample_rate * 120 / 1000;
+    bool valid = false;
+    bool first = true;
+    size_t remaining = size;
+    while (consumed > 0 && (size_t)consumed <= remaining) {
+        remaining -= (size_t)consumed;
+        const int64_t granule = ogg_page_granulepos(&page);
+        if (ogg_page_serialno(&page) != serial || ogg_page_version(&page) != 0 ||
+            (page.header[5] & ~7) != 0 ||
+            (!first && ogg_page_bos(&page)) ||
+            granule < -1 || granule > INT64_MAX / sample_rate ||
+            ogg_stream_pagein(&stream, &page) != 0) {
+            break;
+        }
+
+        const int before = packets;
+        ogg_packet packet;
+        int found;
+        while ((found = ogg_stream_packetout(&stream, &packet)) == 1) {
+            ++packets;
+            if (packets == 1) {
+                if (!first || !safe_opus_head(&packet)) {
+                    goto done;
+                }
+            } else if (packets == 2) {
+                if (packet.bytes < 16 || memcmp(packet.packet, "OpusTags", 8) != 0) {
+                    goto done;
+                }
+            } else {
+                if (packet.bytes <= 0) {
+                    goto done;
+                }
+                const int samples = opus_packet_get_nb_samples(packet.packet, (opus_int32)packet.bytes, sample_rate);
+                if (samples <= 0 || (frames += samples) > frame_limit) {
+                    goto done;
+                }
+            }
+        }
+        if (found < 0 || (first && packets != 1) || (packets > before && granule < 0)) {
+            break;
+        }
+        if (before < packets && before < 2 &&
+            (packets != before + 1 || page.header[page.header_len - 1] == 255)) {
+            break; // OpusHead and the end of OpusTags each need their own page.
+        }
+        if (ogg_page_eos(&page)) {
+            valid = packets > 2 && remaining == 0;
+            break;
+        }
+
+        first = false;
+        consumed = ogg_sync_pageseek(sync, &page);
+    }
+
+done:
+    ogg_stream_clear(&stream);
+    return valid;
+}
+
+bool atum_voice_note_can_decode(const uint8_t *bytes, size_t count, int maximum_frames) {
+    if (!bytes || count == 0 || count > INT32_MAX || maximum_frames <= 0) {
+        return false;
+    }
+    ogg_sync_state sync;
+    if (ogg_sync_init(&sync) != 0) {
+        return false;
+    }
+    char *buffer = ogg_sync_buffer(&sync, (long)count);
+    bool valid = false;
+    if (buffer) {
+        memcpy(buffer, bytes, count);
+        if (ogg_sync_wrote(&sync, (long)count) == 0) {
+            valid = check_pages(&sync, count, maximum_frames);
+        }
+    }
+    ogg_sync_clear(&sync);
+    return valid;
+}

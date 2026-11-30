@@ -61,14 +61,18 @@ public final class VoiceNoteEngine: ObservableObject {
 
     public typealias Send = @MainActor (VoiceNoteDraft, VoiceNoteProvider?) async throws -> VoiceNoteSendResult
     private let recorder: any VoiceNoteRecording
+    private let microphone: MicrophoneLease
     private let canStart: @MainActor () -> Bool
     private let enqueue: Send
     private var generation = 0
+    private var microphoneToken: MicrophoneLease.Token?
     private var finishing: Task<Void, Never>?
 
-    init(recorder: any VoiceNoteRecording, canStart: @escaping @MainActor () -> Bool = { true },
+    init(recorder: any VoiceNoteRecording, microphone: MicrophoneLease? = nil,
+         canStart: @escaping @MainActor () -> Bool = { true },
          enqueue: @escaping Send) {
         self.recorder = recorder
+        self.microphone = microphone ?? .shared
         self.canStart = canStart
         self.enqueue = enqueue
     }
@@ -79,6 +83,11 @@ public final class VoiceNoteEngine: ObservableObject {
         default: return
         }
         guard canStart() else { return }
+        guard let token = microphone.acquire() else {
+            state = .error(.recordFailed, draft: nil)
+            return
+        }
+        microphoneToken = token
         generation += 1
         let current = generation
         elapsedMilliseconds = 0
@@ -92,6 +101,7 @@ public final class VoiceNoteEngine: ObservableObject {
             return
         }
         guard allowed else {
+            releaseMicrophone()
             state = .error(.microphoneDenied, draft: nil)
             return
         }
@@ -103,7 +113,7 @@ public final class VoiceNoteEngine: ObservableObject {
             }
             state = .recording
         } catch {
-            recorder.cancel()
+            releaseMicrophone()
             state = .error(.recordFailed, draft: nil)
         }
     }
@@ -119,12 +129,18 @@ public final class VoiceNoteEngine: ObservableObject {
     public func cancel() {
         if case .sending = state { return }
         generation += 1
-        recorder.cancel()
+        releaseMicrophone()
         finishing?.cancel()
         finishing = nil
         state = .idle
         elapsedMilliseconds = 0
         livePeaks = []
+    }
+
+    private func releaseMicrophone() {
+        guard let token = microphoneToken else { return }
+        microphoneToken = nil
+        microphone.release(token) { recorder.cancel() }
     }
 
     public func dismissConsent() {
@@ -168,8 +184,10 @@ public final class VoiceNoteEngine: ObservableObject {
             livePeaks.append(peak)
             if livePeaks.count > 30 { livePeaks.removeFirst() }
         case .failed:
+            releaseMicrophone()
             state = .error(.recordFailed, draft: nil)
         case let .stopped(file):
+            releaseMicrophone()
             state = .finishing
             let current = generation
             finishing = Task { [weak self] in
