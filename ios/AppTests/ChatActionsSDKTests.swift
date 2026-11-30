@@ -347,6 +347,13 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
         } else if path.contains("/event/"), let content = sends.first {
             response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
                         "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]
+        } else if path.contains("/context/"), let content = sends.first {
+            // Newer SDK pins read a single event back through /context.
+            let event: [String: Any] = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
+                                        "event_id": "$forwarded", "room_id": "!fixture:example.test",
+                                        "origin_server_ts": 1]
+            response = ["event": event, "events_before": [], "events_after": [], "state": [],
+                        "start": "fixture-start", "end": "fixture-end"]
         } else if path.contains("/preview_url?"),
                   headers.contains(where: { $0.lowercased() == "authorization: bearer fixture" }) {
             previews += 1
@@ -359,7 +366,7 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
             response = ["device_keys": [:], "failures": [:]]
         } else {
             status = "404 Not Found"
-            response = ["errcode": "M_NOT_FOUND", "error": "Fixture endpoint unavailable"]
+            response = ["errcode": "M_NOT_FOUND", "error": "Fixture endpoint unavailable: \(method ?? "") \(path)"]
         }
         guard let json = try? JSONSerialization.data(withJSONObject: response) else { connection.cancel(); return }
         reply(connection, status: status, mimeType: "application/json", body: json)

@@ -152,3 +152,7 @@ remains in the hosted quarantine. The selector resolves to the current test.
   serve (`M_NOT_FOUND`, "Fixture endpoint unavailable"). The test now builds
   the plain `room.timeline()`, as the passing queue test does against the same
   fixture. That registers the room's send queue in the same way.
+- `3e8115a3` still failed with `M_NOT_FOUND`, so the timeline configuration
+  wasn't the cause. The fixture now serves `/context/` for the read-back
+  event, which newer SDK pins may use. Its 404 message names the method and
+  path, so any further missing route is identified directly.
