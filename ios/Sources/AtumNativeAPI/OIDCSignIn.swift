@@ -80,7 +80,8 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
     /// This is the relaunch path after a denied, cancelled or interrupted domain
     /// browser flow; it cannot create or replace the encrypted Matrix identity.
     public func domain(matrix: MatrixCustodyTicket, installation: OIDCInstallation,
-                       store: OIDCDomainKeychain) async throws -> OIDCDomainSignIn {
+                       store: OIDCDomainKeychain,
+                       requireCurrent: () throws -> Void = {}) async throws -> OIDCDomainSignIn {
         guard !busy else { throw OIDCFailure.browserBusy }
         guard matrix.envelope.generation == installation.generation,
               matrix.envelope.installationID == installation.id else {
@@ -93,7 +94,7 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         }
         return try await domain(matrixIssuer: matrix.envelope.issuer,
                                 matrixSubject: matrix.envelope.subject,
-                                installation: installation, store: store) { domain, me in
+                                installation: installation, store: store, requireCurrent: requireCurrent) { domain, me in
             try OIDCAccountBinding.bind(matrix: matrix, domain: domain,
                                         me: me, clients: clients)
         }
@@ -148,18 +149,18 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
 
     private func domain(matrixIssuer: String, matrixSubject: String,
                         installation: OIDCInstallation, store: OIDCDomainKeychain,
+                        requireCurrent: () throws -> Void = {},
                         bind: (VerifiedOIDCIdentity, OIDCMe) throws -> OIDCAccountBinding) async throws -> OIDCDomainSignIn {
         // Do not authorize over a surviving grant, pending cleanup or prior
         // account. The explicit recovery/revocation path resolves it first.
         try store.requireEmptyForSignIn(installation: installation, clients: clients, metadata: metadata)
         busy = true; defer { busy = false }
         let delivery = try await grant(.domain)
-        var installed = false
         do {
+            try requireCurrent()
             let refresh = try OIDCGrantRefresh(store: store, metadata: metadata, grant: delivery.grant,
                 generation: installation.generation, kind: .domain, clients: clients)
             try refresh.install(now: delivery.requestStartedAt)
-            installed = true
             try Task.checkCancellation()
             guard matrixIssuer == delivery.grant.identity.issuer,
                   matrixSubject == delivery.grant.identity.subject else {
@@ -170,26 +171,27 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
             }
             let me = try await transport.domainMe(grant: delivery.grant)
             try Task.checkCancellation()
+            try requireCurrent()
             let binding = try bind(delivery.grant.identity, me)
             try store.bind(binding, domainGrant: delivery.grant, installation: installation)
             return OIDCDomainSignIn(binding: binding, refresh: refresh, betaFeatures: me.betaFeatures)
         } catch {
-            // Cleanup must run even if the caller task is cancelled. It only
-            // addresses this unbound domain record; durable failure remains
-            // for explicit revokeUnbound replay, never accepted as readiness.
+            let record = OIDCStoredGrant(generation: installation.generation, issuer: metadata.issuer,
+                clientID: clients.domain, subject: delivery.grant.identity.subject,
+                accessToken: delivery.grant.response.accessToken, refreshToken: delivery.grant.response.refreshToken,
+                expiresAt: delivery.requestStartedAt, phase: .ready, attempt: nil)
+            // Queue the failed delivery even when installation failed before
+            // writeback. The cleanup task runs outside caller cancellation.
             _ = try? await Task {
-                if installed { try await store.revokeUnbound(using: transport, matching: delivery.grant) }
-                else {
-                    // Storage failed before a ready ticket existed. Never
-                    // expose these tokens; attempt immediate remote cleanup.
-                    let record = OIDCStoredGrant(generation: installation.generation, issuer: metadata.issuer,
-                        clientID: clients.domain, subject: delivery.grant.identity.subject,
-                        accessToken: delivery.grant.response.accessToken, refreshToken: delivery.grant.response.refreshToken,
-                        expiresAt: delivery.requestStartedAt, phase: .ready, attempt: nil)
+                let labels: [String]
+                do { labels = try store.quarantineFailedGrant(record) }
+                catch {
+                    // If storage itself refuses the move, the verified
+                    // in-memory delivery is still safe to revoke once.
                     try await transport.revokeDomain(record, metadata: metadata)
-                    // A failed readback may have left an unbound record.
-                    try await store.revokeUnbound(using: transport, matching: delivery.grant)
+                    return
                 }
+                try await store.replayFailedGrant(labels, using: transport)
             }.value
             throw error
         }

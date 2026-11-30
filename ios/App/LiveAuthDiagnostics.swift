@@ -8,7 +8,7 @@ import os
 /// Debug builds also retain the latest result in a local file.
 @MainActor
 enum LiveAuthDiagnostics {
-    private static let sessionLog = Logger(subsystem: "com.atum.mobile", category: "session")
+    private nonisolated static let sessionLog = Logger(subsystem: "com.atum.mobile", category: "session")
 
     private static var file: URL {
         URL.documentsDirectory
@@ -50,11 +50,12 @@ enum LiveAuthDiagnostics {
         #endif
     }
 
-    static func recordSuccess() {
+    static func recordSuccess(phase: StaticString = "signed_in") {
+        sessionLog.notice("atum.auth phase=\(phase.description, privacy: .public) code=success")
         #if DEBUG
         let payload: [String: Any] = [
             "schemaVersion": 1,
-            "phase": "signed_in",
+            "phase": phase.description,
             "code": "success"
         ]
         do {
@@ -71,9 +72,14 @@ enum LiveAuthDiagnostics {
         #endif
     }
 
+    nonisolated static func transport(_ phase: MASHTTP.Phase, error: (any Error)?) {
+        let result = error.map(code) ?? "success"
+        sessionLog.notice("atum.auth phase=\(phase.rawValue, privacy: .public) code=\(result, privacy: .public)")
+    }
+
     /// Closed classification of an error. It never includes the error's
     /// message, URL, identity or any credential.
-    static func code(_ error: any Error) -> String {
+    nonisolated static func code(_ error: any Error) -> String {
         if let value = error as? MASWebAuthFailure {
             return switch value {
             case .cancelled: "browser_cancelled"
@@ -99,6 +105,8 @@ enum LiveAuthDiagnostics {
             case .invalidCallback: "oidc_invalid_callback"
             case .unknownOrUsedState: "oidc_unknown_or_used_state"
             case .authorizationDenied: "oidc_authorization_denied"
+            case .providerUnavailable: "oidc_provider_unavailable"
+            case .providerResponseInvalid: "oidc_provider_response_invalid"
             case .invalidToken: "oidc_invalid_token"
             case .unsupportedAlgorithm: "oidc_unsupported_algorithm"
             case .invalidSignature: "oidc_invalid_signature"
@@ -119,7 +127,14 @@ enum LiveAuthDiagnostics {
             case .authenticationRefused: "http_authentication_refused"
             case .transportUnavailable: "http_transport_unavailable"
             case .cancelled: "http_cancelled"
-            case let .httpStatus(status): "http_status_\(status)"
+            case .rateLimited: "http_rate_limited"
+            case .oauthRefused(.invalidGrant): "oauth_invalid_grant"
+            case .oauthRefused(.invalidClient): "oauth_invalid_client"
+            case .oauthRefused(.unauthorizedClient): "oauth_unauthorized_client"
+            case .oauthRefused(.accessDenied): "oauth_access_denied"
+            case let .httpStatus(status) where (400..<500).contains(status): "http_client_status"
+            case let .httpStatus(status) where (500..<600).contains(status): "http_server_status"
+            case .httpStatus: "http_unexpected_status"
             }
         }
         if let value = error as? OIDCGrantFailure {
@@ -177,6 +192,17 @@ enum LiveAuthDiagnostics {
             case .invalidInput: "recovery_invalid_input"
             case .identityChanged: "recovery_identity_changed"
             }
+        }
+        if let value = error as? LocalSignOutFailure {
+            return switch value {
+            case .confirmationRequired: "sign_out_confirmation_required"
+            case .identityChanged: "sign_out_identity_changed"
+            case .storageUnavailable: "sign_out_storage_unavailable"
+            case .rollbackIncomplete: "sign_out_rollback_incomplete"
+            }
+        }
+        if let value = error as? URLError {
+            return value.code == .cancelled ? "url_cancelled" : "url_unavailable"
         }
         if let value = error as? MatrixLiveRuntimeFailure {
             return switch value {

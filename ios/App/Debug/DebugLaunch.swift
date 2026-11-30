@@ -88,6 +88,7 @@ enum S6ScriptedScenario: String, CaseIterable {
     case welcomeBusy = "welcome.busy"
     case statusCannotConnect = "status.cant-connect"
     case statusDomain = "status.domain"
+    case statusExpired = "status.expired"
     case bootSlow = "boot.slow"
     case storeCatalog = "store.catalog"
     case storeFirstLoad = "store.first-load"

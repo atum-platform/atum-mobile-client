@@ -195,6 +195,7 @@ struct S6StatusScreen: View {
     enum Kind: Equatable {
         case cannotConnect
         case domain(LiveSignInNotice)
+        case expired
     }
 
     let design: LiveDesign
@@ -249,6 +250,8 @@ struct S6StatusScreen: View {
         return switch kind {
         case .cannotConnect:
             copy("src.matrix.sign-in-copy.copies.notConnected")
+        case .expired:
+            copy("desktop.atum.auth.expiredBody")
         case let .domain(notice):
             switch notice {
             case .subjectMismatch:
@@ -257,7 +260,7 @@ struct S6StatusScreen: View {
                 copy("src.matrix.mobile-device-copy.mobileDeviceCopy.signInStatesCancelledText")
             case .failed:
                 copy("src.matrix.chat-copy.copies.errorGeneric")
-            case .domainUnavailable:
+            case .domainUnavailable, .refused, .rateLimited, .network, .schema, .storage:
                 copy("src.matrix.mobile-device-copy.mobileDeviceCopy.browserSignInStatesDomainUnavailableText")
             }
         }
@@ -266,7 +269,7 @@ struct S6StatusScreen: View {
     private var primaryLabel: String {
         switch kind {
         case .cannotConnect: copy("src.matrix.chat-copy.copies.retry")
-        case .domain: copy("src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeActionsSignInLabel")
+        case .domain, .expired: copy("src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeActionsSignInLabel")
         }
     }
 

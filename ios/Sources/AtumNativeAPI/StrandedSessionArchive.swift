@@ -19,8 +19,8 @@ import Security
 /// - the installation marker file is renamed into `archived/` in its own
 ///   folder (not backed up, same file protection);
 /// - the Matrix store folder of the old installation is not touched (a new
-///   installation gets a new generation and folder), nor is the recovery-key
-///   record, which may be the only copy and never blocks signing in.
+///   installation gets a new generation and folder). The recovery root moves
+///   under its own archive service, with its original bytes and binding.
 ///
 /// The order is Matrix custody, account service, then the marker, so an
 /// archive cut short still reads as stranded at the next launch (the marker
@@ -30,6 +30,7 @@ import Security
 @MainActor public final class StrandedSessionArchive {
     static let matrixArchiveService = "com.atum.mobile.matrix.custody.archive.v1"
     static let domainArchiveService = "com.atum.mobile.oidc.domain.archive.v1"
+    static let recoveryArchiveService = "com.atum.mobile.recovery.root.archive.v1"
 
     /// What still blocks a fresh sign-in, counted from attributes only (no
     /// secret is read).
@@ -52,12 +53,19 @@ import Security
     /// installation can run a fresh domain authorization. The installation
     /// marker, Matrix custody and encrypted SDK stores are never addressed.
     /// This is the recovery for an unresolved domain refresh spend.
-    public func archiveDomain(id: UUID = UUID()) throws -> Int {
-        let domain = try relabel(Self.domain, to: Self.domainArchiveService, id: id)
-        guard try inventory(Self.domain).isEmpty else {
+    static func quarantineDomain(generation: UUID?, id: UUID = UUID(),
+                                 operations: any OIDCKeychainOperations) throws -> [String] {
+        let account = generation?.uuidString
+        let labels = try relabel(domain, to: domainArchiveService, id: id, account: account,
+                                 operations: operations)
+        guard try inventory(domain, account: account, operations: operations).isEmpty else {
             throw OIDCGrantFailure.storageUnavailable
         }
-        return domain
+        return labels
+    }
+
+    public func archiveDomain(id: UUID = UUID()) throws -> Int {
+        try Self.quarantineDomain(generation: nil, id: id, operations: operations).count
     }
 
     private let marker: OIDCInstallationMarker
@@ -75,8 +83,14 @@ import Security
     /// `OIDCDomainKeychain.requireAbsentForExplicitSignIn`). Throws
     /// `storageUnavailable` when the Keychain cannot be read just now.
     public func survivors() throws -> Survivors {
-        Survivors(matrixRecords: try inventory(Self.matrix).count,
-                  domainRecords: try inventory(Self.domain).count)
+        Survivors(matrixRecords: try Self.inventory(Self.matrix, operations: operations).count,
+                  domainRecords: try Self.inventory(Self.domain, operations: operations).count)
+    }
+
+    /// Attribute/file inventory works even if the marker's contents are corrupt.
+    public func requiresRecovery() throws -> Bool {
+        if marker.hasActiveInstallationFile() { return true }
+        return try !survivors().isEmpty || !Self.inventory(Self.recovery, operations: operations).isEmpty
     }
 
     /// Moves every Matrix custody and account-service record and the
@@ -85,26 +99,32 @@ import Security
     /// on any Keychain or file failure; what already moved stays moved, and
     /// nothing is ever lost.
     public func archive(id: UUID = UUID()) throws -> Receipt {
-        let matrix = try relabel(Self.matrix, to: Self.matrixArchiveService, id: id)
-        let domain = try relabel(Self.domain, to: Self.domainArchiveService, id: id)
+        let matrix = try Self.relabel(Self.matrix, to: Self.matrixArchiveService, id: id,
+                                      operations: operations).count
+        let domain = try archiveDomain(id: id)
+        _ = try Self.relabel(Self.recovery, to: Self.recoveryArchiveService, id: id,
+                             operations: operations)
         let markers = try marker.archiveForSignInAgain(id: id) ? 1 : 0
-        guard try survivors().isEmpty, try marker.load() == nil else {
+        guard try !requiresRecovery() else {
             throw MatrixCustodyFailure.storageUnavailable
         }
         return Receipt(matrixRecords: matrix, domainRecords: domain, installationMarkers: markers)
     }
 
-    private struct Location { let service, accessGroup: String }
+    struct Location { let service, accessGroup: String }
     private static let matrix = Location(service: MatrixCustodyRecord.service,
                                          accessGroup: MatrixCustodyRecord.accessGroup)
     private static let domain = Location(service: OIDCDomainKeychain.service,
                                          accessGroup: OIDCDomainKeychain.accessGroup)
+    private static let recovery = Location(service: MatrixRecoveryKeychain.service,
+                                           accessGroup: MatrixRecoveryKeychain.accessGroup)
 
     /// Every item under the service, whatever its account (legacy UUID
     /// accounts included) and synchronization: the same breadth as the
     /// custody inventories.
-    private func inventory(_ location: Location) throws -> [[String: Any]] {
-        let query: [String: Any] = [
+    static func inventory(_ location: Location, account: String? = nil,
+                          operations: any OIDCKeychainOperations) throws -> [[String: Any]] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: location.service,
             kSecAttrAccessGroup as String: location.accessGroup,
@@ -114,20 +134,26 @@ import Security
             kSecReturnAttributes as String: true,
             kSecReturnData as String: false,
         ]
+        query[kSecAttrAccount as String] = account
         let (status, result) = operations.copy(query)
         if status == errSecItemNotFound { return [] }
-        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
-            throw MatrixCustodyFailure.storageUnavailable
-        }
-        return items
+        guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
+        if let items = result as? [[String: Any]] { return items }
+        if let item = result as? [String: Any] { return [item] }
+        throw MatrixCustodyFailure.storageUnavailable
     }
 
     /// One `SecItemUpdate` per item, addressed exactly (its account and
     /// synchronization), changing only its service and account.
-    private func relabel(_ location: Location, to archiveService: String, id: UUID) throws -> Int {
-        let items = try inventory(location)
+    private static func relabel(_ location: Location, to archiveService: String, id: UUID,
+                                account: String? = nil,
+                                operations: any OIDCKeychainOperations) throws -> [String] {
+        let items = try inventory(location, account: account, operations: operations)
+        var labels = [String]()
         for (index, item) in items.enumerated() {
-            let account = item[kSecAttrAccount as String] as? String ?? ""
+            guard let account = item[kSecAttrAccount as String] as? String else {
+                throw MatrixCustodyFailure.storageUnavailable
+            }
             let synchronizable = item[kSecAttrSynchronizable as String] as? Bool ?? false
             let exact: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -141,7 +167,8 @@ import Security
             let status = operations.update(exact, attributes: [kSecAttrService as String: archiveService,
                                                                kSecAttrAccount as String: label])
             guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
+            labels.append(label)
         }
-        return items.count
+        return labels
     }
 }

@@ -5,7 +5,8 @@ import Security
 /// Sanitized failures; no callback URL, token, verifier or server body is carried.
 public enum OIDCFailure: Error, Equatable {
     case invalidConfiguration, randomUnavailable, invalidCallback, unknownOrUsedState
-    case authorizationDenied, invalidToken, unsupportedAlgorithm, invalidSignature
+    case authorizationDenied, providerUnavailable, providerResponseInvalid
+    case invalidToken, unsupportedAlgorithm, invalidSignature
     case invalidClaims, subjectMismatch, deviceMismatch
     case browserBusy, browserUnavailable
 }
@@ -144,7 +145,14 @@ public struct OIDCAcceptedCallback: Sendable, CustomDebugStringConvertible {
               expectedState == nil || state == expectedState,
               let flow = issued.removeValue(forKey: state) else { throw OIDCFailure.unknownOrUsedState }
         // A recognized callback consumes state even on denial/malformed code.
-        if items.contains(where: { $0.name == "error" }) { throw OIDCFailure.authorizationDenied }
+        if let failure = items.first(where: { $0.name == "error" }) {
+            guard !items.contains(where: { $0.name == "code" }) else { throw OIDCFailure.invalidCallback }
+            switch failure.value {
+            case "access_denied": throw OIDCFailure.authorizationDenied
+            case "server_error", "temporarily_unavailable": throw OIDCFailure.providerUnavailable
+            default: throw OIDCFailure.providerResponseInvalid
+            }
+        }
         guard let code = items.first(where: { $0.name == "code" })?.value,
               (1...8192).contains(code.utf8.count), !code.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw OIDCFailure.invalidCallback }
         return OIDCAcceptedCallback(flow: flow, code: code)
