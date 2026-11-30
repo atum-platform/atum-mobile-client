@@ -1362,6 +1362,39 @@ import AtumChat
         XCTAssertEqual(step, 2)
     }
 
+    func testAgentPetWriteUsesTheRevisionFencedPutAndRefusesAMismatchedAcknowledgement() async throws {
+        let assistantID = try NativeID(agentID)
+        let value = client(TestAuthorization(first: "pet-token"))
+        let owner = "@atum:atum.test"
+        var acknowledged = true
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.url?.path, "/api/matrix/v1/agents/\(self.agentID)/pet")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer pet-token")
+            let data = try! XCTUnwrap(self.body(of: request))
+            let body = try! XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(body["expected_revision"] as? Int, 4)
+            let pet = body["pet"] as? [String: Any]
+            XCTAssertEqual(pet?["enabled"] as? Bool, false)
+            XCTAssertEqual(pet?["ref"] as? [String: String], ["kind": "bundled", "slug": "gigi"])
+            let enabled = acknowledged ? "false" : "true"
+            return .json(Data(#"{"agent":"\#(owner)","revision":5,"pet":{"ref":{"kind":"bundled","slug":"gigi"},"enabled":\#(enabled),"scale":1}}"#.utf8))
+        }
+        let write = try AgentPetWrite(expectedRevision: 4,
+                                      pet: .init(ref: .bundled(slug: "gigi"), enabled: false, scale: 1))
+        let saved = try await value.writeAgentPet(assistantID: assistantID, agent: owner, value: write)
+        XCTAssertEqual(saved.revision, 5)
+        XCTAssertEqual(saved.pet?.enabled, false)
+
+        acknowledged = false
+        do {
+            _ = try await value.writeAgentPet(assistantID: assistantID, agent: owner, value: write)
+            XCTFail("a write the platform did not echo is refused")
+        } catch {
+            XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
+        }
+    }
+
     func testAgentRoutineCRUDRunAndHistoryUseOnlyTypedRevisionFencedRoutes() async throws {
         let assistantID = try NativeID(agentID)
         let routineID = try NativeID("00000000-0000-4000-8000-736e81c7ee66")
