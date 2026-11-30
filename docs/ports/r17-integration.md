@@ -156,3 +156,6 @@ remains in the hosted quarantine. The selector resolves to the current test.
   wasn't the cause. The fixture now serves `/context/` for the read-back
   event, which newer SDK pins may use. Its 404 message names the method and
   path, so any further missing route is identified directly.
+- The named 404 on `3a781020` was `GET /_matrix/client/v1/media/config`: the
+  newer SDK reads the upload limit before uploading. The fixture now serves
+  `m.upload.size` (50 MiB).

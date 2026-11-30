@@ -332,6 +332,9 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
             response = ["versions": ["v1.11", "v1.12"], "unstable_features": ["org.matrix.simplified_msc3575": true]]
         } else if path.contains("/sync"), method == "POST" {
             response = Self.upgradeSync
+        } else if path.split(separator: "?").first?.hasSuffix("/media/config") == true {
+            // Newer SDK pins read the upload limit before uploading media.
+            response = ["m.upload.size": 52_428_800]
         } else if path.contains("/join/") || path.hasSuffix("/join") {
             response = ["room_id": "!fixture:example.test"]
         } else if path.split(separator: "?").first?.hasSuffix("/upload") == true,
