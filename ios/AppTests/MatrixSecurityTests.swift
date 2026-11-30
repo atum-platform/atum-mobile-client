@@ -607,7 +607,7 @@ final class MatrixSecurityTests: XCTestCase {
     func testEveryLiveAuthStageCanEscapeAndSignInFresh() async throws {
         enum Scenario: String, CaseIterable {
             case offlineLaunch, offlineRestore, lateCustody, matrixCancel, prepareStorage, domainNetwork
-            case domainMalformed, signedInOffline, archiveRefused, corruptMarker, corruptJournal
+            case domainMalformed, signedInOffline, signedInDamagedCustody, archiveRefused, corruptMarker, corruptJournal
         }
 
         let server = try SecurityFixtureHomeserver()
@@ -733,7 +733,7 @@ final class MatrixSecurityTests: XCTestCase {
             case .corruptJournal:
                 XCTAssertEqual(model.stage, .unavailable)
                 XCTAssertFalse(model.statusRequiresRecoverySave)
-            case .matrixCancel, .prepareStorage, .domainNetwork, .domainMalformed, .signedInOffline:
+            case .matrixCancel, .prepareStorage, .domainNetwork, .domainMalformed, .signedInOffline, .signedInDamagedCustody:
                 script.setOnline(true)
                 await model.signIn()
                 switch scenario {
@@ -756,8 +756,15 @@ final class MatrixSecurityTests: XCTestCase {
                     failAttempt = false
                     await model.continueDomainSignIn()
                     guard case .signedIn = model.stage else { return XCTFail("Malformed grant blocked Retry") }
-                case .signedInOffline:
+                case .signedInOffline, .signedInDamagedCustody:
                     guard case .signedIn = model.stage else { return XCTFail("Fixture did not sign in") }
+                    if scenario == .signedInDamagedCustody {
+                        installOrphanKey()
+                        guard case .failed = await model.signOut(confirmedRecoverySaved: false) else {
+                            return XCTFail("Account teardown consumed unreadable recovery custody")
+                        }
+                        XCTAssertEqual(model.stage, .unavailable)
+                    }
                 default:
                     XCTFail("Unexpected scenario")
                 }
@@ -777,7 +784,7 @@ final class MatrixSecurityTests: XCTestCase {
             }
             XCTAssertEqual(model.stage, .signedOut(nil), scenario.rawValue)
             XCTAssertFalse(try archive.requiresRecovery(), scenario.rawValue)
-            if [.lateCustody, .archiveRefused, .corruptMarker, .corruptJournal].contains(scenario) {
+            if [.lateCustody, .archiveRefused, .corruptMarker, .corruptJournal, .signedInDamagedCustody].contains(scenario) {
                 XCTAssertEqual(keychain.values(service: StrandedSessionArchive.recoveryArchiveService)
                     .first?[kSecValueData as String] as? Data, oldKey)
             }

@@ -162,11 +162,11 @@ struct AppRoot: View {
             case .recoveryRequired, .unavailable:
                 if model.launchSessionExpired {
                     S6StatusScreen(design: design, kind: .expired,
-                                   busy: signInAttempt.isInProgress || model.signOutInProgress,
+                                   busy: signInAttempt.isInProgress,
                                    retry: beginSignInAgain, signOut: beginStatusSignOut)
                 } else {
                     S6StatusScreen(design: design, kind: .cannotConnect,
-                                   busy: model.signOutInProgress,
+                                   busy: false,
                                    retry: { Task { await model.retryBootstrap() } },
                                    signOut: beginStatusSignOut)
                 }

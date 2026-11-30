@@ -837,7 +837,7 @@ final class LiveAppModel {
     }
 
     func markRecoveryKeySaved() {
-        if let installation = context?.installation, currentRecoveryKey() != nil {
+        if let installation = context?.installation, holdsRecoveryKey || currentRecoveryKey() != nil {
             recoverySavedStore.markSaved(installationID: installation.id)
             recoveryKeySavedOnThisPhone = true
             return
@@ -912,7 +912,12 @@ final class LiveAppModel {
             signOutInProgress = false
             return .interrupted(interruption)
         } catch {
+            LiveAuthDiagnostics.record(phase: "local_sign_out_preflight", error: error)
             signOutInProgress = false
+            if !preserveHistory, !Task.isCancelled {
+                launchFailureOutcome = .retryLaunch
+                stage = .recoveryRequired
+            }
             signOutFailureToken &+= 1
             return .failed
         }

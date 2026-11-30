@@ -621,6 +621,59 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(newGrant.binding.principal.rawValue, fixture.principal)
     }
 
+    @MainActor func testLocalSignOutQuarantinesUnusableDomainCustodyOffline() async throws {
+        enum Custody: CaseIterable { case unbound, revoking, malformed }
+        for custody in Custody.allCases {
+            let fixture = try Fixture(directory: directory())
+            let domain = fixture.store(), operations = fixture.operations
+            let installation = fixture.installation
+            let matrixSignIn = try await fixture.coordinator().matrix(deviceID: "P2-DEVICE",
+                                                                     sessionReader: fixture.reader())
+            let matrix = MatrixSessionKeychain(generation: installation.generation,
+                clients: fixture.clients, metadata: fixture.metadata, operations: operations)
+            let prepared = try matrix.prepare(device: matrixSignIn.device, marker: fixture.marker,
+                                              requestStartedAt: matrixSignIn.delivery.requestStartedAt)
+            let key = Data(repeating: 42, count: 32).base64URL
+            let ticket = try matrix.commitPrepared(prepared, marker: fixture.marker, curve25519: key, ed25519: key)
+
+            let dataDirectory = try directory()
+            let directories = MatrixStoreDirectory(root: dataDirectory.appendingPathComponent("matrix"))
+            let paths = try directories.createPrepared(generation: installation.generation)
+            for file in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+                try Data([1]).write(to: paths.data.appendingPathComponent(file))
+            }
+            try domain.save(OIDCStoredGrant(generation: installation.generation, issuer: fixture.metadata.issuer,
+                clientID: fixture.clients.domain, subject: "synthetic-subject", accessToken: "synthetic-access",
+                refreshToken: "synthetic-refresh", expiresAt: Date().addingTimeInterval(300), phase: .ready, attempt: nil))
+            var attributes = try XCTUnwrap(operations.item)
+            let rawGrant = try XCTUnwrap(attributes[kSecValueData as String] as? Data)
+            let envelope: Data
+            switch custody {
+            case .unbound:
+                envelope = rawGrant
+            case .revoking:
+                var value = try XCTUnwrap(JSONSerialization.jsonObject(with: rawGrant) as? [String: Any])
+                value["revoking"] = true
+                envelope = try JSONSerialization.data(withJSONObject: value)
+            case .malformed:
+                envelope = Data([0])
+            }
+            attributes[kSecValueData as String] = envelope
+            operations.item = attributes
+            let signOut = LocalSignOutCoordinator(marker: fixture.marker, directories: directories, keychain: operations,
+                journalDirectory: dataDirectory.appendingPathComponent("signout"))
+            let requestCount = MASProtocol.state.requests.count
+            let receipt = try signOut.signOut(installation: installation, session: ticket, sessionStore: matrix,
+                domainStore: domain, recoveryStore: MatrixRecoveryKeychain(operations: operations), confirmedRecoverySaved: false)
+
+            XCTAssertFalse(receipt.purgePending)
+            XCTAssertNil(try fixture.marker.load())
+            XCTAssertNoThrow(try domain.requireAbsentForExplicitSignIn())
+            XCTAssertEqual(operations.pending.first?[kSecValueData as String] as? Data, envelope)
+            XCTAssertEqual(MASProtocol.state.requests.count, requestCount, "Local sign-out must leave remote work pending")
+        }
+    }
+
     @MainActor func testDomainCallbackAfterLocalExitCannotReinstallGrant() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
         var active = true
