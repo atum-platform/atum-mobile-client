@@ -27,6 +27,7 @@ public struct MatrixSessionReader: Sendable {
     /// recovery decision and is never overwritten by a new browser grant.
     public func requireAbsent() throws {
         guard try MatrixCustodyRecord.load(issuer: issuer, clientID: clientID,
+                                           acceptingCombined: MASProduction.admitsExistingCombinedGrant,
                                            copy: operations.copy) == nil else {
             throw MatrixCustodyFailure.recoveryRequired
         }
@@ -43,7 +44,8 @@ public struct MatrixSessionReader: Sendable {
         return MatrixCustodyTicket(envelope: envelope)
     }
     func loadForRefresh() throws -> MatrixCustodyTicket {
-        guard let envelope = try MatrixCustodyRecord.load(issuer: issuer, clientID: clientID, copy: operations.copy) else {
+        guard let envelope = try MatrixCustodyRecord.load(issuer: issuer, clientID: clientID,
+                acceptingCombined: MASProduction.admitsExistingCombinedGrant, copy: operations.copy) else {
             throw MatrixCustodyFailure.recoveryRequired
         }
         guard envelope.phase == .ready else { throw MatrixCustodyFailure.interruptedPreparation }
@@ -78,7 +80,7 @@ enum MatrixCustodyRecord {
          kSecAttrAccount as String: account, kSecAttrAccessGroup as String: accessGroup,
          kSecAttrSynchronizable as String: false, kSecUseDataProtectionKeychain as String: true]
     }
-    static func load(issuer: String, clientID: String,
+    static func load(issuer: String, clientID: String, acceptingCombined: Bool = false,
                      copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         // Attributes-only presence check refuses legacy/coexisting survivors.
         // This inventory never selects an account or reads a legacy secret.
@@ -91,25 +93,48 @@ enum MatrixCustodyRecord {
         let (presence, items) = copy(inventory)
         if presence == errSecItemNotFound { return nil }
         if presence == errSecInteractionNotAllowed { throw MatrixRefreshFailure.keychainLocked }
-        guard presence == errSecSuccess, let attributes = items as? [[String: Any]], attributes.count == 1 else {
+        guard presence == errSecSuccess, let attributes = items as? [[String: Any]] else {
             throw MatrixCustodyFailure.storageUnavailable
         }
-        try validateAttributes(attributes[0])
+        guard attributes.count == 1, (try? validateAttributes(attributes[0])) != nil else {
+            throw MatrixCustodyFailure.storageUnavailable
+        }
+        guard let envelope = try loadExact(issuer: issuer, clientID: clientID, acceptingCombined: acceptingCombined,
+                                           forCleanup: false, copy: copy) else {
+            throw MatrixCustodyFailure.storageUnavailable
+        }
+        return envelope
+    }
+
+    /// Reads only the fixed, device-only account for local teardown. Legacy
+    /// neighbors cannot hide its cleanup identity or provide one themselves.
+    static func loadExactForCleanup(copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
+        try loadExact(issuer: MASProduction.issuer, clientID: MASProduction.matrixClientID,
+                      acceptingCombined: true, forCleanup: true, copy: copy)
+    }
+
+    private static func loadExact(issuer: String, clientID: String, acceptingCombined: Bool, forCleanup: Bool,
+                                  copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         var query = match
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true; query[kSecReturnData as String] = true
         let (status, value) = copy(query)
+        if status == errSecItemNotFound { return nil }
         if status == errSecInteractionNotAllowed { throw MatrixRefreshFailure.keychainLocked }
-        guard status == errSecSuccess, let item = value as? [String: Any],
-              let data = item[kSecValueData as String] as? Data, data.count <= 65_536 else {
+        guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
+        do {
+            guard let item = value as? [String: Any],
+                  let data = item[kSecValueData as String] as? Data, data.count <= 65_536 else {
+                throw MatrixCustodyFailure.storageUnavailable
+            }
+            try validateAttributes(item)
+            let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+            try validate(envelope, issuer: issuer, clientID: clientID, acceptingCombined: acceptingCombined)
+            return envelope
+        } catch {
+            if forCleanup { return nil }
             throw MatrixCustodyFailure.storageUnavailable
         }
-        try validateAttributes(item)
-        do {
-            let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-            try validate(envelope, issuer: issuer, clientID: clientID)
-            return envelope
-        } catch { throw MatrixCustodyFailure.storageUnavailable }
     }
     private static func validateAttributes(_ attributes: [String: Any]) throws {
         let synchronizable = attributes[kSecAttrSynchronizable as String]
@@ -121,11 +146,15 @@ enum MatrixCustodyRecord {
             throw MatrixCustodyFailure.storageUnavailable
         }
     }
-    static func validate(_ e: Envelope, issuer: String, clientID: String) throws {
+    static func validate(_ e: Envelope, issuer: String, clientID: String, acceptingCombined: Bool = false) throws {
         func safe(_ value: String, _ max: Int) -> Bool {
             !value.isEmpty && value.utf8.count <= max && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         }
-        guard e.version == 1, e.issuer == issuer, e.session.clientID == clientID, safe(e.subject, 1024),
+        let combined = e.session.clientID == MASProduction.combinedMatrixClientID
+        let permittedClient = e.session.clientID == clientID ||
+            (acceptingCombined && clientID == MASProduction.matrixClientID && combined)
+        guard e.version == 1, e.issuer == issuer, permittedClient, safe(e.subject, 1024),
+              !combined || (issuer == MASProduction.issuer && e.sdkOAuth == true && e.sdkRevocationEndpoint != nil),
               e.session.homeserver == MatrixAuthenticatedDevice.homeserver,
               e.session.userID.hasPrefix("@"), e.session.userID.dropFirst().contains(":"), safe(e.session.userID, 1024),
               !e.session.userID.unicodeScalars.contains(where: CharacterSet.whitespacesAndNewlines.contains),

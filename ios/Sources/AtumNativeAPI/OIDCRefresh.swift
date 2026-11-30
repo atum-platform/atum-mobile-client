@@ -1,4 +1,26 @@
+import CryptoKit
 import Foundation
+
+/// Identifies the bearer sent on a request that returned 401 without keeping
+/// a second copy of the credential in recovery state.
+public struct MatrixBearerRejection: Sendable {
+    private let digest: SHA256.Digest
+
+    public init(accessToken: String) {
+        digest = SHA256.hash(data: Data(accessToken.utf8))
+    }
+
+    func matches(_ accessToken: String) -> Bool {
+        digest == Self(accessToken: accessToken).digest
+    }
+}
+
+/// Status recovery gets one refresh for a rejected bearer. Once the request
+/// has already retried, only a newer bearer committed by another caller is usable.
+public enum MatrixBearerRecovery: Sendable {
+    case refresh(MatrixBearerRejection)
+    case reuseSuccessor(MatrixBearerRejection)
+}
 
 public enum OIDCGrantFailure: Error, Equatable {
     case storageUnavailable, reauthenticationRequired, refreshInterrupted, invalidResponse, invalidIdentity
@@ -184,10 +206,9 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
 
     public init(resuming resume: OIDCMatrixResume) throws {
         cancelOnCallerCancellation = resume.cancelOnCallerCancellation
-        guard let record = try resume.store.load(), record == resume.record,
-              record.canResumeRefresh else {
-            throw OIDCGrantFailure.reauthenticationRequired
-        }
+        guard let record = try resume.store.load() else { throw OIDCGrantFailure.reauthenticationRequired }
+        guard record == resume.record else { throw MatrixRefreshFailure.recordChanged }
+        guard record.canResumeRefresh else { throw OIDCGrantFailure.reauthenticationRequired }
         store = resume.store; metadata = resume.metadata; generation = record.generation
         clientID = record.clientID; subject = record.subject
         expectedScope = resume.expectedScope
@@ -218,13 +239,15 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
             expiresAt: try expiry(response, now: now), phase: .ready, attempt: nil)
     }
 
-    public func accessToken(now: Date, minimumValidity: TimeInterval = 0, preflight: @escaping Preflight = {},
+    public func accessToken(now: Date, minimumValidity: TimeInterval = 0, rejecting: MatrixBearerRejection? = nil,
+                            preflight: @escaping Preflight = {},
                             exchange: @escaping Exchange) async throws -> String {
         try Task.checkCancellation()
         if let flight { return try await flight.task.value }
         let current = try load()
         guard current.canResumeRefresh else { throw OIDCGrantFailure.reauthenticationRequired }
-        if current.phase == .ready, current.expiresAt > now.addingTimeInterval(minimumValidity) { return current.accessToken }
+        if current.phase == .ready, current.expiresAt > now.addingTimeInterval(minimumValidity),
+           rejecting?.matches(current.accessToken) != true { return current.accessToken }
         return try await startRefresh(expected: current, now: now, preflight: preflight, exchange: exchange)
     }
 

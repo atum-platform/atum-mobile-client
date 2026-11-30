@@ -57,8 +57,8 @@ enum MASWebAuthFailure: Error, Equatable {
     }
 
     #if DEBUG
-    func authorizeSDK(_ url: URL, state: String, issuer: String) async throws -> URL {
-        try await present(url) { callback in
+    func authorizeSDK(_ url: URL, state: String, issuer: String, ephemeral: Bool) async throws -> URL {
+        try await present(url, ephemeral: ephemeral) { callback in
             guard var parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
                   parts.scheme == "https", parts.host == MASPublicClients.callback.host,
                   parts.port == nil, parts.user == nil, parts.password == nil,
@@ -90,7 +90,8 @@ enum MASWebAuthFailure: Error, Equatable {
     }
     #endif
 
-    private func present<T: Sendable>(_ url: URL, accept: @escaping (URL) throws -> T) async throws -> T {
+    private func present<T: Sendable>(_ url: URL, ephemeral: Bool = false,
+                                      accept: @escaping (URL) throws -> T) async throws -> T {
         guard session == nil else { throw OIDCFailure.browserBusy }
         guard anchor.isKeyWindow, anchor.windowScene?.activationState == .foregroundActive else {
             throw OIDCFailure.browserUnavailable
@@ -108,7 +109,7 @@ enum MASWebAuthFailure: Error, Equatable {
                     Task { @MainActor in self?.finish(id, url: url, failure: failure) }
                 }
                 browser.presentationContextProvider = self
-                browser.prefersEphemeralWebBrowserSession = false
+                browser.prefersEphemeralWebBrowserSession = ephemeral
                 session = browser
                 if !browser.start() {
                     finish(id, url: nil, failure: OIDCFailure.browserUnavailable)

@@ -22,7 +22,8 @@ public extension DriveReading {
 
     private var usesAccountGrant = false
     private let serverURL: URL
-    private let authorization: Authorization
+    private let authorization: @MainActor @Sendable (MatrixBearerRejection?) async throws -> String
+    private let onRepeatedRejection: @MainActor (String) -> Void
     private let protocolClasses: [URLProtocol.Type]?
     private let permitsTestHost: Bool
 
@@ -30,12 +31,13 @@ public extension DriveReading {
                 exchange: @escaping OIDCGrantRefresh.Exchange) throws {
         try Self.validateServer(serverURL, permitsTestHost: false)
         self.serverURL = serverURL
-        authorization = { forceRefresh in
-            if forceRefresh {
+        authorization = { rejected in
+            if rejected != nil {
                 return try await refresh.refresh(now: Date(), exchange: exchange)
             }
             return try await refresh.accessToken(now: Date(), exchange: exchange)
         }
+        onRepeatedRejection = { _ in }
         protocolClasses = nil
         permitsTestHost = false
     }
@@ -49,7 +51,8 @@ public extension DriveReading {
          protocolClasses: [URLProtocol.Type]?) throws {
         try Self.validateServer(serverURL, permitsTestHost: protocolClasses != nil)
         self.serverURL = serverURL
-        authorization = { force in try await domainClient.authorize(forceRefresh: force) }
+        authorization = { try await domainClient.authorize(rejecting: $0) }
+        onRepeatedRejection = { domainClient.reportDriveRejection($0) }
         self.protocolClasses = protocolClasses
         permitsTestHost = protocolClasses != nil
         usesAccountGrant = true
@@ -59,7 +62,8 @@ public extension DriveReading {
          protocolClasses: [URLProtocol.Type]) throws {
         try Self.validateServer(serverURL, permitsTestHost: true)
         self.serverURL = serverURL
-        authorization = testAuthorization
+        authorization = { try await testAuthorization($0 != nil) }
+        onRepeatedRejection = { _ in }
         self.protocolClasses = protocolClasses
         permitsTestHost = true
     }
@@ -121,12 +125,13 @@ public extension DriveReading {
               item.size <= Int64(Int.max) else {
             throw DriveFailure.invalidRequest
         }
-        let response = try await downloadAttempt(item, to: destination, forceRefresh: false,
-                                                 progress: progress)
+        let token = try await bearer()
+        let response = try await downloadAttempt(item, to: destination, token: token, progress: progress)
         if response.status == 401 {
             try? FileManager.default.removeItem(at: destination)
-            let second = try await downloadAttempt(item, to: destination, forceRefresh: true,
-                                                   progress: progress)
+            let refreshed = try await bearer(rejecting: MatrixBearerRejection(accessToken: token))
+            let second = try await downloadAttempt(item, to: destination, token: refreshed, progress: progress)
+            if second.status == 401 { onRepeatedRejection(refreshed) }
             try validateDownload(second, item: item, destination: destination)
         } else {
             try validateDownload(response, item: item, destination: destination)
@@ -218,9 +223,12 @@ public extension DriveReading {
     }
 
     private func json(_ url: URL) async throws -> Data {
-        let first = try await response(url, forceRefresh: false, maximumBodyBytes: 4_500_000)
+        let token = try await bearer()
+        let first = try await response(url, token: token, maximumBodyBytes: 4_500_000)
         if first.status == 401 {
-            let second = try await response(url, forceRefresh: true, maximumBodyBytes: 4_500_000)
+            let refreshed = try await bearer(rejecting: MatrixBearerRejection(accessToken: token))
+            let second = try await response(url, token: refreshed, maximumBodyBytes: 4_500_000)
+            if second.status == 401 { onRepeatedRejection(refreshed) }
             guard (200...299).contains(second.status) else { throw failure(second) }
             return second.body
         }
@@ -228,13 +236,15 @@ public extension DriveReading {
         return first.body
     }
 
-    private func response(_ url: URL, forceRefresh: Bool,
-                          maximumBodyBytes: Int) async throws -> DriveHTTPResponse {
+    private func bearer(rejecting rejected: MatrixBearerRejection? = nil) async throws -> String {
         do { try Task.checkCancellation() }
         catch { throw DriveFailure.cancelled }
-        let token: String
-        do { token = try await authorization(forceRefresh) }
+        do { return try await authorization(rejected) }
         catch { throw usesAccountGrant ? DriveFailure.serviceUnavailable(retryAfter: nil) : DriveFailure.reauthenticationRequired }
+    }
+
+    private func response(_ url: URL, token: String,
+                          maximumBodyBytes: Int) async throws -> DriveHTTPResponse {
         guard allowedReadURL(url), Self.isBearer(token) else {
             throw DriveFailure.invalidRequest
         }
@@ -257,14 +267,9 @@ public extension DriveReading {
     }
 
     private func downloadAttempt(_ item: DriveItem, to destination: URL,
-                                 forceRefresh: Bool,
+                                 token: String,
                                  progress: @escaping @Sendable (Int64, Int64) -> Void)
         async throws -> DriveHTTPResponse {
-        do { try Task.checkCancellation() }
-        catch { throw DriveFailure.cancelled }
-        let token: String
-        do { token = try await authorization(forceRefresh) }
-        catch { throw usesAccountGrant ? DriveFailure.serviceUnavailable(retryAfter: nil) : DriveFailure.reauthenticationRequired }
         guard Self.isBearer(token), let webDavURL = item.webDavURL, allowedReadURL(webDavURL) else {
             throw DriveFailure.invalidRequest
         }

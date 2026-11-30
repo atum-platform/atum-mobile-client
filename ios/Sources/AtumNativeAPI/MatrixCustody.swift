@@ -53,7 +53,9 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
 }
 
 /// Matrix-only custody writer (app and controlled notification refresh).
-/// The shared group holds only Matrix credentials/store passphrase; no domain, recovery or deletion material enters this envelope.
+/// The shared group holds the Matrix grant and store passphrase, including
+/// the pilot's multi-service bearer. Independent account, recovery and
+/// deletion credentials do not enter this envelope.
 /// Refresh journaling preserves the same identity, store and device keys.
 @MainActor public final class MatrixSessionKeychain {
     public static let accessGroup = MatrixCustodyRecord.accessGroup
@@ -121,37 +123,104 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     /// pending proof and cannot be promoted to a usable Matrix session.
     public func stageSDKGrant(_ grant: MatrixSDKGrant, account: OIDCVerifiedGrant, deviceID: String,
                               passphrase: String, marker: OIDCInstallationMarker) throws -> MatrixCustodyTicket {
-        guard let installation = try marker.load(), installation.generation == generation,
-              try load() == nil else { throw MatrixCustodyFailure.recoveryRequired }
         guard account.identity.isAuthorizationCode, account.identity.issuer == metadata.issuer,
               account.identity.audience == clients.domain, account.requestedDeviceID == nil,
-              grant.clientID == clients.matrix, grant.deviceID == deviceID,
-              grant.homeserver == MatrixAuthenticatedDevice.homeserver else {
+              grant.clientID != MASProduction.combinedMatrixClientID else {
             throw MatrixSDKBindingFailure.mismatch
         }
+        return try stageSDKGrant(grant, subject: account.identity.subject, deviceID: deviceID,
+                                 passphrase: passphrase, marker: marker)
+    }
+
+    private func stageSDKGrant(_ grant: MatrixSDKGrant, subject: String, deviceID: String,
+                               passphrase: String, marker: OIDCInstallationMarker) throws -> MatrixCustodyTicket {
+        guard let installation = try marker.load(), installation.generation == generation,
+              try load() == nil else { throw MatrixCustodyFailure.recoveryRequired }
+        try requireSDKGrant(grant, deviceID: deviceID)
         let session = MatrixStoredSession(userID: grant.userID, deviceID: grant.deviceID, homeserver: grant.homeserver,
             clientID: grant.clientID, accessToken: grant.accessToken, refreshToken: grant.refreshToken,
             expiresAt: Date(timeIntervalSince1970: 0))
         let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id, generation: generation,
-            issuer: metadata.issuer, subject: account.identity.subject, session: session, passphrase: passphrase,
+            issuer: metadata.issuer, subject: subject, session: session, passphrase: passphrase,
             phase: .prepared, deviceKeys: nil, sdkOAuth: true, sdkRevocationEndpoint: metadata.revocationEndpoint)
         try persist(envelope, replacing: false)
         return MatrixCustodyTicket(envelope: envelope)
     }
 
+    private func requireSDKGrant(_ grant: MatrixSDKGrant, deviceID: String) throws {
+        guard grant.clientID == clients.matrix, grant.deviceID == deviceID,
+              grant.homeserver == MatrixAuthenticatedDevice.homeserver else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
+    }
+
+    /// The SDK's issued-pair journal owns cleanup until the ready write. Shell
+    /// establishes the subject of this bearer, then self-binding and Matrix
+    /// whoami prove that the exact grant belongs to the SDK's requested device.
+    public func prepareCombinedSDKGrant(_ grant: MatrixSDKGrant, deviceID: String, passphrase: String,
+                                        marker: OIDCInstallationMarker, using transport: MASHTTP) async throws
+        -> (ticket: MatrixCustodyTicket, account: OIDCRestoredAccount, betaFeatures: Bool) {
+        guard grant.clientID == MASProduction.combinedMatrixClientID, metadata.issuer == MASProduction.issuer else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
+        try requireSDKGrant(grant, deviceID: deviceID)
+        let installation = try marker.load()
+        guard installation?.generation == generation, try load() == nil else {
+            throw MatrixCustodyFailure.recoveryRequired
+        }
+        let me = try await transport.domainMe(accessToken: grant.accessToken)
+        try Task.checkCancellation()
+        guard me.issuer == metadata.issuer else { throw MatrixSDKBindingFailure.mismatch }
+        guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
+        let pending = try stageSDKGrant(grant, subject: me.subject, deviceID: deviceID, passphrase: passphrase, marker: marker)
+        let proven = try await proveSDKGrant(pending, domainAccessToken: grant.accessToken,
+                                            marker: marker, using: transport)
+        return (proven, Self.account(from: me), me.betaFeatures)
+    }
+
+    /// Re-establishes account identity from the current Matrix custody without
+    /// retaining account credentials or requiring another authorization.
+    public func restoreCombinedAccount(matrix: MatrixCustodyTicket, marker: OIDCInstallationMarker,
+                                       using transport: MASHTTP) async throws
+        -> (account: OIDCRestoredAccount, betaFeatures: Bool) {
+        guard matrix.usesCombinedGrant, !matrix.isPrepared, matrix.session.expiresAt > Date() else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
+        try recheck(matrix, marker: marker)
+        let me = try await transport.domainMe(accessToken: matrix.session.accessToken, combinedRestore: true)
+        let account = Self.account(from: me)
+        try account.reconcile(matrix: matrix)
+        try Task.checkCancellation()
+        try recheck(matrix, marker: marker)
+        return (account, me.betaFeatures)
+    }
+
+    private static func account(from me: OIDCMe) -> OIDCRestoredAccount {
+        OIDCRestoredAccount(issuer: me.issuer, subject: me.subject, principal: me.principal)
+    }
+
     public func proveSDKGrant(_ pending: MatrixCustodyTicket, account: OIDCVerifiedGrant,
                               marker: OIDCInstallationMarker, using transport: MASHTTP) async throws -> MatrixCustodyTicket {
+        guard !pending.usesCombinedGrant, account.identity.isAuthorizationCode,
+              account.identity.subject == pending.envelope.subject,
+              account.identity.issuer == pending.envelope.issuer, account.identity.audience == clients.domain else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
+        return try await proveSDKGrant(pending, domainAccessToken: account.response.accessToken,
+                                       marker: marker, using: transport)
+    }
+
+    private func proveSDKGrant(_ pending: MatrixCustodyTicket, domainAccessToken: String,
+                               marker: OIDCInstallationMarker, using transport: MASHTTP) async throws -> MatrixCustodyTicket {
         try recheck(pending, marker: marker)
         let old = pending.envelope
-        guard old.sdkOAuth == true, old.phase == .prepared, old.session.expiresAt.timeIntervalSince1970 == 0,
-              account.identity.isAuthorizationCode, account.identity.subject == old.subject,
-              account.identity.issuer == old.issuer, account.identity.audience == clients.domain else {
+        guard old.sdkOAuth == true, old.phase == .prepared, old.session.expiresAt.timeIntervalSince1970 == 0 else {
             throw MatrixSDKBindingFailure.mismatch
         }
         let session = old.session
-        let proof = try await transport.matrixBinding(domainAccessToken: account.response.accessToken,
-                                                      matrixAccessToken: session.accessToken)
-        let expiry = try proof.expiry(issuer: old.issuer, subject: old.subject, clientID: clients.matrix,
+        let proof = try await transport.matrixBinding(domainAccessToken: domainAccessToken,
+                                                      matrixAccessToken: pending.usesCombinedGrant ? nil : session.accessToken)
+        let expiry = try proof.expiry(issuer: old.issuer, subject: old.subject, clientID: session.clientID,
                                      deviceID: session.deviceID, now: Date())
         try recheck(pending, marker: marker)
         try await transport.verifySDKDevice(session)
@@ -209,6 +278,66 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     public func renewalExpiry(marker: OIDCInstallationMarker) throws -> Date {
         let record = try resumeGrantForRefresh(marker: marker).record
         return record.phase == .ready ? record.expiresAt : .distantPast
+    }
+
+    /// Shell and Drive share Matrix's journal and cross-process lease. A 401
+    /// only rotates the bearer that actually failed. If another caller (or
+    /// the notification extension) wins the lease, read its successor first.
+    public func refreshAccessToken(marker: OIDCInstallationMarker, minimumValidity: TimeInterval = 0,
+                                   rejecting: MatrixBearerRejection? = nil, using transport: MASHTTP,
+                                   preflight: @escaping OIDCGrantRefresh.Preflight = {}) async throws -> String {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+        while true {
+            try Task.checkCancellation()
+            do {
+                let resume = try resumeGrantForRefresh(marker: marker)
+                guard rejecting == nil || resume.record.clientID == MASProduction.combinedMatrixClientID else {
+                    throw OIDCGrantFailure.reauthenticationRequired
+                }
+                let refresh = try OIDCGrantRefresh(resuming: resume)
+                let token = try await refresh.accessToken(now: Date(), minimumValidity: minimumValidity,
+                                                          rejecting: rejecting, preflight: preflight) { request in
+                    try await transport.refresh(request, metadata: self.metadata)
+                }
+                try Task.checkCancellation()
+                return token
+            } catch let failure as MatrixRefreshFailure where rejecting != nil &&
+                (failure == .busy || failure == .recordChanged) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+
+    /// Returns nil when the retry bearer has already been refused and the
+    /// installation needs a fresh sign-in. A usable successor can be reused.
+    public func resumeAfterBearerRejection(_ recovery: MatrixBearerRecovery, marker: OIDCInstallationMarker,
+                                           using transport: MASHTTP) async throws -> MatrixCustodyTicket? {
+        switch recovery {
+        case let .refresh(rejected):
+            _ = try await refreshAccessToken(marker: marker, rejecting: rejected, using: transport)
+            return try resume(marker: marker)
+        case let .reuseSuccessor(rejected):
+            let ticket = try resume(marker: marker)
+            guard ticket.usesCombinedGrant, ticket.session.expiresAt > Date(),
+                  !rejected.matches(ticket.session.accessToken) else { return nil }
+            return ticket
+        }
+    }
+
+    public func hasReadyCombinedSuccessor(to previous: MatrixCustodyTicket, marker: OIDCInstallationMarker,
+                                          now: Date = Date()) -> Bool {
+        guard previous.usesCombinedGrant, let successor = try? resume(marker: marker), successor.usesCombinedGrant else {
+            return false
+        }
+        return successor.session.expiresAt > now && successor.envelope != previous.envelope
+    }
+
+    /// Classify a stranded combined envelope even when a journaled refresh
+    /// prevents opening a ready session.
+    public func containsCombinedGrant(marker: OIDCInstallationMarker) throws -> Bool {
+        guard let installation = try marker.load(), let envelope = try load(),
+              envelope.installationID == installation.id, envelope.generation == installation.generation else { return false }
+        return envelope.session.clientID == MASProduction.combinedMatrixClientID
     }
 
     func acquireLocalTeardownLease() throws -> MatrixRefreshLease {
@@ -283,11 +412,15 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     }
 
     private func load() throws -> MatrixCustodyRecord.Envelope? {
-        let envelope = try MatrixCustodyRecord.load(issuer: metadata.issuer, clientID: clients.matrix, copy: operations.copy)
+        let envelope = try MatrixCustodyRecord.load(issuer: metadata.issuer, clientID: clients.matrix,
+            acceptingCombined: MASProduction.admitsExistingCombinedGrant, copy: operations.copy)
         guard envelope == nil || envelope?.generation == generation else { throw MatrixCustodyFailure.recoveryRequired }
         return envelope
     }
     private static func scope(_ envelope: MatrixCustodyRecord.Envelope) -> String {
+        if envelope.session.clientID == MASProduction.combinedMatrixClientID {
+            return MASProduction.combinedScopes(deviceID: envelope.session.deviceID)
+        }
         let prefix = envelope.sdkOAuth == true ? "urn:matrix:client:" : "urn:matrix:org.matrix.msc2967.client:"
         return "openid " + prefix + "api:* " + prefix + "device:" + envelope.session.deviceID
     }
@@ -344,7 +477,8 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     }
     private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool,
                          onWrite: () -> Void = {}) throws {
-        try MatrixCustodyRecord.validate(envelope, issuer: metadata.issuer, clientID: clients.matrix)
+        try MatrixCustodyRecord.validate(envelope, issuer: metadata.issuer, clientID: clients.matrix,
+                                        acceptingCombined: MASProduction.admitsExistingCombinedGrant)
         guard envelope.generation == generation else { throw MatrixCustodyFailure.recoveryRequired }
         let data: Data
         do { data = try JSONEncoder().encode(envelope) } catch { throw MatrixCustodyFailure.storageUnavailable }
@@ -408,6 +542,7 @@ public struct MatrixCustodyTicket: Sendable, CustomStringConvertible, CustomDebu
     public var passphrase: String { envelope.passphrase }
     public var generation: UUID { envelope.generation }
     public var isPrepared: Bool { envelope.phase == .prepared }
+    public var usesCombinedGrant: Bool { session.clientID == MASProduction.combinedMatrixClientID }
     init(envelope: MatrixCustodyRecord.Envelope) { self.envelope = envelope }
     /// Public device keys from this exact ready envelope, before SDK activation.
     /// Prepared first-creation tickets cannot authorize existing-only restore.
