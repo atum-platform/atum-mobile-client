@@ -66,4 +66,17 @@ export; `atum-design.lock` is untouched.
 - `StoreCommerceUITests.testDimmedAppRowsSayWhyInPlaceOfTheirSubtitle`: only
   the unavailable row is walked, and it never reads Coming soon.
 
-Verification results are recorded in the commit body / handoff for this branch.
+## Verification (Mac mini, one locked run, 30 Nov 2026)
+
+- `swift test` filtered to NativeDomainClientTests, S2PolicyTests, AppStartTests,
+  MobileFounderTests, RosterProjection and ChatListSnapshot suites: all passed.
+- Debug simulator `build-for-testing` (iPhone 17): TEST BUILD SUCCEEDED.
+- AppTests S2StateTests, StoreCommercePresentationTests, AppSidePanelStateTests,
+  AccountSettingsStateTests: 166 tests, 0 failures.
+- StoreCommerceUITests: 16 tests. 14 passed, including
+  testDimmedAppRowsSayWhyInPlaceOfTheirSubtitle. Two tests failed at launch with
+  simulator infrastructure errors (no process ID; `kAXErrorServerNotFound`):
+  testClosedCheckoutHidesHeaderTopUpButKeepsBalanceAndPrices and
+  testWithoutBetaFeaturesHiresAndSkillsAreComingSoonAndPetsStayForSale. Both
+  passed when rerun alone under the lock.
+- `python3 scripts/public_guard.py --base 22a70c6c --head HEAD`: exit 0.
