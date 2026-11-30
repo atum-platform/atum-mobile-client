@@ -67,4 +67,12 @@ No VN1 engine files changed.
   30 tests OK, exit 0.
 - `swift test --filter 'VoiceNotePresentationTests|VoiceNoteCopyTests|AtumCopyTests'`
   (scratch path on `/Volumes/AtumTestFlight`): 28 tests, 0 failures, exit 0.
-- Generic iOS `build-for-testing`: see the session status below.
+- Built strings: `xcrun xcstringstool compile ios/App/InfoPlist.xcstrings`
+  (exit 0) produced en, vi, ja, zh and zh-Hant `InfoPlist.strings`, each with
+  the new `NSMicrophoneUsageDescription`. `xcodegen generate` produced the
+  same `Info.plist` (its unrelated `project.pbxproj` churn was discarded).
+- Generic iOS `build-for-testing`: **not run.** Swap free stayed between
+  0.8 and 1.1 GB, below the lane's 1.5 GB floor. The one app-target edit
+  (`VoiceNoteViews.swift`, `LiveDesign.displayName(_:)`) is compiled only by
+  that build, and `VoiceNoteUITests` ("Not now") only runs on a simulator;
+  both are left for the assembly build.
