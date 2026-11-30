@@ -204,6 +204,35 @@ final class ChatLookUITests: TranscriptUITestCase {
         keepScreenshot("ah2-atum-chat-light-vi", of: app)
     }
 
+    /// Owner, 30 Nov 2026 (r17a): the look ground stopped at the glass header
+    /// and left a hard ledge of plain ground under it. On iPhone the ground
+    /// runs edge to edge, under the status bar and the Liquid Glass bar, so
+    /// its drawn area is the whole window, in light and dark.
+    @MainActor
+    func testLookGroundRunsUnderTheGlassHeader() throws {
+        try XCTSkipIf(isPad, "iPhone sheet")
+        for dark in [false, true] {
+            let appearance = dark ? "dark" : "light"
+            try? FileManager.default.removeItem(at: probeFolder.appendingPathComponent("look.txt"))
+            let app = launch(.botMoonNotice, look: "moon", dark: dark)
+            XCTAssertTrue(waitFor(5) { self.groundLines("chat").contains { $0.contains("#0E1D60 dark layers=1") } },
+                          "the chat did not draw Moon's ground: \(probeLines("look.txt"))")
+            XCTAssertTrue(app.staticTexts["Mình đã bắt đầu rồi."].waitForExistence(timeout: 3))
+            keepScreenshot("look-edge-moon-chat-\(appearance)", of: app)
+            let window = app.windows.firstMatch.frame.size
+            let expected = "pt=\(Int(window.width.rounded()))x\(Int(window.height.rounded()))"
+            XCTAssertTrue(groundLines("chat").last?.hasSuffix(expected) == true,
+                          "the ground does not fill the window (\(expected)): \(groundLines("chat"))")
+            app.terminate()
+            try? FileManager.default.removeItem(at: probeFolder.appendingPathComponent("look.txt"))
+            // A chat with no look stands on Atum's plain ground, also edge to edge.
+            let plain = launch(.chatPeople, look: "moon", dark: dark)
+            keepScreenshot("look-edge-no-look-chat-\(appearance)", of: plain)
+            XCTAssertTrue(groundLines("chat").isEmpty, "a person chat on Default has no look ground")
+            plain.terminate()
+        }
+    }
+
     /// An app chat's panel stands on the app's declared panel ground, with
     /// its pages on the ground's capsules.
     @MainActor
