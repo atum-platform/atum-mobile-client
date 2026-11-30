@@ -127,9 +127,6 @@ struct LiveProductRoom: Identifiable, Equatable {
     let isAwaitingRoom: Bool
     /// The owner's one-to-one room with Moon, Andy or another app bot.
     let isAppBotRoom: Bool
-    /// A presentation-only catalog row: it has no room or destination and
-    /// must never offer a room action, launch, consent or link operation.
-    let isComingSoon: Bool
     /// A live catalog app with a published bot and no chat yet: the row opens
     /// the app's own disclosure flow (`AppStartPolicy`) instead of a room, and
     /// so offers no room action.
@@ -159,7 +156,7 @@ struct LiveProductRoom: Identifiable, Equatable {
          isLowPriority: Bool = false,
          isInvitation: Bool = false, canOpen: Bool = true,
          isAwaitingRoom: Bool = false, isAppBotRoom: Bool = false,
-         isComingSoon: Bool = false, awaitsStart: Bool = false,
+         awaitsStart: Bool = false,
          isFounder: Bool = false, claimsConversationType: Bool = false,
          roomAvatarURL: String? = nil) {
         self.roomAvatarURL = roomAvatarURL
@@ -191,7 +188,6 @@ struct LiveProductRoom: Identifiable, Equatable {
         self.canOpen = canOpen
         self.isAwaitingRoom = isAwaitingRoom
         self.isAppBotRoom = isAppBotRoom
-        self.isComingSoon = isComingSoon
         self.awaitsStart = awaitsStart
         self.isFounder = isFounder
         self.claimsConversationType = claimsConversationType
@@ -226,7 +222,7 @@ struct LiveProductRoom: Identifiable, Equatable {
             isLowPriority: lowPriorityOverride ?? isLowPriority,
             isInvitation: isInvitation, canOpen: canOpen,
             isAwaitingRoom: isAwaitingRoom, isAppBotRoom: isAppBotRoom,
-            isComingSoon: isComingSoon, awaitsStart: awaitsStart, isFounder: isFounder,
+            awaitsStart: awaitsStart, isFounder: isFounder,
             claimsConversationType: claimsConversationType,
             roomAvatarURL: roomAvatarURL
         )
@@ -311,27 +307,17 @@ struct LiveProductStoreApp: Identifiable, Equatable {
     let verification: LiveProductAppVerification?
     /// Only an already joined, listed canonical room may show S6's “Open”.
     let roomID: String?
-    /// The effective sidebar state for a presentation-only app. Nil means the
-    /// synchronized account-data answer is not authoritative yet, so the UI
-    /// offers no guessed write.
-    let shortcutVisible: Bool?
-    /// Only entries whose shortcut changes presentation without inventing a
-    /// live destination expose the reversible Store control.
-    let canManageShortcut: Bool
     /// The catalog app has a published bot the phone can take a chat with, but
     /// no room yet. The row offers “Start chat”, which runs the app's
     /// disclosure flow and then opens the chat (`AppStartPolicy`). The slug
     /// is the only thing the root needs to start it; no app is named.
     let canStartChat: Bool
     let slug: String
-    /// The catalog's `roster_state: coming_soon` (desktop #191 reason line).
-    let isComingSoon: Bool
 
     init(id: String, title: String, subtitle: String?,
          avatarCandidates: [LiveProductRemoteArt], accent: Color?, isAvailable: Bool,
          isVerified: Bool, verification: LiveProductAppVerification?, roomID: String?,
-         shortcutVisible: Bool? = nil, canManageShortcut: Bool = false,
-         canStartChat: Bool = false, slug: String? = nil, isComingSoon: Bool = false) {
+         canStartChat: Bool = false, slug: String? = nil) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -341,20 +327,16 @@ struct LiveProductStoreApp: Identifiable, Equatable {
         self.isVerified = isVerified
         self.verification = verification
         self.roomID = roomID
-        self.shortcutVisible = shortcutVisible
-        self.canManageShortcut = canManageShortcut
         self.canStartChat = canStartChat
         self.slug = slug ?? id
-        self.isComingSoon = isComingSoon
     }
 
     /// Desktop #191 (`discover-view.tsx`): an app that cannot open says why
-    /// in its one line, in place of its subtitle — "Coming soon" for a
-    /// coming-soon app, else "Unavailable". A working app has no reason and
-    /// is never dimmed.
+    /// in its one line, in place of its subtitle: "Unavailable". A working
+    /// app has no reason and is never dimmed. A coming-soon catalog app is
+    /// not listed at all (owner, 30 Nov 2026).
     var unavailableReasonKey: String? {
-        guard !isAvailable else { return nil }
-        return isComingSoon ? StoreCopyKey.comingSoon : StoreCopyKey.notForSale
+        isAvailable ? nil : StoreCopyKey.notForSale
     }
 }
 

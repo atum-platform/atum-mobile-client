@@ -479,9 +479,6 @@ struct AppRoot: View {
                 onRefresh: { await model.refreshProduct() },
                 onOpenRoom: { routeFromRootDestination($0) },
                 onStartApp: { startAppChat($0) },
-                setAppShortcutVisibility: { appID, shown in
-                    await model.setAppShortcutVisibility(appID: appID, shown: shown)
-                },
                 commerce: model.storeCommerce,
                 shelfRequest: router.storeShelfRequest,
                 onShelfShown: { router.storeShelfShown() },
@@ -596,9 +593,6 @@ struct AppRoot: View {
                           openStoreRoom: { roomID in
                               router.dismissAccount()
                               requestRoomOpen(roomID)
-                          },
-                          setAppShortcutVisibility: { appID, shown in
-                              await model.setAppShortcutVisibility(appID: appID, shown: shown)
                           },
                           shareActivity: model.shareActivity,
                           setShareActivity: { await model.setShareActivity($0) },
@@ -969,7 +963,6 @@ struct AppRoot: View {
                                             isFavourite: room.isPinned))
                 apps.append(.init(id: appID, rosterOrder: index,
                                   conversationRoomID: room.canOpen ? room.id : nil,
-                                  isPresentationOnly: room.isComingSoon,
                                   hasChat: !room.awaitsStart))
             case .agent:
                 // A room classified as an assistant chat must stay visible even
@@ -1160,9 +1153,6 @@ struct AppRoot: View {
             setUnread: { model.setRoomUnread($0, isUnread: $1) },
             setPinned: { model.setRoomPinned($0, isPinned: $1) },
             setMuted: { model.setRoomMuted($0, isMuted: $1) },
-            setAppShortcutVisibility: { appID, shown in
-                await model.setAppShortcutVisibility(appID: appID, shown: shown)
-            },
             deleteAppRoom: { model.hideAppRoom($0) },
             declineInvitation: { model.declineInvitation($0) },
             addFriend: model.canAddFriend ? { handle in

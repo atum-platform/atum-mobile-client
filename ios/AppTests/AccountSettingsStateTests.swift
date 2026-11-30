@@ -184,7 +184,7 @@ final class AccountSettingsStateTests: XCTestCase {
             HomeRow(id: "!c:atum.test", kind: .invitation, name: "Invite", isMuted: true),
             HomeRow(id: "!d:atum.test", kind: .assistant, name: "Moon", isMuted: true),
             HomeRow(id: "!e:atum.test", kind: .app, name: "Andy", isMuted: true, canOpen: false),
-            HomeRow(id: "app:soon", kind: .app, name: "Soon", isMuted: true, isComingSoon: true),
+            HomeRow(id: "app:soon", kind: .app, name: "Soon", isMuted: true, awaitsStart: true),
         ]
         XCTAssertEqual(AccountMutedChat.from(rows).map(\.id), ["!a:atum.test", "!d:atum.test"])
         XCTAssertEqual(AccountMutedChat.from([]), [])

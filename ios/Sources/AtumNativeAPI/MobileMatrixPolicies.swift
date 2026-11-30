@@ -257,13 +257,10 @@ public enum MobileAppRosterPolicy {
         /// An available app. A bot entry still needs an existing chat to open;
         /// the phone never creates or guesses one.
         case shortcut(AppDescriptor)
-        /// Presentation-only catalog entry. It has no bot, room, launch,
-        /// consent or link operation and stays inert.
-        case comingSoon(AppDescriptor)
 
         public var app: AppDescriptor {
             switch self {
-            case let .shortcut(app), let .comingSoon(app): app
+            case let .shortcut(app): app
             }
         }
     }
@@ -272,8 +269,8 @@ public enum MobileAppRosterPolicy {
     /// Matrix account-data choice applied first:
     ///
     /// - `hidden` always removes the app row;
-    /// - `shown` keeps an eligible live or coming-soon row even when the
-    ///   server default is false;
+    /// - `shown` keeps an eligible live row even when the server default is
+    ///   false;
     /// - `absent` follows effective `roster_default` (or an explicit
     ///   `m.favourite` pin on the chosen chat);
     /// - `unknown`/loading never guesses a default and removes the row.
@@ -311,12 +308,13 @@ public enum MobileAppRosterPolicy {
     }
 
     /// A catalog entry is eligible for a row only when it has a real
-    /// presentation surface. A coming-soon entry is inert but eligible by
-    /// design; an available app still cannot claim a surface it does not have.
+    /// presentation surface. A coming-soon entry is unavailable and never
+    /// draws a row (owner, 30 Nov 2026: no coming-soon placeholders, matching
+    /// desktop); an available app still cannot claim a surface it lacks.
     private static func entry(for app: AppDescriptor) -> Entry? {
         switch app.effectiveRosterState {
         case .comingSoon:
-            return .comingSoon(app)
+            return nil
         case .available:
             if app.bot != nil {
                 guard app.availability == .available else { return nil }

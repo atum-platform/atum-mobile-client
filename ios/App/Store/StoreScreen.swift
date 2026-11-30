@@ -23,7 +23,6 @@ struct StoreScreen: View {
     let onOpenRoom: (String) -> Void
     /// Starts the chat with a catalog app that has no room yet, by slug.
     var onStartApp: ((String) -> Void)? = nil
-    var setAppShortcutVisibility: (@MainActor (String, Bool) async -> Bool)? = nil
     var loadingRevealAfter: Date? = nil
     /// Acquisition, ownership and recovery. Without it the sheet shows the
     /// item only and offers no action.
@@ -317,8 +316,7 @@ struct StoreScreen: View {
                         guard let roomID = app.roomID else { return }
                         onOpenRoom(roomID)
                     },
-                    start: onStartApp.map { start in { start(app.slug) } },
-                    setShortcutVisibility: shortcutSetter(for: app.id)
+                    start: onStartApp.map { start in { start(app.slug) } }
                 )
             }
         } header: {
@@ -346,13 +344,6 @@ struct StoreScreen: View {
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
                 .textCase(nil)
         }
-    }
-
-    private func shortcutSetter(
-        for appID: String
-    ) -> (@MainActor (Bool) async -> Bool)? {
-        guard let setAppShortcutVisibility else { return nil }
-        return { shown in await setAppShortcutVisibility(appID, shown) }
     }
 
     private var firstLoad: some View {
@@ -715,18 +706,15 @@ struct StoreItemArt: View {
 
 /// An app row is the same row as an item: one button (Open, or Start a chat)
 /// with one trailing text value, not a capsule beside a price elsewhere in the
-/// list (design review S1). A coming-soon app's sidebar shortcut is a context
-/// menu and VoiceOver action. An app that cannot open dims only its tile and
-/// says why in place of its subtitle (desktop #191).
+/// list (design review S1). An app that cannot open dims only its tile and
+/// says why in place of its subtitle (desktop #191). A coming-soon catalog
+/// app is never listed (owner, 30 Nov 2026).
 private struct StoreAppRow: View {
     let design: LiveDesign
     let app: LiveProductStoreApp
     let open: () -> Void
     let start: (() -> Void)?
-    let setShortcutVisibility: (@MainActor (Bool) async -> Bool)?
     @State private var art: AtumAvatarArt?
-    @State private var shortcutSaving = false
-    @State private var shortcutSaveFailed = false
     @Environment(\.colorScheme) private var scheme
 
     private var verification: AppVerificationTier? {
@@ -745,12 +733,6 @@ private struct StoreAppRow: View {
         return nil
     }
 
-    private var shortcut: (visible: Bool, set: @MainActor (Bool) async -> Bool)? {
-        guard app.canManageShortcut, let visible = app.shortcutVisible,
-              let setShortcutVisibility else { return nil }
-        return (visible, setShortcutVisibility)
-    }
-
     var body: some View {
         Group {
             switch action {
@@ -763,37 +745,21 @@ private struct StoreAppRow: View {
                     .buttonStyle(StoreRowButtonStyle(design: design))
                     .accessibilityIdentifier("store.start.\(app.id)")
             case nil:
-                // An available app with no action keeps the old trailing
-                // status; an unavailable one already says why in its line.
-                row(trailing: reason == nil && app.canManageShortcut ? design.text(StoreCopyKey.comingSoon) : nil,
-                    quiet: true)
+                // No action: an unavailable app already says why in its line.
+                row(trailing: nil, quiet: true)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("store.app.\(app.id)")
             }
         }
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-        .contextMenu {
-            if let shortcut {
-                Button(design.text(shortcutKey(shortcut.visible))) { toggle(shortcut) }
-                    .disabled(shortcutSaving)
-            }
-        }
         .accessibilityLabel(accessibilityLabel)
-        .accessibilityActions {
-            if let shortcut, !shortcutSaving {
-                Button(design.text(shortcutKey(shortcut.visible))) { toggle(shortcut) }
-            }
-        }
         .task(id: app.avatarCandidates) {
             art = nil
             art = await AtumAvatarCandidateLoader.load(
                 remoteCandidates: app.avatarCandidates,
                 pixelSide: AtumAvatar.thumbnailPixelSide(for: 44)
             )
-        }
-        .onChange(of: app.shortcutVisible) { _, _ in
-            shortcutSaveFailed = false
         }
     }
 
@@ -804,37 +770,15 @@ private struct StoreAppRow: View {
         StoreRowLayout(
             design: design, title: app.title, summary: reason ?? app.subtitle,
             summaryID: reason == nil ? "store.app.\(app.id).summary" : "store.app.\(app.id).reason",
-            failure: shortcutSaveFailed ? design.text("src.matrix.chat-copy.copies.errorGeneric") : nil,
             seal: verification
         ) {
             // Only the tile dims, as a Coming soon item's art does.
             AtumAvatar(kind: .app, name: app.title, art: art, size: 52)
                 .opacity(reason == nil ? 1 : StoreBetaGate.dimmedOpacity)
         } trailing: {
-            if shortcutSaving {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel(design.text("src.matrix.app-copy.matrixAppCopy.savePending"))
-            } else if let trailing {
+            if let trailing {
                 StoreTrailingText(design: design, text: trailing, quiet: quiet)
             }
-        }
-    }
-
-    private func shortcutKey(_ visible: Bool) -> String {
-        visible ? "src.matrix.app-copy.matrixAppCopy.hideShortcut"
-            : "src.matrix.app-copy.matrixAppCopy.addShortcut"
-    }
-
-    private func toggle(_ shortcut: (visible: Bool, set: @MainActor (Bool) async -> Bool)) {
-        guard !shortcutSaving else { return }
-        shortcutSaving = true
-        shortcutSaveFailed = false
-        Task { @MainActor in
-            let saved = await shortcut.set(!shortcut.visible)
-            guard !Task.isCancelled else { return }
-            shortcutSaving = false
-            shortcutSaveFailed = !saved
         }
     }
 
@@ -850,9 +794,8 @@ private struct StoreAppRow: View {
         switch action {
         case .open?: parts.append(design.text("desktop.atum.discover.open"))
         case .start?: parts.append(design.text("desktop.atum.roster.startChat"))
-        case nil: if reason == nil, app.canManageShortcut { parts.append(design.text(StoreCopyKey.comingSoon)) }
+        case nil: break
         }
-        if shortcutSaveFailed { parts.append(design.text("src.matrix.chat-copy.copies.errorGeneric")) }
         return parts.joined(separator: ", ")
     }
 }

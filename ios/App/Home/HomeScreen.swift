@@ -67,9 +67,6 @@ struct HomeRow: Identifiable, Equatable {
     var canOpen: Bool
     /// An active agent whose chat room has not reached this phone yet.
     var isWaitingForRoom: Bool
-    /// A presentation-only catalog placeholder: no destination and no room
-    /// action, launch, consent or link operation.
-    var isComingSoon: Bool
     /// A catalog app with no chat yet: tapping starts it, and no room action
     /// (unread, mute, pin) applies to a room that does not exist.
     var awaitsStart: Bool
@@ -105,7 +102,7 @@ struct HomeRow: Identifiable, Equatable {
          latestWasDeliveryNotice: Bool = false,
          badgeInput: Badge.Input = .init(), isPinned: Bool = false,
          isMuted: Bool = false, canOpen: Bool = true,
-         isWaitingForRoom: Bool = false, isComingSoon: Bool = false,
+         isWaitingForRoom: Bool = false,
          awaitsStart: Bool = false, isFounder: Bool = false) {
         self.id = id
         self.roomID = roomID ?? id
@@ -125,7 +122,6 @@ struct HomeRow: Identifiable, Equatable {
         self.isMuted = isMuted
         self.canOpen = canOpen
         self.isWaitingForRoom = isWaitingForRoom
-        self.isComingSoon = isComingSoon
         self.awaitsStart = awaitsStart
         self.isFounder = isFounder
     }
@@ -209,7 +205,7 @@ struct HomeRow: Identifiable, Equatable {
                                     isMarkedUnread: row.isMarkedUnread,
                                     isMuted: row.isMuted),
             isPinned: row.isPinned, isMuted: row.isMuted, canOpen: row.canOpen,
-            isWaitingForRoom: row.isWaitingForRoom, isComingSoon: row.isComingSoon,
+            isWaitingForRoom: row.isWaitingForRoom,
             awaitsStart: row.awaitsStart, isFounder: row.isFounder
         )
     }
@@ -251,7 +247,7 @@ struct HomeRow: Identifiable, Equatable {
             highlightCount: badgeInput.highlights,
             isMarkedUnread: badgeInput.isMarkedUnread,
             isPinned: isPinned, isMuted: isMuted, canOpen: canOpen,
-            isWaitingForRoom: isWaitingForRoom, isComingSoon: isComingSoon,
+            isWaitingForRoom: isWaitingForRoom,
             awaitsStart: awaitsStart, isFounder: isFounder
         )
     }
@@ -308,7 +304,7 @@ struct HomeRow: Identifiable, Equatable {
                                     isMarkedUnread: room.isMarkedUnread,
                                     isMuted: room.isMuted),
             isPinned: room.isPinned, isMuted: room.isMuted, canOpen: room.canOpen,
-            isWaitingForRoom: room.isAwaitingRoom, isComingSoon: room.isComingSoon,
+            isWaitingForRoom: room.isAwaitingRoom,
             awaitsStart: room.awaitsStart, isFounder: room.isFounder
         )
         isLowPriority = room.isLowPriority
@@ -402,7 +398,6 @@ struct HomeActions {
     var setUnread: ((String, Bool) -> Void)?
     var setPinned: ((String, Bool) -> Void)?
     var setMuted: ((String, Bool) -> Void)?
-    var setAppShortcutVisibility: (@MainActor (String, Bool) async -> Bool)?
     var deleteAppRoom: ((String) -> Void)?
     var declineInvitation: ((String) -> Void)?
     var addFriend: ((String) async -> HomeAddFriendResult)?
@@ -449,7 +444,6 @@ struct HomeActions {
          setUnread: ((String, Bool) -> Void)? = nil,
          setPinned: ((String, Bool) -> Void)? = nil,
          setMuted: ((String, Bool) -> Void)? = nil,
-         setAppShortcutVisibility: (@MainActor (String, Bool) async -> Bool)? = nil,
          deleteAppRoom: ((String) -> Void)? = nil,
          declineInvitation: ((String) -> Void)? = nil,
          addFriend: ((String) async -> HomeAddFriendResult)? = nil,
@@ -474,7 +468,6 @@ struct HomeActions {
         self.setUnread = setUnread
         self.setPinned = setPinned
         self.setMuted = setMuted
-        self.setAppShortcutVisibility = setAppShortcutVisibility
         self.deleteAppRoom = deleteAppRoom
         self.declineInvitation = declineInvitation
         self.addFriend = addFriend
@@ -1074,33 +1067,29 @@ struct HomeScreen: View {
         }
     }
 
-    @ViewBuilder private func rowButton(_ row: HomeRow, now: Date) -> some View {
-        if row.isComingSoon {
-            decoratedRow(rowView(row, now: now), row: row)
-        } else {
-            decoratedRow(Button {
-                guard row.canOpen else { return }
-                if row.isInvitation, let joinInvitation = actions.joinInvitation {
-                    guard joiningRoomID == nil else { return }
-                    joiningRoomID = row.roomID
-                    Task {
-                        let joined = await joinInvitation(row.roomID)
-                        joiningRoomID = nil
-                        if !joined {
-                            actionFailure &+= 1
-                            AccessibilityNotification.Announcement(copy(.errorGeneric)).post()
-                        }
+    private func rowButton(_ row: HomeRow, now: Date) -> some View {
+        decoratedRow(Button {
+            guard row.canOpen else { return }
+            if row.isInvitation, let joinInvitation = actions.joinInvitation {
+                guard joiningRoomID == nil else { return }
+                joiningRoomID = row.roomID
+                Task {
+                    let joined = await joinInvitation(row.roomID)
+                    joiningRoomID = nil
+                    if !joined {
+                        actionFailure &+= 1
+                        AccessibilityNotification.Announcement(copy(.errorGeneric)).post()
                     }
-                } else if row.isFounderDraft {
-                    founderDraftPresented = true
-                } else {
-                    actions.openRoom(row.roomID)
                 }
-            } label: {
-                rowView(row, now: now)
+            } else if row.isFounderDraft {
+                founderDraftPresented = true
+            } else {
+                actions.openRoom(row.roomID)
             }
-            .disabled(!row.canOpen || (row.isInvitation && joiningRoomID != nil)), row: row)
+        } label: {
+            rowView(row, now: now)
         }
+        .disabled(!row.canOpen || (row.isInvitation && joiningRoomID != nil)), row: row)
     }
 
     private func rowView(_ row: HomeRow, now: Date) -> some View {
@@ -1491,11 +1480,11 @@ struct HomeFilterScrollRequest: Equatable {
 
 extension HomeRow {
     /// S16's view of a row: a real, openable joined room (no invitation,
-    /// draft, catalog placeholder or waiting agent), its badge input and
+    /// draft or waiting agent), its badge input and
     /// its `m.favourite` tag (`isPinned`).
     var filterRow: ChatRoomListFilter.Row {
         ChatRoomListFilter.Row(
-            hasRoom: canOpen && !isInvitation && !isFounderDraft && !isComingSoon && !awaitsStart
+            hasRoom: canOpen && !isInvitation && !isFounderDraft && !awaitsStart
                 && !isWaitingForRoom,
             badge: badgeInput, isFavourite: isPinned)
     }
@@ -2787,7 +2776,6 @@ struct HomeAvatar: View {
                                   loadMatrixThumbnail: loadMatrixThumbnail)
             }
         }
-        .saturation(row.isComingSoon ? 0 : 1)
     }
 }
 
@@ -2934,30 +2922,25 @@ struct HomePendingExit: Equatable {
 
 enum HomeRowActionPolicy {
     static func canOfferPin(row: HomeRow, pinnedCount: Int) -> Bool {
-        !row.isComingSoon && (row.isPinned || pinnedCount < RosterProjection.pinLimit)
+        row.isPinned || pinnedCount < RosterProjection.pinLimit
     }
 
     static func offersDelete(row: HomeRow, hasDeleteAction: Bool) -> Bool {
-        !row.isComingSoon && row.canDeleteAppRoom && hasDeleteAction
+        row.canDeleteAppRoom && hasDeleteAction
     }
 
     /// The row's Matrix exit (`ChatExitPolicy`): Delete chat for a person,
     /// Leave group for a group; nothing for assistants, apps, the Founder chat
     /// of the Founder, invitations, drafts and rows that are not rooms yet.
     static func exitAction(row: HomeRow, viewerIsFounder: Bool, hasAction: Bool) -> ChatExitAction? {
-        guard hasAction, !row.isComingSoon, !row.awaitsStart, !row.isFounderDraft,
+        guard hasAction, !row.awaitsStart, !row.isFounderDraft,
               !row.isWaitingForRoom, !row.roomID.hasPrefix("app:") else { return nil }
         return ChatExitPolicy.action(for: row.exitRoom, viewerIsFounder: viewerIsFounder)
     }
 
-    static func offersShortcutHide(row: HomeRow, hasAction: Bool) -> Bool {
-        row.isComingSoon && row.id.hasPrefix("app:") && hasAction
-    }
-
     /// "Info" on an app's row: its chat, or a catalog app not started yet.
-    /// A coming-soon placeholder has no card (desktop `MatrixComingSoonRow`).
     static func offersAppInfo(row: HomeRow, hasAction: Bool) -> Bool {
-        hasAction && row.kind == .app && !row.isComingSoon && !row.isInvitation
+        hasAction && row.kind == .app && !row.isInvitation
     }
 }
 
@@ -3024,44 +3007,18 @@ private struct HomeRowActionsModifier: ViewModifier {
     }
 
     @ViewBuilder func body(content: Content) -> some View {
-        if row.isComingSoon || row.awaitsStart || row.isFounderDraft {
+        if row.awaitsStart || row.isFounderDraft {
             // No room exists behind a draft: no unread, mute, pin or membership action may
             // be sent for it.
-            comingSoon(content)
+            notStarted(content)
         } else {
             interactive(content)
         }
     }
 
     @ViewBuilder
-    private func comingSoon(_ content: Content) -> some View {
-        if HomeRowActionPolicy.offersShortcutHide(
-            row: row, hasAction: actions.setAppShortcutVisibility != nil
-        ),
-           let appID = row.id.hasPrefix("app:") ? String(row.id.dropFirst(4)) : nil,
-           let setVisibility = actions.setAppShortcutVisibility {
-            content
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    Button(role: .destructive) {
-                        Task { _ = await setVisibility(appID, false) }
-                    } label: {
-                        Text(design.text("src.matrix.app-copy.matrixAppCopy.hideShortcut"))
-                    }
-                    .tint(atum.color(.actionQuiet, scheme: scheme))
-                }
-                .contextMenu {
-                    Button(role: .destructive) {
-                        Task { _ = await setVisibility(appID, false) }
-                    } label: {
-                        Text(design.text("src.matrix.app-copy.matrixAppCopy.hideShortcut"))
-                    }
-                }
-                .accessibilityAction(named: Text(design.text(
-                    "src.matrix.app-copy.matrixAppCopy.hideShortcut"
-                ))) {
-                    Task { _ = await setVisibility(appID, false) }
-                }
-        } else if offersAppInfo {
+    private func notStarted(_ content: Content) -> some View {
+        if offersAppInfo {
             // A catalog app with no chat yet keeps its card (desktop wraps its
             // catalog row in `RosterAppMenu` too); still no room operation.
             content
@@ -3070,7 +3027,7 @@ private struct HomeRowActionsModifier: ViewModifier {
                     requestAppInfo?(row.id)
                 }
         } else {
-            // No room exists behind a presentation-only catalog row, so no
+            // No room exists behind a draft or a not-started app, so no
             // unread, mute, pin, delete or membership operation may be sent.
             content
         }
