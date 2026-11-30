@@ -104,15 +104,14 @@ public struct ApplePurchaseError: Error, Decodable, Equatable, Sendable {
     private struct Details: Decodable {
         let reason: Reason?
         init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["reason"]); reason = try c.optional("reason")
+            let c = try decoder.openFields()
+            reason = try c.optional("reason")
         }
     }
     public let error: Code
     public let reason: Reason?
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["error", "details"])
+        let c = try decoder.openFields()
         error = try c.value("error")
         reason = try c.optional("details", as: Details.self)?.reason
         let allowed: [Code: Set<Reason>] = [.invalid: [.invalid], .unauthenticated: [],

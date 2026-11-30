@@ -21,6 +21,8 @@ env:
   # Whole classes that stay on the build Mac: the private content-size runner,
   # evidence capture, or scenario clocks the slower hosted runners miss.
   LOCAL_ONLY: "GScrollDynamicTypeUITests S1MatrixUITests S6SystemUITests TranscriptUITests KitBoardCaptureUITests GScrollUITests"
+  # Individual hosted regressions in otherwise local-only classes.
+  HOSTED_TESTS: "S6SystemUITests/testU5StatusScreensAndQuietEscape"
   # Single tests that need the simulator appearance/content-size runner, or
   # whose sub-second scenario windows the slower hosted runners miss.
   LOCAL_ONLY_TESTS: >-
@@ -59,7 +61,8 @@ jobs:
           local = set(os.environ["LOCAL_ONLY"].split())
           only = os.environ.get("ONLY", "").split()
           names = sorted(p.stem for p in pathlib.Path("ios/UITests").glob("*UITests.swift"))
-          names = [n for n in names if n not in local and (not only or n in only)]
+          selectors = [name for name in names if name not in local] + os.environ["HOSTED_TESTS"].split()
+          names = sorted(name for name in selectors if not only or name.split("/", 1)[0] in only)
           n = max(1, min(int(os.environ["SHARDS"]), len(names)))
           shards = [{"index": i, "classes": " ".join(names[i::n])} for i in range(n) if names[i::n]]
           print(json.dumps(shards, indent=1))

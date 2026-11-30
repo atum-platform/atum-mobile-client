@@ -1,0 +1,200 @@
+{
+  "schemaVersion": 1,
+  "platformCommit": "5977b6aeea77feb06863ac4e29e54b00632792c2",
+  "responses": [
+    {
+      "name": "native-me-handled",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\",\"betaFeatures\":true}"
+    },
+    {
+      "name": "native-me-named",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\",\"betaFeatures\":false}"
+    },
+    {
+      "name": "native-me-no-profile",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\",\"betaFeatures\":false}"
+    },
+    {
+      "name": "native-me-legacy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-two\",\"principal\":\"18000000-0000-4000-8000-000000000002\",\"betaFeatures\":false}"
+    },
+    {
+      "name": "native-me-named-fallback",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\",\"betaFeatures\":false}"
+    },
+    {
+      "name": "native-me-malformed",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_503\"}"
+    },
+    {
+      "name": "native-me-403",
+      "status": 403,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_403\"}"
+    },
+    {
+      "name": "native-me-429",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "Retry-After": "12"
+      },
+      "body": "{\"error\":\"matrix_429\"}"
+    },
+    {
+      "name": "native-me-503",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_503\"}"
+    },
+    {
+      "name": "native-me-401",
+      "status": 401,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_401\"}"
+    },
+    {
+      "name": "native-drive-active",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"state\":\"active\",\"serverUrl\":\"https://auth.atumplatform.com\"}"
+    },
+    {
+      "name": "native-drive-unavailable",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_503\",\"details\":{\"reason\":\"unavailable\"}}"
+    },
+    {
+      "name": "web-me-handled",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\"}"
+    },
+    {
+      "name": "web-me-named",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\"}"
+    },
+    {
+      "name": "web-me-no-profile",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\"}"
+    },
+    {
+      "name": "web-me-legacy",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-two\",\"principal\":\"18000000-0000-4000-8000-000000000002\"}"
+    },
+    {
+      "name": "web-me-named-fallback",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"issuer\":\"https://auth.atumplatform.com/\",\"subject\":\"fixture-person-one\",\"principal\":\"18000000-0000-4000-8000-000000000001\"}"
+    },
+    {
+      "name": "web-me-malformed",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_503\"}"
+    },
+    {
+      "name": "web-me-403",
+      "status": 403,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_403\"}"
+    },
+    {
+      "name": "web-me-429",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "Retry-After": "12"
+      },
+      "body": "{\"error\":\"matrix_429\"}"
+    },
+    {
+      "name": "web-me-503",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_503\"}"
+    },
+    {
+      "name": "web-me-401",
+      "status": 401,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_401\"}"
+    },
+    {
+      "name": "web-drive-active",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"state\":\"active\",\"serverUrl\":\"https://auth.atumplatform.com\"}"
+    },
+    {
+      "name": "web-drive-unavailable",
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"error\":\"matrix_503\",\"details\":{\"reason\":\"unavailable\"}}"
+    }
+  ]
+}

@@ -248,17 +248,21 @@ class TranscriptUITestCase: AtumUITestCase {
         // `swipeUp()` starts at the container's centre. A form that runs under
         // the keyboard and a pinned bottom control (the new-assistant sheet's
         // Create button) can have that centre on the control, which does not
-        // scroll. With a `ceiling`, each drag stays in the visible rows
-        // between the container's top and the control's top.
+        // scroll. With a `ceiling`, drag in the visible rows above that
+        // control. The return drag starts in the form's side gutter so the
+        // multiline persona and task fields cannot consume the gesture.
         func swipe(up: Bool) {
             let band = ceiling.map { $0.exists ? min($0.frame.minY, container.frame.maxY) - container.frame.minY : 0 } ?? 0
             guard band > 88 else {
                 if up { container.swipeUp(velocity: .slow) } else { container.swipeDown(velocity: .slow) }
                 return
             }
+            let width = container.frame.width
+            let x = up ? width / 2 : width - 8
             let start = container.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: container.frame.width / 2, dy: band * (up ? 0.8 : 0.3)))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: band * (up ? -0.5 : 0.5))),
+                .withOffset(CGVector(dx: x, dy: band * (up ? 0.8 : 0.5)))
+            let distance = band * (up ? -0.5 : 0.45)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                         withVelocity: .slow, thenHoldForDuration: 0)
         }
         for _ in 0..<maxSwipes {

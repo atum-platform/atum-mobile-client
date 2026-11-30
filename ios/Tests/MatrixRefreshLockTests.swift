@@ -16,6 +16,30 @@ final class MatrixRefreshLockTests: XCTestCase {
         XCTAssertNoThrow(try MatrixRefreshLease.acquire(at: path))
     }
 
+    func testRepairsDirectoryAndKeepsARegularLockOnTheSameInode() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let path = dir.appendingPathComponent("matrix-refresh.lock")
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data([1]).write(to: path.appendingPathComponent("contents"))
+
+        var first: MatrixRefreshLease? = try MatrixRefreshLease.acquire(at: path)
+        XCTAssertNotNil(first)
+        let original = try FileManager.default.attributesOfItem(atPath: path.path)
+        let archive = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .first { $0.hasPrefix("matrix-refresh.lock.damaged-") })
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(archive).appendingPathComponent("contents")), Data([1]))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path.path)
+        XCTAssertThrowsError(try MatrixRefreshLease.acquire(at: path)) {
+            XCTAssertEqual($0 as? MatrixRefreshFailure, .busy)
+        }
+        let repaired = try FileManager.default.attributesOfItem(atPath: path.path)
+        XCTAssertEqual(original[.systemFileNumber] as? NSNumber, repaired[.systemFileNumber] as? NSNumber)
+        first = nil
+        XCTAssertNoThrow(try MatrixRefreshLease.acquire(at: path))
+    }
+
     #if os(macOS)
     func testOtherProcessHoldsLockAndKernelReleasesAfterProcessDeath() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

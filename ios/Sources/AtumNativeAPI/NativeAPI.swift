@@ -3,17 +3,29 @@ import Foundation
 /// Consumer of the frozen mobile-native-api/v1 pack. No transport or authority.
 public enum NativeAPI {
     public static let maximumInteger: Int64 = 9_007_199_254_740_991
+    private static let forbiddenCredentialFields: Set<String> = [
+        "accessToken", "access_token", "refreshToken", "refresh_token", "idToken", "id_token",
+        "clientSecret", "client_secret", "token", "credential", "password", "leaseToken", "recoveryKey"
+    ]
 
     public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        try decode(type, from: data, forbidden: ["accessToken", "refreshToken", "token", "credential", "password", "leaseToken", "recoveryKey"])
+        try decode(type, from: data, userInfo: [:])
     }
 
-    static func decode<T: Decodable>(_ type: T.Type, from data: Data, forbidden: Set<String>) throws -> T {
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data,
+                                    userInfo: [CodingUserInfoKey: Any]) throws -> T {
+        try decode(type, from: data, forbidden: forbiddenCredentialFields, userInfo: userInfo)
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data,
+                                    forbidden: Set<String>,
+                                    userInfo: [CodingUserInfoKey: Any] = [:]) throws -> T {
         // Agent entries explicitly permit future fields; credentials remain
         // forbidden at every nesting level, including in those future fields.
         let json = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
         try rejectFields(json, forbidden: forbidden)
         let decoder = JSONDecoder()
+        decoder.userInfo = userInfo
         decoder.userInfo[rawJSONKey] = json
         return try decoder.decode(type, from: data)
     }
@@ -58,6 +70,13 @@ struct WireInteger: Decodable {
         guard let number = node as? NSNumber,
               !["d", "f", "c", "B"].contains(String(cString: number.objCType)) else { throw ContractViolation.invalidValue }
         value = try decoder.singleValueContainer().decode(Int64.self)
+    }
+}
+
+extension Decoder {
+    /// Read a server object by its known fields, allowing additive fields.
+    func openFields() throws -> KeyedDecodingContainer<Field> {
+        try container(keyedBy: Field.self)
     }
 }
 

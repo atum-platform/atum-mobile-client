@@ -83,7 +83,7 @@ private struct HomeSnapshotPublication: Equatable {
 }
 
 struct AppRoot: View {
-    @State private var model = LiveAppModel()
+    @State private var model: LiveAppModel
     @State private var reporting = LiveReporting.shared
     @State private var router = Router()
     @State private var rosterStore = RosterStore()
@@ -113,6 +113,10 @@ struct AppRoot: View {
     private let design = try! LiveDesign()
     @Environment(\.colorScheme) private var scheme
 
+    init(model: LiveAppModel? = nil) {
+        _model = State(initialValue: model ?? LiveAppModel())
+    }
+
     var body: some View {
         ZStack {
             design.color("ground", scheme: scheme).ignoresSafeArea()
@@ -131,7 +135,7 @@ struct AppRoot: View {
             case let .domainRequired(notice):
                 S6StatusScreen(design: design, kind: .domain(notice),
                                busy: signInAttempt.isInProgress,
-                               retry: beginDomainSignIn, signOut: nil)
+                               retry: beginDomainSignIn, signOut: beginStatusSignOut)
             case let .signedIn(account):
                 if router.pendingDeepLinkIsCold {
                     // A cold notification holds the boot screen no longer
@@ -160,17 +164,10 @@ struct AppRoot: View {
                         }
                 }
             case .recoveryRequired, .unavailable:
-                // W4 E3 (coordinator decisions 5 and 11): a launch that could
-                // not open a session is never a lock screen and never says
-                // the device needs recovery. Quiet, retried on each return to
-                // the foreground, and "Thử lại" now. When the session can no
-                // longer be renewed here (custody refuses, or records survived
-                // a reinstall) it is the sign-in screen with the
-                // expired-session notice; "Đăng nhập lại" moves the stranded
-                // records aside (never deleted) and signs in.
                 if model.launchSessionExpired {
-                    S6WelcomeScreen(design: design, presentation: .expired,
-                                    onContinue: beginSignInAgain, onOpenLegal: openLegal)
+                    S6StatusScreen(design: design, kind: .expired,
+                                   busy: signInAttempt.isInProgress,
+                                   retry: beginSignInAgain, signOut: beginStatusSignOut)
                 } else {
                     S6StatusScreen(design: design, kind: .cannotConnect,
                                    busy: false,
@@ -281,7 +278,8 @@ struct AppRoot: View {
                                             return true
                                         }),
                                         onSaved: {},
-                                        close: { statusPendingRecoverySave = nil })
+                                        close: { statusPendingRecoverySave = nil },
+                                        keepRecoveryAndSignOut: { await model.signOutKeepingRecovery(pending.id) })
                 }
                 .atumDesign(design)
             }
@@ -349,6 +347,10 @@ struct AppRoot: View {
     }
 
     private func beginSignInAgain() {
+        if model.statusRequiresRecoverySave {
+            beginStatusSignOut()
+            return
+        }
         guard signInAttempt.begin() else { return }
         Task {
             await model.signInAgain()
@@ -357,7 +359,7 @@ struct AppRoot: View {
     }
 
     private func beginDomainSignIn() {
-        guard signInAttempt.begin() else { return }
+        guard !model.signOutInProgress, signInAttempt.begin() else { return }
         Task {
             await model.continueDomainSignIn()
             signInAttempt.finish(signInOutcome)
@@ -382,6 +384,7 @@ struct AppRoot: View {
     }
 
     private func beginStatusSignOut() {
+        guard !signInAttempt.isInProgress, !model.signOutInProgress else { return }
         if model.statusRequiresRecoverySave {
             statusRecoverySheet = true
         } else {
@@ -395,7 +398,7 @@ struct AppRoot: View {
         case .signedOut: break
         case .interrupted(.pendingSave(let id)): statusPendingRecoverySave = PendingRecoverySave(id: id)
         case .interrupted(.operationTimedOut): statusRecoverySignOutTimedOut = true
-        case .failed: statusSignOutError = true
+        case .failed: statusSignOutError = model.stage != .domainRequired(.phoneApprovalCleanupRequired)
         }
     }
 
@@ -831,7 +834,8 @@ struct AppRoot: View {
             deviceSignOutURL: { await model.deviceSignOutURL(deviceID: $0) },
             phoneApprovals: model.phoneApprovals,
             accountConnections: model.accountConnectionsActions(),
-            security: securityActions
+            security: securityActions,
+            signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) }
         )
     }
 

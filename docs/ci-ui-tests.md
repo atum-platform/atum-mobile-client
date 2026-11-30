@@ -769,3 +769,40 @@ dimmed by the default soft edge (pocket at y 696.2 over a tab button top of
   screenshots were taken locally. The hosted UI shard that runs
   `HomeShellUITests` proves the audit and keeps the capture test's light and
   dark screenshots in its result bundle.
+
+## Session log (2026-11-30, PR #126 shard 2)
+
+Run 46387990159 on `b3e6d7f6` failed twice on the hosted iOS 26.2 simulator.
+Attempt 1 failed in the cold-room and New Assistant tests. Attempt 2 passed
+those and failed in the settled-read model picker. Both attempts ran
+AgentPlacePet, ChatFirstPaint, ChatLook, HomeShell and
+PhoneModelPickerSettledReads before S6. The green r16 shard 2 (run
+46320573779 on `c1064d50`) had the same prefix. Adding the S6 selector
+reshuffled the later suites. S6 passed on both attempts and uses a unique
+temporary marker directory and an empty fixture Keychain. The earlier
+failures ran in freshly launched scripted chat or Home processes. The
+evidence points to hosted UI test timing and gesture delivery. The same
+five AgentPlacePet tests took 185 seconds on r16 and 259 and 288 seconds
+on the two PR attempts.
+
+- The cold-room recording shows the loading mark and then the rows. XCTest
+  found the mark, then spent 9 seconds on a label lookup and retries while
+  the 4-second scripted hold elapsed. The fixture now holds rows for 20
+  seconds with a 30-second row wait. The test still reads the spoken mark
+  before rows and checks that rows replace it.
+- New Assistant found the disclosure, then failed to return to the name
+  field. The recording shows all six return drags starting over the
+  multiline persona field and leaving the form stationary. The return
+  drag now uses the form's right gutter above Create. The disclosure,
+  disabled name, Retry and identical creation requests are still checked.
+- The picker recording and hierarchy show the transcript still open after
+  the tap and two-second sheet wait. The test waits for a hittable chip
+  and gives the sheet ten seconds to appear. It retries the setup tap
+  once if the sheet is still absent and the chip remains hittable. Both
+  scripted read failures and the Claude handoff keep their assertions.
+
+The workflow accepts class filters for manual runs and repartitions the
+filtered classes. The pull-request trigger covers the actual shard 2.
+Local `build-for-testing` passed on Xcode 27. CoreSimulator stalled launching
+the test runner before any test case ran. Restarting the iPhone 16e simulator
+and reinstalling the app allowed a warm-up launch.

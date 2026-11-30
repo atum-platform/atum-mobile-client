@@ -50,6 +50,11 @@ PENDING = {
     "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait",
     "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting",
 
+    # Sign-out exits (AUTH-FX2, #126): phone approval cleanup and keep-recovery sign-out
+    "src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked",
+    "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecovery",
+    "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecoveryBody",
+
     # App panel pages
     "src.matrix.app-bots.panel.panelCopy.failed",
     "src.matrix.app-bots.panel.panelCopy.noScreens",

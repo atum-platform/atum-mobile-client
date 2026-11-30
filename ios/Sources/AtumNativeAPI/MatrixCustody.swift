@@ -90,7 +90,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         }
         let session = MatrixStoredSession(userID: device.userID, deviceID: device.deviceID,
             homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
-            accessToken: grant.response.accessToken, refreshToken: grant.response.refreshToken, expiresAt: expiry)
+            accessToken: grant.response.accessToken, refreshToken: grant.refreshToken, expiresAt: expiry)
         let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id, generation: generation,
             issuer: grant.identity.issuer, subject: grant.identity.subject, session: session,
             passphrase: Data(bytes).base64EncodedString(), phase: .prepared, deviceKeys: nil,
@@ -129,11 +129,41 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
               envelope.phase == .ready, envelope.deviceKeys != nil else {
             throw OIDCGrantFailure.reauthenticationRequired
         }
-        guard envelope.refreshAttempt == nil else { throw OIDCGrantFailure.refreshInterrupted }
+        guard envelope.refreshAttempt == nil || envelope.refreshRetryAt != nil else { throw OIDCGrantFailure.refreshInterrupted }
         let store = RefreshStore(keychain: self, marker: marker, installation: installation, identity: envelope)
         return OIDCMatrixResume(store: store, metadata: metadata,
                                 record: Self.grantRecord(envelope),
                                 expectedScope: Self.scope(deviceID: envelope.session.deviceID))
+    }
+
+    /// Renewal may recover a journaled spend. Only a ready access token can
+    /// satisfy a caller's minimum lifetime without a token request.
+    public func renewalExpiry(marker: OIDCInstallationMarker) throws -> Date {
+        let record = try resumeGrantForRefresh(marker: marker).record
+        return record.phase == .ready ? record.expiresAt : .distantPast
+    }
+
+    func acquireLocalTeardownLease() throws -> MatrixRefreshLease {
+        try MatrixRefreshLease.acquire(at: refreshLockURL)
+    }
+
+    /// Local teardown authenticates the installation and device, independent
+    /// of token expiry, rotation or a spending journal.
+    public func validateLocalTeardown(_ ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker) throws {
+        _ = try localTeardownTicket(matching: ticket, marker: marker)
+    }
+
+    func localTeardownTicket(matching ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker) throws -> MatrixCustodyTicket {
+        let previous = ticket.envelope
+        guard let installation = try marker.load(), installation.id == previous.installationID,
+              installation.generation == generation, let current = try load(),
+              current.installationID == installation.id, current.phase == .ready,
+              current.deviceKeys == previous.deviceKeys, current.passphrase == previous.passphrase,
+              current.issuer == previous.issuer, current.subject == previous.subject,
+              current.session.userID == previous.session.userID, current.session.deviceID == previous.session.deviceID else {
+            throw MatrixCustodyFailure.recoveryRequired
+        }
+        return MatrixCustodyTicket(envelope: current)
     }
 
     /// Extension authority is restricted to this exact shared Matrix envelope.
@@ -152,8 +182,11 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     }
 
     /// Called only after the SDK has restored the exact session and read actual
-    /// local public keys. No keys/tokens enter ordinary files or evidence.
-    public func commitPrepared(_ ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker, curve25519: String, ed25519: String) throws -> MatrixCustodyTicket {
+    /// local public keys. The caller relinquishes cleanup ownership on the
+    /// successful Keychain write, before verifying readback.
+    public func commitPrepared(_ ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker,
+                               curve25519: String, ed25519: String,
+                               onReadyWrite: () -> Void = {}) throws -> MatrixCustodyTicket {
         try recheck(ticket, marker: marker)
         guard ticket.envelope.phase == .prepared,
               MatrixCustodyRecord.validKey(curve25519), MatrixCustodyRecord.validKey(ed25519) else { throw MatrixCustodyFailure.recoveryRequired }
@@ -162,8 +195,15 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             issuer: old.issuer, subject: old.subject, session: old.session, passphrase: old.passphrase,
             phase: .ready, deviceKeys: .init(curve: curve25519, ed: ed25519),
             refreshAttempt: nil)
-        try persist(ready, replacing: true)
+        try persist(ready, replacing: true, onWrite: onReadyWrite)
         return MatrixCustodyTicket(envelope: ready)
+    }
+
+    /// Revoke a failed preparation only when a fresh read still proves the
+    /// exact prepared record. A ready or unreadable record may own the grant.
+    public func stillOwnsUncommittedGrant(_ ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker) -> Bool {
+        guard ticket.envelope.phase == .prepared else { return false }
+        return (try? recheck(ticket, marker: marker)) != nil
     }
 
     /// Every SDK opening must check the current record, not an old cached ticket.
@@ -188,7 +228,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
                         refreshToken: envelope.session.refreshToken,
                         expiresAt: envelope.session.expiresAt,
                         phase: envelope.refreshAttempt == nil ? .ready : .spending,
-                        attempt: envelope.refreshAttempt)
+                        attempt: envelope.refreshAttempt, retryAt: envelope.refreshRetryAt)
     }
     private func saveRefresh(_ record: OIDCStoredGrant,
                              marker: OIDCInstallationMarker?,
@@ -206,16 +246,15 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             throw OIDCGrantFailure.storageUnavailable
         }
         switch (previous.phase, record.phase) {
-        case (.ready, .spending):
-            guard previous.attempt == nil, record.attempt != nil,
+        case (.ready, .spending), (.spending, .spending):
+            guard record.attempt != nil,
                   record.accessToken == previous.accessToken,
                   record.refreshToken == previous.refreshToken,
                   record.expiresAt == previous.expiresAt else {
                 throw OIDCGrantFailure.storageUnavailable
             }
         case (.spending, .ready):
-            guard previous.attempt != nil, record.attempt == nil,
-                  record.refreshToken != previous.refreshToken else {
+            guard previous.attempt != nil, record.attempt == nil else {
                 throw OIDCGrantFailure.storageUnavailable
             }
         default:
@@ -229,10 +268,11 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             installationID: current.installationID, generation: current.generation,
             issuer: current.issuer, subject: current.subject, session: session,
             passphrase: current.passphrase, phase: current.phase,
-            deviceKeys: current.deviceKeys, refreshAttempt: record.attempt)
+            deviceKeys: current.deviceKeys, refreshAttempt: record.attempt, refreshRetryAt: record.retryAt)
         try persist(updated, replacing: true)
     }
-    private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool) throws {
+    private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool,
+                         onWrite: () -> Void = {}) throws {
         try MatrixCustodyRecord.validate(envelope, issuer: metadata.issuer, clientID: clients.matrix)
         guard envelope.generation == generation else { throw MatrixCustodyFailure.recoveryRequired }
         let data: Data
@@ -242,7 +282,9 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let status = replacing ? operations.update(match, attributes: attributes)
             : operations.add(match.merging(attributes) { _, new in new })
-        guard status == errSecSuccess, try load() == envelope else { throw MatrixCustodyFailure.storageUnavailable }
+        guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
+        onWrite()
+        guard try load() == envelope else { throw MatrixCustodyFailure.storageUnavailable }
     }
     private var match: [String: Any] {
         MatrixCustodyRecord.match

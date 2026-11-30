@@ -4,6 +4,15 @@ public enum MASHTTPFailure: Error, Equatable {
     case invalidRequest, invalidResponse, responseTooLarge, redirectRefused
     case bodyReplayRefused, authenticationRefused, transportUnavailable, cancelled
     case httpStatus(Int)
+    case rateLimited(retryAfterSeconds: Int)
+    case oauthRefused(MASOAuthRefusal)
+}
+
+public enum MASOAuthRefusal: String, Sendable, Decodable {
+    case invalidGrant = "invalid_grant"
+    case invalidClient = "invalid_client"
+    case unauthorizedClient = "unauthorized_client"
+    case accessDenied = "access_denied"
 }
 
 /// Token delivery timing is separate from JWT verification time. Installation
@@ -18,32 +27,78 @@ public struct MASCodeDelivery: Sendable, CustomStringConvertible, CustomDebugStr
 /// One bounded HTTPS request per operation. No cookies, ambient credentials,
 /// redirects, caches, automatic application retries or raw error propagation.
 public final class MASHTTP: Sendable {
+    public enum Phase: String, Sendable {
+        case discovery, token, jwks, whoami, me, refresh, revoke
+    }
+
     private let protocols: [URLProtocol.Type]?
-    public init() { protocols = nil }
-    init(protocols: [URLProtocol.Type]) { self.protocols = protocols }
+    private let observe: (@Sendable (Phase, (any Error)?) -> Void)?
+    public init(observe: (@Sendable (Phase, (any Error)?) -> Void)? = nil) {
+        protocols = nil
+        self.observe = observe
+    }
+    init(protocols: [URLProtocol.Type]) { self.protocols = protocols; observe = nil }
 
     public func discovery(at url: URL, expectedIssuer: String) async throws -> MASMetadata {
-        let bytes = try await json(get(url))
-        return try MASMetadata.decode(bytes, expectedIssuer: expectedIssuer)
+        try await observed(.discovery) {
+            try MASMetadata.decode(await json(get(url)), expectedIssuer: expectedIssuer)
+        }
     }
     public func jwks(for metadata: MASMetadata) async throws -> Data {
-        try await json(get(metadata.jwksURI))
+        try await observed(.jwks) { try await json(get(metadata.jwksURI)) }
     }
-    public func exchange(_ callback: OIDCAcceptedCallback, metadata: MASMetadata) async throws -> MASCodeDelivery {
+    @MainActor public func exchange(_ callback: OIDCAcceptedCallback, metadata: MASMetadata) async throws -> MASCodeDelivery {
+        try await exchange(callback, metadata: metadata, onIssued: nil)
+    }
+    @MainActor func exchange(_ callback: OIDCAcceptedCallback, metadata: MASMetadata,
+                             onIssued: ((OIDCRevocationGrant) -> Void)?) async throws -> MASCodeDelivery {
         guard callback.flow.issuer == metadata.issuer, callback.flow.tokenEndpoint == metadata.tokenEndpoint else { throw MASHTTPFailure.invalidRequest }
         let started = Date()
-        let response = try OIDCTokenResponse.decode(await json(callback.tokenRequest()))
+        let response = try await observed(.token) {
+            try OIDCTokenResponse.decode(await json(callback.tokenRequest(), tokenRequest: .authorizationCode))
+        }
         let received = Date()
+        onIssued?(OIDCRevocationGrant(issuer: metadata.issuer, clientID: callback.flow.clientID,
+                                     refreshToken: response.refreshToken, accessToken: response.accessToken))
         let keys = try await jwks(for: metadata)
         return MASCodeDelivery(grant: try callback.verifyGrant(response, jwks: keys, metadata: metadata, now: Date()),
                                requestStartedAt: started, responseReceivedAt: received)
     }
     public func refresh(_ request: URLRequest, metadata: MASMetadata) async throws -> OIDCRefreshReply {
-        guard request.url == metadata.tokenEndpoint, request.httpMethod == "POST" else { throw MASHTTPFailure.invalidRequest }
-        let response = try OIDCTokenResponse.decode(await json(request))
-        // No ID token means there is no signature input requiring a key fetch.
-        let keys = response.idToken == nil ? Data() : try await jwks(for: metadata)
-        return OIDCRefreshReply(response: response, jwks: keys, verificationTime: Date())
+        try await observed(.refresh) {
+            let response = try await refreshForRevocation(request, metadata: metadata)
+            // No ID token means there is no signature input requiring a key fetch.
+            let keys: Data
+            do { keys = response.idToken == nil ? Data() : try await jwks(for: metadata) }
+            catch MASHTTPFailure.httpStatus(let status) {
+                throw OIDCRefreshFailure(.responded, stage: .jwks, status: status)
+            } catch MASHTTPFailure.rateLimited(let seconds) {
+                throw OIDCRefreshFailure(.responded, stage: .jwks, status: 429, retryAfterSeconds: seconds)
+            } catch {
+                throw OIDCRefreshFailure(.responded, stage: .jwks)
+            }
+            return OIDCRefreshReply(response: response, jwks: keys, verificationTime: Date())
+        }
+    }
+    func refreshForRevocation(_ request: URLRequest, metadata: MASMetadata) async throws -> OIDCTokenResponse {
+        guard request.url == metadata.tokenEndpoint, request.httpMethod == "POST", !Task.isCancelled else {
+            throw OIDCRefreshFailure(.notSent)
+        }
+        do {
+            return try OIDCTokenResponse.decode(await json(request, tokenRequest: .refresh))
+        } catch MASHTTPFailure.invalidRequest {
+            throw OIDCRefreshFailure(.notSent)
+        } catch MASHTTPFailure.cancelled {
+            throw OIDCRefreshFailure(.uncertain)
+        } catch OIDCGrantFailure.invalidResponse {
+            throw OIDCRefreshFailure(.responded, status: 200)
+        } catch let failure as OIDCRefreshFailure {
+            throw failure
+        } catch MASHTTPFailure.invalidResponse, MASHTTPFailure.responseTooLarge {
+            throw OIDCRefreshFailure(.responded)
+        } catch {
+            throw OIDCRefreshFailure(.uncertain)
+        }
     }
     /// The app is pinned to Atum's production homeserver. A raw caller URL or
     /// decoded whoami JSON cannot mint this authenticated device receipt.
@@ -54,8 +109,10 @@ public final class MASHTTP: Sendable {
         var request = get(MatrixAuthenticatedDevice.whoamiURL)
         let authorization = "Bearer " + grant.response.accessToken
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        let bytes = try await json(request, matrixAuthorization: authorization)
-        return try MatrixAuthenticatedDevice.delivered(bytes, grant: grant, requested: requested)
+        return try await observed(.whoami) {
+            let bytes = try await json(request, matrixAuthorization: authorization)
+            return try MatrixAuthenticatedDevice.delivered(bytes, grant: grant, requested: requested)
+        }
     }
     /// The sole domain read allowed before three-way account binding. A Matrix
     /// grant cannot authorize it, and no caller-supplied URL is accepted.
@@ -63,17 +120,43 @@ public final class MASHTTP: Sendable {
     public func domainMe(grant: OIDCVerifiedGrant) async throws -> OIDCMe {
         guard grant.requestedDeviceID == nil, grant.identity.isAuthorizationCode,
               grant.response.scope == nil || grant.response.scope == "openid" else { throw OIDCGrantFailure.invalidIdentity }
+        return try await domainMe(accessToken: grant.response.accessToken)
+    }
+    func domainMe(accessToken: String) async throws -> OIDCMe {
         var request = get(Self.domainMeURL)
-        let authorization = "Bearer " + grant.response.accessToken
+        let authorization = "Bearer " + accessToken
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        return try NativeAPI.decode(OIDCMe.self, from: await json(request, bearer: authorization))
+        return try await observed(.me) {
+            try NativeAPI.decode(OIDCMe.self, from: await json(request, bearer: authorization))
+        }
     }
     /// RFC7009 acknowledges an unknown/already-revoked token with HTTP200 and
     /// does not require a JSON response. Each token POST is sent once.
     func revokeDomain(_ record: OIDCStoredGrant, metadata: MASMetadata) async throws {
-        for request in try Self.domainRevocationRequests(record, metadata: metadata) {
-            _ = try await json(request, acknowledgementOnly: true)
+        try await observed(.revoke) {
+            for request in try Self.domainRevocationRequests(record, metadata: metadata) {
+                _ = try await json(request, acknowledgementOnly: true)
+            }
         }
+    }
+    enum RevocationKind: String, CaseIterable {
+        case refresh = "refresh_token"
+        case access = "access_token"
+    }
+    func revoke(_ grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
+        var failure: (any Error)?
+        for kind in RevocationKind.allCases {
+            guard let token = kind == .refresh ? grant.refreshToken : grant.accessToken else { continue }
+            do { try await revoke(token, kind: kind, grant: grant, metadata: metadata) }
+            catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+    func revoke(_ token: String, kind: RevocationKind, grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
+        try grant.validate()
+        guard grant.issuer == metadata.issuer else { throw MASHTTPFailure.invalidRequest }
+        let request = Self.revocationRequest(token, hint: kind.rawValue, clientID: grant.clientID, metadata: metadata)
+        _ = try await json(request, acknowledgementOnly: true)
     }
     public func revokeDrive(_ record: OIDCStoredGrant, metadata: MASMetadata) async throws {
         guard record.clientID == MASPublicClients.drive else {
@@ -84,12 +167,42 @@ public final class MASHTTP: Sendable {
     static func domainRevocationRequests(_ record: OIDCStoredGrant, metadata: MASMetadata) throws -> [URLRequest] {
         guard record.issuer == metadata.issuer else { throw MASHTTPFailure.invalidRequest }
         return [(record.refreshToken, "refresh_token"), (record.accessToken, "access_token")].map { token, hint in
-            var request = URLRequest(url: metadata.revocationEndpoint)
-            request.httpMethod = "POST"
-            request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            request.httpBody = OIDCForm.encode([("client_id", record.clientID), ("token", token), ("token_type_hint", hint)])
-            return request
+            revocationRequest(token, hint: hint, clientID: record.clientID, metadata: metadata)
         }
+    }
+    private func observed<T>(_ phase: Phase, operation: () async throws -> T) async throws -> T {
+        do {
+            let value = try await operation()
+            observe?(phase, nil)
+            return value
+        } catch {
+            observe?(phase, error)
+            throw error
+        }
+    }
+
+    static func retryAfterSeconds(_ value: String?, now: Date = Date()) -> Int {
+        let minimum = 1, maximum = 300, fallback = 30
+        guard let value, value.utf8.count <= 64 else { return fallback }
+        let text = value.trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }) {
+            return min(max(Int(text) ?? maximum, minimum), maximum)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        guard let date = formatter.date(from: text) else { return fallback }
+        return Int(min(max(ceil(date.timeIntervalSince(now)), Double(minimum)), Double(maximum)))
+    }
+
+    private static func revocationRequest(_ token: String, hint: String, clientID: String,
+                                          metadata: MASMetadata) -> URLRequest {
+        var request = URLRequest(url: metadata.revocationEndpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = OIDCForm.encode([("client_id", clientID), ("token", token), ("token_type_hint", hint)])
+        return request
     }
     private func get(_ url: URL) -> URLRequest {
         var request = URLRequest(url: url)
@@ -97,7 +210,7 @@ public final class MASHTTP: Sendable {
         return request
     }
     private func json(_ input: URLRequest, matrixAuthorization: String? = nil, bearer: String? = nil,
-                      acknowledgementOnly: Bool = false) async throws -> Data {
+                      acknowledgementOnly: Bool = false, tokenRequest: MASRequestKind = .other) async throws -> Data {
         let authorization = matrixAuthorization ?? bearer
         guard let url = input.url, MASMetadata.isHTTPS(url), url.query == nil,
               ["GET", "POST"].contains(input.httpMethod),
@@ -111,7 +224,8 @@ public final class MASHTTP: Sendable {
             guard input.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded",
                   let body = input.httpBody, !body.isEmpty, body.count <= 65_536 else { throw MASHTTPFailure.invalidRequest }
         } else if input.httpBody != nil { throw MASHTTPFailure.invalidRequest }
-        let operation = MASJSONOperation(request: input, protocols: protocols, acknowledgementOnly: acknowledgementOnly)
+        let operation = MASJSONOperation(request: input, protocols: protocols,
+                                         acknowledgementOnly: acknowledgementOnly, kind: tokenRequest)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { operation.start($0) }
         } onCancel: { operation.cancel() }
@@ -138,20 +252,24 @@ final class MASOneShotBody: @unchecked Sendable {
 // elsewhere, so every mutable shared field is protected by this lock.
 private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private static let maximum = 262_144
+    private static let maximumOAuthError = 4_096
     private let lock = NSLock()
     private let request: URLRequest
     private let protocols: [URLProtocol.Type]?
     private let body: MASOneShotBody
     private let acknowledgementOnly: Bool
+    private let kind: MASRequestKind
     private var session: URLSession?
     private var task: URLSessionTask?
     private var continuation: CheckedContinuation<Data, any Error>?
     private var bytes = Data()
     private var acceptedResponse = false
+    private var tokenFailure: MASResponseFailure?
     private var finished = false
 
-    init(request: URLRequest, protocols: [URLProtocol.Type]?, acknowledgementOnly: Bool) {
+    init(request: URLRequest, protocols: [URLProtocol.Type]?, acknowledgementOnly: Bool, kind: MASRequestKind) {
         self.request = request; self.protocols = protocols; self.acknowledgementOnly = acknowledgementOnly
+        self.kind = kind
         body = MASOneShotBody(request.httpBody)
     }
     func start(_ continuation: CheckedContinuation<Data, any Error>) {
@@ -162,7 +280,8 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
             config.httpCookieStorage = nil; config.httpShouldSetCookies = false
             config.urlCredentialStorage = nil; config.urlCache = nil
             config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            config.timeoutIntervalForRequest = 15; config.timeoutIntervalForResource = 30
+            config.timeoutIntervalForRequest = acknowledgementOnly ? 5 : 15
+            config.timeoutIntervalForResource = acknowledgementOnly ? 8 : 30
             config.waitsForConnectivity = false
             if let protocols { config.protocolClasses = protocols }
             let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
@@ -205,7 +324,9 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil); finish(.failure(MASHTTPFailure.redirectRefused))
+        completionHandler(nil)
+        if kind == .refresh { finish(.failure(OIDCRefreshFailure(.responded, status: response.statusCode))) }
+        else { finish(.failure(MASHTTPFailure.redirectRefused)) }
     }
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
@@ -229,7 +350,17 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
             completionHandler(.cancel); finish(.failure(MASHTTPFailure.invalidResponse)); return
         }
         guard response.statusCode == 200 else {
-            completionHandler(.cancel); finish(.failure(MASHTTPFailure.httpStatus(response.statusCode))); return
+            let failure = MASResponseFailure(status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
+            let readOAuthBody = kind == .refresh || (kind == .authorizationCode && response.statusCode == 400)
+            if readOAuthBody, response.mimeType?.lowercased() == "application/json",
+               response.expectedContentLength <= Self.maximumOAuthError {
+                lock.withLock { tokenFailure = failure }
+                completionHandler(.allow)
+            } else {
+                finish(.failure(failure.error(for: kind)))
+                completionHandler(.cancel)
+            }
+            return
         }
         guard acknowledgementOnly || response.mimeType?.lowercased() == "application/json" else {
             completionHandler(.cancel); finish(.failure(MASHTTPFailure.invalidResponse)); return
@@ -239,25 +370,74 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
                 completionHandler(.cancel); finish(.failure(MASHTTPFailure.invalidResponse)); return
             }
             guard count <= Self.maximum else {
-                completionHandler(.cancel); finish(.failure(MASHTTPFailure.responseTooLarge)); return
+                completionHandler(.cancel)
+                finish(.failure(MASHTTPFailure.responseTooLarge))
+                return
             }
         }
         lock.withLock { acceptedResponse = true }
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let oversized = lock.withLock {
-            guard !finished else { return false }
-            guard bytes.count <= Self.maximum - data.count else { return true }
-            bytes.append(data); return false
+        let overflow: (any Error)? = lock.withLock {
+            guard !finished else { return nil }
+            let limit = tokenFailure == nil ? Self.maximum : Self.maximumOAuthError
+            guard bytes.count <= limit - data.count else {
+                if let tokenFailure { return tokenFailure.error(for: kind) }
+                return MASHTTPFailure.responseTooLarge
+            }
+            bytes.append(data)
+            return nil
         }
-        if oversized { finish(.failure(MASHTTPFailure.responseTooLarge)) }
+        if let overflow { finish(.failure(overflow)) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if error != nil { finish(.failure(MASHTTPFailure.transportUnavailable)); return }
         let result: Result<Data, any Error> = lock.withLock {
-            acceptedResponse ? .success(bytes) : .failure(MASHTTPFailure.invalidResponse)
+            if let failure = tokenFailure {
+                return .failure(failure.error(for: kind, body: error == nil ? bytes : nil))
+            }
+            if let error {
+                let urlError = error as? URLError
+                guard kind == .refresh else {
+                    return .failure(urlError?.code == .cancelled ? MASHTTPFailure.cancelled : MASHTTPFailure.transportUnavailable)
+                }
+                let preDispatch: Set<URLError.Code> = [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost]
+                let noDispatch = !acceptedResponse && task.countOfBytesSent == 0 &&
+                    urlError.map { preDispatch.contains($0.code) } == true
+                return .failure(OIDCRefreshFailure(noDispatch ? .notSent : .uncertain))
+            }
+            return acceptedResponse ? .success(bytes) : .failure(MASHTTPFailure.invalidResponse)
         }
         finish(result)
+    }
+
+}
+
+private enum MASRequestKind: Sendable {
+    case other, authorizationCode, refresh
+}
+
+private struct MASResponseFailure {
+    private struct OAuthErrorBody: Decodable { let error: String }
+    let status: Int
+    let retryAfter: String?
+
+    func error(for kind: MASRequestKind, body: Data? = nil) -> any Error {
+        let code = body.flatMap { try? JSONDecoder().decode(OAuthErrorBody.self, from: $0).error }
+        if kind == .refresh {
+            let delay = (status == 429 || retryAfter != nil) ? MASHTTP.retryAfterSeconds(retryAfter) : nil
+            return OIDCRefreshFailure(.responded, status: status,
+                oauthCode: code.flatMap(OIDCRefreshFailure.OAuthCode.init(rawValue:)),
+                retryAfterSeconds: delay)
+        }
+        if let refusal = code.flatMap(MASOAuthRefusal.init(rawValue:)) {
+            return MASHTTPFailure.oauthRefused(refusal)
+        }
+        switch status {
+        case 401, 403: return MASHTTPFailure.authenticationRefused
+        case 429: return MASHTTPFailure.rateLimited(retryAfterSeconds: MASHTTP.retryAfterSeconds(retryAfter))
+        case 100...599: return MASHTTPFailure.httpStatus(status)
+        default: return MASHTTPFailure.invalidResponse
+        }
     }
 }

@@ -9,12 +9,21 @@ public struct OIDCInstallation: Sendable, Equatable {
 
 @MainActor public final class OIDCInstallationMarker {
     private let directory: URL
+    private let validatesPlatformProtection: Bool
     private var file: URL { directory.appendingPathComponent("installation-v1.json") }
     public convenience init() {
         self.init(directory: URL.applicationSupportDirectory.appendingPathComponent("AtumIdentity", isDirectory: true))
     }
-    init(directory: URL) { self.directory = directory }
+    init(directory: URL) {
+        self.directory = directory
+        validatesPlatformProtection = true
+    }
     #if DEBUG
+    /// Device protection attributes are unsupported in unsigned simulator tests.
+    init(testDirectory: URL) {
+        directory = testDirectory
+        validatesPlatformProtection = false
+    }
     /// Fixed diagnostic namespace only; never addresses the product marker.
     public convenience init(probeID: UUID) {
         self.init(directory: URL.documentsDirectory.appendingPathComponent("P2AccountResume", isDirectory: true)
@@ -28,15 +37,19 @@ public struct OIDCInstallation: Sendable, Equatable {
             let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular,
                   ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= 4096,
-                  (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600,
-                  try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+                  (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600 else {
                 throw OIDCGrantFailure.storageUnavailable
             }
-            #if os(iOS)
-            guard attributes[.protectionKey] as? String == FileProtectionType.complete.rawValue else {
-                throw OIDCGrantFailure.storageUnavailable
+            if validatesPlatformProtection {
+                guard try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+                    throw OIDCGrantFailure.storageUnavailable
+                }
+                #if os(iOS)
+                guard attributes[.protectionKey] as? String == FileProtectionType.complete.rawValue else {
+                    throw OIDCGrantFailure.storageUnavailable
+                }
+                #endif
             }
-            #endif
             let value = try JSONDecoder().decode(Value.self, from: Data(contentsOf: file))
             guard value.version == 1 else { throw OIDCGrantFailure.storageUnavailable }
             return OIDCInstallation(id: value.id, generation: value.generation)
@@ -49,13 +62,15 @@ public struct OIDCInstallation: Sendable, Equatable {
         do {
             guard try load() == nil else { throw OIDCGrantFailure.storageUnavailable }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            var location = directory
-            var values = URLResourceValues(); values.isExcludedFromBackup = true
-            try location.setResourceValues(values)
+            if validatesPlatformProtection {
+                var location = directory
+                var values = URLResourceValues(); values.isExcludedFromBackup = true
+                try location.setResourceValues(values)
+            }
             let installation = OIDCInstallation(id: UUID(), generation: generation)
             let data = try JSONEncoder().encode(Value(version: 1, id: installation.id, generation: generation))
             #if os(iOS)
-            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            try data.write(to: file, options: validatesPlatformProtection ? [.atomic, .completeFileProtection] : .atomic)
             #else
             try data.write(to: file, options: .atomic)
             #endif
@@ -147,6 +162,11 @@ public struct OIDCInstallation: Sendable, Equatable {
 
     func hasActiveInstallationFile() -> Bool {
         FileManager.default.fileExists(atPath: file.path)
+    }
+
+    func canReplaySignOut(_ installation: OIDCInstallation, transactionID: UUID) throws -> Bool {
+        if let active = try load() { return active == installation }
+        return FileManager.default.fileExists(atPath: signOutFile(transactionID).path)
     }
 
     private func signOutFile(_ id: UUID) -> URL {

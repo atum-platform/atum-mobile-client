@@ -26,26 +26,37 @@ public final class LocalSignOutCoordinator {
     private let marker: OIDCInstallationMarker
     private let directories: MatrixStoreDirectory
     private let operations: any LocalSignOutOperations
+    private let revocations: OIDCRevocationJournal?
+    private let coordinatesMatrixRefresh: Bool
     private let journalStore: LocalSignOutJournalStore
 
     public convenience init() throws {
-        let marker = OIDCInstallationMarker()
-        let directories = try MatrixStoreDirectory()
-        self.init(marker: marker, directories: directories,
-                  operations: SystemLocalSignOutOperations(marker: marker,
-                                                           directories: directories,
-                                                           keychain: SystemOIDCKeychain()),
+        let keychain = SystemOIDCKeychain()
+        self.init(marker: OIDCInstallationMarker(), directories: try MatrixStoreDirectory(), keychain: keychain,
                   journalDirectory: URL.applicationSupportDirectory
-                    .appendingPathComponent("AtumSignOut", isDirectory: true))
+                    .appendingPathComponent("AtumSignOut", isDirectory: true),
+                  revocations: OIDCRevocationJournal(operations: keychain), coordinatesMatrixRefresh: true)
+    }
+
+    convenience init(marker: OIDCInstallationMarker, directories: MatrixStoreDirectory,
+                     keychain: any OIDCKeychainOperations, journalDirectory: URL, revocations: OIDCRevocationJournal? = nil,
+                     coordinatesMatrixRefresh: Bool = false) {
+        self.init(marker: marker, directories: directories,
+                  operations: SystemLocalSignOutOperations(marker: marker, directories: directories,
+                                                           keychain: keychain, revocations: revocations),
+                  journalDirectory: journalDirectory, revocations: revocations,
+                  coordinatesMatrixRefresh: coordinatesMatrixRefresh)
     }
 
     init(marker: OIDCInstallationMarker,
          directories: MatrixStoreDirectory,
          operations: any LocalSignOutOperations,
-         journalDirectory: URL) {
+         journalDirectory: URL, revocations: OIDCRevocationJournal? = nil, coordinatesMatrixRefresh: Bool = false) {
         self.marker = marker
         self.directories = directories
         self.operations = operations
+        self.revocations = revocations
+        self.coordinatesMatrixRefresh = coordinatesMatrixRefresh
         journalStore = LocalSignOutJournalStore(directory: journalDirectory)
     }
 
@@ -62,16 +73,23 @@ public final class LocalSignOutCoordinator {
         recoverySavePresent: Bool = false
     ) throws -> LocalSignOutReceipt {
         do {
-            try sessionStore.recheck(session, marker: marker)
+            let lease = try sessionStore.acquireLocalTeardownLease()
+            defer { withExtendedLifetime(lease) {} }
+            if let earlier = try journalStore.load() {
+                _ = try advance(earlier, rollbackOnFailure: false)
+                guard try journalStore.load() == nil else { throw LocalSignOutFailure.storageUnavailable }
+            }
+            let session = try sessionStore.localTeardownTicket(matching: session, marker: marker)
             _ = try directories.requireExisting(generation: installation.generation)
             guard try marker.load() == installation else { throw LocalSignOutFailure.identityChanged }
-            let domainPresent = try domainStore.load() != nil
-            let recoveryPresent = try recoveryStore.currentInput(
+            let recoveryPresent = try recoveryStore.hasInputForLocalSignOut(
                 session: session, sessionStore: sessionStore, marker: marker
-            ) != nil
+            )
             guard !recoveryPresent || confirmedRecoverySaved else {
                 throw LocalSignOutFailure.confirmationRequired
             }
+            try domainStore.quarantineUnusableForSignOut(generation: installation.generation, revocations: revocations)
+            let domainPresent = try domainStore.hasRecordForLocalSignOut()
 
             let value = LocalSignOutJournal(
                 transactionID: UUID(), installationID: installation.id,
@@ -94,7 +112,28 @@ public final class LocalSignOutCoordinator {
     /// completed; active credentials are never silently reactivated.
     public func resumePending() throws -> LocalSignOutReceipt? {
         guard let value = try journalStore.load() else { return nil }
+        let lease = try coordinatesMatrixRefresh && value.phase == .staging ? MatrixRefreshLease.acquire() : nil
+        defer { withExtendedLifetime(lease) {} }
         return try advance(value, rollbackOnFailure: false)
+    }
+
+    /// A deactivated journal only purges transaction-specific quarantine.
+    /// A staging journal can still address the fixed Matrix credential slot.
+    public func requireReadyForExplicitSignIn() throws {
+        guard try journalStore.load()?.phase != .staging else {
+            throw LocalSignOutFailure.storageUnavailable
+        }
+    }
+
+    /// An explicit lossless recovery exit has archived the active namespace.
+    /// Preserve cleanup authority for staged grants before retiring the
+    /// journal. An invalid journal and its unscoped items stay archived.
+    public func archiveJournalAfterRecovery() throws {
+        guard !marker.hasActiveInstallationFile() else { throw LocalSignOutFailure.identityChanged }
+        if let value = try journalStore.load(ignoringCorruptContents: true) {
+            try operations.archiveStagedGrants(value)
+        }
+        try journalStore.archive()
     }
 
     func executePrepared(_ value: LocalSignOutJournal,
@@ -160,7 +199,10 @@ public final class LocalSignOutCoordinator {
             do { try operations.purge(step, value) }
             catch { purgePending = true }
         }
-        if !purgePending { try journalStore.clear() }
+        if !purgePending {
+            do { try journalStore.clear() }
+            catch { purgePending = true }
+        }
         return LocalSignOutReceipt(purgePending: purgePending)
     }
 }
@@ -231,6 +273,7 @@ protocol LocalSignOutOperations: AnyObject {
     func stage(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws
     func rollback(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws
     func purge(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws
+    func archiveStagedGrants(_ value: LocalSignOutJournal) throws
     func activeNamespaceIsEmpty(_ value: LocalSignOutJournal) throws -> Bool
 }
 
@@ -241,12 +284,14 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
     private let marker: OIDCInstallationMarker
     private let directories: MatrixStoreDirectory
     private let keychain: any OIDCKeychainOperations
+    private let revocations: OIDCRevocationJournal?
 
     init(marker: OIDCInstallationMarker, directories: MatrixStoreDirectory,
-         keychain: any OIDCKeychainOperations) {
+         keychain: any OIDCKeychainOperations, revocations: OIDCRevocationJournal?) {
         self.marker = marker
         self.directories = directories
         self.keychain = keychain
+        self.revocations = revocations
     }
 
     func preflight(_ value: LocalSignOutJournal) throws {
@@ -258,9 +303,8 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
               try inventoryCount(service: OIDCDomainKeychain.service,
                                  accessGroup: OIDCDomainKeychain.accessGroup)
                 == (value.steps.contains(.domain) ? 1 : 0),
-              try inventoryCount(service: MatrixRecoveryKeychain.service,
-                                 accessGroup: MatrixRecoveryKeychain.accessGroup)
-                == (value.steps.contains(.recovery) ? 1 : 0),
+              try (!value.steps.contains(.recovery) || inventoryCount(service: MatrixRecoveryKeychain.service,
+                                 accessGroup: MatrixRecoveryKeychain.accessGroup) == 1),
               try exists(LocalSignOutStep.recoverySave.originalRecord(value)) == value.steps.contains(.recoverySave) else {
             throw LocalSignOutFailure.identityChanged
         }
@@ -276,7 +320,15 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 
     func stage(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws {
         switch step {
-        case .matrix, .domain, .recovery, .recoverySave:
+        case .matrix:
+            // A recovery archive may already have moved the installation
+            // marker while its journal was unreadable. Only the transaction's
+            // own marker can authorize replay in the absence of an active one.
+            guard try marker.canReplaySignOut(value.installation, transactionID: value.transactionID) else {
+                throw LocalSignOutFailure.identityChanged
+            }
+            try move(from: step.originalRecord(value), to: step.quarantineRecord(value))
+        case .domain, .recovery, .recoverySave:
             try move(from: step.originalRecord(value), to: step.quarantineRecord(value))
         case .store:
             try directories.quarantineForSignOut(generation: value.generation,
@@ -303,7 +355,26 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
     func purge(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws {
         switch step {
         case .matrix, .domain, .recovery, .recoverySave:
-            let status = keychain.delete(step.quarantineRecord(value).query)
+            let record = step.quarantineRecord(value)
+            if let revocations, step == .matrix || step == .domain {
+                if step == .matrix {
+                    try StrandedSessionArchive.collectRevocations(using: revocations, operations: keychain,
+                                                                  domainGeneration: value.generation)
+                }
+                // Deactivation already committed. A journal write failure
+                // retains the quarantined item for bootstrap's next purge.
+                var query = record.query
+                query[kSecMatchLimit as String] = kSecMatchLimitOne
+                query[kSecReturnData as String] = true
+                let (status, result) = keychain.copy(query)
+                if status == errSecSuccess, let data = result as? Data {
+                    let grant = try OIDCRevocationGrant.fromCustody(data, matrix: step == .matrix, generation: value.generation)
+                    try revocations.enqueue(grant)
+                } else if status != errSecItemNotFound {
+                    throw LocalSignOutFailure.storageUnavailable
+                }
+            }
+            let status = keychain.delete(record.query)
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw LocalSignOutFailure.storageUnavailable
             }
@@ -322,6 +393,25 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
             if try !exists(step.quarantineRecord(value)) { return false }
         }
         return true
+    }
+
+    func archiveStagedGrants(_ value: LocalSignOutJournal) throws {
+        // Inspect the exact transaction slots even if the completion bit did
+        // not reach disk. Existing revocation replay owns the new labels.
+        for step in value.steps where step == .matrix || step == .domain {
+            let record = step.quarantineRecord(value)
+            let service = step == .matrix ? StrandedSessionArchive.matrixArchiveService
+                : StrandedSessionArchive.domainArchiveService
+            let sourceAccount = step.originalRecord(value).account
+            let account = "\(StrandedSessionArchive.pendingPrefix)\(value.transactionID.uuidString).0.\(sourceAccount)"
+            let status = keychain.update(record.query, attributes: [
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account
+            ])
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw LocalSignOutFailure.storageUnavailable
+            }
+        }
     }
 
     private func move(from: Record, to: Record) throws {
@@ -423,16 +513,24 @@ struct LocalSignOutJournalStore {
     let directory: URL
     private var file: URL { directory.appendingPathComponent("transaction-v1.json") }
 
-    func load() throws -> LocalSignOutJournal? {
+    func load(ignoringCorruptContents: Bool = false) throws -> LocalSignOutJournal? {
+        let data: Data
         do {
-            guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-            let data = try Data(contentsOf: file)
+            data = try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch {
+            throw LocalSignOutFailure.storageUnavailable
+        }
+        do {
             guard data.count <= 16_384 else { throw LocalSignOutFailure.storageUnavailable }
             let value = try JSONDecoder().decode(LocalSignOutJournal.self, from: data)
             try value.validate()
             return value
-        } catch let failure as LocalSignOutFailure { throw failure }
-        catch { throw LocalSignOutFailure.storageUnavailable }
+        } catch {
+            if ignoringCorruptContents { return nil }
+            throw LocalSignOutFailure.storageUnavailable
+        }
     }
 
     func save(_ value: LocalSignOutJournal) throws {
@@ -462,6 +560,14 @@ struct LocalSignOutJournalStore {
         do {
             guard FileManager.default.fileExists(atPath: file.path) else { return }
             try FileManager.default.removeItem(at: file)
+        } catch { throw LocalSignOutFailure.storageUnavailable }
+    }
+
+    func archive() throws {
+        do {
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            let target = directory.appendingPathComponent("archived-\(UUID().uuidString).json")
+            try FileManager.default.moveItem(at: file, to: target)
         } catch { throw LocalSignOutFailure.storageUnavailable }
     }
 }

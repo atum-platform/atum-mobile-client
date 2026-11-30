@@ -22,6 +22,7 @@ struct RecoveryKeySaveView: View {
     let mode: Mode
     let onSaved: () -> Void
     let close: () -> Void
+    var keepRecoveryAndSignOut: (@MainActor @Sendable () async -> Bool)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -33,6 +34,7 @@ struct RecoveryKeySaveView: View {
     @State private var busy = false
     @State private var platformSaveFailed = false
     @State private var notice: PhoneTrustRetryReason?
+    @State private var confirmsKeepingRecovery = false
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
@@ -72,6 +74,20 @@ struct RecoveryKeySaveView: View {
                     actionButton(secondary, primary: false)
                 }
             }
+            if keepRecoveryAndSignOut != nil {
+                Button(keepRecoveryLabel) { confirmsKeepingRecovery = true }
+                    .buttonStyle(AtumQuietButtonStyle(atum: atum, scheme: scheme))
+                    .disabled(busy)
+            }
+        }
+        .confirmationDialog(keepRecoveryLabel, isPresented: $confirmsKeepingRecovery, titleVisibility: .visible) {
+            Button(copy.exported("desktop.dm.signOut"), role: .destructive, action: signOutKeepingRecovery)
+            Button(copy.exported("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
+        } message: {
+            // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecoveryBody
+            let key = "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecoveryBody"
+            Text(design.copy.contains(key) ? design.text(key)
+                 : "Your unsaved recovery key and encrypted messages will stay on this iPhone.")
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -184,6 +200,22 @@ struct RecoveryKeySaveView: View {
             : copy.text(.keyBody)
     }
 
+    private var keepRecoveryLabel: String {
+        // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecovery
+        let key = "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecovery"
+        return design.copy.contains(key) ? design.text(key) : "Sign Out and Keep Recovery Data"
+    }
+
+    private func signOutKeepingRecovery() {
+        guard let keepRecoveryAndSignOut, !busy else { return }
+        busy = true
+        Task {
+            let signedOut = await keepRecoveryAndSignOut()
+            busy = false
+            if signedOut { close() } else { notice = .notReady }
+        }
+    }
+
     private func noticeText(_ reason: PhoneTrustRetryReason) -> String {
         switch reason {
         case .busy: copy.text(.retryBusy)
@@ -248,6 +280,8 @@ struct RecoveryKeySaveView: View {
     private func handle(_ failure: PhoneTrustFailure) {
         if case let .retry(reason) = PhoneTrustSetupOutcome(setupFailure: failure) {
             notice = reason
+        } else if keepRecoveryAndSignOut != nil {
+            notice = .notReady
         } else {
             close()
         }

@@ -50,9 +50,10 @@ final class OIDCTests: XCTestCase {
             record = value; phases.append(value.phase)
         }
     }
-    private func tokenResponse(access: String = "synthetic-access", refresh: String = "synthetic-refresh", expires: Any = 1,
+    private func tokenResponse(access: String = "synthetic-access", refresh: String? = "synthetic-refresh", expires: Any = 1,
                                id: String? = nil, scope: String? = "openid") throws -> OIDCTokenResponse {
-        var body: [String: Any] = ["token_type": "Bearer", "access_token": access, "refresh_token": refresh, "expires_in": expires]
+        var body: [String: Any] = ["token_type": "Bearer", "access_token": access, "expires_in": expires]
+        body["refresh_token"] = refresh
         body["id_token"] = id; body["scope"] = scope
         return try OIDCTokenResponse.decode(JSONSerialization.data(withJSONObject: body))
     }
@@ -197,24 +198,31 @@ final class OIDCTests: XCTestCase {
         }
     }
 
-    @MainActor func testRefreshRejectsScopeSubjectNonceAndUnrotatedCredential() async throws {
+    @MainActor func testRefreshChecksClaimsAndAcceptsOmittedOrRepeatedRefreshToken() async throws {
         let key = P256.Signing.PrivateKey(), keys = try jwks(key), grant = try initialGrant()
         let goodClaims: [String: Any] = ["iss": grant.identity.issuer, "sub": grant.identity.subject,
             "aud": grant.identity.audience, "exp": 3600, "iat": 100]
-        for variant in ["good", "wider-scope", "unrotated", "wrong-subject", "nonce"] {
+        for variant in ["good", "wider-scope", "repeated", "missing", "wrong-subject", "nonce"] {
             let store = MemoryGrantStore()
             let controller = try OIDCGrantRefresh(store: store, metadata: metadata(), grant: grant, generation: UUID(), kind: .domain, clients: clients())
             try controller.install(now: Date(timeIntervalSince1970: 100))
             var claims = goodClaims
             if variant == "wrong-subject" { claims["sub"] = "other-subject" }
             if variant == "nonce" { claims["nonce"] = "unretained-flow-nonce" }
-            let response = try tokenResponse(access: "rotated-access", refresh: variant == "unrotated" ? "synthetic-refresh" : "rotated-refresh",
+            let compatible = ["good", "repeated", "missing"].contains(variant)
+            let refreshToken = variant == "missing" ? nil : variant == "repeated" ? "synthetic-refresh" : "rotated-refresh"
+            let response = try tokenResponse(access: "rotated-access", refresh: refreshToken,
                 id: jwt(claims, key: key), scope: variant == "wider-scope" ? "openid profile" : "openid")
             do {
                 let token = try await controller.refresh(now: Date(timeIntervalSince1970: 102), exchange: { _ in .init(response: response, jwks: keys) })
-                XCTAssertEqual(variant, "good"); XCTAssertEqual(token, "rotated-access")
-            } catch { XCTAssertNotEqual(variant, "good"); XCTAssertEqual(error as? OIDCGrantFailure, .invalidResponse) }
-            XCTAssertEqual(store.record?.phase, variant == "good" ? .ready : .spending)
+                XCTAssertTrue(compatible)
+                XCTAssertEqual(token, "rotated-access")
+                XCTAssertEqual(store.record?.refreshToken, refreshToken ?? "synthetic-refresh")
+            } catch {
+                XCTAssertFalse(compatible)
+                XCTAssertEqual(error as? OIDCGrantFailure, .invalidResponse)
+            }
+            XCTAssertEqual(store.record?.phase, compatible ? .ready : .spending)
         }
         for invalid in [true as Any, 1.5, 0, -1] { XCTAssertThrowsError(try tokenResponse(expires: invalid)) }
         XCTAssertThrowsError(try tokenResponse(access: "unsafe\r\nheader"))
@@ -368,7 +376,7 @@ final class OIDCTests: XCTestCase {
             try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: ["issuer": metadata.issuer, "subject": subject, "principal": "00000000-0000-4000-8000-038d3d87b15e"]))
         }
         let binding = try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: me("synthetic-subject"), clients: client)
-        // Platform #946: `/me` gains `betaFeatures`; older servers omit it. Other unknown fields stay rejected.
+        // Platform #946: `/me` gains `betaFeatures`; older servers omit it.
         func meJSON(_ extra: [String: Any]) throws -> OIDCMe {
             var body: [String: Any] = ["issuer": metadata.issuer, "subject": "synthetic-subject", "principal": "00000000-0000-4000-8000-038d3d87b15e"]
             body.merge(extra) { $1 }
@@ -379,7 +387,6 @@ final class OIDCTests: XCTestCase {
         XCTAssertFalse(try meJSON(["betaFeatures": false]).betaFeatures)
         XCTAssertNoThrow(try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: meJSON(["betaFeatures": true]), clients: client))
         XCTAssertThrowsError(try meJSON(["betaFeatures": "yes"]))
-        XCTAssertThrowsError(try meJSON(["somethingElse": 1]))
         XCTAssertThrowsError(try OIDCAccountBinding.bind(matrix: matrixID, domain: domainID, me: me("another-subject"), clients: client))
         XCTAssertThrowsError(try OIDCAccountBinding.bind(matrix: domainID, domain: matrixID, me: me("synthetic-subject"), clients: client))
         var lifecycle = OIDCDomainLifecycle()
@@ -389,6 +396,39 @@ final class OIDCTests: XCTestCase {
         XCTAssertEqual(matrixID.subject, "synthetic-subject") // Domain has no Matrix teardown operation.
         XCTAssertTrue(lifecycle.start()); XCTAssertTrue(lifecycle.cancel()); XCTAssertEqual(lifecycle.state, .signedOut)
         XCTAssertNil(lifecycle.binding)
+    }
+
+    func testMeAcceptsAdditiveFieldsAndValidatesIdentity() throws {
+        let issuer = "https://issuer.example.org"
+        let principal = "00000000-0000-4000-8000-038d3d87b15e"
+        let fields: [String: Any] = [
+            "issuer": issuer, "subject": "synthetic-subject", "principal": principal,
+            "betaFeatures": true, "handle": "synthetic", "legacy": NSNull(),
+            "futureIdentityMetadata": ["version": 2, "aliases": ["synthetic"]]
+        ]
+        func decode(_ fields: [String: Any]) throws -> OIDCMe {
+            try NativeAPI.decode(OIDCMe.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let me = try decode(fields)
+        XCTAssertEqual(me.issuer, issuer)
+        XCTAssertEqual(me.subject, "synthetic-subject")
+        XCTAssertEqual(me.principal.rawValue, principal)
+        XCTAssertTrue(me.betaFeatures)
+
+        let invalid: [String: [Any]] = [
+            "issuer": ["http://issuer.example.org", "https://", "https://" + String(repeating: "a", count: 2041)],
+            "subject": ["", String(repeating: "a", count: 1025), 1],
+            "principal": ["not-a-uuid", principal.uppercased(), NSNull()]
+        ]
+        for (key, values) in invalid {
+            var body = fields
+            body.removeValue(forKey: key)
+            XCTAssertThrowsError(try decode(body), "Missing \(key)")
+            for value in values {
+                body[key] = value
+                XCTAssertThrowsError(try decode(body), "Invalid \(key)")
+            }
+        }
     }
 
     func testFrozenClientBindingAndDomainFixtures() throws {

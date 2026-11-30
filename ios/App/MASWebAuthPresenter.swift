@@ -35,8 +35,9 @@ enum MASWebAuthFailure: Error, Equatable {
 
     init(anchor: ASPresentationAnchor, flows: OIDCFlows) { self.anchor = anchor; self.flows = flows }
 
-    func signIn(clients: MASPublicClients, metadata: MASMetadata, transport: MASHTTP = MASHTTP()) -> OIDCSignIn {
-        OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: transport) { [self] flow in
+    func signIn(clients: MASPublicClients, metadata: MASMetadata, transport: MASHTTP = MASHTTP(),
+                revocations: OIDCRevocationJournal? = nil) -> OIDCSignIn {
+        OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: transport, revocations: revocations) { [self] flow in
             try await authorize(flow)
         }
     }
@@ -82,7 +83,7 @@ enum MASWebAuthFailure: Error, Equatable {
     private func cancel(expectedState: String?) {
         guard expectedState != nil, expectedState == state, let attempt else { return }
         let browser = session
-        finish(attempt, url: nil, failure: OIDCFailure.authorizationDenied)
+        finish(attempt, url: nil, failure: MASWebAuthFailure.cancelled)
         browser?.cancel()
     }
     private func finish(_ id: UUID, url: URL?, failure: any Error) {

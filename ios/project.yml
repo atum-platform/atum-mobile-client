@@ -270,6 +270,7 @@ targets:
     platform: iOS
     sources:
       - AppTests
+      - Tests/Support/FixtureSignOutKeychain.swift
     dependencies:
       - target: AtumMobile
       - package: AtumDesign

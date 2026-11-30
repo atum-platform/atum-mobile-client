@@ -6,8 +6,8 @@ import CryptoKit
 /// These responses never leave URLSession's synthetic .test protocol handler.
 final class MASHTTPTests: XCTestCase {
     private let issuer = "https://auth.atum.test/"
-    private func document() throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["issuer": issuer,
+    private func document(issuedBy: String? = nil) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["issuer": issuedBy ?? issuer,
             "authorization_endpoint": issuer + "authorize", "token_endpoint": issuer + "token",
             "jwks_uri": issuer + "keys", "revocation_endpoint": issuer + "revoke",
             "id_token_signing_alg_values_supported": ["ES256"], "code_challenge_methods_supported": ["S256"]])
@@ -90,23 +90,26 @@ final class MASHTTPTests: XCTestCase {
         for header in ["Cookie", "Authorization", "Origin", "Content-Type"] {
             var request = try post(); request.setValue("synthetic", forHTTPHeaderField: header)
             do { _ = try await http().refresh(request, metadata: metadata()); XCTFail("Invalid header accepted") }
-            catch { XCTAssertEqual(error as? MASHTTPFailure, .invalidRequest) }
+            catch { XCTAssertEqual(error as? OIDCRefreshFailure, .init(.notSent)) }
         }
         for body in [Data(), Data(repeating: 120, count: 65_537)] {
             var request = try post(); request.httpBody = body
             do { _ = try await http().refresh(request, metadata: metadata()); XCTFail("Invalid body accepted") }
-            catch { XCTAssertEqual(error as? MASHTTPFailure, .invalidRequest) }
+            catch { XCTAssertEqual(error as? OIDCRefreshFailure, .init(.notSent)) }
         }
         var stream = try post(); stream.httpBodyStream = InputStream(data: Data("synthetic".utf8))
         do { _ = try await http().refresh(stream, metadata: metadata()); XCTFail("Caller body stream accepted") }
-        catch { XCTAssertEqual(error as? MASHTTPFailure, .invalidRequest) }
+        catch { XCTAssertEqual(error as? OIDCRefreshFailure, .init(.notSent)) }
         XCTAssertTrue(MASProtocol.state.requests.isEmpty)
     }
 
     func testStatusURLContentTypeAndStreamingSizeBoundaries() async throws {
         let url = URL(string: issuer + "discovery")!, good = try document()
         let variants: [(MASProtocol.Reply, MASHTTPFailure)] = [
-            (.init(status: 429, chunks: [Data("private server error".utf8)]), .httpStatus(429)),
+            (.init(status: 401, chunks: [Data("private refusal".utf8)]), .authenticationRefused),
+            (.init(status: 429, headers: ["Retry-After": "600"], chunks: [Data("private server error".utf8)]),
+             .rateLimited(retryAfterSeconds: 300)),
+            (.init(status: 429, chunks: []), .rateLimited(retryAfterSeconds: 30)),
             (.init(headers: ["Content-Type": "text/html"], chunks: [good]), .invalidResponse),
             (.init(headers: ["Content-Type": "application/json", "Content-Length": "-1"], chunks: []), .invalidResponse),
             (.init(headers: ["Content-Type": "application/json", "Content-Length": "262145"], chunks: []), .responseTooLarge),
@@ -119,7 +122,47 @@ final class MASHTTPTests: XCTestCase {
             do { _ = try await http().discovery(at: url, expectedIssuer: issuer); XCTFail("Invalid reply accepted") }
             catch { XCTAssertEqual(error as? MASHTTPFailure, expected) }
         }
-        XCTAssertFalse(String(describing: MASHTTPFailure.httpStatus(429)).contains("private server error"))
+        XCTAssertFalse(String(describing: MASHTTPFailure.rateLimited(retryAfterSeconds: 300))
+            .contains("private server error"))
+    }
+
+    func testRetryAfterIsBoundedForSecondsDatesAndUntrustedHeaders() {
+        let now = Date(timeIntervalSince1970: 784_111_777)
+        let cases: [(String?, Int)] = [
+            (nil, 30), ("0", 1), (" 12 ", 12), ("-2", 30), ("1000", 300),
+            ("99999999999999999999", 300), ("Sun, 06 Nov 1994 08:49:47 GMT", 10),
+            ("Sun, 06 Nov 1994 08:49:30 GMT", 1), ("synthetic-secret", 30)
+        ]
+        for (header, seconds) in cases {
+            XCTAssertEqual(MASHTTP.retryAfterSeconds(header, now: now), seconds)
+        }
+    }
+
+    @MainActor func testTokenRefusalsOnlyExposeAllowlistedOAuthCodes() async throws {
+        let variants: [(Data, MASHTTPFailure)] = [
+            (Data(#"{"error":"invalid_grant","error_description":"synthetic private details"}"#.utf8),
+             .oauthRefused(.invalidGrant)),
+            (Data(#"{"error":"access_denied","error_uri":"https://private.invalid/"}"#.utf8),
+             .oauthRefused(.accessDenied)),
+            (Data(#"{"error":"synthetic-private-provider-value"}"#.utf8), .httpStatus(400)),
+            (Data(repeating: 120, count: 4097), .httpStatus(400)),
+        ]
+        let flows = OIDCFlows(), metadata = try metadata()
+        let clients = try MASProduction.clients()
+        for (body, expected) in variants {
+            MASProtocol.state.handler = { _ in .init(status: 400, chunks: [body]) }
+            let flow = try flows.begin(.domain, clients: clients, metadata: metadata)
+            var callback = URLComponents(url: MASPublicClients.callback, resolvingAgainstBaseURL: false)!
+            callback.queryItems = [.init(name: "state", value: flow.state), .init(name: "code", value: "synthetic-code")]
+            let accepted = try flows.consume(XCTUnwrap(callback.url), expectedState: flow.state)
+            do {
+                _ = try await http().exchange(accepted, metadata: metadata)
+                XCTFail("Token refusal succeeded")
+            } catch {
+                XCTAssertEqual(error as? MASHTTPFailure, expected)
+                XCTAssertFalse(String(describing: error).contains("private"))
+            }
+        }
     }
 
     func testRedirectNeverSendsRequestToRedirectTarget() async throws {
@@ -128,7 +171,7 @@ final class MASHTTPTests: XCTestCase {
         do { _ = try await http().discovery(at: URL(string: issuer + "discovery")!, expectedIssuer: issuer); XCTFail("Redirect accepted") }
         catch { XCTAssertEqual(error as? MASHTTPFailure, .redirectRefused) }
         do { _ = try await http().refresh(post(), metadata: metadata()); XCTFail("Token POST redirect accepted") }
-        catch { XCTAssertEqual(error as? MASHTTPFailure, .redirectRefused) }
+        catch { XCTAssertEqual(error as? OIDCRefreshFailure, .init(.responded, status: 302)) }
         XCTAssertTrue(MASProtocol.state.requests.allSatisfy { $0.url?.host == "auth.atum.test" })
     }
 
@@ -189,7 +232,7 @@ final class MASHTTPTests: XCTestCase {
         MASProtocol.state.reset()
         MASProtocol.state.handler = { _ in .init(status: 503) }
         do { _ = try await http().refresh(post(), metadata: metadata); XCTFail("Failure released a reply") }
-        catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+        catch { XCTAssertEqual(error as? OIDCRefreshFailure, .init(.responded, status: 503)) }
         XCTAssertEqual(MASProtocol.state.requests.map(\.url), [metadata.tokenEndpoint])
     }
 
@@ -240,9 +283,12 @@ final class MASHTTPTests: XCTestCase {
         MASProtocol.state.handler = { _ in .init(status: 503) }
         let transport = http()
         let exchange: OIDCGrantRefresh.Exchange = { request in try await transport.refresh(request, metadata: metadata) }
-        for _ in 0..<2 {
+        for attempt in 0..<2 {
             do { _ = try await controller.refresh(now: delivery.requestStartedAt.addingTimeInterval(121), exchange: exchange); XCTFail("Ambiguous refresh released credentials") }
-            catch { XCTAssertEqual(error as? OIDCGrantFailure, .reauthenticationRequired) }
+            catch {
+                if attempt == 0 { XCTAssertEqual(error as? OIDCRefreshFailure, .init(.responded, status: 503)) }
+                else { XCTAssertEqual(error as? OIDCGrantFailure, .reauthenticationRequired) }
+            }
             XCTAssertEqual(store.record?.phase, .spending)
             XCTAssertEqual(store.record?.refreshToken, "p2-not-a-refresh-token")
         }
@@ -268,6 +314,77 @@ final class MASHTTPTests: XCTestCase {
         XCTAssertEqual(secondStore.record?.phase, .spending)
         XCTAssertEqual(secondStore.record?.refreshToken, "p2-not-a-refresh-token")
         XCTAssertEqual(MASProtocol.state.requests.map(\.url), [metadata.tokenEndpoint, metadata.jwksURI])
+    }
+
+    @MainActor func testProductionRefreshClassifiesAndPersistsEachTransportOutcome() async throws {
+        let provider = MASProduction.issuer
+        // Use production replay semantics with only intercepted fixture URLs.
+        let metadata = try MASMetadata.decode(document(issuedBy: provider), expectedIssuer: provider)
+        let client = try MASProduction.clients().domain
+        let now = Date()
+        let initial = OIDCStoredGrant(generation: UUID(), issuer: provider, clientID: client, subject: "synthetic-subject",
+            accessToken: "synthetic-access", refreshToken: "synthetic-refresh", expiresAt: now, phase: .ready, attempt: nil)
+        let recovered = try reply()
+        let unverified = try reply("synthetic-unverified-id")
+        let badGrant = Data(#"{"error":"invalid_grant","error_description":"never expose this"}"#.utf8)
+        let cases: [(MASProtocol.Reply, OIDCRefreshFailure)] = [
+            (.init(error: URLError(.dnsLookupFailed)), .init(.notSent)),
+            (.init(error: URLError(.cannotConnectToHost)), .init(.notSent)),
+            (.init(error: URLError(.timedOut)), .init(.uncertain)),
+            (.init(error: URLError(.networkConnectionLost)), .init(.uncertain)),
+            (.init(status: 503), .init(.responded, status: 503)),
+            (.init(status: 429, headers: ["Retry-After": "90"]), .init(.responded, status: 429, retryAfterSeconds: 90)),
+            (.init(status: 400, chunks: [badGrant]), .init(.responded, status: 400, oauthCode: .invalidGrant)),
+            (.json(unverified), .init(.responded, stage: .jwks)),
+        ]
+        let transport = http()
+        for (reply, expected) in cases {
+            MASProtocol.state.reset()
+            MASProtocol.state.handler = { request in
+                request.url == metadata.jwksURI ? .init(error: URLError(.timedOut)) : reply
+            }
+            let store = MemoryStore()
+            store.record = initial
+            let refresh = try OIDCGrantRefresh(store: store, metadata: metadata, record: initial, expectedScope: "openid")
+            let exchange: OIDCGrantRefresh.Exchange = { try await transport.refresh($0, metadata: metadata) }
+            do {
+                _ = try await refresh.accessToken(now: now, exchange: exchange)
+                XCTFail("Failure exposed a bearer")
+            } catch {
+                XCTAssertEqual(error as? OIDCRefreshFailure, expected)
+                XCTAssertFalse(String(reflecting: error).contains("never expose this"))
+                XCTAssertEqual(MobileDomainRecoveryPolicy.state(for: error),
+                               expected.refusesGrant ? .reauthenticationRequired : .temporarilyUnavailable)
+            }
+            if expected.dispatch == .notSent {
+                XCTAssertEqual(store.record, initial)
+            } else if expected.refusesGrant {
+                XCTAssertEqual(store.record?.phase, .spending)
+                XCTAssertNil(store.record?.retryAt)
+                XCTAssertThrowsError(try OIDCGrantRefresh(store: store, metadata: metadata,
+                    record: XCTUnwrap(store.record), expectedScope: "openid"))
+            } else {
+                let pending = try XCTUnwrap(store.record)
+                XCTAssertEqual(pending.phase, .spending)
+                XCTAssertEqual(pending.refreshToken, initial.refreshToken)
+                let notBefore = try XCTUnwrap(pending.retryAt)
+                XCTAssertGreaterThanOrEqual(notBefore.timeIntervalSince(now), Double(expected.retryAfterSeconds ?? 30))
+                let resumed = try OIDCGrantRefresh(store: store, metadata: metadata, record: pending, expectedScope: "openid")
+                XCTAssertNil(resumed.storedAccessTokenWithoutRefresh(now: now, minimumValidity: 0))
+                let requestCount = MASProtocol.state.requests.count
+                do {
+                    _ = try await resumed.accessToken(now: now, exchange: exchange)
+                    XCTFail("Dispatched during Retry-After")
+                } catch { XCTAssertEqual((error as? OIDCRefreshFailure)?.stage, .retryWindow) }
+                XCTAssertEqual(MASProtocol.state.requests.count, requestCount)
+                MASProtocol.state.handler = { _ in .json(recovered) }
+                let access = try await resumed.accessToken(now: notBefore, exchange: exchange)
+                XCTAssertEqual(access, "p2-not-an-access-token")
+                XCTAssertEqual(store.record?.phase, .ready)
+                XCTAssertEqual(store.record?.refreshToken, "p2-not-a-refresh-token")
+                XCTAssertNil(store.record?.retryAt)
+            }
+        }
     }
 
     @MainActor private final class MemoryStore: OIDCGrantStore {
@@ -304,7 +421,13 @@ final class MASProtocol: URLProtocol, @unchecked Sendable {
         func reset() { lock.withLock { block = nil; observed = [] } }
     }
     static let state = State()
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "auth.atum.test" || request.url?.host == "foreign.test" || request.url == MatrixAuthenticatedDevice.whoamiURL || request.url == MASHTTP.domainMeURL }
+    override class func canInit(with request: URLRequest) -> Bool {
+        let issuers = ["auth.atum.test", "foreign.test", "auth.atumplatform.com"]
+        return request.url.map { url in
+            issuers.contains(url.host ?? "") || url == MatrixAuthenticatedDevice.whoamiURL
+                || url == MASHTTP.domainMeURL || url == DriveContract.accountURL
+        } ?? false
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let reply = Self.state.receive(request)

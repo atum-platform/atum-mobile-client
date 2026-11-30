@@ -234,6 +234,15 @@ public struct PhoneApprovalSignOutResult: Equatable, Sendable {
     /// session was refused), or there is no local state to record anything in.
     public let keysSuffice: Bool
 
+    public init(keysDeleted: Bool, revocationRecorded: Bool, serverRevoked: Bool,
+                unresolvedAttempt: Bool, keysSuffice: Bool) {
+        self.keysDeleted = keysDeleted
+        self.revocationRecorded = revocationRecorded
+        self.serverRevoked = serverRevoked
+        self.unresolvedAttempt = unresolvedAttempt
+        self.keysSuffice = keysSuffice
+    }
+
     /// A signed-out iPhone must not keep a usable approval key.
     /// - When only key deletion can be done, confirmed deletion is enough: a
     ///   registration without its Secure Enclave key cannot sign, and holding
@@ -536,7 +545,10 @@ public actor PhoneApprovalLifecycle {
         guard let server, let matrixDeviceID, let list = try? await server.registrations() else { return false }
         var clean = true
         for record in list where record.platform == .ios && record.state == .active && record.matrix.deviceId == matrixDeviceID {
-            do { _ = try await server.revoke(record.deviceServiceId) }
+            do {
+                let revoked = try await server.revoke(record.deviceServiceId)
+                if revoked.deviceServiceId != record.deviceServiceId || revoked.state != .revoked { clean = false }
+            }
             catch let error as PhoneRegistryError where error.error == .notFound { /* already gone */ }
             catch { clean = false }
         }

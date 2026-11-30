@@ -95,15 +95,37 @@ final class S6SystemUITests: TranscriptUITestCase {
         XCTAssertTrue(cannotConnect.staticTexts["Atum chưa kết nối được. Kiểm tra kết nối rồi thử lại."].exists)
         XCTAssertTrue(cannotConnect.buttons["Thử lại"].exists)
         XCTAssertTrue(cannotConnect.buttons["Đăng xuất"].exists)
-        keepScreenshot("U-S6-5-status-cant-connect-light-vi", of: cannotConnect)
-        cannotConnect.buttons["Đăng xuất"].tap()
+        cannotConnect.buttons["Thử lại"].tap()
+        XCTAssertTrue(cannotConnect.buttons["Đăng xuất"].waitForExistence(timeout: 5))
+        confirmStatusSignOut(in: cannotConnect, verifyCancel: false)
         XCTAssertTrue(element(cannotConnect, "welcome.screen").waitForExistence(timeout: 3))
         cannotConnect.terminate()
 
         let domain = launchS6("status.domain")
         XCTAssertTrue(element(domain, "status.screen").waitForExistence(timeout: 15))
         XCTAssertTrue(domain.buttons["Tiếp tục"].exists)
-        XCTAssertFalse(domain.buttons["Đăng xuất"].exists)
+        XCTAssertTrue(domain.buttons["Đăng xuất"].exists)
+        confirmStatusSignOut(in: domain, verifyCancel: true)
+        XCTAssertTrue(element(domain, "welcome.screen").waitForExistence(timeout: 3))
+        domain.terminate()
+
+        let expired = launchS6("status.expired")
+        XCTAssertTrue(element(expired, "status.screen").waitForExistence(timeout: 15))
+        XCTAssertTrue(expired.buttons["Đăng xuất"].exists)
+        confirmStatusSignOut(in: expired, verifyCancel: false)
+        XCTAssertTrue(element(expired, "welcome.screen").waitForExistence(timeout: 3))
+        expired.terminate()
+    }
+
+    @MainActor
+    func testU5StatusAppearanceEvidence() {
+        let cannotConnect = launchS6("status.cant-connect")
+        XCTAssertTrue(element(cannotConnect, "status.screen").waitForExistence(timeout: 15))
+        keepScreenshot("U-S6-5-status-cant-connect-light-vi", of: cannotConnect)
+        cannotConnect.terminate()
+
+        let domain = launchS6("status.domain")
+        XCTAssertTrue(element(domain, "status.screen").waitForExistence(timeout: 15))
         keepScreenshot("U-S6-5-status-domain-light-vi", of: domain)
         domain.terminate()
 
@@ -369,6 +391,26 @@ final class S6SystemUITests: TranscriptUITestCase {
         let dark = launchS6("account.key")
         openRecoveryKey(in: dark)
         keepScreenshot("U-S6-12-account-key-dark-vi", of: dark)
+    }
+
+    @MainActor
+    private func confirmStatusSignOut(in app: XCUIApplication, verifyCancel: Bool) {
+        let signOut = app.buttons["Đăng xuất"].firstMatch
+        let title = app.staticTexts["Đăng xuất khỏi iPhone này?"].firstMatch
+        let confirm = app.sheets.buttons["Đăng xuất"].firstMatch
+        signOut.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "welcome.screen").exists)
+        if verifyCancel {
+            app.sheets.buttons["Hủy"].firstMatch.tap()
+            XCTAssertTrue(element(app, "status.screen").waitForExistence(timeout: 3))
+            signOut.tap()
+            XCTAssertTrue(title.waitForExistence(timeout: 5))
+        }
+        guard confirm.waitForExistence(timeout: 5) else {
+            return XCTFail("AppRoot sign-out confirmation missing")
+        }
+        confirm.tap()
     }
 
     @MainActor

@@ -4,11 +4,12 @@ import AtumNativeAPI
 import MatrixRustSDK
 import os
 
-/// Debug-device evidence only. The record contains a fixed phase and enum
-/// classification; it never serializes an Error, URL, browser callback,
-/// identity or credential.
+/// Fixed phase and error classification for device logs in all builds.
+/// Debug builds also retain the latest result in a local file.
 @MainActor
 enum LiveAuthDiagnostics {
+    private nonisolated static let sessionLog = Logger(subsystem: "com.atum.mobile", category: "session")
+
     private static var file: URL {
         URL.documentsDirectory
             .appending(path: "LiveDiagnostics", directoryHint: .isDirectory)
@@ -21,12 +22,17 @@ enum LiveAuthDiagnostics {
         #endif
     }
 
-    static func record(phase: String, error: any Error) {
+    static func record(phase: StaticString, error: any Error) {
+        let phaseName = phase.description
+        let classification = code(error)
+        sessionLog.notice(
+            "atum.auth failure phase=\(phaseName, privacy: .public) code=\(classification, privacy: .public)"
+        )
         #if DEBUG
         let payload: [String: Any] = [
             "schemaVersion": 1,
-            "phase": phase,
-            "code": code(error)
+            "phase": phaseName,
+            "code": classification
         ]
         do {
             let directory = file.deletingLastPathComponent()
@@ -44,11 +50,12 @@ enum LiveAuthDiagnostics {
         #endif
     }
 
-    static func recordSuccess() {
+    static func recordSuccess(phase: StaticString = "signed_in") {
+        sessionLog.notice("atum.auth phase=\(phase.description, privacy: .public) code=success")
         #if DEBUG
         let payload: [String: Any] = [
             "schemaVersion": 1,
-            "phase": "signed_in",
+            "phase": phase.description,
             "code": "success"
         ]
         do {
@@ -65,9 +72,14 @@ enum LiveAuthDiagnostics {
         #endif
     }
 
+    nonisolated static func transport(_ phase: MASHTTP.Phase, error: (any Error)?) {
+        let result = error.map(code) ?? "success"
+        sessionLog.notice("atum.auth phase=\(phase.rawValue, privacy: .public) code=\(result, privacy: .public)")
+    }
+
     /// Closed classification of an error. It never includes the error's
     /// message, URL, identity or any credential.
-    static func code(_ error: any Error) -> String {
+    nonisolated static func code(_ error: any Error) -> String {
         if let value = error as? MASWebAuthFailure {
             return switch value {
             case .cancelled: "browser_cancelled"
@@ -93,6 +105,8 @@ enum LiveAuthDiagnostics {
             case .invalidCallback: "oidc_invalid_callback"
             case .unknownOrUsedState: "oidc_unknown_or_used_state"
             case .authorizationDenied: "oidc_authorization_denied"
+            case .providerUnavailable: "oidc_provider_unavailable"
+            case .providerResponseInvalid: "oidc_provider_response_invalid"
             case .invalidToken: "oidc_invalid_token"
             case .unsupportedAlgorithm: "oidc_unsupported_algorithm"
             case .invalidSignature: "oidc_invalid_signature"
@@ -113,7 +127,14 @@ enum LiveAuthDiagnostics {
             case .authenticationRefused: "http_authentication_refused"
             case .transportUnavailable: "http_transport_unavailable"
             case .cancelled: "http_cancelled"
-            case let .httpStatus(status): "http_status_\(status)"
+            case .rateLimited: "http_rate_limited"
+            case .oauthRefused(.invalidGrant): "oauth_invalid_grant"
+            case .oauthRefused(.invalidClient): "oauth_invalid_client"
+            case .oauthRefused(.unauthorizedClient): "oauth_unauthorized_client"
+            case .oauthRefused(.accessDenied): "oauth_access_denied"
+            case let .httpStatus(status) where (400..<500).contains(status): "http_client_status"
+            case let .httpStatus(status) where (500..<600).contains(status): "http_server_status"
+            case .httpStatus: "http_unexpected_status"
             }
         }
         if let value = error as? OIDCGrantFailure {
@@ -123,6 +144,30 @@ enum LiveAuthDiagnostics {
             case .refreshInterrupted: "grant_refresh_interrupted"
             case .invalidResponse: "grant_invalid_response"
             case .invalidIdentity: "grant_invalid_identity"
+            }
+        }
+        if let failure = error as? OIDCRefreshFailure {
+            let status = failure.status.map(String.init) ?? "none"
+            return "refresh_\(failure.stage.rawValue)_\(failure.dispatch.rawValue)_\(status)_\(failure.oauthCode?.rawValue ?? "none")"
+        }
+        if let value = error as? ContractViolation {
+            return switch value {
+            case .forbiddenField: "contract_forbidden_field"
+            case .unknownField: "contract_unknown_field"
+            case .missingField: "contract_missing_field"
+            case .invalidValue: "contract_invalid_value"
+            case .invariant: "contract_invariant"
+            case .statusMismatch: "contract_status_mismatch"
+            case .retryAfterRequired: "contract_retry_after_required"
+            }
+        }
+        if let value = error as? DecodingError {
+            return switch value {
+            case .keyNotFound: "decode_missing_field"
+            case .typeMismatch: "decode_type_mismatch"
+            case .valueNotFound: "decode_missing_value"
+            case .dataCorrupted: "decode_invalid_data"
+            @unknown default: "decode_unclassified"
             }
         }
         if let value = error as? MatrixRefreshFailure {
@@ -152,6 +197,17 @@ enum LiveAuthDiagnostics {
             case .identityChanged: "recovery_identity_changed"
             }
         }
+        if let value = error as? LocalSignOutFailure {
+            return switch value {
+            case .confirmationRequired: "sign_out_confirmation_required"
+            case .identityChanged: "sign_out_identity_changed"
+            case .storageUnavailable: "sign_out_storage_unavailable"
+            case .rollbackIncomplete: "sign_out_rollback_incomplete"
+            }
+        }
+        if let value = error as? URLError {
+            return value.code == .cancelled ? "url_cancelled" : "url_unavailable"
+        }
         if let value = error as? MatrixLiveRuntimeFailure {
             return switch value {
             case .identityMismatch: "sdk_identity_mismatch"
@@ -170,9 +226,7 @@ enum LiveAuthDiagnostics {
             return "sdk_recovery_other"
         }
         if error is CancellationError { return "cancelled" }
-        // The type name is a closed, compile-time set (for example an SDK
-        // error enum); it carries no message text or identifiers.
-        return "unclassified_" + String(describing: type(of: error))
+        return "unclassified"
     }
 }
 

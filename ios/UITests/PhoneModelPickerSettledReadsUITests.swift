@@ -129,10 +129,14 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
         app.launch()
         XCTAssertTrue(element(app, AccessibilityID.transcript).waitForExistence(timeout: 15), "no transcript")
         let chip = element(app, AccessibilityID.composerModel)
-        XCTAssertTrue(chip.waitForExistence(timeout: Self.waitSeconds))
+        XCTAssertTrue(chip.wait(for: \.isHittable, toEqual: true, timeout: 10), "the model chip is not tappable")
         chip.tap()
-        XCTAssertTrue(element(app, "composer.model.close").waitForExistence(timeout: Self.waitSeconds),
-                      "the model sheet did not open")
+        let close = element(app, "composer.model.close")
+        if close.waitForExistence(timeout: 10) { return app }
+        // A hosted test can stay on the transcript after XCTest dispatches
+        // the first tap. Repeat the setup tap only while the chip is tappable.
+        if chip.isHittable { chip.tap() }
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the model sheet did not open")
         return app
     }
 

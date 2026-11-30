@@ -16,7 +16,7 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
     public let binding: OIDCAccountBinding
     public let refresh: OIDCGrantRefresh
     public let betaFeatures: Bool
-    fileprivate init(binding: OIDCAccountBinding, refresh: OIDCGrantRefresh, betaFeatures: Bool) {
+    init(binding: OIDCAccountBinding, refresh: OIDCGrantRefresh, betaFeatures: Bool) {
         self.binding = binding
         self.refresh = refresh
         self.betaFeatures = betaFeatures
@@ -42,11 +42,12 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
     private let flows: OIDCFlows
     private let transport: MASHTTP
     private let authorize: Authorize
+    private let revocations: OIDCRevocationJournal?
     private var busy = false
     public init(clients: MASPublicClients, metadata: MASMetadata, flows: OIDCFlows,
-                transport: MASHTTP, authorize: @escaping Authorize) {
+                transport: MASHTTP, revocations: OIDCRevocationJournal? = nil, authorize: @escaping Authorize) {
         self.clients = clients; self.metadata = metadata; self.flows = flows
-        self.transport = transport; self.authorize = authorize
+        self.transport = transport; self.revocations = revocations; self.authorize = authorize
     }
 
     /// Starts an explicit first sign-in only after copy-only custody inventory
@@ -56,10 +57,18 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         guard !busy else { throw OIDCFailure.browserBusy }
         try sessionReader.requireAbsent()
         busy = true; defer { busy = false }
-        let delivery = try await grant(.matrix(deviceID: deviceID))
-        let device = try await transport.matrixWhoami(grant: delivery.grant)
-        try Task.checkCancellation()
-        return OIDCMatrixSignIn(device: device, delivery: delivery)
+        var issued: OIDCRevocationGrant?
+        do {
+            let delivery = try await grant(.matrix(deviceID: deviceID)) { issued = $0 }
+            let device = try await transport.matrixWhoami(grant: delivery.grant)
+            try Task.checkCancellation()
+            return OIDCMatrixSignIn(device: device, delivery: delivery)
+        } catch {
+            if let issued, let revocations {
+                await revocations.cleanUp(issued, metadata: metadata, using: transport)
+            }
+            throw error
+        }
     }
 
     public func domain(matrix: OIDCMatrixSignIn, installation: OIDCInstallation,
@@ -68,19 +77,16 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         guard matrix.delivery.grant.identity.issuer == metadata.issuer,
               matrix.delivery.grant.identity.audience == clients.matrix,
               matrix.delivery.grant.identity.isAuthorizationCode else { throw OIDCGrantFailure.invalidIdentity }
-        return try await domain(matrixIssuer: matrix.delivery.grant.identity.issuer,
-                                matrixSubject: matrix.delivery.grant.identity.subject,
-                                installation: installation, store: store) { domain, me in
-            try OIDCAccountBinding.bind(matrix: matrix.delivery.grant.identity,
-                                        domain: domain, me: me, clients: clients)
-        }
+        return try await domain(matrixSubject: matrix.delivery.grant.identity.subject,
+                                installation: installation, store: store)
     }
 
     /// Resume the independent domain grant from a ready Matrix custody ticket.
     /// This is the relaunch path after a denied, cancelled or interrupted domain
     /// browser flow; it cannot create or replace the encrypted Matrix identity.
     public func domain(matrix: MatrixCustodyTicket, installation: OIDCInstallation,
-                       store: OIDCDomainKeychain) async throws -> OIDCDomainSignIn {
+                       store: OIDCDomainKeychain,
+                       requireCurrent: () throws -> Void = {}) async throws -> OIDCDomainSignIn {
         guard !busy else { throw OIDCFailure.browserBusy }
         guard matrix.envelope.generation == installation.generation,
               matrix.envelope.installationID == installation.id else {
@@ -91,12 +97,8 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
               matrix.envelope.session.clientID == clients.matrix else {
             throw OIDCGrantFailure.invalidIdentity
         }
-        return try await domain(matrixIssuer: matrix.envelope.issuer,
-                                matrixSubject: matrix.envelope.subject,
-                                installation: installation, store: store) { domain, me in
-            try OIDCAccountBinding.bind(matrix: matrix, domain: domain,
-                                        me: me, clients: clients)
-        }
+        return try await domain(matrixSubject: matrix.envelope.subject, installation: installation,
+                                store: store, requireCurrent: requireCurrent)
     }
 
     /// Starts the separate Drive public-client flow only for the subject that
@@ -133,7 +135,7 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
                 clientID: MASPublicClients.drive,
                 subject: delivery.grant.identity.subject,
                 accessToken: delivery.grant.response.accessToken,
-                refreshToken: delivery.grant.response.refreshToken,
+                refreshToken: delivery.grant.refreshToken,
                 expiresAt: delivery.requestStartedAt,
                 phase: .ready,
                 attempt: nil
@@ -146,56 +148,53 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         }
     }
 
-    private func domain(matrixIssuer: String, matrixSubject: String,
-                        installation: OIDCInstallation, store: OIDCDomainKeychain,
-                        bind: (VerifiedOIDCIdentity, OIDCMe) throws -> OIDCAccountBinding) async throws -> OIDCDomainSignIn {
+    private func domain(matrixSubject: String, installation: OIDCInstallation,
+                        store: OIDCDomainKeychain, requireCurrent: () throws -> Void = {}) async throws -> OIDCDomainSignIn {
+        busy = true; defer { busy = false }
+        if let pending = try await store.finishPendingBinding(matrixSubject: matrixSubject, installation: installation,
+                                                              using: transport, revocations: revocations, requireCurrent: requireCurrent) {
+            return pending
+        }
         // Do not authorize over a surviving grant, pending cleanup or prior
         // account. The explicit recovery/revocation path resolves it first.
         try store.requireEmptyForSignIn(installation: installation, clients: clients, metadata: metadata)
-        busy = true; defer { busy = false }
-        let delivery = try await grant(.domain)
-        var installed = false
+        var issued: OIDCRevocationGrant?
+        let delivery: MASCodeDelivery
         do {
+            delivery = try await grant(.domain) { issued = $0 }
+        } catch {
+            if let issued {
+                if let revocations { await revocations.cleanUp(issued, metadata: metadata, using: transport) }
+                else { await Task { try? await transport.revoke(issued, metadata: metadata) }.value }
+            }
+            throw error
+        }
+        let record = OIDCStoredGrant(generation: installation.generation, issuer: metadata.issuer,
+            clientID: clients.domain, subject: delivery.grant.identity.subject,
+            accessToken: delivery.grant.response.accessToken, refreshToken: delivery.grant.refreshToken,
+            expiresAt: delivery.requestStartedAt, phase: .ready, attempt: nil)
+        do {
+            try requireCurrent()
+            guard matrixSubject == delivery.grant.identity.subject else { throw OIDCFailure.subjectMismatch }
+            try Task.checkCancellation()
             let refresh = try OIDCGrantRefresh(store: store, metadata: metadata, grant: delivery.grant,
                 generation: installation.generation, kind: .domain, clients: clients)
-            try refresh.install(now: delivery.requestStartedAt)
-            installed = true
-            try Task.checkCancellation()
-            guard matrixIssuer == delivery.grant.identity.issuer,
-                  matrixSubject == delivery.grant.identity.subject else {
-                throw OIDCFailure.subjectMismatch
-            }
-            guard Date().timeIntervalSince(delivery.requestStartedAt) < Double(delivery.grant.response.expiresIn) else {
-                throw OIDCGrantFailure.reauthenticationRequired
-            }
-            let me = try await transport.domainMe(grant: delivery.grant)
-            try Task.checkCancellation()
-            let binding = try bind(delivery.grant.identity, me)
-            try store.bind(binding, domainGrant: delivery.grant, installation: installation)
-            return OIDCDomainSignIn(binding: binding, refresh: refresh, betaFeatures: me.betaFeatures)
+            try store.stageBinding(refresh.initialRecord(now: delivery.requestStartedAt),
+                                   authorization: delivery.grant, installation: installation, matrixSubject: matrixSubject)
         } catch {
-            // Cleanup must run even if the caller task is cancelled. It only
-            // addresses this unbound domain record; durable failure remains
-            // for explicit revokeUnbound replay, never accepted as readiness.
-            _ = try? await Task {
-                if installed { try await store.revokeUnbound(using: transport, matching: delivery.grant) }
-                else {
-                    // Storage failed before a ready ticket existed. Never
-                    // expose these tokens; attempt immediate remote cleanup.
-                    let record = OIDCStoredGrant(generation: installation.generation, issuer: metadata.issuer,
-                        clientID: clients.domain, subject: delivery.grant.identity.subject,
-                        accessToken: delivery.grant.response.accessToken, refreshToken: delivery.grant.response.refreshToken,
-                        expiresAt: delivery.requestStartedAt, phase: .ready, attempt: nil)
-                    try await transport.revokeDomain(record, metadata: metadata)
-                    // A failed readback may have left an unbound record.
-                    try await store.revokeUnbound(using: transport, matching: delivery.grant)
-                }
+            await Task {
+                await store.cleanUpFailedGrant(record, using: transport, revocations: revocations)
             }.value
             throw error
         }
+        guard let result = try await store.finishPendingBinding(matrixSubject: matrixSubject, installation: installation,
+                                                                using: transport, revocations: revocations, requireCurrent: requireCurrent) else {
+            throw OIDCGrantFailure.storageUnavailable
+        }
+        return result
     }
 
-    private func grant(_ kind: OIDCFlow.Kind) async throws -> MASCodeDelivery {
+    private func grant(_ kind: OIDCFlow.Kind, onIssued: ((OIDCRevocationGrant) -> Void)? = nil) async throws -> MASCodeDelivery {
         try Task.checkCancellation()
         let flow = try flows.begin(kind, clients: clients, metadata: metadata)
         defer { flows.cancel(flow.state) }
@@ -203,6 +202,6 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         try Task.checkCancellation()
         guard callback.flow.state == flow.state, callback.flow.kind == kind,
               callback.flow.clientID == flow.clientID else { throw OIDCFailure.unknownOrUsedState }
-        return try await transport.exchange(callback, metadata: metadata)
+        return try await transport.exchange(callback, metadata: metadata, onIssued: onIssued)
     }
 }

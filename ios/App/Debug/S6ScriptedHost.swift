@@ -8,6 +8,16 @@ final class ScriptedReadCounter {
     var count = 0
 }
 
+private struct S6StatusFixtureHost: View {
+    @State private var model: LiveAppModel
+
+    init(stage: LiveAppStage, expired: Bool = false) {
+        _model = State(initialValue: try! LiveAppModel(statusFixture: stage, expired: expired))
+    }
+
+    var body: some View { AppRoot(model: model) }
+}
+
 struct S6ScriptedHost: View {
     let scenario: S6ScriptedScenario
     private let design = try! LiveDesign()
@@ -32,15 +42,11 @@ struct S6ScriptedHost: View {
             case .welcomeExpired: welcome(.expired)
             case .welcomeBusy: welcome(.busy)
             case .statusCannotConnect:
-                if signedOut {
-                    welcome(.idle)
-                } else {
-                    S6StatusScreen(design: design, kind: .cannotConnect, busy: false,
-                                   retry: {}, signOut: { signedOut = true })
-                }
+                S6StatusFixtureHost(stage: .unavailable)
             case .statusDomain:
-                S6StatusScreen(design: design, kind: .domain(.domainUnavailable), busy: false,
-                               retry: {}, signOut: nil)
+                S6StatusFixtureHost(stage: .domainRequired(.domainUnavailable))
+            case .statusExpired:
+                S6StatusFixtureHost(stage: .recoveryRequired, expired: true)
             case .bootSlow: S6BootWait(design: design, revealAfter: AtumDebugLaunch.s6ClockZero)
             case .storeCatalog, .storeFirstLoad, .storeEmpty, .storeUnavailable,
                  .storeStale, .storePartial, .storeOpenApp:

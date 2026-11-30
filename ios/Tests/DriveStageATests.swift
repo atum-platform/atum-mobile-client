@@ -50,6 +50,17 @@ final class DriveContractFixtureTests: XCTestCase {
         )
     }
 
+    func testV1BootstrapKeepsStateAndServerAuthorityClosed() throws {
+        let data = try fixture("account-active.response.json")
+        let active = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for (field, value) in [("state", "unknown"), ("serverUrl", "https://drive.atum.test/path"),
+                               ("futureAuthority", true), ("serverUrl", nil)] as [(String, Any?)] {
+            var edited = active
+            edited[field] = value
+            XCTAssertThrowsError(try DriveAccount.decode(JSONSerialization.data(withJSONObject: edited)), field)
+        }
+    }
+
     func testAccountPageDownloadAndDenialFixturesDecodeFailClosed() throws {
         let account = try DriveAccount.decode(fixture("account-active.response.json"))
         XCTAssertEqual(account.state, .active)
@@ -561,6 +572,7 @@ final class DriveCacheTests: XCTestCase {
            "root":{"remoteItem":{"driveAlias":"project/team","id":"remote-fixture"}}},
           {"driveAlias":"personal/fixture-owner","driveType":"personal","id":"storage-fixture$space-fixture",
            "name":"Fixture owner","owner":{"user":{"displayName":"Fixture owner","id":"fixture-owner-id"}},
+           "futureDisplay":{"icon":{"variant":"folder"}},
            "quota":{"remaining":999853685,"state":"normal","total":1000000000,"used":146315},
            "root":{"eTag":"\"910af0061161c42d8d1224df6c4a2527\"","id":"storage-fixture$space-fixture",
                    "webDavUrl":"https://drive.atum.test/dav/spaces/storage-fixture$space-fixture"}}

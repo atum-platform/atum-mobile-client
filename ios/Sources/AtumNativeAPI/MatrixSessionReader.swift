@@ -137,6 +137,7 @@ enum MatrixCustodyRecord {
               Data(base64Encoded: e.passphrase)?.count == 32,
               (e.phase == .prepared) == (e.deviceKeys == nil),
               e.phase == .ready || e.refreshAttempt == nil,
+              e.refreshRetryAt.map({ e.refreshAttempt != nil && $0.timeIntervalSince1970.isFinite }) ?? true,
               e.deviceKeys.map({ validKey($0.curve) && validKey($0.ed) }) ?? true else {
             throw MatrixCustodyFailure.storageUnavailable
         }
@@ -155,5 +156,6 @@ enum MatrixCustodyRecord {
         let phase: Phase
         let deviceKeys: DeviceKeys?
         var refreshAttempt: UUID? = nil
+        var refreshRetryAt: Date? = nil
     }
 }

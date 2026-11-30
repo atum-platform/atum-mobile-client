@@ -1645,7 +1645,7 @@ public struct AgentsRead: Sendable {
         if first.status == 422, acceptsAssistantNameRefusal {
             throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(first.body))
         }
-        let firstFailure = try httpFailure(first)
+        let firstFailure = try httpFailure(first, requiresClosedFields: companyWire != nil)
         guard firstFailure.response.error == .unauthenticated, retriesUnauthenticated else {
             throw NativeDomainClientFailure.http(firstFailure)
         }
@@ -1666,7 +1666,9 @@ public struct AgentsRead: Sendable {
         if second.status == 422, acceptsAssistantNameRefusal {
             throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(second.body))
         }
-        let failure = NativeDomainClientFailure.http(try httpFailure(second))
+        let failure = NativeDomainClientFailure.http(
+            try httpFailure(second, requiresClosedFields: companyWire != nil)
+        )
         if reportsAuthenticationFailure,
            case let .http(http) = failure, http.response.error == .unauthenticated {
             authenticationFailureObserver(failure)
@@ -1725,8 +1727,12 @@ public struct AgentsRead: Sendable {
         catch { throw NativeDomainClientFailure.invalidResponse }
     }
 
-    private func httpFailure(_ response: NativeDomainHTTPResponse) throws -> NativeHTTPFailure {
-        do { return try NativeHTTPFailure(status: response.status, headers: response.headers, body: response.body) }
+    private func httpFailure(_ response: NativeDomainHTTPResponse,
+                             requiresClosedFields: Bool = false) throws -> NativeHTTPFailure {
+        do {
+            return try NativeHTTPFailure(status: response.status, headers: response.headers, body: response.body,
+                                         requiresClosedFields: requiresClosedFields)
+        }
         catch { throw NativeDomainClientFailure.invalidResponse }
     }
 

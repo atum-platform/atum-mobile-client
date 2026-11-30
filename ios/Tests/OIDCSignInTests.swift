@@ -8,22 +8,61 @@ final class OIDCSignInTests: XCTestCase {
     override func tearDown() { MASProtocol.state.reset(); super.tearDown() }
 
     @MainActor private final class Operations: OIDCKeychainOperations {
-        var item: [String: Any]?
+        private var records: [[String: Any]] = []
+        var item: [String: Any]? {
+            get { records.first { $0[kSecAttrService as String] as? String == OIDCDomainKeychain.service } }
+            set {
+                records.removeAll { $0[kSecAttrService as String] as? String == OIDCDomainKeychain.service }
+                if let newValue { records.append(newValue) }
+            }
+        }
+        var pending: [[String: Any]] {
+            records.filter { $0[kSecAttrService as String] as? String == StrandedSessionArchive.domainArchiveService }
+        }
         var failAdd = false
+        enum Fault: CaseIterable, Equatable {
+            case beforeAdd, afterAdd, beforeBind, afterBind, beforeMove, afterMove, beforeDelete, afterDelete
+        }
+        var fault: Fault?
+
+        private func matches(_ item: [String: Any], _ query: [String: Any]) -> Bool {
+            [kSecAttrService, kSecAttrAccount, kSecAttrAccessGroup].allSatisfy { key in
+                guard let expected = query[key as String] as? String else { return true }
+                return item[key as String] as? String == expected
+            }
+        }
         func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
-            guard let item else { return (errSecItemNotFound, nil) }
+            let found = records.filter { matches($0, query) }
+            guard let item = found.first else { return (errSecItemNotFound, nil) }
+            if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
+                return (errSecSuccess, found as CFArray)
+            }
             return (errSecSuccess, item as CFDictionary)
         }
         func add(_ attributes: [String: Any]) -> OSStatus {
-            if failAdd { return errSecInteractionNotAllowed }
-            guard item == nil else { return errSecDuplicateItem }
-            item = attributes; return errSecSuccess
+            if failAdd || consume(.beforeAdd) { return errSecInteractionNotAllowed }
+            guard !records.contains(where: { matches($0, attributes) }) else { return errSecDuplicateItem }
+            records.append(attributes)
+            return consume(.afterAdd) ? errSecInteractionNotAllowed : errSecSuccess
         }
         func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
-            guard item != nil else { return errSecItemNotFound }
-            item?.merge(attributes) { _, new in new }; return errSecSuccess
+            let isMove = attributes[kSecAttrService as String] != nil
+            if consume(isMove ? .beforeMove : .beforeBind) { return errSecInteractionNotAllowed }
+            guard let index = records.firstIndex(where: { matches($0, query) }) else { return errSecItemNotFound }
+            records[index].merge(attributes) { _, new in new }
+            return consume(isMove ? .afterMove : .afterBind) ? errSecInteractionNotAllowed : errSecSuccess
         }
-        func delete(_ query: [String: Any]) -> OSStatus { item = nil; return errSecSuccess }
+        func delete(_ query: [String: Any]) -> OSStatus {
+            if consume(.beforeDelete) { return errSecInteractionNotAllowed }
+            guard let index = records.firstIndex(where: { matches($0, query) }) else { return errSecItemNotFound }
+            records.remove(at: index)
+            return consume(.afterDelete) ? errSecInteractionNotAllowed : errSecSuccess
+        }
+        private func consume(_ expected: Fault) -> Bool {
+            guard fault == expected else { return false }
+            fault = nil
+            return true
+        }
     }
 
     @MainActor private final class MatrixOperations: OIDCKeychainOperations {
@@ -79,20 +118,28 @@ final class OIDCSignInTests: XCTestCase {
         let marker: OIDCInstallationMarker, installation: OIDCInstallation
         let transport = MASHTTP(protocols: [MASProtocol.self])
         var issued: [OIDCFlow] = []
-        var domainSubject = "synthetic-subject", meSubject = "synthetic-subject"
+        let matrixSubject: String
+        var domainSubject: String, meSubject: String
+        var matrixUser = "@p2-synthetic:atum.invalid"
         var betaFeatures: Bool?
         var denyDomain = false, revokeStatus = 200
         var domainMeReply: MASProtocol.Reply?
+        var whoamiReply: MASProtocol.Reply?
         var onMe: (() -> Void)?
+        var onRevoke: (() -> Void)?
         var beforeDomainCallback: (() throws -> Void)?
-        let principal = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-        init(directory: URL) throws {
+        var principal = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        init(directory: URL, issuer: String = "https://auth.atum.test/",
+             subject: String = "synthetic-subject") throws {
+            matrixSubject = subject
+            domainSubject = subject
+            meSubject = subject
             clients = try .init(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z")
-            metadata = try .decode(JSONSerialization.data(withJSONObject: ["issuer": "https://auth.atum.test/",
-                "authorization_endpoint": "https://auth.atum.test/authorize", "token_endpoint": "https://auth.atum.test/token",
-                "jwks_uri": "https://auth.atum.test/keys", "revocation_endpoint": "https://auth.atum.test/revoke",
+            metadata = try .decode(JSONSerialization.data(withJSONObject: ["issuer": issuer,
+                "authorization_endpoint": issuer + "authorize", "token_endpoint": issuer + "token",
+                "jwks_uri": issuer + "keys", "revocation_endpoint": issuer + "revoke",
                 "id_token_signing_alg_values_supported": ["ES256"], "code_challenge_methods_supported": ["S256"]]),
-                expectedIssuer: "https://auth.atum.test/")
+                expectedIssuer: issuer)
             marker = OIDCInstallationMarker(directory: directory)
             installation = try marker.createForExplicitSignIn(generation: UUID())
         }
@@ -129,12 +176,12 @@ final class OIDCSignInTests: XCTestCase {
             item[kSecValueData as String] = try JSONEncoder().encode(ticket.envelope)
             return item
         }
-        func coordinator() -> OIDCSignIn {
-            OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: transport) { [self] flow in
+        func coordinator(revocations: OIDCRevocationJournal? = nil) -> OIDCSignIn {
+            OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: transport, revocations: revocations) { [self] flow in
                 issued.append(flow)
                 if flow.kind == .domain && denyDomain { throw OIDCFailure.authorizationDenied }
                 let now = Int64(Date().timeIntervalSince1970)
-                let subject = flow.kind == .domain ? domainSubject : "synthetic-subject"
+                let subject = flow.kind == .domain ? domainSubject : matrixSubject
                 let header = try JSONSerialization.data(withJSONObject: ["alg": "ES256", "kid": "p2-signin"]).base64URL
                 let claims = try JSONSerialization.data(withJSONObject: ["iss": metadata.issuer, "sub": subject,
                     "aud": flow.clientID, "nonce": flow.nonce, "iat": now - 1, "exp": now + 300]).base64URL
@@ -147,18 +194,22 @@ final class OIDCSignInTests: XCTestCase {
                 let bytes = key.publicKey.x963Representation
                 let keys = try JSONSerialization.data(withJSONObject: ["keys": [["kty": "EC", "kid": "p2-signin",
                     "crv": "P-256", "x": bytes.subdata(in: 1..<33).base64URL, "y": bytes.subdata(in: 33..<65).base64URL]]])
-                let whoami = try JSONSerialization.data(withJSONObject: ["user_id": "@p2-synthetic:atum.invalid", "device_id": "P2-DEVICE"])
-                var meFields: [String: Any] = ["issuer": metadata.issuer, "subject": meSubject, "principal": principal]
+                let deviceID: String
+                if case let .matrix(requested) = flow.kind { deviceID = requested } else { deviceID = "P2-DEVICE" }
+                let whoami = try JSONSerialization.data(withJSONObject: ["user_id": matrixUser, "device_id": deviceID])
+                var meFields: [String: Any] = ["issuer": metadata.issuer, "subject": meSubject,
+                                               "principal": principal, "handle": "synthetic"]
                 meFields["betaFeatures"] = betaFeatures
                 let me = try JSONSerialization.data(withJSONObject: meFields)
                 let tokenURL = metadata.tokenEndpoint, keysURL = metadata.jwksURI, revokeURL = metadata.revocationEndpoint
-                let status = revokeStatus, meReply = domainMeReply, observedMe = onMe
+                let status = revokeStatus, meReply = domainMeReply, observedMe = onMe, whoamiReply = self.whoamiReply
+                let observedRevoke = onRevoke
                 MASProtocol.state.handler = { request in
                     if request.url == tokenURL { return .json(response) }
                     if request.url == keysURL { return .json(keys) }
-                    if request.url == MatrixAuthenticatedDevice.whoamiURL { return .json(whoami) }
+                    if request.url == MatrixAuthenticatedDevice.whoamiURL { return whoamiReply ?? .json(whoami) }
                     if request.url == MASHTTP.domainMeURL { observedMe?(); return meReply ?? .json(me) }
-                    if request.url == revokeURL { return .init(status: status, headers: [:]) }
+                    if request.url == revokeURL { observedRevoke?(); return .init(status: status, headers: [:]) }
                     return .init(status: 404)
                 }
                 if flow.kind == .domain { try beforeDomainCallback?() }
@@ -167,6 +218,73 @@ final class OIDCSignInTests: XCTestCase {
                 return try flows.consume(callback.url!, expectedState: flow.state)
             }
         }
+    }
+
+    @MainActor func testTemporaryIdentityFailureRetainsVerifiedBindingAcrossRelaunchAndRotation() async throws {
+        let fixture = try Fixture(directory: directory())
+        fixture.domainMeReply = .init(status: 503)
+        let signIn = fixture.coordinator()
+        let matrix = fixture.custodyTicket(phase: .ready)
+        let store = fixture.store()
+        do {
+            _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store)
+            XCTFail("Unavailable /me bound account")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+        XCTAssertEqual(try store.load()?.phase, .ready)
+        XCTAssertThrowsError(try store.resume(installation: fixture.marker))
+
+        // Advance the persisted grant's expiry without delaying the test.
+        let original = try XCTUnwrap(store.load())
+        try store.save(OIDCStoredGrant(generation: original.generation, issuer: original.issuer,
+            clientID: original.clientID, subject: original.subject, accessToken: original.accessToken,
+            refreshToken: original.refreshToken, expiresAt: Date(timeIntervalSince1970: 100), phase: .ready, attempt: nil))
+        let renewed = Data(#"{"token_type":"Bearer","access_token":"synthetic-rotated-access","refresh_token":"synthetic-rotated-refresh","expires_in":120}"#.utf8)
+        MASProtocol.state.reset()
+        MASProtocol.state.handler = { request in
+            if request.url == MASHTTP.domainMeURL { return .init(status: 503) }
+            return .json(renewed)
+        }
+        let relaunch = fixture.store()
+        do {
+            _ = try await fixture.coordinator().domain(matrix: matrix, installation: fixture.installation, store: relaunch)
+            XCTFail("Unavailable /me bound account")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+        XCTAssertEqual(try relaunch.load()?.refreshToken, "synthetic-rotated-refresh")
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [fixture.metadata.tokenEndpoint, MASHTTP.domainMeURL])
+
+        let me = try JSONSerialization.data(withJSONObject: ["issuer": fixture.metadata.issuer,
+            "subject": "synthetic-subject", "principal": fixture.principal])
+        MASProtocol.state.reset()
+        MASProtocol.state.handler = { request in
+            XCTAssertEqual(request.url, MASHTTP.domainMeURL)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-rotated-access")
+            return .json(me)
+        }
+        let rebound = try await fixture.coordinator().domain(matrix: matrix, installation: fixture.installation,
+                                                             store: fixture.store())
+        XCTAssertEqual(rebound.binding.principal.rawValue, fixture.principal)
+        XCTAssertEqual(fixture.issued.count, 1)
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [MASHTTP.domainMeURL])
+    }
+
+    @MainActor func testMatrixDeliveryIsJournaledWhenWhoamiFailsBeforeCustody() async throws {
+        let fixture = try Fixture(directory: directory())
+        let storage = OIDCRevocationTests.Keychain()
+        fixture.whoamiReply = .init(status: 503)
+        fixture.revokeStatus = 503
+        let attempted = expectation(description: "Both failed-creation credentials reached revoke")
+        attempted.expectedFulfillmentCount = 2
+        fixture.onRevoke = { attempted.fulfill() }
+        do {
+            _ = try await fixture.coordinator(revocations: OIDCRevocationJournal(operations: storage))
+                .matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+            XCTFail("Unavailable whoami admitted Matrix custody")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+        let grant = try XCTUnwrap(storage.grants.first)
+        XCTAssertEqual(grant.clientID, fixture.clients.matrix)
+        XCTAssertEqual(grant.refreshToken, "p2-refresh-" + fixture.clients.matrix)
+        XCTAssertEqual(grant.accessToken, "p2-access-" + fixture.clients.matrix)
+        await fulfillment(of: [attempted], timeout: 2)
     }
 
     private func directory() throws -> URL {
@@ -254,6 +372,94 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertFalse(fixture.operations.item?[kSecAttrSynchronizable as String] as? Bool ?? true)
     }
 
+    @MainActor func testGeneratedContractSignOutThenFreshSignInWithAnotherAccount() async throws {
+        let root = try directory()
+        let identity = root.appendingPathComponent("identity")
+        let directories = MatrixStoreDirectory(root: root.appendingPathComponent("matrix"))
+        let keychain = FixtureSignOutKeychain()
+        let recovery = MatrixRecoveryKeychain(operations: keychain)
+
+        // Use the same custody and sign-out operations as the app. The browser,
+        // Keychain service and Matrix SDK's on-disk files are fixture boundaries.
+        func signIn(_ name: String, deviceID: String, user: String) async throws
+            -> (OIDCInstallation, MatrixCustodyTicket, MatrixSessionKeychain, OIDCDomainKeychain, Fixture) {
+            let http = try NativeAuthHTTPFixture.named(name)
+            let expected = try NativeAPI.decode(OIDCMe.self, from: http.data)
+            let fixture = try Fixture(directory: identity, issuer: expected.issuer, subject: expected.subject)
+            fixture.domainMeReply = http.reply
+            fixture.matrixUser = user
+            let installation = fixture.installation
+            let reader = MatrixSessionReader(clients: fixture.clients, metadata: fixture.metadata, operations: keychain)
+            let matrixStore = MatrixSessionKeychain(generation: installation.generation, clients: fixture.clients,
+                metadata: fixture.metadata, operations: keychain, refreshLockURL: root.appendingPathComponent("refresh.lock"))
+            let domainStore = OIDCDomainKeychain(generation: installation.generation, clients: fixture.clients,
+                metadata: fixture.metadata, operations: keychain)
+            try domainStore.requireAbsentForExplicitSignIn()
+            let coordinator = fixture.coordinator()
+            let matrix = try await coordinator.matrix(deviceID: deviceID, sessionReader: reader)
+            let prepared = try matrixStore.prepare(device: matrix.device, marker: fixture.marker,
+                requestStartedAt: matrix.delivery.requestStartedAt)
+            let paths = try directories.createPrepared(generation: installation.generation)
+            for file in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+                let url = paths.data.appendingPathComponent(file)
+                #if os(iOS)
+                try Data([1]).write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+                #else
+                try Data([1]).write(to: url)
+                #endif
+            }
+            let publicKey = Data(repeating: 42, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
+            let ticket = try matrixStore.commitPrepared(prepared, marker: fixture.marker,
+                curve25519: publicKey, ed25519: publicKey)
+            let domain = try await coordinator.domain(matrix: ticket, installation: installation, store: domainStore)
+            XCTAssertEqual(domain.binding.principal, expected.principal)
+            XCTAssertEqual(domain.betaFeatures, expected.betaFeatures)
+            XCTAssertEqual(try reader.loadCurrent().envelope.session.userID, user)
+            XCTAssertEqual(fixture.issued.count, 2)
+            XCTAssertEqual(fixture.flows.activeCount, 0)
+
+            let restored = try domainStore.resume(installation: fixture.marker)
+            try restored.account.reconcile(matrix: try matrixStore.resume(marker: fixture.marker))
+            let refresh = try OIDCGrantRefresh(resuming: restored)
+            let authorization = try XCTUnwrap(refresh.storedAccessTokenWithoutRefresh(now: Date(), minimumValidity: 0))
+            let drive = try NativeAuthHTTPFixture.named("native-drive-active")
+            MASProtocol.state.handler = { request in
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + authorization)
+                if request.url == MASHTTP.domainMeURL { return http.reply }
+                if request.url == DriveContract.accountURL { return drive.reply }
+                XCTFail("Unexpected authenticated request")
+                return .init(status: 404)
+            }
+            let client = NativeDomainClient(testAuthorization: { _ in authorization }, protocolClasses: [MASProtocol.self])
+            let restoredMe = try await client.me(for: restored.account)
+            XCTAssertEqual(restoredMe, expected)
+            let driveAccount = try await client.driveAccount()
+            XCTAssertEqual(driveAccount.state, .active)
+            return (installation, ticket, matrixStore, domainStore, fixture)
+        }
+
+        let (oldInstallation, oldTicket, oldMatrix, oldDomain, first) = try await signIn(
+            "native-me-handled", deviceID: "P2-DEVICE", user: "@fixture-one:atum.invalid")
+        let local = LocalSignOutCoordinator(marker: first.marker, directories: directories, keychain: keychain,
+            journalDirectory: root.appendingPathComponent("signout"))
+        let receipt = try local.signOut(installation: oldInstallation, session: oldTicket, sessionStore: oldMatrix,
+            domainStore: oldDomain, recoveryStore: recovery, confirmedRecoverySaved: false)
+        XCTAssertFalse(receipt.purgePending)
+        XCTAssertNil(try local.resumePending())
+        XCTAssertNil(try first.marker.load())
+        XCTAssertFalse(directories.hasActiveStore(generation: oldInstallation.generation))
+        XCTAssertTrue(keychain.isEmpty)
+        XCTAssertThrowsError(try oldDomain.resume(installation: first.marker))
+
+        let (newInstallation, newTicket, _, _, second) = try await signIn(
+            "native-me-legacy", deviceID: "P2-NEW-DEVICE", user: "@fixture-two:atum.invalid")
+        XCTAssertNotEqual(newInstallation, oldInstallation)
+        XCTAssertNotEqual(newTicket.envelope.subject, oldTicket.envelope.subject)
+        XCTAssertNotEqual(newTicket.envelope.session.deviceID, oldTicket.envelope.session.deviceID)
+        XCTAssertTrue(Set(first.issued.map(\.state)).isDisjoint(with: second.issued.map(\.state)))
+        XCTAssertThrowsError(try oldDomain.resume(installation: second.marker))
+    }
+
     @MainActor func testRestoredDomainClientReadsMeAndRejectsAnotherPrincipal() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
         _ = try await signIn.domain(matrix: fixture.custodyTicket(phase: .ready),
@@ -262,7 +468,8 @@ final class OIDCSignInTests: XCTestCase {
         let client = NativeDomainClient(testAuthorization: { _ in "restored-domain" },
                                         protocolClasses: [MASProtocol.self])
         let body = try JSONSerialization.data(withJSONObject: ["issuer": fixture.metadata.issuer,
-            "subject": restored.account.subject, "principal": fixture.principal, "betaFeatures": true])
+            "subject": restored.account.subject, "principal": fixture.principal, "betaFeatures": true,
+            "handle": "synthetic", "futureIdentityMetadata": ["version": 2]])
         MASProtocol.state.handler = { request in
             XCTAssertEqual(request.url, MASHTTP.domainMeURL)
             XCTAssertEqual(request.httpMethod, "GET")
@@ -297,7 +504,7 @@ final class OIDCSignInTests: XCTestCase {
             if force { forcedRefreshes += 1 }
             return "restored-domain"
         }, protocolClasses: [MASProtocol.self])
-        let unauthenticated = Data("{\"error\":\"matrix_401\"}".utf8)
+        let unauthenticated = Data(#"{"error":"matrix_401","details":{"reason":"expired","futureDetail":null},"futureErrorMetadata":{}}"#.utf8)
         MASProtocol.state.reset()
         MASProtocol.state.handler = { _ in .init(status: 401, chunks: [unauthenticated]) }
         do {
@@ -306,10 +513,23 @@ final class OIDCSignInTests: XCTestCase {
         } catch let failure as NativeDomainClientFailure {
             guard case let .http(http) = failure else { return XCTFail("Unexpected failure \(failure)") }
             XCTAssertEqual(http.response.error, .unauthenticated)
+            XCTAssertEqual(http.response.details?.reason, "expired")
         }
         XCTAssertEqual(authorizations, 1)
         XCTAssertEqual(forcedRefreshes, 0)
         XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == MASHTTP.domainMeURL }.count, 1)
+
+        for body in [#"{"futureErrorMetadata":{}}"#,
+                     #"{"error":"matrix_401","details":{"reason":42,"futureDetail":null}}"#,
+                     #"{"error":"matrix_503","futureErrorMetadata":{}}"#] {
+            MASProtocol.state.handler = { _ in .init(status: 401, chunks: [Data(body.utf8)]) }
+            do {
+                _ = try await client.me(for: restored.account)
+                XCTFail("Accepted a malformed identity error response")
+            } catch {
+                XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
+            }
+        }
     }
 
     @MainActor func testSubjectMismatchRevokesOnlyDomainAndNeverLinks() async throws {
@@ -331,15 +551,14 @@ final class OIDCSignInTests: XCTestCase {
         }
     }
 
-    @MainActor func testFailedRevocationSurvivesNewStoreAndRefusesExposureOrRemovalUntilAck() async throws {
+    @MainActor func testFailedRevocationIsIsolatedFromTheActiveNamespaceUntilAck() async throws {
         let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
         fixture.meSubject = "other-subject"; fixture.revokeStatus = 503
         let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
         do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store); XCTFail("Mismatch linked") }
         catch { XCTAssertEqual(error as? OIDCFailure, .subjectMismatch) }
-        let raw = try XCTUnwrap(fixture.operations.item?[kSecValueData as String] as? Data)
+        let raw = try XCTUnwrap(fixture.operations.pending.first?[kSecValueData as String] as? Data)
         let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
-        XCTAssertEqual(envelope["revoking"] as? Bool, true)
         let data = try JSONSerialization.data(withJSONObject: try XCTUnwrap(envelope["grant"]))
         let record = try JSONDecoder().decode(OIDCStoredGrant.self, from: data)
         let revocations = try MASHTTP.domainRevocationRequests(record, metadata: fixture.metadata)
@@ -348,22 +567,58 @@ final class OIDCSignInTests: XCTestCase {
             "client_id=\(fixture.clients.domain)&token=p2-access-\(fixture.clients.domain)&token_type_hint=access_token"])
         XCTAssertTrue(revocations.allSatisfy { $0.httpMethod == "POST" && $0.value(forHTTPHeaderField: "Authorization") == nil })
         let next = fixture.store()
-        XCTAssertThrowsError(try next.load())
+        XCTAssertNil(try next.load())
+        XCTAssertFalse(try next.hasRecordForLocalSignOut())
+        XCTAssertNoThrow(try next.requireAbsentForExplicitSignIn())
         XCTAssertThrowsError(try next.resume(installation: fixture.marker))
-        XCTAssertThrowsError(try next.remove())
-        let before = fixture.issued.count
-        do { _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: next); XCTFail("Pending grant overwritten") }
-        catch { XCTAssertEqual(error as? OIDCGrantFailure, .reauthenticationRequired) }
-        XCTAssertEqual(fixture.issued.count, before)
+        try next.remove()
+        XCTAssertEqual(fixture.operations.pending.count, 1)
         MASProtocol.state.reset()
         MASProtocol.state.handler = { _ in .init(headers: [:]) }
         try await next.revokeUnbound(using: fixture.transport)
         XCTAssertEqual(MASProtocol.state.requests.count, 2)
         XCTAssertTrue(MASProtocol.state.requests.allSatisfy { $0.url == fixture.metadata.revocationEndpoint })
         XCTAssertNil(try next.load())
+        XCTAssertFalse(try next.hasRecordForLocalSignOut())
         try await fixture.store().revokeUnbound(using: fixture.transport)
         XCTAssertEqual(MASProtocol.state.requests.count, 2) // No duplicate cleanup after removal.
         XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")
+    }
+
+    @MainActor func testFailedRevocationSurvivesNewStoreAndRefusesExposureOrRemovalUntilAck() async throws {
+        let fixture = try Fixture(directory: directory())
+        let record = OIDCStoredGrant(generation: fixture.installation.generation, issuer: fixture.metadata.issuer,
+            clientID: fixture.clients.domain, subject: "synthetic-subject", accessToken: "fixture-access",
+            refreshToken: "fixture-refresh", expiresAt: Date(), phase: .ready, attempt: nil)
+        // Earlier clients could leave the revoking envelope in the active slot.
+        try fixture.store().save(record)
+        var item = try XCTUnwrap(fixture.operations.item)
+        item[kSecValueData as String] = try JSONEncoder().encode(
+            OIDCDomainKeychain.Envelope(version: 1, grant: record, binding: nil, revoking: true))
+        fixture.operations.item = item
+        let reopened = fixture.store()
+        XCTAssertThrowsError(try reopened.load())
+        XCTAssertThrowsError(try reopened.resume(installation: fixture.marker))
+        XCTAssertThrowsError(try reopened.remove())
+        XCTAssertThrowsError(try reopened.requireEmptyForSignIn(installation: fixture.installation,
+                                                                clients: fixture.clients, metadata: fixture.metadata))
+
+        MASProtocol.state.handler = { _ in .init(status: 503) }
+        do {
+            try await reopened.revokeUnbound(using: fixture.transport)
+            XCTFail("An unacknowledged grant was discarded")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+
+        let afterRelaunch = fixture.store()
+        XCTAssertNil(try afterRelaunch.load())
+        XCTAssertEqual(fixture.operations.pending.count, 1)
+        XCTAssertNoThrow(try afterRelaunch.requireAbsentForExplicitSignIn())
+        MASProtocol.state.reset()
+        MASProtocol.state.handler = { _ in .init(headers: [:]) }
+        try await afterRelaunch.revokeUnbound(using: fixture.transport)
+        try await fixture.store().revokeUnbound(using: fixture.transport)
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), Array(repeating: fixture.metadata.revocationEndpoint, count: 2))
+        XCTAssertTrue(fixture.operations.pending.isEmpty)
     }
 
     @MainActor func testDeniedDomainBrowserKeepsVerifiedMatrixAndDoesNotCreateDomainRecord() async throws {
@@ -489,12 +744,175 @@ final class OIDCSignInTests: XCTestCase {
         }
         do { try await fixture.store().revokeUnbound(using: fixture.transport); XCTFail("Partial cleanup removed journal") }
         catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
-        XCTAssertThrowsError(try store.load())
-        XCTAssertNotNil(fixture.operations.item)
+        XCTAssertNil(try store.load())
+        XCTAssertEqual(fixture.operations.pending.count, 1)
         MASProtocol.state.reset(); MASProtocol.state.handler = { _ in .init(headers: [:]) }
         try await fixture.store().revokeUnbound(using: fixture.transport)
         XCTAssertEqual(MASProtocol.state.requests.count, 2)
         XCTAssertNil(try store.load())
+    }
+
+    @MainActor func testFailedDomainGrantSurvivesEveryPersistenceAndRevokeBoundary() async throws {
+        for boundary in Operations.Fault.allCases {
+            let fixture = try Fixture(directory: directory())
+            let signIn = fixture.coordinator(), store = fixture.store()
+            let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+            if ![.beforeBind, .afterBind].contains(boundary) { fixture.meSubject = "different-subject" }
+            fixture.revokeStatus = [.beforeDelete, .afterDelete].contains(boundary) ? 200 : 503
+            fixture.operations.fault = boundary
+            do {
+                _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store)
+                XCTFail("Abandoned grant linked at \(boundary)")
+            } catch { }
+            XCTAssertNil(fixture.operations.fault, "\(boundary)")
+
+            // Retry and local sign-out use the same move. A failed mutation may
+            // have taken effect already, so retry from a recreated adapter.
+            let reopened = fixture.store()
+            try reopened.quarantineActiveGeneration()
+            XCTAssertNil(try reopened.load(), "\(boundary)")
+            XCTAssertEqual(fixture.operations.pending.count, boundary == .afterDelete ? 0 : 1)
+
+            MASProtocol.state.reset()
+            MASProtocol.state.handler = { _ in .init(headers: [:]) }
+            try await reopened.revokeUnbound(using: fixture.transport)
+            let hasReplayableHandle = ![.afterDelete, .afterBind].contains(boundary)
+            XCTAssertEqual(MASProtocol.state.requests.count, hasReplayableHandle ? 2 : 0)
+            XCTAssertEqual(fixture.operations.pending.count, boundary == .afterBind ? 1 : 0)
+
+            fixture.meSubject = "synthetic-subject"
+            fixture.revokeStatus = 200
+            let newGrant = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: reopened)
+            XCTAssertEqual(newGrant.binding.principal.rawValue, fixture.principal, "\(boundary)")
+        }
+    }
+
+    @MainActor func testMalformedExactGenerationMovesWithoutReadingTokensAndCanSignInAgain() async throws {
+        let fixture = try Fixture(directory: directory())
+        let signIn = fixture.coordinator(), store = fixture.store()
+        let matrix = try await signIn.matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+        let bytes = Data("synthetic unreadable envelope".utf8)
+        let foreignGeneration = UUID()
+        let attributes: [String: Any] = [
+            kSecAttrService as String: OIDCDomainKeychain.service,
+            kSecAttrAccount as String: fixture.installation.generation.uuidString,
+            kSecAttrAccessGroup as String: OIDCDomainKeychain.accessGroup,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrSynchronizable as String: false,
+            kSecValueData as String: bytes
+        ]
+        XCTAssertEqual(fixture.operations.add(attributes), errSecSuccess)
+        var foreign = attributes
+        foreign[kSecAttrAccount as String] = foreignGeneration.uuidString
+        XCTAssertEqual(fixture.operations.add(foreign), errSecSuccess)
+        XCTAssertThrowsError(try store.load())
+
+        try store.quarantineActiveGeneration()
+        XCTAssertNil(try store.load())
+        XCTAssertEqual(fixture.operations.item?[kSecAttrAccount as String] as? String, foreignGeneration.uuidString)
+        XCTAssertEqual(fixture.operations.pending.first?[kSecValueData as String] as? Data, bytes)
+        MASProtocol.state.reset()
+        try await store.revokeUnbound(using: fixture.transport)
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        XCTAssertEqual(fixture.operations.pending.count, 1)
+
+        let newGrant = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store)
+        XCTAssertEqual(newGrant.binding.principal.rawValue, fixture.principal)
+    }
+
+    @MainActor func testLocalSignOutQuarantinesUnusableDomainCustodyOffline() async throws {
+        enum Custody: CaseIterable { case unbound, revoking, malformed }
+        for custody in Custody.allCases {
+            let dataDirectory = try directory()
+            let fixture = try Fixture(directory: dataDirectory.appendingPathComponent("identity"))
+            let domain = fixture.store(), operations = fixture.operations
+            let installation = fixture.installation
+            let matrixSignIn = try await fixture.coordinator().matrix(deviceID: "P2-DEVICE",
+                                                                     sessionReader: fixture.reader())
+            let matrix = MatrixSessionKeychain(generation: installation.generation,
+                clients: fixture.clients, metadata: fixture.metadata, operations: operations,
+                refreshLockURL: dataDirectory.appendingPathComponent("refresh.lock"))
+            let prepared = try matrix.prepare(device: matrixSignIn.device, marker: fixture.marker,
+                                              requestStartedAt: matrixSignIn.delivery.requestStartedAt)
+            let key = Data(repeating: 42, count: 32).base64URL
+            let ticket = try matrix.commitPrepared(prepared, marker: fixture.marker, curve25519: key, ed25519: key)
+
+            let directories = MatrixStoreDirectory(root: dataDirectory.appendingPathComponent("matrix"))
+            let paths = try directories.createPrepared(generation: installation.generation)
+            for file in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+                try Data([1]).write(to: paths.data.appendingPathComponent(file))
+            }
+            try domain.save(OIDCStoredGrant(generation: installation.generation, issuer: fixture.metadata.issuer,
+                clientID: fixture.clients.domain, subject: "synthetic-subject", accessToken: "synthetic-access",
+                refreshToken: "synthetic-refresh", expiresAt: Date().addingTimeInterval(300), phase: .ready, attempt: nil))
+            var attributes = try XCTUnwrap(operations.item)
+            let rawGrant = try XCTUnwrap(attributes[kSecValueData as String] as? Data)
+            let envelope: Data
+            switch custody {
+            case .unbound:
+                envelope = rawGrant
+            case .revoking:
+                var value = try XCTUnwrap(JSONSerialization.jsonObject(with: rawGrant) as? [String: Any])
+                value["revoking"] = true
+                envelope = try JSONSerialization.data(withJSONObject: value)
+            case .malformed:
+                envelope = Data([0])
+            }
+            attributes[kSecValueData as String] = envelope
+            operations.item = attributes
+            let signOut = LocalSignOutCoordinator(marker: fixture.marker, directories: directories, keychain: operations,
+                journalDirectory: dataDirectory.appendingPathComponent("signout"))
+            let requestCount = MASProtocol.state.requests.count
+            let receipt = try signOut.signOut(installation: installation, session: ticket, sessionStore: matrix,
+                domainStore: domain, recoveryStore: MatrixRecoveryKeychain(operations: operations), confirmedRecoverySaved: false)
+
+            XCTAssertFalse(receipt.purgePending)
+            XCTAssertNil(try fixture.marker.load())
+            XCTAssertNoThrow(try domain.requireAbsentForExplicitSignIn())
+            XCTAssertEqual(operations.pending.first?[kSecValueData as String] as? Data, envelope)
+            XCTAssertEqual(MASProtocol.state.requests.count, requestCount, "Local sign-out must leave remote work pending")
+        }
+    }
+
+    @MainActor func testRepairRetainsPriorPrincipalAcrossQuarantineAndRelaunch() async throws {
+        let fixture = try Fixture(directory: directory())
+        let ticket = fixture.custodyTicket(phase: .ready)
+        let first = try await fixture.coordinator().domain(matrix: ticket,
+            installation: fixture.installation, store: fixture.store())
+        let prior = first.binding.principal.rawValue
+        try fixture.store().quarantineActiveGeneration()
+
+        fixture.principal = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        for _ in 0..<2 {
+            do {
+                _ = try await fixture.coordinator().domain(matrix: ticket,
+                    installation: fixture.installation, store: fixture.store())
+                XCTFail("A different principal was bound to the same installation")
+            } catch { XCTAssertEqual(error as? OIDCFailure, .subjectMismatch) }
+            XCTAssertNil(try fixture.store().load())
+        }
+        fixture.principal = prior
+        let repaired = try await fixture.coordinator().domain(matrix: ticket,
+            installation: fixture.installation, store: fixture.store())
+        XCTAssertEqual(repaired.binding.principal, first.binding.principal)
+    }
+
+    @MainActor func testDomainCallbackAfterLocalExitCannotReinstallGrant() async throws {
+        let fixture = try Fixture(directory: directory()), signIn = fixture.coordinator(), store = fixture.store()
+        var active = true
+        fixture.beforeDomainCallback = { active = false }
+        do {
+            _ = try await signIn.domain(matrix: fixture.custodyTicket(phase: .ready),
+                                        installation: fixture.installation, store: store) {
+                guard active else { throw CancellationError() }
+            }
+            XCTFail("Late callback restored local authority")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertNil(try store.load())
+        XCTAssertFalse(MASProtocol.state.requests.contains { $0.url == MASHTTP.domainMeURL })
+        XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == fixture.metadata.revocationEndpoint }.count, 2)
     }
 
     @MainActor func testCancellationAfterGrantCannotBindAndCleanupRunsOutsideCancelledTask() async throws {

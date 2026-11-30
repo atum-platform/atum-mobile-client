@@ -18,9 +18,10 @@ public struct VerifiedOIDCIdentity: Sendable, Equatable {
 public struct OIDCVerifiedGrant: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let identity: VerifiedOIDCIdentity
     public let response: OIDCTokenResponse
+    public let refreshToken: String
     let requestedDeviceID: String?
-    fileprivate init(identity: VerifiedOIDCIdentity, response: OIDCTokenResponse, requestedDeviceID: String?) {
-        self.identity = identity; self.response = response; self.requestedDeviceID = requestedDeviceID
+    fileprivate init(identity: VerifiedOIDCIdentity, response: OIDCTokenResponse, refreshToken: String, requestedDeviceID: String?) {
+        self.identity = identity; self.response = response; self.refreshToken = refreshToken; self.requestedDeviceID = requestedDeviceID
     }
     public var description: String { "OIDCVerifiedGrant(<secrets redacted>)" }
     public var debugDescription: String { description }
@@ -28,9 +29,9 @@ public struct OIDCVerifiedGrant: Sendable, CustomStringConvertible, CustomDebugS
 
 extension OIDCAcceptedCallback {
     public func verifyGrant(_ response: OIDCTokenResponse, jwks: Data, metadata: MASMetadata, now: Date) throws -> OIDCVerifiedGrant {
-        guard let token = response.idToken else { throw OIDCFailure.invalidToken }
+        guard let token = response.idToken, let refreshToken = response.refreshToken else { throw OIDCFailure.invalidToken }
         let identity = try verifyIdentity(token, jwks: jwks, metadata: metadata, now: now, accessToken: response.accessToken)
-        return OIDCVerifiedGrant(identity: identity, response: response, requestedDeviceID: flow.requestedDeviceID)
+        return OIDCVerifiedGrant(identity: identity, response: response, refreshToken: refreshToken, requestedDeviceID: flow.requestedDeviceID)
     }
 }
 
@@ -176,12 +177,12 @@ public enum OIDCVerifier {
 public struct OIDCMe: Decodable, Sendable, Equatable {
     public let issuer, subject: String
     public let principal: NativeID
-    /// Platform #946 adds `betaFeatures` to the native `/me` read (true for an
-    /// internal-audience account). Absent on older servers, so it defaults to
-    /// false; the closed field set still rejects anything else.
+    /// True for an internal-audience account. Older servers omit it.
     public let betaFeatures: Bool
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self); try c.closed(["issuer", "subject", "principal", "betaFeatures"])
+        try self.init(fields: decoder.openFields())
+    }
+    fileprivate init(fields c: KeyedDecodingContainer<Field>) throws {
         issuer = try c.string("issuer", minimum: 9, maximum: 2048, pattern: "https://[!-~]+")
         subject = try c.string("subject", minimum: 1, maximum: 1024); principal = try c.value("principal")
         betaFeatures = try c.optional("betaFeatures", as: Bool.self) ?? false
@@ -238,7 +239,10 @@ public struct OIDCBindingFacts: Decodable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self); try c.closed(["matrixClientId", "domainClientId", "matrixIdToken", "domainIdToken", "me"])
         let clients = try MASPublicClients(matrix: c.value("matrixClientId"), domain: c.value("domainClientId"))
-        let matrix: Token = try c.value("matrixIdToken"), domain: Token = try c.value("domainIdToken"), me: OIDCMe = try c.value("me")
+        let matrix: Token = try c.value("matrixIdToken"), domain: Token = try c.value("domainIdToken")
+        let meFields = try c.nestedContainer(keyedBy: Field.self, forKey: Field("me"))
+        try meFields.closed(["issuer", "subject", "principal", "betaFeatures"])
+        let me = try OIDCMe(fields: meFields)
         guard matrix.audience == clients.matrix, domain.audience == clients.domain,
               matrix.issuer == domain.issuer, domain.issuer == me.issuer,
               matrix.subject == domain.subject, domain.subject == me.subject else { throw ContractViolation.invariant }
