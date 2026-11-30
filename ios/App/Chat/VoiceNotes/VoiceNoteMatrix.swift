@@ -43,6 +43,18 @@ extension LiveMatrixSession {
         }
     }
 
+    func voiceNotePeopleEncryption(_ room: Room) async throws -> Bool {
+        guard let roomID = Self.pathSegment(room.id()) else { throw VoiceNoteMatrixError.unavailable }
+        let (data, status) = try await authenticatedHomeserverRequest(
+            path: "/_matrix/client/v3/rooms/\(roomID)/state/m.room.encryption"
+        )
+        if status == 200 { return true }
+        guard status == 404, VoiceNoteMatrixErrorResponse.code(in: data) == "M_NOT_FOUND" else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        return false
+    }
+
     private func voiceNoteProvider(assistantID: String) async throws -> VoiceNoteProvider? {
         struct Versions: Decodable {
             let versions: [String]
@@ -64,53 +76,160 @@ extension LiveMatrixSession {
         return (fields[VoiceNoteFormat.providerKey] as? String).flatMap(VoiceNoteProvider.init(rawValue:))
     }
 
-    /// Match desktop's private participant check, including users who left.
-    /// The SDK's joined/invited member iterator cannot prove that history.
-    private func requireVoiceNoteAssistantRoom(_ room: Room, assistantID: String) async throws {
-        struct StateEvent: Decodable {
-            struct Content: Decodable {
-                let type: String?
-                let membership: String?
-                let history_visibility: String?
-                let algorithm: String?
-                let role: String?
-            }
-            let type: String
-            let state_key: String
-            let sender: String?
-            let content: Content
-        }
-
+    /// Like desktop's turn admission, resolve markers from the server's
+    /// joined-room set, including rooms this device has yet to sync.
+    @discardableResult
+    func requireVoiceNoteAssistantRoom(_ room: Room, assistantID: String) async throws -> Bool {
         let owner = room.ownUserId()
-        guard owner != assistantID, let roomID = Self.pathSegment(room.id()),
+        let target = room.id()
+        guard owner != assistantID, room.membership() == .joined, room.activeMembersCount() == 2 else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        struct JoinedRooms: Decodable { let joined_rooms: [String] }
+        let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/v3/joined_rooms")
+        guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
+        let joined = Set(try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms)
+        guard joined.contains(target) else { throw VoiceNoteMatrixError.unavailable }
+
+        let candidates = try await withThrowingTaskGroup(of: VoiceNoteAssistantRoom?.self) { group in
+            for id in joined where id != target {
+                group.addTask { @MainActor in
+                    // The create event is immutable. Unknown rooms still need a server read.
+                    if let cached = try self.runtime.client.getRoom(roomId: id),
+                       let create = try? await cached.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+                       let fields = (try? JSONSerialization.jsonObject(with: Data(create.contentJson.utf8))) as? [String: Any],
+                       fields["type"] as? String != "io.atum.assistant" {
+                        return nil
+                    }
+                    return try await self.readVoiceNoteAssistantRoom(id, owner: owner, assistant: assistantID, isTarget: false)
+                }
+            }
+            var rooms: [VoiceNoteAssistantRoom] = []
+            for try await candidate in group {
+                if let candidate { rooms.append(candidate) }
+            }
+            return rooms
+        }
+        guard let current = try await readVoiceNoteAssistantRoom(target, owner: owner, assistant: assistantID, isTarget: true),
+              current.admitsTurn(otherRooms: candidates),
               room.membership() == .joined, room.activeMembersCount() == 2 else {
             throw VoiceNoteMatrixError.unavailable
         }
-        let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/v3/rooms/\(roomID)/state")
+        return current.encrypted
+    }
+
+    private func readVoiceNoteAssistantRoom(_ id: String, owner: String, assistant: String,
+                                           isTarget: Bool) async throws -> VoiceNoteAssistantRoom? {
+        guard let path = Self.pathSegment(id) else { throw VoiceNoteMatrixError.unavailable }
+        let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/v3/rooms/\(path)/state")
+        if !isTarget, status == 403 || status == 404,
+           ["M_FORBIDDEN", "M_NOT_FOUND"].contains(VoiceNoteMatrixErrorResponse.code(in: data) ?? "") {
+            return nil
+        }
         guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
+        return try VoiceNoteAssistantRoom(roomID: id, owner: owner, assistant: assistant,
+                                          state: data, allowAssistantInvite: !isTarget)
+    }
+}
+
+private struct VoiceNoteMatrixErrorResponse: Decodable {
+    let errcode: String
+
+    static func code(in data: Data) -> String? {
+        (try? JSONDecoder().decode(Self.self, from: data))?.errcode
+    }
+}
+
+struct VoiceNoteAssistantRoom: Sendable {
+    private struct StateEvent: Decodable {
+        let type: String
+        let state_key: String
+        let sender: String?
+        let content: Content
+
+        struct Content: Decodable {
+            let type: String?
+            let membership: String?
+            let history_visibility: String?
+            let algorithm: String?
+            let marker: Marker?
+
+            private enum CodingKeys: String, CodingKey { case type, membership, history_visibility, algorithm }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                type = try? fields.decode(String.self, forKey: .type)
+                membership = try? fields.decode(String.self, forKey: .membership)
+                history_visibility = try? fields.decode(String.self, forKey: .history_visibility)
+                algorithm = try? fields.decode(String.self, forKey: .algorithm)
+                marker = try? Marker(from: decoder)
+            }
+        }
+    }
+
+    private struct Marker: Decodable, Sendable {
+        enum Role: String, Decodable, Sendable { case main, earlier }
+        let v: Int
+        let role: Role
+        let main: String
+        let at: Int64
+
+        func isValid(for roomID: String) -> Bool {
+            v == 1 && (0...9_007_199_254_740_991).contains(at)
+                && main.utf8.count <= 255
+                && main.wholeMatch(of: /![A-Za-z0-9_=\/+.-]+:[A-Za-z0-9_.:-]+/) != nil
+                && (role == .earlier || main == roomID)
+        }
+    }
+
+    let roomID: String
+    let encrypted: Bool
+    private let marker: Marker?
+
+    /// The full state includes departed members, which the SDK's joined and
+    /// invited member iterator cannot rule out.
+    init?(roomID: String, owner: String, assistant: String, state data: Data,
+          allowAssistantInvite: Bool = false) throws {
         let state = try JSONDecoder().decode([StateEvent].self, from: data)
         let members = state.filter { $0.type == "m.room.member" }
-        let type = state.first { $0.type == "m.room.create" && $0.state_key.isEmpty }?.content.type
-        let history = state.first { $0.type == "m.room.history_visibility" && $0.state_key.isEmpty }?
-            .content.history_visibility
-        let encryption = state.first { $0.type == "m.room.encryption" && $0.state_key.isEmpty }
-        let earlier = state.contains {
-            $0.type == "io.atum.conversation" && $0.state_key.isEmpty
-                && $0.sender == owner && $0.content.role == "earlier"
+        func event(_ type: String) -> StateEvent? {
+            state.first { $0.type == type && $0.state_key.isEmpty }
         }
 
-        let isPrivate = if let encryption {
+        let history = event("m.room.history_visibility")?.content.history_visibility
+        let encryption = event("m.room.encryption")
+        let privateHistory = if let encryption {
             encryption.content.algorithm == "m.megolm.v1.aes-sha2" && history == "joined"
         } else {
             history == "invited" || history == "joined"
         }
-        let companyPrivate = state.contains { $0.type == "io.atum.company_private_cos" && $0.state_key.isEmpty }
-        guard type == "io.atum.assistant", isPrivate, !earlier, !companyPrivate, members.count == 2,
-              Set(members.map(\.state_key)) == [owner, assistantID],
-              members.allSatisfy({ $0.content.membership == "join" }),
-              room.membership() == .joined, room.activeMembersCount() == 2 else {
-            throw VoiceNoteMatrixError.unavailable
+        let assistantMembership = members.first { $0.state_key == assistant }?.content.membership
+        guard owner != assistant, event("m.room.create")?.content.type == "io.atum.assistant", privateHistory,
+              event("io.atum.company_private_cos") == nil, members.count == 2,
+              members.contains(where: { $0.state_key == owner && $0.content.membership == "join" }),
+              assistantMembership == "join" || (allowAssistantInvite && assistantMembership == "invite") else {
+            return nil
         }
+        self.roomID = roomID
+        encrypted = encryption != nil
+        if let event = event("io.atum.conversation"), event.sender == owner,
+           let marker = event.content.marker, marker.isValid(for: roomID) {
+            self.marker = marker
+        } else {
+            self.marker = nil
+        }
+    }
+
+    func admitsTurn(otherRooms: [Self]) -> Bool {
+        guard marker?.role != .earlier else { return false }
+        for other in otherRooms {
+            guard let contender = other.marker, contender.role == .main else { continue }
+            guard let marker, marker.at > contender.at
+                    || (marker.at == contender.at && roomID < other.roomID) else {
+                return false
+            }
+        }
+        return true
     }
 }
 

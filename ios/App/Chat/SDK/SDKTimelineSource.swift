@@ -345,14 +345,16 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         }
     }
 
-    func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?,
+    func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?, verifiedEncrypted: Bool,
               canQueue: @escaping @MainActor @Sendable () -> Bool) async throws {
+        // The SDK upload queue uses this cache. latestEncryptionState() only
+        // fetches an unknown value and cannot repair a stale plaintext entry.
         guard await canQueue(), !isStopped, threadRootID == nil,
-              room.membership() == .joined, let encrypted = Self.cachedEncryption(of: room) else {
+              room.membership() == .joined, Self.cachedEncryption(of: room) == verifiedEncrypted else {
             throw VoiceNoteMatrixError.unavailable
         }
         try Task.checkCancellation()
-        let upload = try VoiceNoteSDKUpload(note: voiceNote, provider: provider, encrypted: encrypted)
+        let upload = try VoiceNoteSDKUpload(note: voiceNote, provider: provider, encrypted: verifiedEncrypted)
         let handle = try timeline.sendAttachment(params: upload.parameters, attachment: upload.kind)
         // join() confirms enqueue in the Rust SDK. After that, upload/send
         // failures belong to the timeline's existing local-echo retry, even

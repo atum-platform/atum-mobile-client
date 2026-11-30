@@ -34,7 +34,7 @@ public protocol ChatTimelineSource: AnyObject, Sendable {
     /// temporary and opaque to the pure module.
     func send(attachment: OutgoingChatAttachment, caption: String?, replyTo eventID: String?) async throws
     /// Queues a voice attachment using the SDK's own media encryption and local echo.
-    func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?,
+    func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?, verifiedEncrypted: Bool,
               canQueue: @escaping @MainActor @Sendable () -> Bool) async throws
     /// `Timeline.edit(eventOrTransactionId:newContent:)`, plain text (B20).
     func edit(_ item: ChatEventRef, text: String) async throws
@@ -82,7 +82,7 @@ public extension ChatTimelineSource {
         throw ChatTimelineMediaError.unsupported
     }
 
-    func send(voiceNote _: OutgoingVoiceNote, provider _: VoiceNoteProvider?,
+    func send(voiceNote _: OutgoingVoiceNote, provider _: VoiceNoteProvider?, verifiedEncrypted _: Bool,
               canQueue _: @escaping @MainActor @Sendable () -> Bool) async throws {
         throw ChatTimelineMediaError.unsupported
     }

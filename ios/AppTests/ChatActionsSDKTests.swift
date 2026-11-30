@@ -94,7 +94,13 @@ final class ChatActionsSDKTests: XCTestCase {
         defer { server.stop() }
         let client = try await fixtureClient(endpoint: endpoint)
         let room = try await client.joinRoomById(roomId: "!fixture:example.test")
-        let timeline = try await room.timeline()
+        let cached = try await room.latestEncryptionState()
+        XCTAssertEqual(cached, .notEncrypted)
+        let mapperRoom = ItemMapperRoom(
+            roomID: room.id(), context: RoomContext(kind: .person, ownUserID: room.ownUserId()),
+            isEncrypted: false, knownNames: [:], catalogBotUserIDs: [], languageCode: "en"
+        )
+        let source = try await SDKTimelineSource.make(room: room, mapperRoom: mapperRoom, aliases: [:])
 
         var bytes = Data(repeating: 0, count: 48)
         bytes.replaceSubrange(0..<4, with: "OggS".utf8)
@@ -103,19 +109,26 @@ final class ChatActionsSDKTests: XCTestCase {
         let waveform: [UInt16] = [20, 240, 35]
         let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: waveform))
         let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
-        let upload = try VoiceNoteSDKUpload(note: note, provider: .groq, encrypted: false)
         let errors = QueueErrorRecorder()
         let errorHandle = client.subscribeToSendQueueStatus(listener: errors)
         defer { errorHandle.cancel() }
 
-        let handle = try timeline.sendAttachment(params: upload.parameters, attachment: upload.kind)
-        try await handle.join()
+        do {
+            try await source.send(voiceNote: note, provider: .groq, verifiedEncrypted: true, canQueue: { true })
+            XCTFail("A stale plaintext cache must not enqueue into a verified encrypted room")
+        } catch VoiceNoteMatrixError.unavailable {
+            XCTAssertNil(server.latestUpload)
+            XCTAssertEqual(server.sendCount, 0)
+        }
+
+        try await source.send(voiceNote: note, provider: .groq, verifiedEncrypted: false, canQueue: { true })
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while server.sendCount == 0, errors.count == 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }
 
         let content = try XCTUnwrap(server.latestSend, "send-queue errors: \(errors.messages)")
+        XCTAssertEqual(server.sendCount, 1)
         XCTAssertEqual(server.latestUpload, bytes)
         XCTAssertEqual(content["msgtype"] as? String, "m.audio")
         XCTAssertEqual(content["body"] as? String, note.filename)

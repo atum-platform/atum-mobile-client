@@ -431,10 +431,10 @@ final class TimelineController {
                                       replyTo: replyToEventID, on: source, woke: logWake)
     }
 
-    func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?,
+    func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?, verifiedEncrypted: Bool,
               canQueue: @escaping @MainActor @Sendable () -> Bool) async throws {
-        try await SendQueueRules.send(voiceNote: voiceNote, provider: provider, on: source,
-                                      canQueue: canQueue, woke: logWake)
+        try await SendQueueRules.send(voiceNote: voiceNote, provider: provider, verifiedEncrypted: verifiedEncrypted,
+                                      on: source, canQueue: canQueue, woke: logWake)
     }
 
     /// B20: people chats only (the core checks).

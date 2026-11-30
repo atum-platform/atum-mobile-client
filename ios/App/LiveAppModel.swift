@@ -3262,10 +3262,12 @@ final class LiveAppModel {
                 }
                 let room = try matrix.room(id: store.roomID)
                 let provider: VoiceNoteProvider?
+                let verifiedEncrypted: Bool
                 switch destination {
                 case .people:
                     let nonPeople = self.knownAgentAndBotUserIDs
                     try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
+                    verifiedEncrypted = try await matrix.voiceNotePeopleEncryption(room)
                     guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
                     provider = nil
                 case let .assistant(userID):
@@ -3275,9 +3277,11 @@ final class LiveAppModel {
                     case let .required(value): return .transcriptionRequired(value)
                     case let .allowed(value): provider = value
                     }
+                    verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
                 }
                 guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
-                try await store.queueVoiceNote(note, provider: provider, isCurrent: isCurrent)
+                try await store.queueVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
+                                               isCurrent: isCurrent)
                 return .queued
             }
         )
