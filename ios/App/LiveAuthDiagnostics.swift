@@ -80,6 +80,17 @@ enum LiveAuthDiagnostics {
     /// Closed classification of an error. It never includes the error's
     /// message, URL, identity or any credential.
     nonisolated static func code(_ error: any Error) -> String {
+        #if DEBUG
+        if let value = error as? MatrixSDKLoginFailure {
+            return switch value {
+            case .unavailable: "sdk_oauth_unavailable"
+            case .clientBuild: "sdk_oauth_build"
+            case .authorization: "sdk_oauth_authorization"
+            case .exchange: "sdk_oauth_exchange"
+            case .session: "sdk_oauth_session"
+            }
+        }
+        #endif
         if let value = error as? MatrixSDKBindingFailure {
             return switch value {
             case .malformed: "matrix_binding_malformed"

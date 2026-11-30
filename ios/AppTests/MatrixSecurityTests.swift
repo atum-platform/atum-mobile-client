@@ -20,6 +20,157 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertThrowsError(try delegate.retrieveSessionFromKeychain(userId: session.userId))
         XCTAssertThrowsError(try delegate.confirmInitialSession(session))
     }
+
+    private enum SDKMatrixAttempt {
+        case gated, cancelled, refused(Int), whoamiMismatch, readyWrite
+    }
+
+    func testSDKMatrixStatusActionsAfterGateCancellationAndBindingFailures() async throws {
+        try await exerciseSDKMatrixStatus([.gated, .cancelled, .refused(401), .refused(403),
+                                          .refused(404), .refused(503), .whoamiMismatch])
+    }
+
+    func testSDKMatrixReadyWriteRoutesStatusRetryToBootstrap() async throws {
+        try await exerciseSDKMatrixStatus([.readyWrite])
+    }
+
+    private func exerciseSDKMatrixStatus(_ scenarios: [SDKMatrixAttempt]) async throws {
+        let device = "FIXTUREDEVICE"
+        let access = "fixture-sdk-matrix-access", refresh = "fixture-sdk-matrix-refresh"
+        for scenario in scenarios {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+            let lock = root.appendingPathComponent("matrix-refresh.lock")
+            let keychain = FixtureSignOutKeychain()
+            let journal = OIDCRevocationJournal(operations: keychain)
+            let archive = StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock)
+            let script = try AuthStageTransport()
+            script.setOnline(true)
+            var attempts = 0
+            var resumed: MatrixCustodyTicket?
+            let fixture = LiveAppModel.AuthFixture(
+                transport: script.transport,
+                reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
+                stores: { generation, clients, metadata in
+                    (MatrixSessionKeychain(generation: generation, clients: clients, metadata: metadata,
+                                           operations: keychain, refreshLockURL: lock),
+                     OIDCDomainKeychain(generation: generation, clients: clients, metadata: metadata,
+                                        operations: keychain))
+                },
+                signIn: { clients, metadata in
+                    let flows = OIDCFlows()
+                    return OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: script.transport) {
+                        try script.authorize($0, flows: flows, failDomainRead: false)
+                    }
+                },
+                prepare: { _, _, _, _ in
+                    XCTFail("The legacy fresh login should not run in the pilot")
+                    throw MatrixCustodyFailure.storageUnavailable
+                },
+                resume: { ticket, _, _, _ in
+                    resumed = ticket
+                    // Stop after proving that real bootstrap reopened the ready record.
+                    throw MatrixCustodyFailure.storageUnavailable
+                }
+            )
+            let attempt: LiveAppModel.SDKMatrixLoginFixture = { onIssued, onCustodyOwnsGrant in
+                attempts += 1
+                if attempts > 1 { throw MASWebAuthFailure.cancelled }
+                if case .cancelled = scenario { throw MASWebAuthFailure.cancelled }
+                let clients = try MASProduction.clients()
+                let metadata = try await MASProduction.metadata(using: script.transport)
+                let installation = try marker.createForExplicitSignIn(generation: UUID())
+                let (store, accountStore) = fixture.stores(installation.generation, clients, metadata)
+                let signIn = fixture.signIn(clients, metadata)
+                let account = try await signIn.stageAccountForSDKBinding(installation: installation, store: accountStore) {}
+                let grant = MatrixSDKGrant(accessToken: access, refreshToken: refresh, userID: "@me:example.org",
+                    deviceID: device, homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix)
+                onIssued(OIDCRevocationGrant(sdkMatrixAccessToken: access, refreshToken: refresh,
+                                             clients: clients, metadata: metadata))
+                let pending = try store.stageSDKGrant(grant, account: account, deviceID: device,
+                    passphrase: store.reserveSDKStore(marker: marker), marker: marker)
+                let status: Int
+                if case let .refused(value) = scenario { status = value } else { status = 200 }
+                let mismatch: Bool
+                if case .whoamiMismatch = scenario { mismatch = true } else { mismatch = false }
+                try script.prepareSDKProof(clients: clients, device: device, status: status, mismatch: mismatch)
+                let proven: MatrixCustodyTicket
+                do {
+                    proven = try await store.proveSDKGrant(pending, account: account, marker: marker,
+                                                          using: script.transport)
+                } catch {
+                    XCTAssertEqual(error as? MatrixSDKBindingFailure, mismatch ? .mismatch : .refused(status))
+                    throw error
+                }
+                guard case .readyWrite = scenario else {
+                    XCTFail("A refused proof was accepted")
+                    throw MatrixSDKBindingFailure.malformed
+                }
+                _ = try await signIn.finishAccountForSDKBinding(matrix: proven, installation: installation,
+                                                              store: accountStore) {}
+                let key = String(Data(repeating: 42, count: 32).base64EncodedString().dropLast())
+                _ = try store.commitPrepared(proven, marker: marker, curve25519: key, ed25519: key,
+                                             onReadyWrite: onCustodyOwnsGrant)
+                throw MatrixCustodyFailure.storageUnavailable
+            }
+            let gateOnly: Bool
+            if case .gated = scenario { gateOnly = true } else { gateOnly = false }
+            let model = LiveAppModel(marker: marker, recovery: MatrixRecoveryKeychain(operations: keychain),
+                localSignOut: nil, strandedArchive: archive, authFixture: fixture, oidcRevocations: journal,
+                sdkMatrixLoginPilot: true, sdkMatrixLoginFixture: gateOnly ? nil : attempt)
+
+            await model.bootstrap()
+            await model.signIn()
+            XCTAssertEqual(model.stage, .unavailable)
+            let original = try marker.load()
+            if case .readyWrite = scenario {
+                await model.retryFromStatus()
+                XCTAssertEqual(resumed?.generation, original?.generation)
+                XCTAssertEqual(resumed?.session.accessToken, access)
+                XCTAssertEqual(try marker.load(), original)
+                XCTAssertEqual(attempts, 1)
+                XCTAssertFalse(try journal.hasPendingRevocations())
+                XCTAssertEqual(script.revocationCalls, 0)
+                continue
+            }
+
+            model.sceneBecameActive()
+            await Task.yield()
+            await model.retryBootstrap()
+            XCTAssertEqual(model.stage, .unavailable)
+            XCTAssertEqual(try marker.load(), original)
+            XCTAssertEqual(attempts, gateOnly ? 0 : 1)
+            if original != nil {
+                // The endpoint refuses both revocations. The exact pair
+                // remains journaled while the status actions are available.
+                await waitFor { script.revocationCalls >= 2 }
+                let data = try XCTUnwrap(keychain.values(service: OIDCRevocationJournal.service)
+                    .first?[kSecValueData as String] as? Data)
+                let saved = try JSONDecoder().decode(OIDCRevocationGrant.self, from: data)
+                XCTAssertEqual(saved.accessToken, access)
+                XCTAssertEqual(saved.refreshToken, refresh)
+            }
+            if gateOnly {
+                XCTAssertEqual(script.discoveryCalls, 0)
+                XCTAssertEqual(script.tokenCalls, 0)
+                XCTAssertTrue(keychain.isEmpty)
+            }
+            if case .refused(503) = scenario {
+                XCTAssertNotNil(original, "Exercise Sign out with the refused grant still installed")
+            } else {
+                await model.retryFromStatus()
+                XCTAssertEqual(attempts, gateOnly ? 0 : 2)
+                XCTAssertNil(try marker.load())
+            }
+            guard case .signedOut = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
+                return XCTFail("The status Sign out action did not reach Welcome")
+            }
+            XCTAssertNil(try marker.load())
+            XCTAssertEqual(model.stage, .signedOut(nil))
+        }
+    }
     #endif
 
     func testSASRequiresMatchingCurrentEmojiAndNativeCompletion() async throws {
@@ -1190,6 +1341,22 @@ private final class AuthStageTransport {
     }
 
     func setOnline(_ value: Bool) { AuthStageProtocol.setOnline(value) }
+
+    func prepareSDKProof(clients: MASPublicClients, device: String, status: Int, mismatch: Bool) throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        let proof = try JSONSerialization.data(withJSONObject: [
+            "issuer": issuer, "subject": "fixture", "clientId": clients.matrix, "deviceId": device,
+            "expiresAt": now + 300, "notBefore": now - 1, "scopeFamily": "matrix"
+        ])
+        let refusal = Data(#"{"error":"matrix_\#(status)"}"#.utf8)
+        AuthStageProtocol.install([
+            MASHTTP.matrixBindingURL: .init(status: status, body: status == 200 ? proof : refusal),
+            MatrixAuthenticatedDevice.whoamiURL: .init(body: try JSONSerialization.data(
+                withJSONObject: ["user_id": mismatch ? "@different:example.org" : "@me:example.org",
+                                 "device_id": device])),
+            URL(string: issuer + "revoke")!: .init(status: 503)
+        ])
+    }
 
     func resumeDomainRead() throws {
         let refresh = try JSONSerialization.data(withJSONObject: [

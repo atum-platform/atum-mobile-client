@@ -444,9 +444,21 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(requests[2].value(forHTTPHeaderField: "Authorization"), "Bearer p2-access-" + fixture.clients.domain)
         XCTAssertEqual(requests[2].value(forHTTPHeaderField: "X-Atum-Matrix-Authorization"), "Bearer sdk-matrix-access")
         XCTAssertEqual(requests[3].value(forHTTPHeaderField: "Authorization"), "Bearer sdk-matrix-access")
-        let ready = try store.commitPrepared(proven, marker: fixture.marker, curve25519: key, ed25519: key)
-        XCTAssertEqual(try store.resume(marker: fixture.marker).session, ready.session)
-        XCTAssertEqual(try store.resumeGrantForRefresh(marker: fixture.marker).expectedScope,
+        // Lose the first read after the successful ready write, then open the
+        // same Keychain from a new owner as on a process restart.
+        operations.loseUpdateReadback = true
+        var wroteReady = false
+        XCTAssertThrowsError(try store.commitPrepared(proven, marker: fixture.marker, curve25519: key, ed25519: key) {
+            wroteReady = true
+        }, "The ready write should succeed and the first read should fail") {
+            XCTAssertEqual($0 as? MatrixRefreshFailure, .keychainLocked)
+        }
+        XCTAssertTrue(wroteReady)
+        let reopened = MatrixSessionKeychain(generation: fixture.installation.generation, clients: fixture.clients,
+                                              metadata: fixture.metadata, operations: operations,
+                                              refreshLockURL: root.appendingPathComponent("matrix-refresh.lock"))
+        XCTAssertEqual(try reopened.resume(marker: fixture.marker).session, proven.session)
+        XCTAssertEqual(try reopened.resumeGrantForRefresh(marker: fixture.marker).expectedScope,
                        "openid urn:matrix:client:api:* urn:matrix:client:device:P2-DEVICE")
     }
 
@@ -469,7 +481,9 @@ final class OIDCSignInTests: XCTestCase {
             (try fixture.sdkBinding(), 200, whoamiMismatch, .mismatch),
             (try fixture.sdkBinding(), 200, userMismatch, .mismatch),
             (Data(#"{"error":"matrix_401"}"#.utf8), 401, Data(), .refused(401)),
-            (Data(#"{"error":"matrix_404"}"#.utf8), 404, Data(), .refused(404))
+            (Data(#"{"error":"matrix_403"}"#.utf8), 403, Data(), .refused(403)),
+            (Data(#"{"error":"matrix_404"}"#.utf8), 404, Data(), .refused(404)),
+            (Data(#"{"error":"matrix_503"}"#.utf8), 503, Data(), .refused(503))
         ]
         for (proof, status, whoami, failure) in cases {
             MASProtocol.state.reset()
@@ -515,7 +529,7 @@ final class OIDCSignInTests: XCTestCase {
         do {
             _ = try await store.proveSDKGrant(pending, account: account, marker: fixture.marker, using: fixture.transport)
             XCTFail("A write without readback released a proven ticket")
-        } catch { XCTAssertEqual(error as? MatrixCustodyFailure, .storageUnavailable) }
+        } catch { XCTAssertEqual(error as? MatrixRefreshFailure, .keychainLocked) }
         XCTAssertThrowsError(try store.resume(marker: fixture.marker))
     }
 

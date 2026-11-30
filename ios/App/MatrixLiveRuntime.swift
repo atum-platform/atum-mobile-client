@@ -10,6 +10,12 @@ enum MatrixLiveRuntimeFailure: Error {
     case founderUnavailable
 }
 
+#if DEBUG
+enum MatrixSDKLoginFailure: Error, Equatable {
+    case unavailable, clientBuild, authorization, exchange, session
+}
+#endif
+
 enum MatrixLiveRecoveryStatus: Equatable, Sendable {
     case unknown
     case ready
@@ -135,12 +141,27 @@ final class MatrixLiveRuntime {
     }
 
     #if DEBUG
+    // The bridge must pin the validated endpoints, handle an ambiguous code
+    // spend, and report the pair only after durable cleanup custody readback.
+    typealias SDKOAuthExchange = @MainActor (
+        _ client: Client, _ callback: URL, _ metadata: MASMetadata,
+        _ onIssued: (_ accessToken: String, _ refreshToken: String?) -> Void
+    ) async throws -> Void
+
+    static func requireSDKOAuthExchange() throws -> SDKOAuthExchange {
+        // The pinned FFI exposes neither endpoint binding nor pre-whoami
+        // custody. This gate is checked before starting the account browser.
+        throw MatrixSDKLoginFailure.unavailable
+    }
+
     static func createFromSDK(deviceID: String, account: OIDCVerifiedGrant,
                               clients: MASPublicClients, metadata: MASMetadata, presenter: MASWebAuthPresenter,
-                              transport: MASHTTP, revocations: OIDCRevocationJournal,
+                              transport: MASHTTP,
                               installation: OIDCInstallation, store: MatrixSessionKeychain,
                               marker: OIDCInstallationMarker, recoveryStore: MatrixRecoveryKeychain,
                               directories: MatrixStoreDirectory, reader: MatrixSessionReader,
+                              exchange: SDKOAuthExchange, onIssued: (OIDCRevocationGrant) -> Void,
+                              onCustodyOwnsGrant: () -> Void,
                               finishAccount: (MatrixCustodyTicket) async throws -> OIDCDomainSignIn
     ) async throws -> (MatrixLiveRuntime, OIDCDomainSignIn) {
         try await transport.requireMatrixOAuthMetadata(metadata)
@@ -149,28 +170,41 @@ final class MatrixLiveRuntime {
         let passphrase = try store.reserveSDKStore(marker: marker)
         let paths = try directories.createPrepared(generation: installation.generation)
         let delegate = MatrixLiveSessionDelegate(session: nil)
-        let (client, searchAvailable) = try await build(paths: paths, homeserver: homeserver,
-            passphrase: passphrase, generation: installation.generation, delegate: delegate)
+        let (client, searchAvailable): (Client, Bool)
+        do {
+            (client, searchAvailable) = try await build(paths: paths, homeserver: homeserver,
+                passphrase: passphrase, generation: installation.generation, delegate: delegate)
+        } catch { throw sdkLoginError(error, as: .clientBuild) }
         guard client.homeserver() == homeserver else { throw OIDCFailure.invalidConfiguration }
         let config = OAuthConfiguration(clientName: "Atum", redirectUri: MASPublicClients.callback.absoluteString,
             clientUri: homeserver, logoUri: nil, tosUri: nil, policyUri: nil,
             staticRegistrations: [homeserver: clients.matrix, metadata.issuer: clients.matrix])
-        let authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
+        let authorization: OAuthAuthorizationData
+        do {
+            authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
                                                          deviceId: deviceID, additionalScopes: ["openid"])
-        var submitted = false
+        } catch { throw sdkLoginError(error, as: .authorization) }
+        var issuedPair: (access: String, refresh: String?)?
+        var committing: MatrixCustodyTicket?
+        var custodyOwnsGrant = false
         do {
             let (url, state) = try checkedSDKAuthorizationURL(authorization.loginUrl(), deviceID: deviceID,
                                                                clientID: clients.matrix, endpoint: metadata.authorizationEndpoint)
             let callback = try await presenter.authorizeSDK(url, state: state, issuer: metadata.issuer)
             try Task.checkCancellation()
             guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
-            submitted = true
-            try await client.loginWithOauthCallback(callbackUrl: callback.absoluteString)
-            let session = try client.session()
+            do {
+                try await exchange(client, callback, metadata) { access, refresh in
+                    issuedPair = (access, refresh)
+                    onIssued(OIDCRevocationGrant(sdkMatrixAccessToken: access,
+                        refreshToken: refresh, clients: clients, metadata: metadata))
+                }
+            } catch { throw sdkLoginError(error, as: .exchange) }
+            let session = try sdkLoginSession(client)
             guard let refresh = session.refreshToken, let oauthData = session.oauthData,
+                  session.accessToken == issuedPair?.access, refresh == issuedPair?.refresh,
                   let registration = try? JSONDecoder().decode([String: String].self, from: Data(oauthData.utf8)),
-                  registration == ["client_id": clients.matrix], session.slidingSyncVersion == .native,
-                  try client.userId() == session.userId, try client.deviceId() == session.deviceId else {
+                  registration == ["client_id": clients.matrix], session.slidingSyncVersion == .native else {
                 throw MatrixSDKBindingFailure.mismatch
             }
             let grant = MatrixSDKGrant(accessToken: session.accessToken, refreshToken: refresh, userID: session.userId,
@@ -180,37 +214,50 @@ final class MatrixLiveRuntime {
             let proven = try await store.proveSDKGrant(pending, account: account, marker: marker, using: transport)
             let domain = try await finishAccount(proven)
             try Task.checkCancellation()
-            guard try client.session() == session,
+            guard try sdkLoginSession(client) == session,
                   let curve = await client.encryption().curve25519Key(),
                   let ed = await client.encryption().ed25519Key() else { throw MatrixLiveRuntimeFailure.identityMismatch }
             _ = try directories.requireExisting(generation: installation.generation)
             try Task.checkCancellation()
             try delegate.confirmInitialSession(session)
-            let ready = try store.commitPrepared(proven, marker: marker, curve25519: curve, ed25519: ed)
+            committing = proven
+            let ready = try store.commitPrepared(proven, marker: marker, curve25519: curve, ed25519: ed) {
+                custodyOwnsGrant = true
+                onCustodyOwnsGrant()
+            }
             try delegate.activate(reader: reader, ticket: ready)
             try delegate.requireCurrent()
             let runtime = MatrixLiveRuntime(client: client, ticket: ready, isLocalSearchAvailable: searchAvailable,
                 reader: reader, delegate: delegate, sessionStore: store, marker: marker, recoveryStore: recoveryStore)
             return (runtime, domain)
         } catch {
-            let shouldLogOut = submitted
-            await Task {
+            delegate.fenceSDKLogin()
+            Task {
                 await client.abortOauthAuth(authorizationData: authorization)
-                if shouldLogOut {
-                    // Even when SDK whoami failed before session() can expose
-                    // tokens, the SDK may still have the pair for OAuth logout.
-                    if let session = try? client.session() {
-                        await revocations.cleanUp(OIDCRevocationGrant(sdkMatrixAccessToken: session.accessToken,
-                            refreshToken: session.refreshToken, clients: clients, metadata: metadata),
-                            metadata: metadata, using: transport)
-                    }
-                    do { try await client.logout() }
-                    catch { LiveAuthDiagnostics.record(phase: "sdk_matrix_logout", error: error) }
-                }
                 try? await client.pause()
-            }.value
+            }
+            // An ambiguous ready write also belongs to bootstrap until a
+            // fresh read proves that the exact prepared record still owns it.
+            if !custodyOwnsGrant, let committing, !store.stillOwnsUncommittedGrant(committing, marker: marker) {
+                onCustodyOwnsGrant()
+            }
             throw error
         }
+    }
+
+    private static func sdkLoginSession(_ client: Client) throws -> Session {
+        do {
+            let session = try client.session()
+            guard try client.userId() == session.userId, try client.deviceId() == session.deviceId else {
+                throw MatrixSDKLoginFailure.session
+            }
+            return session
+        } catch { throw sdkLoginError(error, as: .session) }
+    }
+
+    private static func sdkLoginError(_ error: any Error, as failure: MatrixSDKLoginFailure) -> any Error {
+        if error is CancellationError || Task.isCancelled { return CancellationError() }
+        return failure
     }
 
     private static func checkedSDKAuthorizationURL(_ raw: String, deviceID: String, clientID: String,
@@ -1127,6 +1174,14 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
                 throw MatrixLiveRuntimeFailure.unexpectedSessionMutation
             }
             self.session = session
+        }
+    }
+
+    func fenceSDKLogin() {
+        lock.withLock {
+            session = nil
+            authority = nil
+            unexpectedMutation = true
         }
     }
     #endif
