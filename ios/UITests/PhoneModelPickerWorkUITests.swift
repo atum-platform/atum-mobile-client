@@ -39,7 +39,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         let saved = reveal(app, opus)
         XCTAssertTrue(saved.isSelected, "the saved Work model must be checked")
         XCTAssertEqual(saved.value as? String, "Đang dùng")
-        XCTAssertTrue(element(app, "phone.model.work.claude-plan").exists, "the plan's Work section")
+        XCTAssertTrue(element(app, "phone.model.section.claude-plan").exists, "the plan's provider section")
         let atum = element(app, "phone.model.row.nguyet-thuc")
         if atum.exists {
             XCTAssertFalse(atum.isSelected, "no cloud row is Current while a Work model answers")
@@ -48,14 +48,17 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         XCTAssertTrue(writes().isEmpty, "opening the chip and picker wrote: \(writes())")
         keepScreenshot("picker-work-\(tag)", of: app)
 
+        // T3: a tap stages the model; nothing is written until Save.
         reveal(app, sonnet).tap()
+        XCTAssertTrue(waitFor(3) { self.element(app, self.sonnet).isSelected })
+        XCTAssertTrue(writes().isEmpty, "staging a model wrote: \(writes())")
+        keepScreenshot("picker-work-staged-\(tag)", of: app)
+        element(app, "phone.model.confirm").tap()
         XCTAssertTrue(waitFor(10) { self.writes().last == "work claude claude-sonnet-5-5 5" },
                       "the Work pick did not reach the scripted write: \(writes())")
         XCTAssertFalse(writes().contains { $0.hasPrefix("saved ") }, "a Work pick wrote a cloud choice")
-        XCTAssertTrue(waitFor(10) { self.element(app, self.sonnet).isSelected })
-        keepScreenshot("picker-work-picked-\(tag)", of: app)
-
-        element(app, "composer.model.close").tap()
+        // A landed Save closes the sheet, as T3's does.
+        XCTAssertTrue(waitFor(10) { !self.element(app, self.sonnet).exists }, "the sheet stayed open")
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Sonnet 5.5") }, "chip: \(chip.label)")
         keepScreenshot("chip-picked-\(tag)", of: app)
     }
@@ -70,17 +73,17 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         let hard = reveal(app, "phone.model.row.nhat-thuc")
         XCTAssertTrue(writes().isEmpty, "opening the picker wrote: \(writes())")
         hard.tap()
+        XCTAssertTrue(writes().isEmpty, "staging a model wrote: \(writes())")
+        element(app, "phone.model.confirm").tap()
         XCTAssertTrue(waitFor(10) { self.writes().contains { $0.hasPrefix("destination cloud nhat-thuc") } },
                       "the owner's cloud pick was not written: \(writes())")
         XCTAssertTrue(waitFor(10) { self.writes().contains { $0.hasPrefix("work cleared") } })
-        // The eligibility reread can briefly remove these lazy rows.
+        XCTAssertTrue(waitFor(10) { !chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
+        // Reopened, the cleared Work model no longer reads as Current.
+        chip.tap()
         let cleared = reveal(app, opus)
         XCTAssertTrue(waitFor(10) { cleared.exists && !cleared.isSelected },
                       "the cleared Work model still reads as Current")
-        let close = element(app, "composer.model.close")
-        XCTAssertTrue(waitFor(10) { close.isEnabled })
-        close.tap()
-        XCTAssertTrue(waitFor(10) { !chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
     }
 
     @MainActor

@@ -648,6 +648,18 @@ public enum PhoneModelPickerProjection {
         return Thinking(model: offer.alias, levels: levels, current: snapshot.currentEffort)
     }
 
+    /// The levels a staged (not yet saved) Atum model offers, for T3's Options
+    /// section, which shows the staged model's own options
+    /// (`ThreadSettingsSheet.tsx:526-531`). It starts at the level a pick of
+    /// that model writes today (`selectionEffort`). Nil when the offer does not
+    /// list the model as ready, or it has one level only.
+    public static func stagedThinking(_ snapshot: ManagedModelSnapshot, model: String) -> Thinking? {
+        guard let offer = snapshot.models.first(where: { $0.alias == model }),
+              offer.eligibility == .ready, offer.efforts.count > 1,
+              let start = offer.selectionEffort else { return nil }
+        return Thinking(model: offer.alias, levels: offer.efforts, current: start)
+    }
+
     /// The offer can drive thinking only when its choice agrees with the
     /// selected Atum row. The offer and destination have separate revisions.
     public static func conversationThinking(offer: ManagedModelSnapshot,
@@ -768,6 +780,22 @@ extension PhoneModelPickerProjection {
         guard let cloud, isKnownChipName(cloud.name) else { return last }
         if destinationIsRemembered { return last ?? .remembered(cloud.name) }
         return picked || settled ? .cloud(cloud) : last
+    }
+
+    /// The reasoning level the chip summarises after the name (T3 Code
+    /// `ComposerModelControl.tsx:27-43`): the Work selection's own level, or
+    /// the offer's level for the Atum model it names. Nil for a subscription,
+    /// a remembered face, or an offer that names another model.
+    public static func chipEffort(_ shown: ChipShown?, offer: ManagedModelSnapshot?) -> ManagedModelEffort? {
+        switch shown {
+        case let .work(face)?:
+            return face.selection.effort
+        case let .cloud(face)?:
+            guard face.source == .atum, let offer, offer.choice.model == face.model else { return nil }
+            return offer.currentEffort
+        case .remembered?, nil:
+            return nil
+        }
     }
 
     public static func isKnownChipName(_ name: String) -> Bool {

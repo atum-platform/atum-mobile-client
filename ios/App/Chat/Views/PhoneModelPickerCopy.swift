@@ -4,7 +4,6 @@ import Foundation
 
 /// The model picker's keys in the pinned atum-app catalog.
 enum PhonePickerCopyKey: String, CaseIterable {
-    case accountFilter = "src.matrix.model-picker-copy.COPY.accountFilter"
     case atumProvider = "src.matrix.model-picker-copy.COPY.atumProvider"
     case backToAtum = "src.matrix.model-picker-copy.COPY.backToAtum"
     case changesCloudAssistant = "src.matrix.model-picker-copy.COPY.changesCloudAssistant"
@@ -12,7 +11,6 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case clearSearch = "src.matrix.model-picker-copy.COPY.clearSearch"
     case cloud = "src.matrix.model-picker-copy.COPY.cloud"
     case current = "src.matrix.model-picker-copy.COPY.current"
-    case effort = "src.matrix.model-picker-copy.COPY.effort"
     case effortProtons = "src.matrix.model-picker-copy.COPY.effortProtons"
     case favorite = "src.matrix.model-picker-copy.COPY.favorite"
     case favoritesEmpty = "src.matrix.model-picker-copy.COPY.favoritesEmpty"
@@ -37,9 +35,7 @@ enum PhonePickerCopyKey: String, CaseIterable {
     // `desktop-model-picker-t3-layout` adds these to its table; they are not in
     // this pin yet, so `PhoneModelPickerPendingCopy` answers with the desktop's
     // own values until the next `export:mobile` pin carries them.
-    case allConnections = "src.matrix.model-picker-copy.COPY.allConnections"
     case badgeDefault = "src.matrix.model-picker-copy.COPY.badgeDefault"
-    case defaultsAndFavorites = "src.matrix.model-picker-copy.COPY.defaultsAndFavorites"
     case favoritesOnly = "src.matrix.model-picker-copy.COPY.favoritesOnly"
     case filter = "src.matrix.model-picker-copy.COPY.filter"
     case filterWith = "src.matrix.model-picker-copy.COPY.filterWith"
@@ -53,11 +49,17 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case taglineFlagship = "src.matrix.model-picker-copy.COPY.taglineFlagship"
     case subscriptions = "src.matrix.model-picker-copy.COPY.subscriptions"
 
-    // The short list's control (owner, 2026-11-29). Phone-first: the desktop
-    // export needs these two keys in the next wave; until then the pending
-    // table below carries every shipped locale's words.
-    case showAllModels = "src.matrix.model-picker-copy.COPY.showAllModels"
-    case showFewerModels = "src.matrix.model-picker-copy.COPY.showFewerModels"
+    // T3 Code's picker chrome (r17, owner 2026-11-30: the picker follows T3
+    // Code). Phone-first: the desktop export needs these keys in the next
+    // wave; until then the pending table below carries every shipped locale's
+    // words. The reasoning words themselves are T3's English and are not copy
+    // (`PhoneModelPickerCatalog.effortLabel`).
+    case options = "src.matrix.model-picker-copy.COPY.options"
+    case provider = "src.matrix.model-picker-copy.COPY.provider"
+    case allProviders = "src.matrix.model-picker-copy.COPY.allProviders"
+    case save = "src.matrix.model-picker-copy.COPY.save"
+    case done = "src.matrix.model-picker-copy.COPY.done"
+    case unavailable = "src.matrix.model-picker-copy.COPY.unavailable"
     /// One model whose name is not known yet (the chip, the card's Model row,
     /// an Atum row): desktop #186 `COPY.modelLoading`, not in the export yet.
     case modelLoading = "src.matrix.model-picker-copy.COPY.modelLoading"
@@ -129,20 +131,11 @@ struct PhoneModelPickerCopy {
         }
     }
 
-    /// The same Thinking labels used by the desktop picker (`COPY.efforts.*`,
-    /// from `model-picker-labels.json`). The wave 4f pin carries all seven.
+    /// T3 Code's word for a reasoning level ("Low", "Medium", "High", "Extra
+    /// High", "Max", …), English in every locale as T3 shows it (r17). The
+    /// pin's `COPY.efforts.*` ("Quick / Balanced / Thorough") is no longer drawn.
     func effortName(_ level: ManagedModelEffort) -> String {
-        design.text(Self.effortKey(level))
-    }
-
-    nonisolated static func effortKey(_ level: ManagedModelEffort) -> String {
-        "src.matrix.model-picker-copy.COPY.efforts." + level.rawValue
-    }
-
-    /// The desktop exports help for the three Atum levels.
-    func effortHelp(_ level: ManagedModelEffort) -> String? {
-        let key = "src.matrix.model-picker-copy.COPY.effortHelp." + level.rawValue
-        return design.copy.contains(key) ? design.text(key) : nil
+        PhoneModelPickerCatalog.effortLabel(level)
     }
 }
 
@@ -153,16 +146,14 @@ struct PhoneModelPickerCopy {
 /// in the session log; nothing here is hand-edited into `ios/Vendor/AtumDesign`.
 enum PhoneModelPickerPendingCopy {
     static let keys: [PhonePickerCopyKey] = [
-        .allConnections, .badgeDefault, .defaultsAndFavorites, .favoritesOnly, .filter, .filterWith,
+        .badgeDefault, .favoritesOnly, .filter, .filterWith,
         .taglineEveryday, .taglineHard, .taglineFlagship, .subscriptions,
-        .showAllModels, .showFewerModels, .modelLoading,
+        .options, .provider, .allProviders, .save, .done, .unavailable, .modelLoading,
     ]
 
     private static let tables: [String: [PhonePickerCopyKey: String]] = [
         "en": [
-            .allConnections: "All connections",
             .badgeDefault: "Default",
-            .defaultsAndFavorites: "Defaults & favorites",
             .favoritesOnly: "Favorites only",
             .filter: "Filter",
             .filterWith: "Filter: %1$@",
@@ -170,14 +161,16 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "Good for hard tasks",
             .taglineFlagship: "The most powerful model",
             .subscriptions: "Subscriptions",
-            .showAllModels: "Show all models",
-            .showFewerModels: "Show fewer models",
+            .options: "Options",
+            .provider: "Provider",
+            .allProviders: "All providers",
+            .save: "Save",
+            .done: "Done",
+            .unavailable: "Unavailable",
             .modelLoading: "Loading model…",
         ],
         "vi": [
-            .allConnections: "Mọi kết nối",
             .badgeDefault: "Mặc định",
-            .defaultsAndFavorites: "Mặc định & yêu thích",
             .favoritesOnly: "Chỉ yêu thích",
             .filter: "Lọc",
             .filterWith: "Lọc: %1$@",
@@ -185,14 +178,16 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "Phù hợp với tác vụ khó khăn",
             .taglineFlagship: "Mô hình quyền năng nhất",
             .subscriptions: "Gói đăng ký",
-            .showAllModels: "Hiện tất cả mô hình",
-            .showFewerModels: "Ẩn bớt mô hình",
+            .options: "Tùy chọn",
+            .provider: "Nhà cung cấp",
+            .allProviders: "Mọi nhà cung cấp",
+            .save: "Lưu",
+            .done: "Xong",
+            .unavailable: "Không khả dụng",
             .modelLoading: "Đang tải mô hình…",
         ],
         "ja": [
-            .allConnections: "すべての接続",
             .badgeDefault: "デフォルト",
-            .defaultsAndFavorites: "デフォルトとお気に入り",
             .favoritesOnly: "お気に入りのみ",
             .filter: "フィルター",
             .filterWith: "フィルター: %1$@",
@@ -200,14 +195,16 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "難しいタスクに適しています",
             .taglineFlagship: "最も強力なモデル",
             .subscriptions: "サブスクリプション",
-            .showAllModels: "すべてのモデルを表示",
-            .showFewerModels: "表示するモデルを減らす",
+            .options: "オプション",
+            .provider: "プロバイダー",
+            .allProviders: "すべてのプロバイダー",
+            .save: "保存",
+            .done: "完了",
+            .unavailable: "利用不可",
             .modelLoading: "モデルを読み込んでいます…",
         ],
         "zh": [
-            .allConnections: "所有连接",
             .badgeDefault: "默认",
-            .defaultsAndFavorites: "默认与收藏",
             .favoritesOnly: "仅看收藏",
             .filter: "筛选",
             .filterWith: "筛选：%1$@",
@@ -215,14 +212,16 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "适合困难任务",
             .taglineFlagship: "最强大的模型",
             .subscriptions: "订阅",
-            .showAllModels: "显示所有模型",
-            .showFewerModels: "收起部分模型",
+            .options: "选项",
+            .provider: "提供方",
+            .allProviders: "所有提供方",
+            .save: "保存",
+            .done: "完成",
+            .unavailable: "不可用",
             .modelLoading: "正在加载模型…",
         ],
         "zh-Hant": [
-            .allConnections: "所有連接",
             .badgeDefault: "預設",
-            .defaultsAndFavorites: "預設與收藏",
             .favoritesOnly: "僅看收藏",
             .filter: "篩選",
             .filterWith: "篩選：%1$@",
@@ -230,8 +229,12 @@ enum PhoneModelPickerPendingCopy {
             .taglineHard: "適合困難任務",
             .taglineFlagship: "最強大的模型",
             .subscriptions: "訂閱",
-            .showAllModels: "顯示所有模型",
-            .showFewerModels: "收起部分模型",
+            .options: "選項",
+            .provider: "提供者",
+            .allProviders: "所有提供者",
+            .save: "儲存",
+            .done: "完成",
+            .unavailable: "無法使用",
             .modelLoading: "正在載入模型…",
         ],
     ]

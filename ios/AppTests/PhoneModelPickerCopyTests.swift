@@ -45,21 +45,25 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         XCTAssertFalse(try pin.text(key.rawValue, locale: "en").contains("only"))
     }
 
-    /// Every Thinking level reads its `COPY.efforts.*` label from the pin
-    /// (wave 4f), in every locale, never a pending table or the raw level.
-    func testEveryThinkingLevelIsNamedByThePin() throws {
+    /// r17: every reasoning level reads T3 Code's own English word, the same
+    /// in every locale (T3 shows the provider's labels as sent). The pin's
+    /// desktop words ("Quick / Balanced / Thorough") are never drawn.
+    @MainActor
+    func testEveryReasoningLevelReadsT3sWordInEveryLocale() throws {
         let pin = try AtumCopy()
+        let expected: [ManagedModelEffort: String] = [
+            .none: "None", .minimal: "Minimal", .low: "Low", .medium: "Medium",
+            .high: "High", .xhigh: "Extra High", .max: "Max",
+        ]
+        let copy = PhoneModelPickerCopy(design: try LiveDesign())
         for level in ManagedModelEffort.allCases {
-            let key = PhoneModelPickerCopy.effortKey(level)
-            XCTAssertTrue(pin.contains(key), "\(level)")
-            for locale in pin.locales {
-                let name = try pin.text(key, locale: locale)
-                XCTAssertFalse(name.isEmpty, "\(locale) \(level)")
-                XCTAssertNotEqual(name, level.rawValue, "\(locale) \(level)")
+            XCTAssertEqual(copy.effortName(level), expected[level], "\(level)")
+            let desktop = "src.matrix.model-picker-copy.COPY.efforts." + level.rawValue
+            for locale in pin.locales where pin.contains(desktop) {
+                XCTAssertNotEqual(copy.effortName(level), try pin.text(desktop, locale: locale),
+                                  "\(locale) \(level) still reads the desktop's invented name")
             }
         }
-        XCTAssertEqual(try pin.text(PhoneModelPickerCopy.effortKey(.xhigh), locale: "en"), "Extra thorough")
-        XCTAssertEqual(try pin.text(PhoneModelPickerCopy.effortKey(.minimal), locale: "vi"), "Tức thì")
     }
 
     func testPendingCopyIsWrittenInEveryLocaleThePinSupports() throws {
@@ -84,21 +88,23 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.filter, locale: "vi"), "Lọc")
     }
 
-    /// The short list's control is phone-first: every shipped locale carries
-    /// its words until the desktop export does (next wave).
-    func testTheShowAllControlIsLocalizedInEveryShippedLocale() {
-        let expected: [String: (String, String, String)] = [
-            "en": ("Show all models", "Show fewer models", "Loading model…"),
-            "vi": ("Hiện tất cả mô hình", "Ẩn bớt mô hình", "Đang tải mô hình…"),
-            "ja": ("すべてのモデルを表示", "表示するモデルを減らす", "モデルを読み込んでいます…"),
-            "zh": ("显示所有模型", "收起部分模型", "正在加载模型…"),
-            "zh-Hant": ("顯示所有模型", "收起部分模型", "正在載入模型…"),
+    /// T3's picker chrome is phone-first: every shipped locale carries its
+    /// words until the desktop export does (next wave).
+    func testT3sPickerChromeIsLocalizedInEveryShippedLocale() {
+        let expected: [String: [String]] = [
+            "en": ["Options", "Provider", "All providers", "Save", "Done", "Unavailable", "Loading model…"],
+            "vi": ["Tùy chọn", "Nhà cung cấp", "Mọi nhà cung cấp", "Lưu", "Xong", "Không khả dụng",
+                   "Đang tải mô hình…"],
+            "ja": ["オプション", "プロバイダー", "すべてのプロバイダー", "保存", "完了", "利用不可",
+                   "モデルを読み込んでいます…"],
+            "zh": ["选项", "提供方", "所有提供方", "保存", "完成", "不可用", "正在加载模型…"],
+            "zh-Hant": ["選項", "提供者", "所有提供者", "儲存", "完成", "無法使用", "正在載入模型…"],
         ]
+        let keys: [PhonePickerCopyKey] = [.options, .provider, .allProviders, .save, .done, .unavailable,
+                                          .modelLoading]
         XCTAssertEqual(Set(PhoneModelPickerPendingCopy.locales), Set(expected.keys))
         for (locale, words) in expected {
-            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.showAllModels, locale: locale), words.0, locale)
-            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.showFewerModels, locale: locale), words.1, locale)
-            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.modelLoading, locale: locale), words.2, locale)
+            XCTAssertEqual(keys.map { PhoneModelPickerPendingCopy.text($0, locale: locale) }, words, locale)
         }
     }
 
@@ -118,8 +124,7 @@ final class PhoneModelPickerCopyTests: XCTestCase {
     }
 
     func testALocaleWithoutATableReadsEnglishNeverTheKey() {
-        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.defaultsAndFavorites, locale: "fr"),
-                       "Defaults & favorites")
+        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.allProviders, locale: "fr"), "All providers")
     }
 
     func testAPendingKeyThePinLaterCarriesSaysTheSameThing() throws {
@@ -161,16 +166,12 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         for key in PhoneModelPickerStateCopyKey.allCases {
             XCTAssertFalse(copy.state(key).isEmpty, "\(key)")
         }
-        // Every Thinking level has a name. The pin includes help for Atum's levels.
+        // Every reasoning level has T3's word.
         for level in ManagedModelEffort.allCases {
             XCTAssertFalse(copy.effortName(level).isEmpty, "\(level)")
         }
-        for level in [ManagedModelEffort.low, .medium, .high] {
-            XCTAssertFalse(try XCTUnwrap(copy.effortHelp(level)).isEmpty, "\(level)")
-        }
         // The words the section headers and read-only rows borrow from the pin.
-        for key in ["desktop.common.expand", "desktop.common.collapse",
-                    "src.matrix.workbench-copy.copy.viewOnly"] {
+        for key in ["desktop.common.expand", "desktop.common.collapse"] {
             XCTAssertFalse(design.text(key).isEmpty, key)
         }
     }

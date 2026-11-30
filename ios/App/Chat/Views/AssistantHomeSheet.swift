@@ -382,7 +382,7 @@ private struct AssistantHomeMoveSheet: View {
             destinationID: home.destinationID, rows: rows,
             context: home == .cloud ? .cloudAssistant : .mac,
             savingRowID: modelSavingRowID, saveFailed: modelSaveFailed
-        ) { row in choose(row, home: home, value: value) }
+        ) { row, _ in choose(row, home: home, value: value) }
         .phoneScreenName(copy.text(.chooseModel))
     }
 

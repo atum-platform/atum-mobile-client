@@ -323,6 +323,10 @@ struct PhoneConversationModelPicker: View {
                     savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     thinking: thinking,
+                    stagedThinking: { row in
+                        guard row.source == .atum, !row.isSubscription, let snapshot else { return nil }
+                        return PhoneModelPickerProjection.stagedThinking(snapshot, model: row.model)
+                    },
                     savingEffort: savingEffort ?? workSaving?.effort,
                     showsEffortCost: answeringWork == nil,
                     selectEffort: { level in
@@ -340,7 +344,7 @@ struct PhoneConversationModelPicker: View {
                     // Every picker load refreshes the destination, offer and
                     // account sources together under one bounded budget.
                     retry: { _ in Task { await load() } },
-                    select: choose
+                    select: { row, effort in choose(row, effort: effort) }
                 )
             } else if unavailable {
                 ContentUnavailableView(copy(.modelsUnavailable), image: symbol(.globe))
@@ -358,7 +362,9 @@ struct PhoneConversationModelPicker: View {
         .interactiveDismissDisabled(saving)
         .toolbar {
             if let onClose {
-                ToolbarItem(placement: .topBarTrailing) {
+                // T3 Code puts the sheet's close at the leading edge and its
+                // Save / Done check at the trailing one (`AppBar.tsx:219-226`).
+                ToolbarItem(placement: .topBarLeading) {
                     Button(action: onClose) { AtumVisualSystem(design: design).barIcon(.close) }
                         .disabled(saving)
                         .accessibilityLabel(ChatCopy.text(design, .dismiss))
@@ -449,22 +455,30 @@ struct PhoneConversationModelPicker: View {
         return result
     }
 
-    private func choose(_ row: PhoneModelPickerProjection.Row) {
+    /// A staged row's Save. `chosen` is the reasoning level picked for it
+    /// before saving (T3 stages a model's options with it); nil, or a level
+    /// the offer does not list for that model, writes the level a pick of it
+    /// always wrote. The write itself is unchanged.
+    private func choose(_ row: PhoneModelPickerProjection.Row, effort chosen: ManagedModelEffort? = nil) {
         guard workSaving == nil else { return }
         if row.isSubscription { return chooseSubscription(row) }
         let model = row.model
         guard savingRowID == nil, savingEffort == nil, atumWritable, !row.namePending, row.source == .atum,
               rows.contains(where: { $0.stableID == row.stableID && $0.selectable && !$0.selected }) else { return }
+        let offered = snapshot?.models.first(where: { $0.alias == model })
+        let staged = chosen.flatMap { offered?.efforts.contains($0) == true ? $0 : nil }
         // The destination write replaces an explicitly saved cloud subscription.
         if let destination = destinationRead.readySnapshot,
            destination.choice(for: cloudDestination)?.source.isSubscription == true {
-            let effort = snapshot?.models.first(where: { $0.alias == model })?.selectionEffort
+            // The destination contract writes low, medium or high only.
+            let destinationLevel = staged.flatMap { [.low, .medium, .high].contains($0) ? $0 : nil }
+            let effort = destinationLevel ?? offered?.selectionEffort
             savingRow = row
             saveDestination(destination, model: model, effort: effort)
             return
         }
-        if let snapshot, let offer = snapshot.models.first(where: { $0.alias == model }) {
-            guard offer.eligibility == .ready, let effort = offer.selectionEffort else { return }
+        if let snapshot, let offer = offered {
+            guard offer.eligibility == .ready, let effort = staged ?? offer.selectionEffort else { return }
             savingRow = row
             save(snapshot, model: model, effort: effort)
             return
@@ -794,7 +808,7 @@ struct PhoneModelDestinationsPicker: View {
                     handoffs: handoffs,
                     work: workRows,
                     retry: { _ in Task { await load() } },
-                    select: choose
+                    select: { row, _ in choose(row) }
                 )
             } else if destinationReadState == .unavailable {
                 ContentUnavailableView(copy(.modelsUnavailable), image: symbol(.globe))

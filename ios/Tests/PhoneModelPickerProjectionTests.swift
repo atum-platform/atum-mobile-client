@@ -314,6 +314,36 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         XCTAssertEqual(thinking.current, .high)
     }
 
+    // r17 (T3 Code): a staged model's own levels, and the chip's summary.
+
+    func testAStagedModelOffersItsOwnLevelsStartingAtTheLevelAPickWrites() throws {
+        let snapshot = try readySnapshot(effort: "high", efforts: ["low", "medium", "high", "max"])
+        let staged = try XCTUnwrap(PhoneModelPickerProjection.stagedThinking(snapshot, model: "nguyet-thuc"))
+        XCTAssertEqual(staged.levels, [.low, .medium, .high, .max])
+        XCTAssertEqual(staged.current, .medium, "the offer's default, not the saved model's level")
+        XCTAssertNil(PhoneModelPickerProjection.stagedThinking(snapshot, model: "not-offered"))
+        XCTAssertNil(PhoneModelPickerProjection.stagedThinking(try readySnapshot(efforts: ["medium"]),
+                                                               model: "nguyet-thuc"), "one level is no choice")
+    }
+
+    func testTheChipSummarisesTheLevelOfTheModelItNames() throws {
+        let snapshot = try readySnapshot(effort: "high")
+        let atum = PhoneModelPickerProjection.ChipFace(name: "GPT-6 Luna", source: .atum, model: "nguyet-thuc")
+        XCTAssertEqual(PhoneModelPickerProjection.chipEffort(.cloud(atum), offer: snapshot), .high)
+        XCTAssertEqual(PhoneModelPickerCatalog.chipSummary(.high), "High")
+        let other = PhoneModelPickerProjection.ChipFace(name: "GPT-6.1 Terra", source: .atum, model: "nhat-thuc")
+        XCTAssertNil(PhoneModelPickerProjection.chipEffort(.cloud(other), offer: snapshot),
+                     "the offer's level belongs to another model")
+        let plan = PhoneModelPickerProjection.ChipFace(name: "GPT-6 Sol", source: .chatGPTPlan, model: "gpt-6-sol")
+        XCTAssertNil(PhoneModelPickerProjection.chipEffort(.cloud(plan), offer: snapshot))
+        XCTAssertNil(PhoneModelPickerProjection.chipEffort(.remembered("GPT-6 Luna"), offer: snapshot))
+        let selection = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6-sol", effort: .low))
+        let work = PhoneModelPickerProjection.WorkFace(selection: selection, name: "GPT-6 Sol")
+        XCTAssertEqual(PhoneModelPickerProjection.chipEffort(.work(work), offer: nil), .low)
+        XCTAssertEqual(PhoneModelPickerCatalog.chipSummary(.xhigh), "Extra High")
+        XCTAssertNil(PhoneModelPickerCatalog.chipSummary(nil))
+    }
+
     func testThinkingReadsTheOffersDefaultWhenNoLevelWasSaved() throws {
         let thinking = try XCTUnwrap(PhoneModelPickerProjection.thinking(
             try readySnapshot(effort: nil, efforts: ["low", "high"])))

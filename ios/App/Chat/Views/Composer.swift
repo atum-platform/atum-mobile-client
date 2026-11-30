@@ -657,11 +657,14 @@ private struct ComposerModelChoiceButton: View {
         let warning = held ? nil : Self.cloudFace(shown)?.planUnavailable.map {
             PhoneModelPickerCopy(design: design).planWarning($0)
         }
-        // The desktop's chip (model-picker-spec.json `trigger`, #119): a plain
-        // capsule, the answering model's mark before its name, weight 500,
-        // no chevron. The name is `.subheadline` ink-2.
+        // T3 Code's closed chip (`ComposerModelControl.tsx:13-121`,
+        // `ComposerToolbar.tsx:27-138`): the provider's mark, the model's name in
+        // the foreground weight 500, the reasoning level muted after it, and a
+        // small chevron, in a 44 pt control with a 12 pt corner.
+        let summary = held ? nil : PhoneModelPickerCatalog.chipSummary(
+            PhoneModelPickerProjection.chipEffort(shown, offer: snapshot))
         Button { presented = true } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: design.kit.space(.s2)) {
                 if warning != nil {
                     ProviderMark(design: design, art: .template(asset: atum.symbol(.alertCircle),
                                                                 color: atum.color(.danger, scheme: scheme)))
@@ -676,20 +679,35 @@ private struct ComposerModelChoiceButton: View {
                     startupBar
                 } else if let shown {
                     Text(verbatim: shown.name)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(1)
                         .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
+                    if let summary {
+                        Text(verbatim: summary)
+                            .font(.caption)
+                            .foregroundStyle(atum.color(.muted, scheme: scheme))
+                            .lineLimit(1)
+                    }
                 } else {
                     Image(atum.symbol(.globe)).accessibilityHidden(true)
                 }
+                Image(atum.symbol(.chevronDown))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .accessibilityHidden(true)
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(atum.color(.soft, scheme: scheme))
-            .padding(.horizontal, 10)
-            .frame(minHeight: 30)
-            .contentShape(Capsule())
+            .padding(.horizontal, design.kit.space(.s2))
+            .frame(minHeight: design.kit.phoneControlHeight(.regular))
+            .contentShape(RoundedRectangle(cornerRadius: design.kit.radius(.lg) - 2, style: .continuous)) // design-lint: allow: T3 rounded-xl (12 pt)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(warning.map { "\(label) · \($0)" } ?? label)
+        // T3 reads the reasoning summary after the name (`ComposerModelControl.tsx:56-64`);
+        // as the value, VoiceOver reads it in the same place.
+        .accessibilityValue(summary ?? "")
         // The hold has no words of its own: the label is the picker's name
         // alone (desktop `aria-label={copy.modelPicker}`).
         .accessibilityIdentifier(AccessibilityID.composerModel)
@@ -724,9 +742,9 @@ private struct ComposerModelChoiceButton: View {
                     onClose: { presented = false }
                 )
             }
-            // FlowPhone2 › Model sheet: a native half sheet (glass on iOS 26)
-            // with a grabber; it can grow for the subscription list.
-            .presentationDetents([.medium, .large])
+            // T3 Code presents its model sheet full height (`Stack.tsx:228-233`
+            // `THREAD_SETTINGS_ROUTE` detent "full").
+            .presentationDetents([.large])
             .presentationDragIndicator(.visible)
             .atumDesign(visual: atum)
         }

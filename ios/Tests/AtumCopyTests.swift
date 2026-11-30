@@ -192,7 +192,11 @@ final class AtumCopyTests: XCTestCase {
         }
     }
 
-    func testModelPickerEffortLabelsUseDesktopCopyInAllLocales() throws {
+    /// The vendored pin still carries the desktop's effort words. Since r17 the
+    /// phone picker draws T3 Code's English level words instead
+    /// (`PhoneModelPickerCatalog.effortLabel`), so this pins only the vendored
+    /// export, which a later `export:mobile` may retire.
+    func testThePinStillCarriesTheDesktopEffortLabelsInAllLocales() throws {
         let copy = try AtumCopy()
         let prefix = "src.matrix.model-picker-copy.COPY.efforts."
         let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
