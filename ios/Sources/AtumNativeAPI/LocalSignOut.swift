@@ -126,9 +126,13 @@ public final class LocalSignOutCoordinator {
     }
 
     /// An explicit lossless recovery exit has archived the active namespace.
-    /// Retire even an unreadable old journal while preserving its contents and
-    /// any items it had already staged.
+    /// Preserve cleanup authority for staged grants before retiring the
+    /// journal. An invalid journal and its unscoped items stay archived.
     public func archiveJournalAfterRecovery() throws {
+        guard !marker.hasActiveInstallationFile() else { throw LocalSignOutFailure.identityChanged }
+        if let value = try? journalStore.load(), revocations != nil {
+            try operations.archiveStagedGrants(value)
+        }
         try journalStore.archive()
     }
 
@@ -269,6 +273,7 @@ protocol LocalSignOutOperations: AnyObject {
     func stage(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws
     func rollback(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws
     func purge(_ step: LocalSignOutStep, _ value: LocalSignOutJournal) throws
+    func archiveStagedGrants(_ value: LocalSignOutJournal) throws
     func activeNamespaceIsEmpty(_ value: LocalSignOutJournal) throws -> Bool
 }
 
@@ -380,6 +385,25 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
             if try !exists(step.quarantineRecord(value)) { return false }
         }
         return true
+    }
+
+    func archiveStagedGrants(_ value: LocalSignOutJournal) throws {
+        // Inspect the exact transaction slots even if the completion bit did
+        // not reach disk. Existing revocation replay owns the new labels.
+        for step in value.steps where step == .matrix || step == .domain {
+            let record = step.quarantineRecord(value)
+            let service = step == .matrix ? StrandedSessionArchive.matrixArchiveService
+                : StrandedSessionArchive.domainArchiveService
+            let sourceAccount = step.originalRecord(value).account
+            let account = "\(StrandedSessionArchive.pendingPrefix)\(value.transactionID.uuidString).0.\(sourceAccount)"
+            let status = keychain.update(record.query, attributes: [
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account
+            ])
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw LocalSignOutFailure.storageUnavailable
+            }
+        }
     }
 
     private func move(from: Record, to: Record) throws {

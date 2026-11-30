@@ -182,8 +182,11 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     }
 
     /// Called only after the SDK has restored the exact session and read actual
-    /// local public keys. No keys/tokens enter ordinary files or evidence.
-    public func commitPrepared(_ ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker, curve25519: String, ed25519: String) throws -> MatrixCustodyTicket {
+    /// local public keys. The caller relinquishes cleanup ownership on the
+    /// successful Keychain write, before verifying readback.
+    public func commitPrepared(_ ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker,
+                               curve25519: String, ed25519: String,
+                               onReadyWrite: () -> Void = {}) throws -> MatrixCustodyTicket {
         try recheck(ticket, marker: marker)
         guard ticket.envelope.phase == .prepared,
               MatrixCustodyRecord.validKey(curve25519), MatrixCustodyRecord.validKey(ed25519) else { throw MatrixCustodyFailure.recoveryRequired }
@@ -192,8 +195,15 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             issuer: old.issuer, subject: old.subject, session: old.session, passphrase: old.passphrase,
             phase: .ready, deviceKeys: .init(curve: curve25519, ed: ed25519),
             refreshAttempt: nil)
-        try persist(ready, replacing: true)
+        try persist(ready, replacing: true, onWrite: onReadyWrite)
         return MatrixCustodyTicket(envelope: ready)
+    }
+
+    /// Revoke a failed preparation only when a fresh read still proves the
+    /// exact prepared record. A ready or unreadable record may own the grant.
+    public func stillOwnsUncommittedGrant(_ ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker) -> Bool {
+        guard ticket.envelope.phase == .prepared else { return false }
+        return (try? recheck(ticket, marker: marker)) != nil
     }
 
     /// Every SDK opening must check the current record, not an old cached ticket.
@@ -261,7 +271,8 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             deviceKeys: current.deviceKeys, refreshAttempt: record.attempt, refreshRetryAt: record.retryAt)
         try persist(updated, replacing: true)
     }
-    private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool) throws {
+    private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool,
+                         onWrite: () -> Void = {}) throws {
         try MatrixCustodyRecord.validate(envelope, issuer: metadata.issuer, clientID: clients.matrix)
         guard envelope.generation == generation else { throw MatrixCustodyFailure.recoveryRequired }
         let data: Data
@@ -271,7 +282,9 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let status = replacing ? operations.update(match, attributes: attributes)
             : operations.add(match.merging(attributes) { _, new in new })
-        guard status == errSecSuccess, try load() == envelope else { throw MatrixCustodyFailure.storageUnavailable }
+        guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
+        onWrite()
+        guard try load() == envelope else { throw MatrixCustodyFailure.storageUnavailable }
     }
     private var match: [String: Any] {
         MatrixCustodyRecord.match

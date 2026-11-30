@@ -95,7 +95,8 @@ final class S6SystemUITests: TranscriptUITestCase {
         XCTAssertTrue(cannotConnect.staticTexts["Atum chưa kết nối được. Kiểm tra kết nối rồi thử lại."].exists)
         XCTAssertTrue(cannotConnect.buttons["Thử lại"].exists)
         XCTAssertTrue(cannotConnect.buttons["Đăng xuất"].exists)
-        keepScreenshot("U-S6-5-status-cant-connect-light-vi", of: cannotConnect)
+        cannotConnect.buttons["Thử lại"].tap()
+        XCTAssertTrue(cannotConnect.buttons["Đăng xuất"].waitForExistence(timeout: 5))
         confirmStatusSignOut(in: cannotConnect, verifyCancel: false)
         XCTAssertTrue(element(cannotConnect, "welcome.screen").waitForExistence(timeout: 3))
         cannotConnect.terminate()
@@ -104,7 +105,6 @@ final class S6SystemUITests: TranscriptUITestCase {
         XCTAssertTrue(element(domain, "status.screen").waitForExistence(timeout: 15))
         XCTAssertTrue(domain.buttons["Tiếp tục"].exists)
         XCTAssertTrue(domain.buttons["Đăng xuất"].exists)
-        keepScreenshot("U-S6-5-status-domain-light-vi", of: domain)
         confirmStatusSignOut(in: domain, verifyCancel: true)
         XCTAssertTrue(element(domain, "welcome.screen").waitForExistence(timeout: 3))
         domain.terminate()
@@ -115,6 +115,19 @@ final class S6SystemUITests: TranscriptUITestCase {
         confirmStatusSignOut(in: expired, verifyCancel: false)
         XCTAssertTrue(element(expired, "welcome.screen").waitForExistence(timeout: 3))
         expired.terminate()
+    }
+
+    @MainActor
+    func testU5StatusAppearanceEvidence() {
+        let cannotConnect = launchS6("status.cant-connect")
+        XCTAssertTrue(element(cannotConnect, "status.screen").waitForExistence(timeout: 15))
+        keepScreenshot("U-S6-5-status-cant-connect-light-vi", of: cannotConnect)
+        cannotConnect.terminate()
+
+        let domain = launchS6("status.domain")
+        XCTAssertTrue(element(domain, "status.screen").waitForExistence(timeout: 15))
+        keepScreenshot("U-S6-5-status-domain-light-vi", of: domain)
+        domain.terminate()
 
         let ax = launchS6("status.cant-connect", contentSize: Self.ax5Size)
         XCTAssertTrue(element(ax, "status.screen").waitForExistence(timeout: 15))

@@ -29,7 +29,10 @@ final class MatrixCustodyTests: XCTestCase {
             let updateNumber = calls.filter { $0 == "update" }.count
             if failure == "update" || failingUpdateNumber == updateNumber { return errSecInteractionNotAllowed }
             if failure == "readback" { item = nil; return errSecSuccess }
-            item?.merge(attributes) { _, v in v }; return errSecSuccess
+            item?.merge(attributes) { _, v in v }
+            if failure == "committedWithReadbackFailure" { failure = "copy" }
+            if failure == "uncertainWrite" { return errSecInteractionNotAllowed }
+            return errSecSuccess
         }
         func delete(_ query: [String: Any]) -> OSStatus { calls.append("delete"); XCTFail("Custody must not delete survivors"); return errSecParam }
     }
@@ -130,6 +133,27 @@ final class MatrixCustodyTests: XCTestCase {
             XCTAssertEqual($0 as? MatrixCustodyFailure, .expired)
         }
         XCTAssertTrue(memory.onlyMatrixQueries)
+    }
+
+    @MainActor func testReadyWriteTransfersGrantBeforeReadbackAndUncertainWriteReconciles() throws {
+        for failure in ["committedWithReadbackFailure", "uncertainWrite", "update"] {
+            let (ops, store, marker, dir) = try setup()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let ticket = try prepared(store, marker)
+            ops.failure = failure
+            var transferred = false
+            XCTAssertThrowsError(try store.commitPrepared(ticket, marker: marker,
+                                                          curve25519: key, ed25519: key) {
+                transferred = true
+            })
+            XCTAssertEqual(transferred, failure == "committedWithReadbackFailure")
+            XCTAssertEqual(store.stillOwnsUncommittedGrant(ticket, marker: marker), failure == "update")
+            ops.failure = nil
+            if failure != "update" {
+                XCTAssertEqual(try store.resume(marker: marker).session, ticket.session)
+                XCTAssertFalse(store.stillOwnsUncommittedGrant(ticket, marker: marker))
+            }
+        }
     }
 
     @MainActor func testPreJournalV1PreparedAndReadyRecordsDecodeWithoutRewrite() throws {

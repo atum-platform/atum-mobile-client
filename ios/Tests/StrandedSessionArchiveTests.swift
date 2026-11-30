@@ -12,6 +12,22 @@ import Security
 final class StrandedSessionArchiveTests: XCTestCase {
     private typealias Policy = MobileSessionContinuityPolicy
 
+    @MainActor func testEmptyMatrixArchiveSkipsAnUnavailableRefreshLease() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = OIDCInstallationMarker(directory: root.appendingPathComponent("identity"))
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let operations = FixtureSignOutKeychain()
+        let lockURL = root.appendingPathComponent("missing-directory/matrix-refresh.lock")
+        let archive = StrandedSessionArchive(marker: marker, operations: operations, refreshLockURL: lockURL)
+        let revocations = OIDCRevocationJournal(operations: operations)
+
+        XCTAssertThrowsError(try MatrixRefreshLease.acquire(at: lockURL))
+        XCTAssertEqual(try archive.archive(revocations: revocations, expectedInstallation: installation).matrixRecords, 0)
+        XCTAssertNil(try marker.load())
+        XCTAssertFalse(try archive.requiresRecovery())
+    }
+
     // MARK: An in-memory Keychain with several items
 
     /// Matches the queries custody, the account service and the archive

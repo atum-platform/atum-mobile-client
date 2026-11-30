@@ -381,9 +381,13 @@ final class LiveAppModel {
         let reader: @MainActor (MASPublicClients, MASMetadata) -> MatrixSessionReader
         let stores: @MainActor (UUID, MASPublicClients, MASMetadata) -> (MatrixSessionKeychain, OIDCDomainKeychain)
         let signIn: @MainActor (MASPublicClients, MASMetadata) -> OIDCSignIn
-        let prepare: @MainActor (MatrixCustodyTicket, MatrixSessionKeychain, MatrixSessionReader) async throws -> MatrixLiveRuntime
+        let prepare: @MainActor (MatrixCustodyTicket, MatrixSessionKeychain, MatrixSessionReader,
+                                 () -> Void) async throws -> MatrixLiveRuntime
+        let resume: @MainActor (MatrixCustodyTicket, MatrixSessionKeychain, MatrixSessionReader,
+                                MatrixRecoveryOperationGate) async throws -> MatrixLiveRuntime
     }
     @ObservationIgnored private var authFixture: AuthFixture?
+    @ObservationIgnored private var statusFixtureRetry: (() -> LiveAppStage)?
 
     init(marker: OIDCInstallationMarker, recovery: MatrixRecoveryKeychain,
          localSignOut: LocalSignOutCoordinator?, strandedArchive: StrandedSessionArchive,
@@ -403,6 +407,7 @@ final class LiveAppModel {
         self.init(marker: marker, recovery: recovery, localSignOut: nil, strandedArchive: archive)
         self.stage = stage
         launchFailureOutcome = expired ? .sessionExpired : .retryLaunch
+        statusFixtureRetry = { stage }
     }
 
     convenience init(domainStatusRuntime: MatrixLiveRuntime, installation: OIDCInstallation,
@@ -953,14 +958,16 @@ final class LiveAppModel {
         // registrations while the bearer still works (or record them for the
         // next sign-in) and delete every approval key. Sign-out is held while
         // a usable key could survive it (see PhoneApprovalSignOutResult).
-        guard await PhoneApprovalLive.signOut(owner: current.runtime.ticket.session.userID,
-                                              model: phoneApprovals,
-                                              matrixDeviceID: try? liveMatrix?.ownDeviceID(),
-                                              server: domainClient) else {
-            personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
-            signOutInProgress = false
-            signOutFailureToken &+= 1
-            return .failed
+        if usesLiveAccountCleanup {
+            guard await PhoneApprovalLive.signOut(owner: current.runtime.ticket.session.userID,
+                                                  model: phoneApprovals,
+                                                  matrixDeviceID: current.runtime.ticket.session.deviceID,
+                                                  server: domainClient) else {
+                personalChatRestoreSession.abortSignOut(installationID: current.installation.id)
+                signOutInProgress = false
+                signOutFailureToken &+= 1
+                return .failed
+            }
         }
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
@@ -970,7 +977,7 @@ final class LiveAppModel {
             }
         }
         retireDisplayScopes(clear: false, clearNative: true)
-        await withdrawDrive(current, reason: .signOut)
+        if usesLiveAccountCleanup { await withdrawDrive(current, reason: .signOut) }
         invalidateAppAccount(preserveChatList: true)
         closeConversation()
         productTask?.cancel(); productTask = nil
@@ -982,7 +989,7 @@ final class LiveAppModel {
         // S3: delete the phone's pusher before anything about the session is
         // ended, so the call still authenticates. Best effort: a failure is
         // logged without the token and sign-out proceeds.
-        await removePushForSignOut(using: current.runtime)
+        if usesLiveAccountCleanup { await removePushForSignOut(using: current.runtime) }
         if let liveMatrix { await liveMatrix.stop() }
         do {
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
@@ -996,7 +1003,7 @@ final class LiveAppModel {
             await current.domainStore.stopBindingRefreshForLocalTeardown()
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
             let recoverySavePresent = try checkedReceipt()
-            try shareIntake.suspendIntake()
+            if usesLiveAccountCleanup { try shareIntake.suspendIntake() }
             if preserveHistory {
                 _ = try strandedArchive.archive(revocations: oidcRevocations, expectedInstallation: current.installation)
                 try localSignOut?.archiveJournalAfterRecovery()
@@ -1031,7 +1038,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
-            await clearAccountCaches(accountID: current.runtime.ticket.session.userID)
+            if usesLiveAccountCleanup { await clearAccountCaches(accountID: current.runtime.ticket.session.userID) }
             signOutInProgress = false
             signInRetryUntil = nil
             stage = .signedOut(nil)
@@ -5531,6 +5538,12 @@ final class LiveAppModel {
         stage = .booting
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            #if DEBUG
+            if let statusFixtureRetry {
+                stage = statusFixtureRetry()
+                return
+            }
+            #endif
             if previousStage == .recoveryRequired { await prepareRecoveryBootstrapRetry() }
             await performBootstrap()
         }
@@ -5671,13 +5684,34 @@ final class LiveAppModel {
     }
 
     private func prepareMatrixRuntime(_ prepared: MatrixCustodyTicket, store: MatrixSessionKeychain,
-                                      reader: MatrixSessionReader) async throws -> MatrixLiveRuntime {
+                                      reader: MatrixSessionReader,
+                                      onReadyWrite: @escaping () -> Void) async throws -> MatrixLiveRuntime {
         #if DEBUG
-        if let authFixture { return try await authFixture.prepare(prepared, store, reader) }
+        if let authFixture { return try await authFixture.prepare(prepared, store, reader, onReadyWrite) }
         #endif
         return try await MatrixLiveRuntime.create(prepared: prepared, store: store, marker: marker,
                                                  recoveryStore: recovery, directories: MatrixStoreDirectory(),
-                                                 reader: reader)
+                                                 reader: reader, onReadyWrite: onReadyWrite)
+    }
+
+    private func resumeMatrixRuntime(_ ticket: MatrixCustodyTicket, store: MatrixSessionKeychain,
+                                     reader: MatrixSessionReader,
+                                     recoveryOperations: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate()
+    ) async throws -> MatrixLiveRuntime {
+        #if DEBUG
+        if let authFixture { return try await authFixture.resume(ticket, store, reader, recoveryOperations) }
+        #endif
+        return try await MatrixLiveRuntime.resume(ticket: ticket, store: store, marker: marker,
+                                                 recoveryStore: recovery, directories: MatrixStoreDirectory(),
+                                                 reader: reader, recoveryOperations: recoveryOperations)
+    }
+
+    private func refreshMatrixCustody(_ store: MatrixSessionKeychain, metadata: MASMetadata) async throws {
+        let resume = try store.resumeGrantForRefresh(marker: marker)
+        let refresh = try OIDCGrantRefresh(resuming: resume)
+        _ = try await refresh.accessToken(now: Date()) { request in
+            try await self.transport.refresh(request, metadata: metadata)
+        }
     }
 
     func signIn() async {
@@ -5689,6 +5723,7 @@ final class LiveAppModel {
         let generation = UUID()
         var durableIdentityStarted = false
         var preparingMatrixGrant: OIDCRevocationGrant?
+        var preparation: (store: MatrixSessionKeychain, ticket: MatrixCustodyTicket)?
         do {
             _ = try localSignOut?.resumePending()
             // An offline discovery must not hide local custody, including an
@@ -5716,8 +5751,10 @@ final class LiveAppModel {
             let prepared = try sessionStore.prepare(device: matrix.device,
                                                     marker: marker,
                                                     requestStartedAt: matrix.delivery.requestStartedAt)
-            let runtime = try await prepareMatrixRuntime(prepared, store: sessionStore, reader: reader)
-            preparingMatrixGrant = nil
+            preparation = (sessionStore, prepared)
+            let runtime = try await prepareMatrixRuntime(prepared, store: sessionStore, reader: reader) {
+                preparingMatrixGrant = nil
+            }
             // 0.20 (E3): sign-in never prepares a recovery key. Old history
             // is opened later, only if the person chooses to, from Account.
             LiveFlowLog.session(.signInRecovery, outcome: "skipped")
@@ -5757,7 +5794,8 @@ final class LiveAppModel {
                 stage = .domainRequired(notice)
             }
         } catch {
-            if let preparingMatrixGrant, let metadata, let oidcRevocations {
+            if let preparingMatrixGrant, let metadata, let oidcRevocations,
+               preparation.map({ $0.store.stillOwnsUncommittedGrant($0.ticket, marker: marker) }) ?? true {
                 await oidcRevocations.cleanUp(preparingMatrixGrant, metadata: metadata, using: transport)
             }
             LiveAuthDiagnostics.record(phase: failurePhase, error: error)
@@ -5786,13 +5824,48 @@ final class LiveAppModel {
         }
     }
 
-    private func requireCurrentDomainAuthorization(_ current: Context) throws {
+    private func requireDomainInstallation(_ current: Context) throws {
         guard !signOutInProgress, context?.installation == current.installation,
               context?.runtime === current.runtime else { throw CancellationError() }
         guard try marker.load() == current.installation else {
             throw MatrixCustodyFailure.recoveryRequired
         }
+    }
+
+    private func requireCurrentDomainAuthorization(_ current: Context) throws {
+        try requireDomainInstallation(current)
         try current.runtime.requireCurrent()
+    }
+
+    private func restoreMatrixForDomainAuthorization(_ current: Context, clients: MASPublicClients,
+                                                     metadata: MASMetadata) async throws -> Context {
+        try requireDomainInstallation(current)
+        if !current.runtime.isPaused, (try? current.runtime.requireCurrent()) != nil { return current }
+
+        let store = current.sessionStore
+        try store.validateLocalTeardown(current.runtime.ticket, marker: marker)
+        try await refreshMatrixCustody(store, metadata: metadata)
+        try requireDomainInstallation(current)
+        await current.runtime.pause()
+        // The SDK's store lease can outlive pause, as in foreground renewal.
+        try await Task.sleep(for: .milliseconds(MobileMatrixLeasePolicy.reopenDelayMilliseconds))
+        try requireDomainInstallation(current)
+        try store.validateLocalTeardown(current.runtime.ticket, marker: marker)
+        let ticket = try store.resume(marker: marker)
+        let reader = signInReader(clients: clients, metadata: metadata)
+        let runtime = try await resumeMatrixRuntime(ticket, store: store, reader: reader,
+                                                    recoveryOperations: current.runtime.recoveryOperations)
+        do {
+            try requireDomainInstallation(current)
+            try runtime.requireCurrent()
+        } catch {
+            await runtime.pause()
+            throw error
+        }
+        let restored = Context(installation: current.installation, sessionStore: store,
+                               domainStore: current.domainStore, runtime: runtime, domainRefresh: nil)
+        context = restored
+        return restored
     }
 
     @discardableResult
@@ -5804,16 +5877,17 @@ final class LiveAppModel {
     }
 
     func continueDomainSignIn() async {
-        guard case .domainRequired = stage, !signOutInProgress, let context,
+        guard case .domainRequired = stage, !signOutInProgress, let current = context,
               signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
         stage = .authorizingDomain
         LiveAuthDiagnostics.clear()
-        var phase: StaticString = "domain_quarantine"
+        var phase: StaticString = "domain_discovery"
         do {
-            try requireCurrentDomainAuthorization(context)
-            try quarantineDomainUnlessBindingPending(context)
-            phase = "domain_discovery"
             let (clients, metadata) = try await authenticationConfiguration()
+            phase = "domain_matrix_resume"
+            let context = try await restoreMatrixForDomainAuthorization(current, clients: clients, metadata: metadata)
+            phase = "domain_quarantine"
+            try quarantineDomainUnlessBindingPending(context)
             try requireCurrentDomainAuthorization(context)
             phase = "domain_authorization"
             let signIn = try makeSignIn(clients: clients, metadata: metadata)
@@ -5954,31 +6028,19 @@ final class LiveAppModel {
 
             failurePhase = "bootstrap_metadata"
             let (clients, metadata) = try await authenticationConfiguration()
-            let reader = MatrixSessionReader(clients: clients, metadata: metadata)
+            let reader = signInReader(clients: clients, metadata: metadata)
             failurePhase = "bootstrap_matrix_custody"
-            let sessionStore = MatrixSessionKeychain(generation: installation.generation,
-                                                     clients: clients, metadata: metadata)
+            let (sessionStore, domainStore) = signInStores(generation: installation.generation,
+                                                          clients: clients, metadata: metadata)
             launchCustody = sessionStore
             failurePhase = "bootstrap_matrix_refresh"
-            let matrixResume = try sessionStore.resumeGrantForRefresh(marker: marker)
-            let matrixRefresh = try OIDCGrantRefresh(resuming: matrixResume)
-            _ = try await matrixRefresh.accessToken(now: Date()) { request in
-                try await self.transport.refresh(request, metadata: metadata)
-            }
+            try await refreshMatrixCustody(sessionStore, metadata: metadata)
             failurePhase = "bootstrap_matrix_custody"
             let ticket = try sessionStore.resume(marker: marker)
-            let directories = try MatrixStoreDirectory()
             failurePhase = "bootstrap_matrix_runtime"
-            let runtime = try await MatrixLiveRuntime.resume(ticket: ticket,
-                                                             store: sessionStore,
-                                                             marker: marker,
-                                                             recoveryStore: recovery,
-                                                             directories: directories,
-                                                             reader: reader)
+            let runtime = try await resumeMatrixRuntime(ticket, store: sessionStore, reader: reader)
             resumeRecoveryJournal(session: ticket, sessionStore: sessionStore,
                                   installationID: installation.id)
-            let domainStore = OIDCDomainKeychain(generation: installation.generation,
-                                                 clients: clients, metadata: metadata)
             context = Context(installation: installation,
                               sessionStore: sessionStore,
                               domainStore: domainStore,

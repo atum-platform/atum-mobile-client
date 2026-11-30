@@ -73,12 +73,14 @@ import Security
 
     private let marker: OIDCInstallationMarker
     private let operations: any OIDCKeychainOperations
+    private let refreshLockURL: URL?
 
     public convenience init(marker: OIDCInstallationMarker) {
         self.init(marker: marker, operations: SystemOIDCKeychain())
     }
-    init(marker: OIDCInstallationMarker, operations: any OIDCKeychainOperations) {
+    init(marker: OIDCInstallationMarker, operations: any OIDCKeychainOperations, refreshLockURL: URL? = nil) {
         self.marker = marker; self.operations = operations
+        self.refreshLockURL = refreshLockURL
     }
 
     /// The Matrix custody and account-service records a sign-in preflight
@@ -109,7 +111,8 @@ import Security
     /// nothing is ever lost.
     public func archive(id: UUID = UUID(), revocations: OIDCRevocationJournal? = nil,
                         expectedInstallation: OIDCInstallation? = nil) throws -> Receipt {
-        let lease = try revocations.map { _ in try MatrixRefreshLease.acquire() }
+        let hasMatrix = try !Self.inventory(Self.matrix, operations: operations).isEmpty
+        let lease = try hasMatrix && revocations != nil ? MatrixRefreshLease.acquire(at: refreshLockURL) : nil
         defer { withExtendedLifetime(lease) {} }
         let installation = try? marker.load()
         if let expectedInstallation, installation != expectedInstallation {
@@ -117,8 +120,8 @@ import Security
         }
         let retainRecovery = (try? MatrixRecoveryKeychain(operations: operations)
             .hasRetainedInput(excluding: installation)) == true
-        let matrix = try Self.relabel(Self.matrix, to: Self.matrixArchiveService, id: id,
-                                      operations: operations, pendingRevocation: revocations != nil).count
+        let matrix = try hasMatrix ? Self.relabel(Self.matrix, to: Self.matrixArchiveService, id: id,
+                                                 operations: operations, pendingRevocation: revocations != nil).count : 0
         let domain = try Self.quarantineDomain(generation: nil, id: id, operations: operations,
                                                pendingRevocation: revocations != nil).count
         if !retainRecovery {

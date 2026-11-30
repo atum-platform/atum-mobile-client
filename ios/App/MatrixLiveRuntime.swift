@@ -101,7 +101,8 @@ final class MatrixLiveRuntime {
                        marker: OIDCInstallationMarker,
                        recoveryStore: MatrixRecoveryKeychain,
                        directories: MatrixStoreDirectory,
-                       reader: MatrixSessionReader) async throws -> MatrixLiveRuntime {
+                       reader: MatrixSessionReader,
+                       onReadyWrite: () -> Void) async throws -> MatrixLiveRuntime {
         let paths = try directories.createPrepared(generation: prepared.generation)
         let session = try sdkSession(prepared.session)
         let delegate = MatrixLiveSessionDelegate(session: session)
@@ -119,7 +120,7 @@ final class MatrixLiveRuntime {
             }
             _ = try directories.requireExisting(generation: prepared.generation)
             let ready = try store.commitPrepared(prepared, marker: marker,
-                                                 curve25519: curve, ed25519: ed)
+                                                 curve25519: curve, ed25519: ed, onReadyWrite: onReadyWrite)
             try reader.recheck(ready)
             try delegate.activate(reader: reader, ticket: ready)
             try delegate.requireCurrent()
@@ -179,6 +180,8 @@ final class MatrixLiveRuntime {
             throw error
         }
     }
+
+    var isPaused: Bool { securityPaused }
 
     func requireCurrent() throws {
         try reader.recheck(ticket)
@@ -640,7 +643,7 @@ final class MatrixLiveRuntime {
     }
 
     private func pendingRecoverySaveID() throws -> UUID? {
-        try requireCurrent()
+        try sessionStore.validateLocalTeardown(ticket, marker: marker)
         return try recoverySignOutRecord()?.pendingSaveID
     }
 

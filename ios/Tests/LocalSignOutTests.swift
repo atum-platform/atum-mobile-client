@@ -1,4 +1,5 @@
 import XCTest
+import Security
 @testable import AtumNativeAPI
 
 final class LocalSignOutTests: XCTestCase {
@@ -68,6 +69,75 @@ final class LocalSignOutTests: XCTestCase {
         XCTAssertTrue(fixture.operations.active.isEmpty)
         XCTAssertTrue(fixture.operations.quarantine.isEmpty)
         XCTAssertNil(try fixture.journal.load())
+    }
+
+    @MainActor
+    func testRecoveryExitTransfersStagedGrantsBeforeRetiringInterruptedJournal() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = OIDCInstallationMarker(directory: root.appendingPathComponent("identity"))
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let journal = LocalSignOutJournalStore(directory: root.appendingPathComponent("signout"))
+        let value = LocalSignOutJournal(transactionID: UUID(), installationID: installation.id,
+                                       generation: installation.generation, steps: [.matrix, .domain, .store, .marker])
+        let keychain = FixtureSignOutKeychain()
+        let revocations = OIDCRevocationJournal(operations: keychain)
+        let archive = StrandedSessionArchive(marker: marker, operations: keychain)
+        let coordinator = LocalSignOutCoordinator(
+            marker: marker, directories: MatrixStoreDirectory(root: root.appendingPathComponent("missing-store")),
+            keychain: keychain, journalDirectory: journal.directory, revocations: revocations
+        )
+        let clients = try MASProduction.clients()
+        let expiresAt = Date().addingTimeInterval(300)
+        let deviceKey = Data(repeating: 42, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        let matrix = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id,
+            generation: installation.generation, issuer: MASProduction.issuer, subject: "fixture",
+            session: MatrixStoredSession(userID: "@fixture:atum.invalid", deviceID: "FIXTURE",
+                homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
+                accessToken: "fixture-matrix-access", refreshToken: "fixture-matrix-refresh", expiresAt: expiresAt),
+            passphrase: Data(repeating: 42, count: 32).base64EncodedString(),
+            phase: .ready, deviceKeys: .init(curve: deviceKey, ed: deviceKey))
+        let domain = OIDCDomainKeychain.Envelope(version: 1, grant: OIDCStoredGrant(
+            generation: installation.generation, issuer: MASProduction.issuer, clientID: clients.domain,
+            subject: "fixture", accessToken: "fixture-domain-access", refreshToken: "fixture-domain-refresh",
+            expiresAt: expiresAt, phase: .ready, attempt: nil
+        ), binding: nil)
+        let matrixData = try JSONEncoder().encode(matrix)
+        let domainData = try JSONEncoder().encode(domain)
+        let quarantine = "com.atum.mobile.signout.quarantine.v1"
+        for (account, accessGroup, protection, data) in [
+            (value.transactionID.uuidString + ".matrix", MatrixCustodyRecord.accessGroup,
+             kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, matrixData),
+            (value.transactionID.uuidString + ".domain", OIDCDomainKeychain.accessGroup,
+             kSecAttrAccessibleWhenUnlockedThisDeviceOnly, domainData),
+            (UUID().uuidString + ".domain", OIDCDomainKeychain.accessGroup,
+             kSecAttrAccessibleWhenUnlockedThisDeviceOnly, domainData)
+        ] {
+            XCTAssertEqual(keychain.add([
+                kSecAttrService as String: quarantine,
+                kSecAttrAccount as String: account,
+                kSecAttrAccessGroup as String: accessGroup,
+                kSecAttrAccessible as String: protection,
+                kSecValueData as String: data
+            ]), errSecSuccess)
+        }
+        try journal.save(value)
+        XCTAssertThrowsError(try coordinator.resumePending(), "The missing SDK store prevents staging replay")
+        XCTAssertEqual(try journal.load()?.phase, .staging)
+        _ = try archive.archive(revocations: revocations, expectedInstallation: installation)
+        try coordinator.archiveJournalAfterRecovery()
+        XCTAssertNil(try journal.load())
+        XCTAssertEqual(keychain.values(service: quarantine).count, 1)
+        XCTAssertFalse(try revocations.hasPendingRevocations())
+
+        try archive.collectRevocations(using: revocations)
+        try archive.collectRevocations(using: revocations)
+        let grants = try keychain.values(service: OIDCRevocationJournal.service).map { item in
+            try JSONDecoder().decode(OIDCRevocationGrant.self, from: XCTUnwrap(item[kSecValueData as String] as? Data))
+        }
+        XCTAssertEqual(grants.count, 2)
+        XCTAssertTrue(grants.contains(OIDCRevocationGrant(matrix: matrix)))
+        XCTAssertTrue(grants.contains(OIDCRevocationGrant(domain.grant)))
     }
 
     @MainActor
@@ -211,6 +281,10 @@ private extension LocalSignOutTests {
             }
             quarantine.remove(step)
             purged.append(step)
+        }
+
+        func archiveStagedGrants(_: LocalSignOutJournal) {
+            XCTFail("This fixture does not have a revocation journal")
         }
 
         func activeNamespaceIsEmpty(_: LocalSignOutJournal) throws -> Bool {

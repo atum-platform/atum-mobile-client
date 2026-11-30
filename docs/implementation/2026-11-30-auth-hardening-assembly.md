@@ -34,3 +34,17 @@ Once local sign-out commits, protected queue entries and flagged archives can be
 - `python3 scripts/public_guard.py --base origin/fix/auth-signin-loop --head HEAD` exited 0.
 - Swift parser checks for modified app, AppTest and UI test sources and `git diff --check` exited 0.
 - The build preflight acquired the heavy-build lock with the required temporary directory and measured 887.06 MiB of free swap. It exited 75 before starting Xcode because the minimum was 1,536 MiB. App compilation, AppTests and the S6 UI test remain for hosted verification.
+
+## Round 2 fixes
+
+| Finding | Resolution |
+| --- | --- |
+| P1-1. Preparation could revoke ready Matrix custody | A successful Keychain promotion transfers cleanup ownership before readback and before the final SDK checks. If the write result is uncertain, cleanup requires a fresh read of the exact prepared record. Bootstrap Retry can reopen ready custody after a runtime setup failure. |
+| P1-2. A damaged Matrix refresh lock could strand the session | App and notification extension use the same repair path. It restores permissions on the same regular inode and serializes replacement of nonregular entries under a lease on the app-group directory. Recovery sign-out skips Matrix locking when custody is empty. |
+| P2-3. Continue used a stale Matrix runtime | Continue refreshes an expired grant or reloads a grant already rotated by the extension, verifies the same installation and device, and reopens the existing SDK store. It resumes the pending domain binding with the new runtime. |
+| P2-4. Recovery could leave staged revocations behind | After deactivating the active namespace, the recovery exit moves the exact grants staged by a readable transaction into the pending-revocation archive before retiring the journal. Background replay can pick them up even if the queue was unavailable during the exit. Damaged journals and unscoped quarantine bytes remain available for recovery. |
+| P3-5. Scene activation could escape the S6 fixture | The real AppRoot runs against a scripted Retry outcome, including foreground Retry. The hosted matrix selects its status escape test. Appearance evidence stays in the local runner suite. |
+
+Hosted AppTests on `e4d8ce58` stopped both status sign-out regressions at the live phone-approval vault on the unsigned simulator. The context-bearing status fixtures now use the same isolated cleanup boundary as the contextless fixtures. Product sign-out checks the phone-approval vault and uses the verified Matrix ticket's device ID even before Chats starts. The recovery-timeout test now seeds its installation marker and ready custody so the actual teardown check can find the pending save. The sign-out prompt uses the same identity check, so token rotation preserves access to the local receipt.
+
+Free swap was below 1,536 MiB during this round. Verification used Swift parsing in both build modes, native and stand-in type checks, a local lock repair smoke check, the hosted test selection planner, design lint, public guard and diff checks. Simulator AppTests and the hosted S6 test still need to run on this revision.
