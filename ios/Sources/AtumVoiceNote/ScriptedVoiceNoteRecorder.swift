@@ -10,7 +10,9 @@ import Foundation
 /// minimum and Ogg Opus encoding are the production paths.
 public extension VoiceNoteEngine {
     static func scripted(send: @escaping Send) -> VoiceNoteEngine {
-        VoiceNoteEngine(recorder: ScriptedVoiceNoteRecorder(), microphone: MicrophoneLease(), send: send)
+        // The shared lease, as in production: the playback coordinator and
+        // dictation see the scripted recording hold the microphone.
+        VoiceNoteEngine(recorder: ScriptedVoiceNoteRecorder(), microphone: .shared, send: send)
     }
 }
 

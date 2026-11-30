@@ -111,5 +111,31 @@ build output on `/Volumes/AtumTestFlight/dd/r17-vn2`.
 - `python3 -m unittest tests.test_ios_project_sources tests.test_copy_keys_in_pin tests.test_import_design_exports`: OK.
 - `python3 scripts/public_guard.py --base origin/feat/r17-voice-note-engine --head HEAD`: exit 0.
 
+### Fix round 2 checks
+
+Run 2026-11-30 on `fix/r17-voice-note-ui-r2`, one heavy build at a time, output on
+`/Volumes/AtumTestFlight/dd/r17-vn2`.
+
+- `swift test -j 2 --filter 'VoiceNotePresentationTests|VoiceNotePlaybackTests|VoiceNoteCopyTests|VoiceNoteEngineTests|VoiceNoteFormatTests|AtumCopyTests|ProbeAndLaunchTests|ComposerAndMenuTests'`
+  (in `ios/`): exit 0, 59 test cases, 0 failures (`VoiceNotePlaybackTests` 11,
+  `VoiceNotePresentationTests` 10). The filter's `ComposerAndMenuTests` matches no suite.
+- `xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug -destination generic/platform=iOS -jobs 2 CODE_SIGNING_ALLOWED=NO build-for-testing`
+  (`xcode-bft-r2.sh`): `** TEST BUILD SUCCEEDED **`, exit 0; no new warnings in the changed files.
+- `VoiceNoteUITests` (now including `testSendFailedAtAX5PutsTheErrorUnderTheRow` and
+  `testConsentNotNowAsksAgainOnTheNextSendAndOKSends`) were **not run locally**: swap free
+  was 1.3 GB after the build (bar 1.5 GB). Hosted CI runs them; the AX5 and consent
+  screenshots (`r17-vn2-send-failed-ax5`, `r17-vn2-consent`) come from that run.
+- `python3 scripts/design_lint.py`: OK, 0 new findings (590 baseline findings in 44 files;
+  the two "fewer than baseline" notes are in untouched files).
+- `python3 -m unittest tests.test_ios_project_sources tests.test_copy_keys_in_pin tests.test_import_design_exports`: OK, 22 tests.
+- `python3 scripts/public_guard.py --base origin/feat/r17-voice-note-engine --head HEAD`: see the final commit.
+
+### Fix round 2 gaps
+
+- Tapping Play while dictation or a recording holds the microphone does nothing (no
+  message): the lease is not observable, so the button cannot grey out. Desktop has no
+  equivalent state.
+- The AX5 and consent UI tests have not run yet (above).
+
 - The `chat.voice-notes` scenario uses the synthetic cast member Minh Anh: the public
   guard reads that other cast member's constant as a LAN host name.
