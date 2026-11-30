@@ -19,6 +19,7 @@
     "ios/App/Resources/ThirdPartyNotices/Sentry-LICENSE.txt",
     "ios/App/Resources/ThirdPartyNotices/Sentry-THIRD_PARTY_NOTICES.txt",
     "ios/App/Resources/ThirdPartyNotices/SwiftUIMath-LICENSE.txt",
+    "ios/App/Resources/ThirdPartyNotices/T3Code-ModelPicker-NOTICE.txt",
     "ios/App/Resources/ThirdPartyNotices/Textual-LICENSE.txt",
     "ios/App/Resources/ThirdPartyNotices/VoiceAudio-LICENSE.txt",
     "ios/App/Resources/ThirdPartyNotices/rich-text-notices.json",
@@ -165,6 +166,23 @@
       ],
       "path": "ios/App/Assets.xcassets/ProviderMarks",
       "notice": "ios/App/Resources/ThirdPartyNotices/ProviderMarks-NOTICE.txt"
+    }
+  ],
+  "portedSource": [
+    {
+      "id": "t3code-model-picker",
+      "license": "MIT",
+      "copyright": [
+        "Copyright (c) 2026 T3 Tools Inc."
+      ],
+      "source": "https://github.com/pingdotgg/t3code/tree/bede1303c571f486c3bb3e095d9631ca7053c574 (apps/mobile model picker, packages/client-runtime/src/modelTraits.ts, apps/server/src/provider/CodexProvider.ts)",
+      "files": [
+        "ios/Sources/AtumNativeAPI/PhoneModelPickerCatalog.swift",
+        "ios/App/Chat/Views/PhoneModelPickerList.swift",
+        "ios/App/Chat/Views/Composer.swift"
+      ],
+      "modified": "Re-expressed in Swift over Atum's model-choice contracts; no file copied verbatim. Rule map: docs/ports/r17-t3-model-picker.md",
+      "notice": "ios/App/Resources/ThirdPartyNotices/T3Code-ModelPicker-NOTICE.txt"
     }
   ]
 }

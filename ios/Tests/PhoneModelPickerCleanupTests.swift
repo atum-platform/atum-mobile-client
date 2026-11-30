@@ -362,7 +362,7 @@ import XCTest
         XCTAssertTrue(SubscriptionModelListing.isListed("glm-900k", source: .opencodeGo))
     }
 
-    func testOneChatGPTCatalogSurvivesShortlistExpansionSearchAndConnectionFiltering() async throws {
+    func testOneChatGPTCatalogSurvivesSearchAndProviderFiltering() async throws {
         let ids = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-codex"]
         let names = ["GPT-6.1 Sol", "GPT-6.1 Terra", "GPT-6 Luna", "GPT-5.6 Codex"]
         let legacy = "gpt-6.1-sol-900K"
@@ -379,12 +379,20 @@ import XCTest
         let catalog = PhoneModelPickerProjection.pickerCatalog(rows: rows, work: work.rows, answering: selection)
         XCTAssertTrue(catalog.rows.isEmpty, "an inactive saved relay cannot create a second ChatGPT list")
         XCTAssertEqual(catalog.work.map(\.id.model), ids)
-        XCTAssertEqual(PhoneModelPickerSections.connections(in: catalog.rows, work: catalog.work), ["chatgpt_plan"])
-        XCTAssertEqual(PhoneModelPickerShortlist.work(catalog.work, showAll: false).rows.map(\.id.model), Array(ids.prefix(3)))
-        XCTAssertEqual(PhoneModelPickerShortlist.work(catalog.work, showAll: true).rows.map(\.id.model), ids)
-        let filter = PhoneModelPickerFilter(connection: "chatgpt_plan")
-        XCTAssertEqual(PhoneModelPickerSections.work(catalog.work, query: "5.6 coDEX", filter: filter).map(\.id.model), [ids[3]])
-        XCTAssertTrue(PhoneModelPickerSections.work(catalog.work, query: "900K", filter: filter).isEmpty)
+        // T3's catalog over that one list: one ChatGPT provider, every model
+        // listed (no short list), search and the provider filter across it.
+        let entries = catalog.work.map(PhoneModelPickerCatalog.Entry.init(work:))
+        let groups = PhoneModelPickerCatalog.groupByProvider(entries) { _ in "ChatGPT plan" }
+        XCTAssertEqual(groups.map(\.key), ["chatgpt_plan"])
+        let all = PhoneModelPickerCatalog.sections(groups, filter: .none, query: "", favorites: [],
+                                                   expansionOverrides: [])
+        XCTAssertEqual(all.flatMap(\.entries).map(\.model), ids)
+        let filter = PhoneModelPickerCatalog.Filter(provider: "chatgpt_plan")
+        XCTAssertEqual(PhoneModelPickerCatalog.sections(groups, filter: filter, query: "5.6 coDEX", favorites: [],
+                                                        expansionOverrides: []).flatMap(\.entries).map(\.model),
+                       [ids[3]])
+        XCTAssertTrue(PhoneModelPickerCatalog.sections(groups, filter: filter, query: "900K", favorites: [],
+                                                       expansionOverrides: []).isEmpty)
 
         let fallback = PhoneModelPickerProjection.pickerCatalog(rows: rows, work: work.rows)
         XCTAssertEqual(fallback.rows.map(\.model), ids + ["gpt-6.1-mini"], "the saved relay stays visible while it answers")
@@ -467,27 +475,9 @@ import XCTest
         XCTAssertTrue(saving.work.isEmpty)
     }
 
-    // MARK: 3. The short list
+    // MARK: 3. T3's provider sections over the deduplicated catalog
 
-    func testAGroupOpensWithTheCurrentChoiceFirstThenItsTopModels() {
-        let rows = ["a", "b", "c", "d", "e"].map { row($0, selected: $0 == "e") }
-        let short = PhoneModelPickerShortlist.group(rows, showAll: false, isCurrent: \.selected, kept: { _ in false })
-        XCTAssertEqual(short.rows.map(\.model), ["e", "a", "b"])
-        XCTAssertEqual(short.hidden, 2)
-        let full = PhoneModelPickerShortlist.group(rows, showAll: true, isCurrent: \.selected, kept: { _ in false })
-        XCTAssertEqual(full.rows.map(\.model), ["e", "a", "b", "c", "d"], "expanding only adds rows under")
-        XCTAssertEqual(full.hidden, 0)
-    }
-
-    func testAKeptRowStaysPastTheCut() {
-        let rows = ["a", "b", "c", "d", "e"].map { row($0) }
-        let short = PhoneModelPickerShortlist.group(rows, showAll: false, isCurrent: \.selected,
-                                                    kept: { $0.model == "e" })
-        XCTAssertEqual(short.rows.map(\.model), ["a", "b", "c", "e"])
-        XCTAssertEqual(short.hidden, 1)
-    }
-
-    func testTheSubscriptionsAreCutPerConnectionAndTheLineUpStaysWhole() {
+    func testEachSubscriptionIsItsOwnProviderAndOnlyPrimaryProvidersOpen() {
         let atum = ManagedModelLineup.servedAliases.map {
             Row(favoriteID: $0, source: .atum, model: $0, displayName: $0, selected: false, selectable: true)
         }
@@ -497,26 +487,28 @@ import XCTest
                 selected: $0 == 4, selectable: true, isSubscription: true)
         }
         let keys = (1...4).map { row("key-\($0)", connection: "k") }
-        let sections = PhoneModelPickerSections.make(rows: atum + relay + go + keys, favorites: [], query: "",
-                                                     filter: .none)
-        let short = PhoneModelPickerShortlist.sections(sections, showAll: false)
-        XCTAssertEqual(short.sections.map { $0.rows.map(\.model) }, [
-            ManagedModelLineup.servedAliases,
-            ["gpt-1", "gpt-2", "gpt-3", "glm-4", "glm-1", "glm-2"],
-            ["key-1", "key-2", "key-3"],
-        ])
-        XCTAssertEqual(short.hidden, 2 + 1 + 1)
-        let full = PhoneModelPickerShortlist.sections(sections, showAll: true)
-        XCTAssertEqual(full.hidden, 0)
-        XCTAssertEqual(full.sections.flatMap(\.rows).count, (atum + relay + go + keys).count)
+        let entries = (atum + relay + go + keys).map {
+            PhoneModelPickerCatalog.Entry(row: $0, label: $0.displayName, subtitle: "")
+        }
+        let groups = PhoneModelPickerCatalog.groupByProvider(entries) { $0 }
+        let sections = PhoneModelPickerCatalog.sections(groups, filter: .none, query: "", favorites: [],
+                                                        expansionOverrides: [])
+        XCTAssertEqual(sections.map(\.key), ["atum", "chatgpt_plan", "opencode_go", "k"])
+        XCTAssertEqual(sections.map(\.collapsed), [false, false, false, true],
+                       "Atum and ChatGPT are primary; OpenCode Go holds the saved model; the key folds")
+        XCTAssertEqual(sections.map(\.modelCount), [atum.count, 5, 4, 4])
+        XCTAssertEqual(sections[1].entries.map(\.model), relay.map(\.model), "every model, in catalog order")
+        XCTAssertTrue(sections[3].entries.isEmpty)
     }
 
-    func testWorkRowsAreCutPerPlanWithTheSavedModelFirst() {
+    func testWorkRowsGroupPerPlanInCatalogOrder() {
         let rows = (1...5).map { workRow(.codex, "gpt-\($0)", selected: $0 == 5) }
             + (1...2).map { workRow(.claude, "claude-\($0)") }
-        let short = PhoneModelPickerShortlist.work(rows, showAll: false)
-        XCTAssertEqual(short.rows.map(\.id.model), ["gpt-5", "gpt-1", "gpt-2", "claude-1", "claude-2"])
-        XCTAssertEqual(short.hidden, 2)
-        XCTAssertEqual(PhoneModelPickerShortlist.work(rows, showAll: true).rows.count, rows.count)
+        let groups = PhoneModelPickerCatalog.groupByProvider(rows.map(PhoneModelPickerCatalog.Entry.init(work:))) { $0 }
+        XCTAssertEqual(groups.map(\.key), ["chatgpt_plan", "claude-plan"])
+        XCTAssertEqual(groups[0].entries.map(\.model), (1...5).map { "gpt-\($0)" })
+        let sections = PhoneModelPickerCatalog.sections(groups, filter: .none, query: "", favorites: [],
+                                                        expansionOverrides: [])
+        XCTAssertEqual(sections.map(\.collapsed), [false, false], "both plans are T3 primary providers")
     }
 }

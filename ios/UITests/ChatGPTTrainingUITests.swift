@@ -41,9 +41,10 @@ final class ChatGPTTrainingUITests: WS3UITestCase {
         XCTAssertTrue(element(app, "composer.model.close").waitForExistence(timeout: Self.waitSeconds),
                       "the model sheet did not open")
 
-        // 1. A ChatGPT pick shows the card; nothing is written.
+        // 1. A ChatGPT pick (staged, then Save: T3) shows the card; nothing is written.
         let mini = revealPlanModel(app)
         mini.tap()
+        element(app, "phone.model.confirm").tap()
         let card = element(app, "chatgpt.training")
         XCTAssertTrue(card.waitForExistence(timeout: Self.waitSeconds), "the ChatGPT pick did not ask")
         XCTAssertEqual(element(app, "chatgpt.training.title").label, expected.title)
@@ -64,6 +65,7 @@ final class ChatGPTTrainingUITests: WS3UITestCase {
 
         // 3. Asked again: ticking enables Confirm, and Confirm writes the pick.
         kept.tap()
+        element(app, "phone.model.confirm").tap()
         XCTAssertTrue(card.waitForExistence(timeout: Self.waitSeconds), "the second pick did not ask")
         XCTAssertFalse(confirm.isEnabled)
         element(app, "chatgpt.training.checkbox").tap()
@@ -74,13 +76,19 @@ final class ChatGPTTrainingUITests: WS3UITestCase {
         keepEvidence("training-card-ticked-\(tag)", of: app)
         confirm.tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: Self.waitSeconds), "Confirm did not close the card")
+        // The card stood in for Save: once its write lands the sheet closes, as
+        // a Save from the list does. Reopen it to see the pick checked.
+        let close = element(app, "composer.model.close")
+        XCTAssertTrue(close.waitForNonExistence(timeout: Self.waitSeconds), "the landed write did not close the sheet")
+        chip.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: Self.waitSeconds), "the model sheet did not reopen")
         let picked = revealPlanModel(app)
         XCTAssertTrue(picked.wait(for: \.isSelected, toEqual: true, timeout: Self.waitSeconds),
                       "Confirm must select the ChatGPT model")
         keepEvidence("training-confirmed-\(tag)", of: app)
     }
 
-    /// The sheet opens at the medium detent and the list is lazy: scroll inside
+    /// The list is lazy: scroll inside
     /// it until the ChatGPT plan's second model is on screen.
     @MainActor
     private func revealPlanModel(_ app: XCUIApplication) -> XCUIElement {

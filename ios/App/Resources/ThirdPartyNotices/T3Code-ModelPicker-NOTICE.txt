@@ -1,0 +1,39 @@
+Model picker logic and layout ported from T3 Code
+
+The phone's model picker (ios/Sources/AtumNativeAPI/PhoneModelPickerCatalog.swift
+and ios/App/Chat/Views/PhoneModelPickerList.swift, with the composer chip in
+ios/App/Chat/Views/Composer.swift) is a Swift port of T3 Code's mobile model
+picker: its provider grouping, ordering, search, favorites, collapsing,
+staged selection with Save / Done, the Options card and choice page, the
+closed-state chip, and the reasoning level words. No T3 Code file is copied
+verbatim; the rules are re-expressed in Swift over Atum's own model-choice
+contracts. Source: https://github.com/pingdotgg/t3code at commit
+bede1303c571f486c3bb3e095d9631ca7053c574 (apps/mobile/src/features/threads,
+apps/mobile/src/components, apps/mobile/src/lib/modelOptions.ts,
+packages/client-runtime/src/modelTraits.ts,
+apps/server/src/provider/CodexProvider.ts). Rule-by-rule sources:
+docs/ports/r17-t3-model-picker.md.
+
+T3 Code (MIT):
+
+  MIT License
+
+  Copyright (c) 2026 T3 Tools Inc.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

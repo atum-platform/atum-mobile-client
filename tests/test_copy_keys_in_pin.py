@@ -42,9 +42,13 @@ PENDING = {
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
     "src.matrix.model-picker-copy.COPY.taglineFlagship",
-    "src.matrix.model-picker-copy.COPY.showAllModels",
-    "src.matrix.model-picker-copy.COPY.showFewerModels",
+    "src.matrix.model-picker-copy.COPY.options",
+    "src.matrix.model-picker-copy.COPY.provider",
+    "src.matrix.model-picker-copy.COPY.allProviders",
+    "src.matrix.model-picker-copy.COPY.unavailable",
     "src.matrix.model-picker-copy.COPY.modelLoading",
+    "src.matrix.model-picker-copy.COPY.modelCount.one",
+    "src.matrix.model-picker-copy.COPY.modelCount.other",
 
     # Recovery sign-out timeout
     "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait",

@@ -224,7 +224,7 @@ final class ComposerUITests: WS3UITestCase {
 
     /// The composer's model sheet with the account's subscriptions
     /// (`-AtumScriptedSubscriptions`, synthetic): captured for the port note,
-    /// then, with a relay up, a pick of another plan model moves the check.
+    /// then, with a relay up, a tap on another plan model stages it and moves the check.
     /// `ATUM_SUBSCRIPTION_DEMO` (`ready`, `not-ready`) and `ATUM_CAPTURE_TAG`
     /// name the run; pass them as `TEST_RUNNER_…` to `xcodebuild`.
     @MainActor
@@ -241,20 +241,21 @@ final class ComposerUITests: WS3UITestCase {
         // area and dismisses the sheet (iOS 27 simulator).
         XCTAssertTrue(element(app, "composer.model.close").waitForExistence(timeout: Self.waitSeconds),
                       "the model sheet did not open")
-        // The sheet opens at the medium detent and the list is lazy, so the
-        // Subscriptions header may be below the fold: scroll inside the sheet.
-        let section = element(app, "phone.model.section.subscriptions")
+        // The list is lazy, so the ChatGPT plan's provider header may be
+        // below the fold: scroll inside the sheet.
+        let section = element(app, "phone.model.section.chatgpt_plan")
         var scrolls = 0
         while !section.waitForExistence(timeout: 1), scrolls < 4 {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)))
             scrolls += 1
         }
-        XCTAssertTrue(section.exists, "no Subscriptions section")
+        XCTAssertTrue(section.exists, "no ChatGPT plan section")
         keepEvidence("subscriptions-\(demo)-\(tag)", of: app)
 
         let mini = element(app, "phone.model.row.gpt-6.1-mini")
         guard demo == "ready", mini.exists else { return }
+        // T3: the tap stages the model and moves the check to it.
         mini.tap()
         let moved = expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: mini)
         wait(for: [moved], timeout: Self.waitSeconds)

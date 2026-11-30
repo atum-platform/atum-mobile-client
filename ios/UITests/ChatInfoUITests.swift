@@ -246,12 +246,15 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // The sheet can take over 3 s to present on a hosted runner (#44 shard 2,
         // `86228cb`, 12 Nov); every first-row wait after opening it is 10 s.
         XCTAssertTrue(hard.waitForExistence(timeout: 10))
+        // T3: the tap stages the model (checked, not yet Current); Save writes it
+        // and the page closes on the saved choice.
         hard.tap()
-        // The current row is marked by a check, spoken as the row's value. A
-        // hosted runner missed it inside 3 s (#46 shard 2, `9d63d30`, 12 Nov).
-        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == %@", "Đang dùng"), object: hard
-        )], timeout: 10) == .completed)
+        XCTAssertTrue(waitFor(3) { hard.isSelected })
+        XCTAssertNotEqual(hard.value as? String, "Đang dùng", "staged is not saved")
+        app.buttons.matching(identifier: "phone.model.confirm").firstMatch.tap()
+        // A hosted runner can take seconds to land the write (#46 shard 2, `9d63d30`, 12 Nov).
+        XCTAssertTrue(waitFor(10) { model.exists && model.label.contains("GPT-6.1 Terra") },
+                      "card: \(model.label)")
     }
 
     /// Retains the workflow selector from the pre-Kit destination picker.
@@ -276,7 +279,9 @@ final class ChatInfoUITests: TranscriptUITestCase {
         XCTAssertEqual(current.value as? String, "Đang dùng")
         let hard = app.buttons.matching(identifier: "phone.model.row.nhat-thuc").firstMatch
         XCTAssertTrue(hard.exists); hard.tap()
-        XCTAssertTrue(waitFor(10) { hard.value as? String == "Đang dùng" })
+        app.buttons.matching(identifier: "phone.model.confirm").firstMatch.tap()
+        XCTAssertTrue(waitFor(10) { model.exists && model.label.contains("GPT-6.1 Terra") },
+                      "card: \(model.label)")
     }
 
     /// Retains the second workflow selector while asserting the approved Kit
@@ -329,18 +334,57 @@ final class ChatInfoUITests: TranscriptUITestCase {
         XCTAssertTrue(app.staticTexts["Phù hợp với tác vụ khó khăn"].exists,
                       "the hard model names what it is for")
         XCTAssertFalse(app.staticTexts["~20× Proton"].exists)
+        // T3: a tap stages the model; Save writes it and closes the sheet.
         hard.tap()
+        XCTAssertNotEqual(probeLines("model-choice.txt").last?.text, "saved nhat-thuc 2 medium",
+                          "staging a model wrote it")
+        app.buttons.matching(identifier: "phone.model.confirm").firstMatch.tap()
         XCTAssertTrue(waitFor(3) {
             probeLines("model-choice.txt").last?.text == "saved nhat-thuc 2 medium"
-        }, "Model row tap did not reach the scripted save boundary\n\(boundedHierarchy(app))")
-        let selected = app.buttons.matching(identifier: "phone.model.row.nhat-thuc").firstMatch
-        // The probe line lands when the scripted save returns; the row re-renders a
+        }, "Save did not reach the scripted save boundary\n\(boundedHierarchy(app))")
+        // The probe line lands when the scripted save returns; the sheet closes a
         // beat later, and a slow CI simulator needs more than one 3 s predicate poll.
-        XCTAssertTrue(waitFor(10) { selected.value as? String == "Đang dùng" }, boundedHierarchy(app))
+        XCTAssertTrue(waitFor(10) { !hard.exists && model.label == "GPT-6.1 Terra" }, boundedHierarchy(app))
+    }
+
+    /// T3 stages a model's options with it: Reasoning shows the staged model's
+    /// levels, and Save writes the model at the level chosen for it.
+    @MainActor
+    func testAssistantComposerSavesAStagedModelAtItsStagedReasoningLevel() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.chatEmpty.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+            + probeArguments
+        app.launch()
+
+        let model = app.buttons.matching(identifier: "composer.model").firstMatch
+        XCTAssertTrue(waitFor(15) { model.exists && model.label == "GPT-6 Luna" }, model.label)
+        model.tap()
+        let hard = app.buttons.matching(identifier: "phone.model.row.nhat-thuc").firstMatch
+        XCTAssertTrue(hard.waitForExistence(timeout: 10))
+        hard.tap()
+        let reasoning = app.buttons.matching(identifier: "phone.model.reasoning").firstMatch
+        XCTAssertTrue(reasoning.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(reasoning.label.contains("Medium"), reasoning.label)
+        reasoning.tap()
+        let high = app.buttons.matching(identifier: "phone.model.reasoning.high").firstMatch
+        XCTAssertTrue(high.waitForExistence(timeout: 5), boundedHierarchy(app))
+        // The row reads the level's word, then its cost note when it has one.
+        XCTAssertTrue(Self.isLevelLabel(high.label, word: "High"),
+                      "T3's word, in English in every locale: \(high.label)")
+        high.tap()
+        XCTAssertTrue(waitFor(5) { reasoning.exists && reasoning.label.contains("High") }, boundedHierarchy(app))
+        XCTAssertFalse(probeLines("model-choice.txt").contains { $0.text.hasPrefix("saved nhat-thuc") },
+                       "a staged level wrote before Save")
+        app.buttons.matching(identifier: "phone.model.confirm").firstMatch.tap()
+        XCTAssertTrue(waitFor(5) {
+            probeLines("model-choice.txt").last?.text == "saved nhat-thuc 2 high"
+        }, "Save did not write the staged level\n\(boundedHierarchy(app))")
     }
 
     @MainActor
-    func testAssistantComposerThinkingLevelSavesTheCurrentModelWithTheChosenLevel() {
+    func testAssistantComposerReasoningLevelSavesTheCurrentModelWithTheChosenLevel() {
         let app = XCUIApplication()
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.chatEmpty.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
@@ -351,19 +395,34 @@ final class ChatInfoUITests: TranscriptUITestCase {
         let model = app.buttons.matching(identifier: "composer.model").firstMatch
         XCTAssertTrue(model.waitForExistence(timeout: 15))
         model.tap()
-        let thinking = app.segmentedControls.matching(identifier: "phone.model.thinking").firstMatch
-        XCTAssertTrue(thinking.waitForExistence(timeout: 3), boundedHierarchy(app))
-        // The saved level is Medium; High is the next one up. Wave 4q names
-        // every Thinking level in English in all locales, as desktop does.
-        XCTAssertTrue(thinking.buttons["Medium"].isSelected)
-        thinking.buttons["High"].tap()
+        // T3's Options card: Reasoning with the saved level, opening its levels.
+        let reasoning = app.buttons.matching(identifier: "phone.model.reasoning").firstMatch
+        XCTAssertTrue(reasoning.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(reasoning.label.contains("Medium"), reasoning.label)
+        reasoning.tap()
+        let medium = app.buttons.matching(identifier: "phone.model.reasoning.medium").firstMatch
+        XCTAssertTrue(medium.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(medium.isSelected)
+        for (id, word) in [("low", "Low"), ("medium", "Medium"), ("high", "High")] {
+            let label = app.buttons.matching(identifier: "phone.model.reasoning." + id).firstMatch.label
+            XCTAssertTrue(Self.isLevelLabel(label, word: word), label)
+        }
+        XCTAssertFalse(app.staticTexts["Cân bằng"].exists, "no invented level names")
+        app.buttons.matching(identifier: "phone.model.reasoning.high").firstMatch.tap()
         XCTAssertTrue(waitFor(3) {
             probeLines("model-choice.txt").last?.text == "saved nguyet-thuc 2 high"
-        }, "The thinking level did not reach the scripted save boundary\n\(boundedHierarchy(app))")
-        XCTAssertTrue(thinking.buttons["High"].isSelected)
+        }, "The reasoning level did not reach the scripted save boundary\n\(boundedHierarchy(app))")
+        XCTAssertTrue(waitFor(5) { reasoning.exists && reasoning.label.contains("High") }, boundedHierarchy(app))
         // It is the same model: the check did not move.
         let current = app.buttons.matching(identifier: "phone.model.row.nguyet-thuc").firstMatch
         XCTAssertEqual(current.value as? String, "Đang dùng")
+    }
+
+    /// A reasoning row's label: the level's word alone, or the word and then the
+    /// row's note (High and above carry the cost note), as XCUITest joins a
+    /// button's texts with ", ".
+    private static func isLevelLabel(_ label: String, word: String) -> Bool {
+        label == word || label.hasPrefix(word + ", ")
     }
 
     /// A personal group's panel (M2): name, topic and "N members"

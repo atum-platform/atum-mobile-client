@@ -3,18 +3,30 @@ import AtumDesign
 import AtumNativeAPI
 import SwiftUI
 
-/// The phone model picker's list, laid out like T3 Code mobile's picker (owner,
-/// 2026-10-24): "Defaults & favorites" at the top, then one collapsible section
-/// per connection with the rest, a star on every model that has a stable
-/// identity, and the filter button and search field pinned at the foot, where a
-/// thumb reaches them. The rules (what is in which section, what search and the
-/// filter keep, which sections open) are `PhoneModelPickerSections`; this view
-/// draws them. Rows come only from decoded model-choice contracts: it owns no
-/// provider discovery, account identity, credential or remote Mac route.
+// Ported from T3 Code (MIT, Copyright (c) 2026 T3 Tools Inc.), pingdotgg/t3code
+// at bede1303c571f486c3bb3e095d9631ca7053c574. Notice:
+// ios/App/Resources/ThirdPartyNotices/T3Code-ModelPicker-NOTICE.txt. Rule-by-rule sources
+// are in docs/ports/r17-t3-model-picker.md.
+
+/// The phone model picker, drawn as T3 Code mobile's model sheet (owner,
+/// 2026-11-30: "do EXACTLY like T3 code does it… not just the thinking level
+/// but everything"; T3 `ThreadSettingsSheet.tsx`, `ThreadSettingsRows.shared.tsx`).
+/// One section per provider, the providers T3 treats as primary open and the
+/// rest folded with their model count; starred models first inside their
+/// provider; a tap stages a model and the bar's check saves it ("Save") or
+/// closes ("Done"); the Options card below the catalog holds Reasoning, whose
+/// levels open on their own page with T3's words. Search and the filter sit in
+/// the bar at the foot, where T3's iPhone search toolbar puts them.
+///
+/// The rules are `PhoneModelPickerCatalog`; this view draws them. Rows come
+/// only from decoded model-choice contracts and every save goes through the
+/// container's existing fenced write: it owns no provider discovery, account
+/// identity, credential or remote Mac route.
 struct PhoneModelPickerList: View {
     enum Context: Equatable { case conversation, cloudAssistant, mac }
 
     typealias Row = PhoneModelPickerProjection.Row
+    typealias Entry = PhoneModelPickerCatalog.Entry
 
     /// W4-Y2: the assistant's Work models from connected plan catalogs, each
     /// one a real pick (`work_selection_set`). Nil keeps the W4-X2 read-only
@@ -22,7 +34,7 @@ struct PhoneModelPickerList: View {
     struct WorkRows {
         let rows: [PhoneModelPickerProjection.WorkRow]
         let answering: WorkModelSelection?
-        /// The pick in flight; its row shows progress instead of the check.
+        /// The pick in flight.
         let saving: WorkModelSelection?
         let select: (WorkModelSelection) -> Void
     }
@@ -35,9 +47,11 @@ struct PhoneModelPickerList: View {
     let savingRowID: String?
     let savingRow: Row?
     let saveFailed: Bool
-    /// The levels the current Atum model accepts (the composer's picker only:
+    /// The levels the saved Atum model accepts (the composer's picker only:
     /// a destination's default has no level of its own to write).
     let thinking: PhoneModelPickerProjection.Thinking?
+    /// The levels a staged Atum model accepts, before it is saved.
+    let stagedThinking: (Row) -> PhoneModelPickerProjection.Thinking?
     let savingEffort: ManagedModelEffort?
     let showsEffortCost: Bool
     let selectEffort: (ManagedModelEffort) -> Void
@@ -63,26 +77,36 @@ struct PhoneModelPickerList: View {
     let handoffs: [PhoneModelPickerProjection.WorkPlanHandoff]
     let work: WorkRows?
     let retry: (PhoneModelPickerStatus.Source) -> Void
-    let select: (Row) -> Void
+    /// Saves a staged row, with the reasoning level chosen for it (nil keeps
+    /// the level a pick of that model writes).
+    let select: (Row, ManagedModelEffort?) -> Void
 
     @State private var query = ""
-    @State private var filter = PhoneModelPickerFilter.none
-    @State private var disclosure = PhoneModelPickerDisclosure()
-    /// The short list's "Show all models" (owner, 2026-11-29): off when the
-    /// picker opens, so it opens on the current choice and each provider's top models.
-    @State private var showsAll = false
+    @State private var filter = PhoneModelPickerCatalog.Filter.none
+    /// T3 `providerExpansionOverrides`: providers a person opened or closed.
+    @State private var expansionOverrides: Set<String> = []
+    /// T3 `pendingModel`: the staged model's key, saved by the bar's check.
+    @State private var pending: String?
+    @State private var stagedEffort: ManagedModelEffort?
+    /// The staged model is being saved; the sheet closes once it lands.
+    @State private var committing = false
+    /// The container began that save (its saving state turned on).
+    @State private var commitStarted = false
     @State private var preferences: ModelPickerPreferences
     @State private var connecting: AccountPlanConnectRequest?
     /// The sources whose failed line VoiceOver has been told about, so each
     /// failure is announced once, when its line first appears (desktop
     /// `role="alert"`). A line that loads again and fails again is new.
     @State private var announcedFailures: Set<PhoneModelPickerStatus.Source> = []
+    /// T3 `Haptics.selectionAsync()` on every press.
+    @State private var pressCount = 0
     /// The bar's controls grow with the text, to a cap, so a large type size
     /// never squeezes the filter symbol out of its circle.
     @ScaledMetric(relativeTo: .body) private var barControl = 44.0
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
 
     private let preferenceStore: ModelPickerPreferencesStore
 
@@ -91,8 +115,9 @@ struct PhoneModelPickerList: View {
     init(design: LiveDesign, matrixAccountID: String, destinationID: String, rows: [Row],
          context: Context, savingRowID: String?, savingRow: Row? = nil, saveFailed: Bool,
          preferenceStore: ModelPickerPreferencesStore = ModelPickerPreferencesStore(),
-         initialQuery: String = "", initialFilter: PhoneModelPickerFilter = .none,
+         initialQuery: String = "", initialFilter: PhoneModelPickerCatalog.Filter = .none,
          thinking: PhoneModelPickerProjection.Thinking? = nil,
+         stagedThinking: @escaping (Row) -> PhoneModelPickerProjection.Thinking? = { _ in nil },
          savingEffort: ManagedModelEffort? = nil,
          showsEffortCost: Bool = true,
          selectEffort: @escaping (ManagedModelEffort) -> Void = { _ in },
@@ -105,7 +130,7 @@ struct PhoneModelPickerList: View {
          handoffs: [PhoneModelPickerProjection.WorkPlanHandoff] = [],
          work: WorkRows? = nil,
          retry: @escaping (PhoneModelPickerStatus.Source) -> Void = { _ in },
-         select: @escaping (Row) -> Void) {
+         select: @escaping (Row, ManagedModelEffort?) -> Void) {
         self.destinationStatus = destinationStatus
         self.providerStatuses = providerStatuses
         self.handoffs = handoffs
@@ -120,6 +145,7 @@ struct PhoneModelPickerList: View {
         self.savingRow = savingRow
         self.saveFailed = saveFailed
         self.thinking = thinking
+        self.stagedThinking = stagedThinking
         self.savingEffort = savingEffort
         self.showsEffortCost = showsEffortCost
         self.selectEffort = selectEffort
@@ -139,52 +165,38 @@ struct PhoneModelPickerList: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var copy: PhoneModelPickerCopy { PhoneModelPickerCopy(design: design) }
     private var scope: String { matrixAccountID + "\u{0}" + destinationID }
+    private var favorites: Set<String> { Set(preferences.favorites) }
+    private var busy: Bool { savingRowID != nil || savingEffort != nil || work?.saving != nil }
 
     var body: some View {
-        let shortlist = shortlisted
-        let layout = shortlist.sections
-        let workShown = shownWork
+        let sections = self.sections
         List {
             if let destinationStatus {
                 Section { statusRow(destinationStatus) }
             }
-            ForEach(layout) { section in
+            ForEach(sections) { section in
                 Section {
-                    if disclosure.isOpen(section, browsing: browsing) {
-                        ForEach(section.rows, id: \.stableID) { row in
-                            modelRow(row, in: section)
-                        }
-                    }
+                    ForEach(section.entries) { modelRow($0) }
                 } header: {
-                    sectionHeader(section)
+                    providerHeader(section)
                 }
+            }
+            if sections.isEmpty, work != nil || shownHandoffs.isEmpty || browsing {
+                Section { emptyState }
             }
             if !shownProviderStatuses.isEmpty, !browsing {
                 Section {
                     ForEach(shownProviderStatuses) { statusRow($0) }
                 }
             }
-            if work != nil {
-                ForEach(plans(in: workShown.rows), id: \.self) { workSection($0, rows: workShown.rows) }
-            } else if !browsing {
+            if work == nil, !browsing {
                 ForEach(shownHandoffs) { handoffSection($0) }
             }
-            if !browsing, showsAll || shortlist.hidden + workShown.hidden > 0 {
-                showAllSection
-            }
-            if layout.isEmpty, (work == nil ? (shownHandoffs.isEmpty || browsing) : workShown.rows.isEmpty) {
-                Section {
-                    Text(verbatim: emptyCopy)
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .listRowBackground(Color.clear)
-                        .accessibilityIdentifier("phone.model.empty")
-                }
+            if let options = displayedThinking {
+                optionsSection(options)
             }
             if let switchBack {
                 backToAtumSection(switchBack)
-            }
-            if let thinking {
-                thinkingSection(thinking)
             }
             if !planConnects.isEmpty, !browsing {
                 planConnectSection
@@ -201,23 +213,29 @@ struct PhoneModelPickerList: View {
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
         .scrollDismissesKeyboard(.interactively)
+        // T3 refreshes the catalog on pull (`ThreadSettingsSheet.tsx:1199-1203`).
+        .refreshable { retry(.destination) }
         // The foot is a bar, not an overlay: the list scrolls to its edge and
         // blurs softly under it, so a row never reads through the search field
         // and a failed-save note stays legible.
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) { confirmButton }
+        }
         .accessibilityLabel(copy.text(.modelList))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: preferences)
+        // T3 moves rows with a 180 ms layout transition on every catalog change.
+        .motion(.quick, value: preferences)
+        .motion(.quick, value: expansionOverrides)
+        .motion(.quick, value: pending)
+        .sensoryFeedback(.selection, trigger: pressCount)
         .task(id: scope) {
             preferences = preferenceStore.read(matrixAccountID: matrixAccountID,
                                                destinationID: destinationID)
         }
-        .onAppear {
-            disclosure.show(view: viewKey)
-            disclosure.settle(sections)
+        .onChange(of: busy) { _, saving in
+            if saving { commitStarted = committing } else { settleCommit() }
         }
-        .onChange(of: viewKey) { _, next in disclosure.show(view: next) }
-        .onChange(of: catalog.rows) { _, _ in disclosure.settle(sections) }
         .onChange(of: failedStatuses, initial: true) { _, next in announceFailures(next) }
         .sheet(item: $connecting) { request in
             AccountPlanConnectSheet(design: design, request: request,
@@ -237,50 +255,370 @@ struct PhoneModelPickerList: View {
         account?.accountConnections.map(AccountConnectionsView.pickerConnectPlans) ?? []
     }
 
-    /// Desktop's Connect state for a plan with nothing to pick: the plan's
-    /// mark, one line, one Connect. The phone has no rail, so each such plan
-    /// is one row under the models instead of a hollow rail mark.
-    private var planConnectSection: some View {
-        Section {
-            ForEach(planConnects, id: \.self) { plan in
-                let label = Text(verbatim: AccountConnectionsWords.text(AccountConnectionsCopy.pickerUse(plan),
-                                                                        design: design))
-                    .font(.body)
-                    .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                let connect = Button(AccountConnectionsWords.text(AccountConnectionsCopy.connect, design: design)) {
-                    connecting = AccountPlanConnectRequest(plan: plan, wasSignedOut: true)
+    // MARK: The catalog (T3 `buildThreadSettingsCatalogItems`)
+
+    private var catalog: (rows: [Row], work: [PhoneModelPickerProjection.WorkRow]) {
+        PhoneModelPickerProjection.pickerCatalog(rows: rows, work: work?.rows ?? [], answering: work?.answering,
+                                                 savingRow: savingRow)
+    }
+
+    /// Every model as a T3 `ModelOption`: the cloud rows in catalog order,
+    /// then the Work rows.
+    private var entries: [Entry] {
+        let catalog = self.catalog
+        let cloud = catalog.rows.map { Entry(row: $0, label: shownName($0), subtitle: subtitle($0)) }
+        guard work != nil else { return cloud }
+        return cloud + catalog.work.map(Entry.init(work:))
+    }
+
+    private var groups: [PhoneModelPickerCatalog.ProviderGroup] {
+        PhoneModelPickerCatalog.groupByProvider(entries, label: label(forConnection:))
+    }
+
+    private var sections: [PhoneModelPickerCatalog.Section] {
+        PhoneModelPickerCatalog.sections(groups, filter: filter, query: query, favorites: favorites,
+                                         expansionOverrides: expansionOverrides,
+                                         locale: Locale(identifier: design.locale))
+    }
+
+    /// A search or a filter is looking at the list.
+    private var browsing: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter.isActive }
+
+    private var pendingEntry: Entry? {
+        pending.flatMap { key in entries.first { $0.key == key } }
+    }
+
+    /// T3 `isDisplayed`: the staged model when there is one, else the saved one.
+    private func isDisplayed(_ entry: Entry) -> Bool {
+        pending.map { $0 == entry.key } ?? entry.isApplied
+    }
+
+    /// T3 `ProviderHeader` (`ThreadSettingsSheet.tsx:150-225`): the provider's
+    /// mark and name; a collapsible one also shows its model count while
+    /// folded and a chevron, and a tap folds or opens it.
+    @ViewBuilder
+    private func providerHeader(_ section: PhoneModelPickerCatalog.Section) -> some View {
+        let content = HStack(spacing: design.kit.space(.s2)) {
+            providerMark(section.key)
+            Text(verbatim: section.label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+            if section.collapsible {
+                Spacer(minLength: design.kit.space(.s2))
+                if section.collapsed {
+                    Text(verbatim: "\(section.modelCount)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
                 }
-                .buttonStyle(.atumSecondary)
-                .accessibilityLabel(AccountConnectionsWords.text(AccountConnectionsCopy.sheetTitle(plan),
-                                                                 design: design))
-                .accessibilityIdentifier("phone.model.plan." + plan.pickerID + ".connect")
-                // At accessibility sizes Connect goes under the words, as in Settings.
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                AccountPlanMark(design: design, plan: plan, size: 20)
-                                label
-                            }
-                            connect
-                        }
-                    } else {
-                        HStack(spacing: 12) {
-                            AccountPlanMark(design: design, plan: plan, size: 20)
-                            label
-                            connect
-                        }
-                    }
-                }
-                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
-                .frame(minHeight: 52)
-                .listRowBackground(atum.color(.cell, scheme: scheme))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("phone.model.plan." + plan.pickerID)
+                Image(atum.symbol(.chevronDown))
+                    .font(.caption.weight(.semibold))
+                    .rotationEffect(.degrees(section.collapsed ? 0 : 180))
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .accessibilityHidden(true)
             }
         }
+        .textCase(nil)
+        .frame(minHeight: design.kit.phoneControlHeight(.regular))
+        if section.collapsible {
+            Button { toggleSection(section.key) } label: {
+                content.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // T3 reads "{provider}, {count} models" with `accessibilityState.expanded`.
+            // SwiftUI has no expanded trait of its own, so VoiceOver gets a
+            // disclosure's: the system says expanded or collapsed (its own value,
+            // so the count rides in the label, as T3's does) and toggles it.
+            .accessibilityRepresentation {
+                DisclosureGroup(isExpanded: Binding(get: { !section.collapsed },
+                                                    set: { _ in toggleSection(section.key) })) {
+                    EmptyView()
+                } label: {
+                    Text(verbatim: section.label + ", " + copy.modelCount(section.modelCount))
+                }
+            }
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("phone.model.section.\(section.key)")
+        } else {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("phone.model.section.\(section.key)")
+        }
+    }
+
+    /// T3 `onToggleProvider`: fold or open one provider.
+    private func toggleSection(_ key: String) {
+        expansionOverrides = PhoneModelPickerCatalog.toggling(key, in: expansionOverrides)
+    }
+
+    /// The empty catalog's words (`ThreadSettingsSheet.tsx:1156-1169`).
+    private var emptyState: some View {
+        let words: String = switch PhoneModelPickerCatalog.empty(filter: filter, query: query) {
+        case .noFavorites: copy.text(.favoritesEmpty)
+        case .noMatches: copy.text(.noMatches)
+        case .noModels: copy.text(.noModels)
+        }
+        return Text(verbatim: words)
+            .font(.subheadline)
+            .foregroundStyle(atum.color(.muted, scheme: scheme))
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, design.kit.space(.s12))
+            .listRowBackground(Color.clear)
+            .accessibilityIdentifier("phone.model.empty")
+    }
+
+    // MARK: Rows (T3 `ModelRowContent`)
+
+    /// T3's model row (`ThreadSettingsRows.shared.tsx:37-165`,
+    /// `ThreadSettingsRows.tsx:9-29`): the name, a Default badge, "Unavailable"
+    /// when it cannot be used, the subtitle under it, the check on the model
+    /// shown as chosen, and the star.
+    private func modelRow(_ entry: Entry) -> some View {
+        let displayed = isDisplayed(entry)
+        return HStack(spacing: design.kit.space(.s2)) {
+            Button { press(entry) } label: {
+                HStack(spacing: design.kit.space(.s2)) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        nameLine(entry)
+                        if !entry.subtitle.isEmpty {
+                            Text(verbatim: entry.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if displayed {
+                        Image(atum.symbol(.check))
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(minHeight: design.kit.phoneControlHeight(.regular))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(entry.isDisabled || committing)
+            .accessibilityLabel([entry.label, entry.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityValue(entry.isApplied ? copy.text(.current) : "")
+            .accessibilityAddTraits(displayed ? .isSelected : [])
+            .accessibilityIdentifier(rowID(entry))
+
+            starButton(entry)
+        }
+        .listRowBackground(atum.color(.cell, scheme: scheme))
+    }
+
+    /// The name with its badges: T3's one line at normal sizes. At
+    /// accessibility sizes the badges go under the name and the name wraps,
+    /// as the phone's picker always drew it there.
+    @ViewBuilder
+    private func nameLine(_ entry: Entry) -> some View {
+        let name = Text(verbatim: entry.label)
+            .font(.body.weight(.medium))
+            .foregroundStyle(atum.color(entry.isDisabled ? .soft : .ink, scheme: scheme))
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
+                name
+                if entry.isDefault || entry.isUnavailable {
+                    HStack(spacing: design.kit.space(.s2)) { badges(entry) }
+                }
+            }
+        } else {
+            HStack(spacing: design.kit.space(.s2)) {
+                name
+                badges(entry)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func badges(_ entry: Entry) -> some View {
+        if entry.isDefault {
+            Text(verbatim: copy.text(.badgeDefault))
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .padding(.horizontal, design.kit.space(.s1) + 2) // design-lint: allow: T3 badge px-1.5 (6 pt)
+                .padding(.vertical, 2) // design-lint: allow: T3 badge py-0.5 (2 pt)
+                .background(atum.color(.bubble, scheme: scheme),
+                            in: RoundedRectangle(cornerRadius: design.kit.radius(.xs), style: .continuous))
+                .fixedSize()
+        }
+        if entry.isUnavailable {
+            Text(verbatim: copy.text(.unavailable))
+                .font(.caption)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize()
+        }
+    }
+
+    private func starButton(_ entry: Entry) -> some View {
+        let favorite = favorites.contains(entry.favoriteKey)
+        return Button { toggleFavorite(entry.favoriteKey) } label: {
+            Image(atum.symbol(favorite ? .starFilled : .star))
+                .foregroundStyle(atum.color(favorite ? .ink : .soft, scheme: scheme))
+                .frame(width: design.kit.phoneControlHeight(.regular),
+                       height: design.kit.phoneControlHeight(.regular))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // T3: "Add to favorites: {provider}, {model}".
+        .accessibilityLabel(copy.text(favorite ? .unfavorite : .favorite) + ": "
+            + label(forConnection: entry.providerKey) + ", " + entry.label)
+        .accessibilityAddTraits(favorite ? .isSelected : [])
+        .accessibilityIdentifier("phone.model.favorite.\(entry.favoriteKey)")
+    }
+
+    private func rowID(_ entry: Entry) -> String {
+        switch entry.payload {
+        case let .cloud(row): "phone.model.row.\(row.accessibilityID)"
+        case let .work(row): "phone.model.work." + row.id.plan.pickerID + ".model." + row.id.model
+        }
+    }
+
+    /// An Atum row whose offer has not named its model yet reads "Loading
+    /// model…" (desktop #186), never a built-in name.
+    private func shownName(_ row: Row) -> String {
+        row.namePending ? copy.text(.modelLoading) : row.displayName
+    }
+
+    /// T3's subtitle slot holds what Atum's catalog says under a name: why a
+    /// subscription's model cannot run now, or Atum's own line for a line-up model.
+    private func subtitle(_ row: Row) -> String {
+        if let unavailable = row.unavailable { return copy.unavailable(unavailable) }
+        if let tagline = row.tagline { return copy.tagline(tagline) }
+        return ""
+    }
+
+    // MARK: Staging and saving (T3 `pressModel`, `commitPendingModel`)
+
+    private func press(_ entry: Entry) {
+        guard !entry.isDisabled, !committing else { return }
+        pressCount += 1
+        let next = PhoneModelPickerCatalog.pendingAfterPress(entry)
+        if next != pending { stagedEffort = nil }
+        pending = next
+    }
+
+    /// The bar's check (T3 `AppBar` confirm, `ThreadSettingsSheet.tsx:1417-1422`):
+    /// "Save" while a model is staged, else "Done". It spins while the save runs.
+    @ViewBuilder
+    private var confirmButton: some View {
+        if committing {
+            ProgressView()
+                .accessibilityLabel(copy.save)
+                .accessibilityIdentifier("phone.model.confirm")
+        } else {
+            Button { confirm() } label: {
+                Image(atum.symbol(.check))
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(busy)
+            .accessibilityLabel(pending == nil ? copy.done : copy.save)
+            .accessibilityIdentifier("phone.model.confirm")
+        }
+    }
+
+    private func confirm() {
+        guard let pending, let entry = pendingEntry else { return dismiss() }
+        guard PhoneModelPickerCatalog.canCommit(pending, in: entries), !busy else { return }
+        pressCount += 1
+        committing = true
+        commitStarted = false
+        switch entry.payload {
+        case let .cloud(row): select(row, stagedEffort)
+        case let .work(row): work?.select(row.id)
+        }
+        // A pick the container refused starts no save, so nothing will land:
+        // the staged model stays and the check comes back.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            if committing, !commitStarted { committing = false }
+        }
+    }
+
+    /// The staged save has ended: it landed and the sheet closes, as T3's
+    /// Save does; or it failed, and the staged model stays for another try.
+    private func settleCommit() {
+        guard committing, commitStarted else { return }
+        committing = false
+        commitStarted = false
+        guard let pending else { return }
+        if entries.first(where: { $0.key == pending })?.isApplied == true, !saveFailed {
+            self.pending = nil
+            dismiss()
+        }
+    }
+
+    // MARK: Options (T3 `ThreadSettingsOptionsItem`)
+
+    /// The Reasoning levels for the model shown as chosen: the staged one's
+    /// when a model is staged (T3 `displayedDescriptors`), else the saved one's.
+    private var displayedThinking: PhoneModelPickerProjection.Thinking? {
+        guard let entry = pendingEntry else { return thinking }
+        guard case let .cloud(row) = entry.payload, let staged = stagedThinking(row) else { return nil }
+        return .init(model: staged.model, levels: staged.levels, current: stagedEffort ?? staged.current)
+    }
+
+    private var shownLevel: ManagedModelEffort? {
+        pending == nil ? (savingEffort ?? thinking?.current) : displayedThinking?.current
+    }
+
+    /// "Options", then one row per option: T3's `DisclosureRow` with the
+    /// option's label and its current value, opening the choice page
+    /// (`ThreadSettingsSheet.tsx:988-1054`). Atum's contracts carry one
+    /// option, the reasoning level.
+    private func optionsSection(_ options: PhoneModelPickerProjection.Thinking) -> some View {
+        Section {
+            NavigationLink {
+                reasoningChoices(options)
+            } label: {
+                HStack(spacing: design.kit.space(.s2)) {
+                    Text(verbatim: PhoneModelPickerCatalog.reasoningLabel)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    Spacer(minLength: design.kit.space(.s2))
+                    if let shownLevel {
+                        Text(verbatim: PhoneModelPickerCatalog.effortLabel(shownLevel))
+                            .font(.subheadline)
+                            .foregroundStyle(atum.color(.muted, scheme: scheme))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(minHeight: design.kit.phoneControlHeight(.regular))
+            }
+            .disabled(committing || (pending == nil && busy))
+            .listRowBackground(atum.color(.cell, scheme: scheme))
+            .accessibilityIdentifier("phone.model.reasoning")
+        } header: {
+            Text(verbatim: copy.text(.options))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .textCase(nil)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    /// The choice page (`ThreadSettingsChoiceContent`, `ThreadSettingsRows.shared.tsx:167-191`):
+    /// each level by T3's word, the chosen one checked; a tap applies it and
+    /// goes back. The saved model's level is written at once (T3
+    /// `onUpdateOptionSelections`); a staged model's waits for Save.
+    private func reasoningChoices(_ options: PhoneModelPickerProjection.Thinking) -> some View {
+        PhoneModelReasoningChoices(design: design, levels: options.levels, current: shownLevel,
+                                   description: { level in
+                                       showsEffortCost && [.high, .xhigh, .max].contains(level)
+                                           ? copy.text(.effortProtons) : nil
+                                   },
+                                   choose: { level in
+                                       if pending == nil {
+                                           if thinking?.canChange(to: level) == true, !busy { selectEffort(level) }
+                                       } else {
+                                           stagedEffort = level
+                                       }
+                                   })
     }
 
     // MARK: Settled reads and the Mac hand-off (W4-X2)
@@ -420,10 +758,9 @@ struct PhoneModelPickerList: View {
     }
 
     /// A plan Work reports on a Mac (W4-X1 `workPlanHandoffs`): its models,
-    /// read-only, then one hand-off line. Desktop greys these rows with "Works
-    /// in Work for now" and, when native consent is missing, opens its Allow
-    /// sheet; on a device without Work that sheet says to open Atum on the Mac,
-    /// which is all the phone can offer. It never grants consent itself.
+    /// read-only, under T3's provider header, then one hand-off line. On a
+    /// device without Work the sheet says to open Atum on the Mac, which is
+    /// all the phone can offer. It never grants consent itself.
     private func handoffSection(_ handoff: PhoneModelPickerProjection.WorkPlanHandoff) -> some View {
         let planName = copy.text(.planAccount, [.text(handoff.plan.productName)])
         let reason = AccountConnectionsWords.text(AccountConnectionsCopy.pickerInWork, design: design)
@@ -432,18 +769,15 @@ struct PhoneModelPickerList: View {
             ForEach(handoff.models.filter { SubscriptionModelListing.isListed($0.id, plan: handoff.plan) },
                     id: \.id) { model in
                 let name = ModelDisplayName.name(model: model.id, displayName: model.displayName)
-                HStack(spacing: design.kit.space(.s3)) {
-                    AccountPlanMark(design: design, plan: handoff.plan, size: 20)
-                    Text(verbatim: name)
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(minHeight: 52)
-                .listRowBackground(atum.color(.cell, scheme: scheme))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(name + ", " + reason)
-                .accessibilityIdentifier(handoffID + ".model." + model.id)
+                Text(verbatim: name)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
+                    .listRowBackground(atum.color(.cell, scheme: scheme))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(name + ", " + reason)
+                    .accessibilityIdentifier(handoffID + ".model." + model.id)
             }
             Button {
                 connecting = AccountPlanConnectRequest(plan: handoff.plan, handoff: true)
@@ -469,11 +803,11 @@ struct PhoneModelPickerList: View {
             .accessibilityHint(AccountConnectionsWords.text(AccountConnectionsCopy.needsMac, design: design))
             .accessibilityIdentifier(handoffID + ".open")
         } header: {
-            HStack(spacing: design.kit.space(.s3)) {
-                AccountPlanMark(design: design, plan: handoff.plan, size: 20)
+            HStack(spacing: design.kit.space(.s2)) {
+                AccountPlanMark(design: design, plan: handoff.plan, size: 15)
                 Text(verbatim: planName)
+                    .font(.subheadline.weight(.medium))
             }
-            .font(.body)
             .foregroundStyle(atum.color(.muted, scheme: scheme))
             .textCase(nil)
             .frame(minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
@@ -483,381 +817,49 @@ struct PhoneModelPickerList: View {
         }
     }
 
-    // MARK: Work models (W4-Y2)
-
-    /// Work and cloud rows use the same query and connection filter.
-    private var shownWorkRows: [PhoneModelPickerProjection.WorkRow] {
-        PhoneModelPickerSections.work(catalog.work, query: query, filter: filter,
-                                      locale: Locale(identifier: design.locale)) { row in
-            copy.text(.planAccount, [.text(row.id.plan.productName)])
-        }
-    }
-
-    /// The Work rows as drawn: the short list per plan unless a search, a
-    /// filter or "Show all models" is looking at every one.
-    private var shownWork: (rows: [PhoneModelPickerProjection.WorkRow], hidden: Int) {
-        PhoneModelPickerShortlist.work(shownWorkRows, showAll: showsAll || browsing) { $0.id == work?.saving }
-    }
-
-    /// Plans in the order their first Work row appears.
-    private func plans(in rows: [PhoneModelPickerProjection.WorkRow]) -> [AccountPlan] {
-        var seen = Set<AccountPlan>()
-        return rows.compactMap { seen.insert($0.id.plan).inserted ? $0.id.plan : nil }
-    }
-
-    /// "Show all models" under the short list, and "Show fewer models" once
-    /// open. A search or a filter always lists every model, so it is not drawn then.
-    private var showAllSection: some View {
+    /// Desktop's Connect state for a plan with nothing to pick: the plan's
+    /// mark, one line, one Connect. T3 has no such row; it stays under the
+    /// catalog so a plan with no models is still reachable.
+    private var planConnectSection: some View {
         Section {
-            Button {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { // design-lint: allow: matches picker disclosure timing and disables animation under Reduce Motion
-                    showsAll.toggle()
+            ForEach(planConnects, id: \.self) { plan in
+                let label = Text(verbatim: AccountConnectionsWords.text(AccountConnectionsCopy.pickerUse(plan),
+                                                                        design: design))
+                    .font(.body)
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                let connect = Button(AccountConnectionsWords.text(AccountConnectionsCopy.connect, design: design)) {
+                    connecting = AccountPlanConnectRequest(plan: plan, wasSignedOut: true)
                 }
-            } label: {
-                HStack(spacing: design.kit.space(.s3)) {
-                    Text(verbatim: copy.text(showsAll ? .showFewerModels : .showAllModels))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Image(atum.symbol(.chevronDown))
-                        .rotationEffect(.degrees(showsAll ? 180 : 0))
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: design.kit.phoneControlHeight(.regular))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .listRowBackground(atum.color(.cell, scheme: scheme))
-            .accessibilityIdentifier("phone.model.show-all")
-        }
-    }
-
-    /// One connected plan's Work models (desktop `relayRoutes`): the plan's
-    /// mark and "{Plan} plan" over its models, the saved one checked and
-    /// Current. A pick here writes the Work selection only; it never writes
-    /// a cloud choice. A row the catalog cannot offer now is drawn dimmed.
-    private func workSection(_ plan: AccountPlan, rows: [PhoneModelPickerProjection.WorkRow]) -> some View {
-        let planName = copy.text(.planAccount, [.text(plan.productName)])
-        return Section {
-            ForEach(rows.filter { $0.id.plan == plan }) { row in
-                workRow(row)
-            }
-        } header: {
-            HStack(spacing: design.kit.space(.s3)) {
-                AccountPlanMark(design: design, plan: plan, size: 20)
-                Text(verbatim: planName)
-            }
-            .font(.body)
-            .foregroundStyle(atum.color(.muted, scheme: scheme))
-            .textCase(nil)
-            .frame(minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("phone.model.work." + plan.pickerID)
-        }
-    }
-
-    private func workRow(_ row: PhoneModelPickerProjection.WorkRow) -> some View {
-        let saving = work?.saving == row.id
-        let busy = work?.saving != nil || savingRowID != nil
-        return Button {
-            guard row.selectable, !row.selected, !busy else { return }
-            work?.select(row.id)
-        } label: {
-            HStack(spacing: design.kit.space(.s3)) {
-                AccountPlanMark(design: design, plan: row.id.plan, size: 20)
-                HStack(alignment: .firstTextBaseline, spacing: 6) { // design-lint: allow: desktop #119 puts the check 6 pt after the name
-                    Text(verbatim: row.displayName)
-                        .foregroundStyle(atum.color(row.selectable || row.selected ? .ink : .soft, scheme: scheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                    if row.selected, !saving { check }
-                }
-                Spacer(minLength: design.kit.space(.s2))
-                if saving {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel(copy.state(.saving))
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!row.selectable && !row.selected)
-        .frame(minHeight: 52)
-        .listRowBackground(rowBackground(selected: row.selected))
-        .accessibilityValue(saving ? copy.state(.saving) : row.selected ? copy.text(.current) : "")
-        .accessibilityAddTraits(row.selected ? .isSelected : [])
-        .accessibilityIdentifier("phone.model.work." + row.id.plan.pickerID + ".model." + row.id.model)
-    }
-
-    // MARK: Layout
-
-    private var sections: [PhoneModelPickerSection] {
-        PhoneModelPickerSections.make(rows: catalog.rows, favorites: preferences.favorites, query: query,
-                                      filter: filter, locale: Locale(identifier: design.locale),
-                                      searchText: searchWords)
-    }
-
-    /// The sections as drawn: the short list unless a search, a filter or
-    /// "Show all models" is looking at every model.
-    private var shortlisted: (sections: [PhoneModelPickerSection], hidden: Int) {
-        PhoneModelPickerShortlist.sections(sections, showAll: showsAll || browsing) {
-            $0.isSavedChoice || $0.stableID == savingRowID
-        }
-    }
-
-    private var catalog: (rows: [Row], work: [PhoneModelPickerProjection.WorkRow]) {
-        PhoneModelPickerProjection.pickerCatalog(rows: rows, work: work?.rows ?? [], answering: work?.answering,
-                                                 savingRow: savingRow)
-    }
-
-    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    /// A search or a filter is looking at the list, so a match is never hidden in a closed section.
-    private var browsing: Bool { !trimmedQuery.isEmpty || filter.isActive }
-
-    /// What is on screen: a person's open and close choices last until it changes.
-    private var viewKey: String {
-        trimmedQuery + "|" + (filter.favoritesOnly ? "favorites" : "") + "|" + (filter.connection ?? "")
-    }
-
-    @ViewBuilder
-    private func sectionHeader(_ section: PhoneModelPickerSection) -> some View {
-        switch section.kind {
-        case .defaults:
-            HStack(spacing: 8) {
-                Image(atum.symbol(.star)).accessibilityHidden(true)
-                Text(verbatim: copy.text(.defaultsAndFavorites))
-            }
-            .font(.body)
-            .foregroundStyle(atum.color(.muted, scheme: scheme))
-            .textCase(nil)
-            .frame(minHeight: 44, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("phone.model.section.defaults")
-        case .subscriptions:
-            Text(verbatim: copy.text(.subscriptions))
-                .font(.body)
-                .foregroundStyle(atum.color(.muted, scheme: scheme))
-                .textCase(nil)
-                .frame(minHeight: 44, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("phone.model.section.subscriptions")
-        case let .connection(id):
-            let open = disclosure.isOpen(section, browsing: browsing)
-            let name = label(forConnection: id)
-            Button {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
-                    disclosure.toggle(section, browsing: browsing)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    ProviderMark(design: design, art: connectionArt(id), size: 20)
-                    Text(verbatim: name)
-                    Spacer(minLength: 8)
-                    Image(atum.symbol(.chevronDown))
-                        .rotationEffect(.degrees(open ? 180 : 0))
-                        .accessibilityHidden(true)
-                }
-                .font(.body)
-                .foregroundStyle(atum.color(.muted, scheme: scheme))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .textCase(nil)
-            .accessibilityLabel(name)
-            .accessibilityHint(design.text(open ? "desktop.common.collapse" : "desktop.common.expand"))
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("phone.model.section.\(id)")
-        }
-    }
-
-    // MARK: Rows
-
-    /// Desktop's row (`model-picker-list.tsx`, spec `row`): the provider's
-    /// mark, the name with the check beside it, Atum's muted line, the star.
-    /// The phone keeps that line under the name (an iPhone row is too narrow
-    /// to trail it) and a tap target of at least 44 pt.
-    private func modelRow(_ row: Row, in section: PhoneModelPickerSection) -> some View {
-        HStack(spacing: 4) {
-            Button { choose(row) } label: {
-                HStack(spacing: 12) {
-                    ProviderMark(design: design, art: markArt(row), size: 20)
-                    VStack(alignment: .leading, spacing: 3) {
-                        nameLine(row)
-                        if let detail = detail(row, withConnection: !section.isCollapsible) {
-                            Text(verbatim: detail)
-                                .font(.footnote)
-                                .foregroundStyle(atum.color(.soft, scheme: scheme))
+                .buttonStyle(.atumSecondary)
+                .accessibilityLabel(AccountConnectionsWords.text(AccountConnectionsCopy.sheetTitle(plan),
+                                                                 design: design))
+                .accessibilityIdentifier("phone.model.plan." + plan.pickerID + ".connect")
+                // At accessibility sizes Connect goes under the words, as in Settings.
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: design.kit.space(.s2)) {
+                            HStack(alignment: .firstTextBaseline, spacing: design.kit.space(.s3)) {
+                                AccountPlanMark(design: design, plan: plan, size: 20)
+                                label
+                            }
+                            connect
+                        }
+                    } else {
+                        HStack(spacing: design.kit.space(.s3)) {
+                            AccountPlanMark(design: design, plan: plan, size: 20)
+                            label
+                            connect
                         }
                     }
-                    Spacer(minLength: 8)
-                    trailing(row)
                 }
-                .contentShape(Rectangle())
+                .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? design.kit.space(.s2) : 0)
+                .frame(minHeight: 52) // design-lint: allow: Settings' plan row height
+                .listRowBackground(atum.color(.cell, scheme: scheme))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("phone.model.plan." + plan.pickerID)
             }
-            .buttonStyle(.plain)
-            // The current row is the one that should read strongest, so it is not
-            // disabled (SwiftUI would grey its whole label); a tap on it, or on a
-            // row that is busy saving, does nothing (`choose`). Only a row that
-            // cannot be chosen at all is dimmed.
-            .disabled(row.namePending || (!row.selectable && !row.selected))
-            .accessibilityValue(row.selected ? copy.text(.current) : "")
-            .accessibilityAddTraits(row.selected ? .isSelected : [])
-            .accessibilityIdentifier("phone.model.row.\(row.accessibilityID)")
-
-            if let favoriteID = row.favoriteID {
-                starButton(row, favoriteID: favoriteID)
-            }
-        }
-        .frame(minHeight: 52)
-        // The current row is shaded as well as checked, as on the desktop
-        // (`current && bg-(--atum-hover)`); the shade alone would read as a press.
-        .listRowBackground(rowBackground(selected: row.selected))
-    }
-
-    private func rowBackground(selected: Bool) -> some View {
-        atum.color(.cell, scheme: scheme)
-            .overlay(selected ? atum.kitColor(.fillHover, scheme: scheme) : .clear)
-    }
-
-    @ViewBuilder
-    private func nameLine(_ row: Row) -> some View {
-        let words = row.badges.map(badgeWord)
-        let named = HStack(alignment: .firstTextBaseline, spacing: 6) { // design-lint: allow: desktop #119 puts the check 6 pt after the name
-            name(row)
-            if row.selected, savingRowID != row.stableID { check }
-        }
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
-                named
-                badges(words)
-            }
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                named
-                badges(words)
-            }
-        }
-    }
-
-    /// The saved choice's check, beside its name (desktop STYLE.md §12).
-    private var check: some View {
-        Image(atum.symbol(.check))
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(atum.color(.ink, scheme: scheme))
-            .accessibilityHidden(true)
-    }
-
-    /// The row's mark: Atum's logo tile for Atum's line-up, else the
-    /// connection's provider (desktop `PickerRouteMark`), the same one the
-    /// composer chip draws for this row.
-    private func markArt(_ row: Row) -> ProviderMark.Art { ProviderMark.art(for: row) }
-
-    private func name(_ row: Row) -> some View {
-        Text(verbatim: shownName(row)).foregroundStyle(atum.color(.ink, scheme: scheme))
-    }
-
-    /// An Atum row whose offer has not named its model yet reads "Loading
-    /// model…" (desktop #186), with its line under it; never a built-in name.
-    private func shownName(_ row: Row) -> String {
-        row.namePending ? copy.text(.modelLoading) : row.displayName
-    }
-
-    private func badges(_ words: [String]) -> some View {
-        ForEach(words, id: \.self) { word in
-            Text(verbatim: word)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(atum.color(.bubble, scheme: scheme),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .fixedSize()
-        }
-    }
-
-    @ViewBuilder
-    private func trailing(_ row: Row) -> some View {
-        if savingRowID == row.stableID {
-            ProgressView().controlSize(.small)
-        } else if row.selected {
-            // The check is beside the name.
-            EmptyView()
-        } else if row.unavailable != nil {
-            // The line under the name says why; "view only" would say something else.
-            EmptyView()
-        } else if !row.selectable {
-            Text(verbatim: design.text("src.matrix.workbench-copy.copy.viewOnly"))
-                .font(.caption)
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-        }
-    }
-
-    private func starButton(_ row: Row, favoriteID: String) -> some View {
-        let favorite = preferences.favorites.contains(favoriteID)
-        return Button { toggleFavorite(favoriteID) } label: {
-            // Desktop: a starred model's star is the mark amber (`--atum-mark-amber`,
-            // #ffa100); an unstarred one is faint. A phone has no hover, so the
-            // unstarred star stays drawn rather than waiting for the pointer.
-            Image(atum.symbol(favorite ? .starFilled : .star))
-                .foregroundStyle(favorite ? AssistantMarkPalette.color(.amber, scheme: scheme)
-                                          : atum.color(.soft, scheme: scheme))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(copy.text(favorite ? .unfavorite : .favorite) + ": " + shownName(row))
-        .accessibilityAddTraits(favorite ? .isSelected : [])
-        .accessibilityIdentifier("phone.model.favorite.\(favoriteID)")
-    }
-
-    private func badgeWord(_ badge: Row.Badge) -> String {
-        switch badge {
-        case .default: copy.text(.badgeDefault)
-        }
-    }
-
-    // MARK: Thinking level and the way back to Atum
-
-    /// "Thinking": the levels the current Atum model accepts, as the desktop's
-    /// Quick / Balanced / Thorough. Changing it writes the same model with the
-    /// new level, through the same fenced save a model pick uses.
-    private func thinkingSection(_ thinking: PhoneModelPickerProjection.Thinking) -> some View {
-        let shown = savingEffort ?? thinking.current
-        let level = Binding<ManagedModelEffort?>(get: { shown }, set: { if let value = $0 { selectEffort(value) } })
-        return Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Picker(copy.text(.effort), selection: level) {
-                    ForEach(thinking.levels, id: \.self) { each in
-                        Text(verbatim: copy.effortName(each)).tag(Optional(each))
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(savingRowID != nil || savingEffort != nil || work?.saving != nil)
-                .accessibilityIdentifier("phone.model.thinking")
-                if let shown, let help = copy.effortHelp(shown) {
-                    Text(verbatim: help)
-                        .font(.footnote)
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                }
-                if showsEffortCost, shown == .high {
-                    Text(verbatim: copy.text(.effortProtons))
-                        .font(.footnote)
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                }
-            }
-            .padding(.vertical, 4)
-            .listRowBackground(atum.color(.cell, scheme: scheme))
-        } header: {
-            Text(verbatim: copy.text(.effort))
-                .font(.body)
-                .foregroundStyle(atum.color(.muted, scheme: scheme))
-                .textCase(nil)
-                .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -866,13 +868,13 @@ struct PhoneModelPickerList: View {
     private func backToAtumSection(_ action: @escaping () -> Void) -> some View {
         Section {
             Button(action: action) {
-                HStack(spacing: 10) {
+                HStack(spacing: design.kit.space(.s3)) {
                     ProviderMark(design: design, art: .atum, size: 20)
                     Text(verbatim: copy.text(.backToAtum))
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    Spacer(minLength: 8)
+                    Spacer(minLength: design.kit.space(.s2))
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: design.kit.phoneControlHeight(.regular))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -882,33 +884,33 @@ struct PhoneModelPickerList: View {
         }
     }
 
-    // MARK: The bar at the foot
+    // MARK: The bar at the foot (T3's iPhone search toolbar)
 
     private var bottomBar: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: design.kit.space(.s2)) {
             if saveFailed {
                 // Glass behind it: the list scrolls under this bar, and a note drawn
                 // straight on a faded row is not legible.
                 Text(verbatim: copy.state(.saveFailed))
                     .font(.footnote)
                     .foregroundStyle(atum.color(.danger, scheme: scheme))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, design.kit.space(.s3))
+                    .padding(.vertical, design.kit.space(.s2))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(LiveGlass(design: design, radius: 14))
                     .accessibilityIdentifier("phone.model.save-failed")
             }
-            HStack(spacing: 8) {
+            HStack(spacing: design.kit.space(.s2)) {
                 filterMenu
                 searchField
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, design.kit.space(.s3))
+        .padding(.vertical, design.kit.space(.s2))
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: design.kit.space(.s2)) {
             Image(atum.symbol(.search))
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
                 .accessibilityHidden(true)
@@ -929,8 +931,8 @@ struct PhoneModelPickerList: View {
                 .accessibilityIdentifier("phone.model.search.clear")
             }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, query.isEmpty ? 14 : 0)
+        .padding(.leading, design.kit.space(.s3))
+        .padding(.trailing, query.isEmpty ? design.kit.space(.s3) : 0)
         .frame(minHeight: controlSide)
         .modifier(LiveGlass(design: design, radius: controlSide / 2))
     }
@@ -938,36 +940,29 @@ struct PhoneModelPickerList: View {
     /// The bar's control height: 44 pt at the default size, growing to 64 pt.
     private var controlSide: CGFloat { min(barControl, 64) }
 
-    /// The filter: favorites only, and one connection at a time. A person who
-    /// never opens it never has one; the dot says one is set.
+    /// T3's "Model filters" menu (`ThreadSettingsSheet.tsx:1374-1409`):
+    /// Favorites only, and a Provider submenu with All providers and each
+    /// provider. Its mark fills while a filter is on.
     private var filterMenu: some View {
         Menu {
             Toggle(isOn: $filter.favoritesOnly) {
-                Label(copy.text(.favoritesOnly), image: atum.symbol(.star))
+                Text(verbatim: copy.text(.favoritesOnly))
             }
             .accessibilityIdentifier("phone.model.filter.favorites")
-            Section(copy.text(.accountFilter)) {
-                Picker(copy.text(.accountFilter), selection: $filter.connection) {
-                    Text(verbatim: copy.text(.allConnections)).tag(String?.none)
-                    ForEach(PhoneModelPickerSections.connections(in: catalog.rows, work: catalog.work), id: \.self) { id in
-                        Text(verbatim: label(forConnection: id)).tag(String?.some(id))
-                    }
+            Picker(selection: $filter.provider) {
+                Text(verbatim: copy.text(.allProviders)).tag(String?.none)
+                ForEach(groups) { group in
+                    Text(verbatim: group.label).tag(String?.some(group.key))
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
+            } label: {
+                Text(verbatim: copy.text(.provider))
             }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("phone.model.filter.provider")
         } label: {
-            Image(atum.symbol(.slidersHorizontal))
+            Image(atum.symbol(filter.isActive ? .funnelFilled : .funnel))
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .frame(width: controlSide, height: controlSide)
-                .overlay(alignment: .topTrailing) {
-                    if filter.isActive {
-                        Circle()
-                            .fill(atum.color(.ink, scheme: scheme))
-                            .frame(width: 9, height: 9)
-                            .padding(8)
-                    }
-                }
                 .modifier(LiveGlass(design: design, radius: controlSide / 2))
         }
         .accessibilityLabel(filterLabel)
@@ -977,19 +972,13 @@ struct PhoneModelPickerList: View {
     private var filterLabel: String {
         guard filter.isActive else { return copy.text(.filter) }
         let summary = [filter.favoritesOnly ? copy.text(.favoritesOnly) : nil,
-                       filter.connection.map(label(forConnection:))]
+                       filter.provider.map(label(forConnection:))]
             .compactMap { $0 }
             .joined(separator: ", ")
         return copy.text(.filterWith, [.text(summary)])
     }
 
     // MARK: Words
-
-    private var emptyCopy: String {
-        if !trimmedQuery.isEmpty || filter.connection != nil { return copy.text(.noMatches) }
-        if filter.favoritesOnly { return copy.text(.favoritesEmpty) }
-        return copy.text(.noModels)
-    }
 
     private var contextCopy: String { copy.text(Self.contextKey(context)) }
 
@@ -1022,54 +1011,90 @@ struct PhoneModelPickerList: View {
         return id
     }
 
-    /// A connection's mark in its section header: its first row's provider,
-    /// as the desktop rail draws it (a signed-out connection keeps its full mark).
-    private func connectionArt(_ id: String) -> ProviderMark.Art {
-        if id == "atum" { return .atum }
-        guard let row = rows.first(where: { $0.connectionID == id }) else {
-            return .monogram(label(forConnection: id))
-        }
-        return markArt(row)
-    }
-
-    /// The line under a model's name: whose it is. Only a connected model drawn
-    /// among the defaults needs one, because nothing else there names its
-    /// connection; inside a connection's own section the header does, and Atum's
-    /// models are named by the line-up. Where a pick lands is said once, by the
-    /// list's last line.
-    private func detail(_ row: Row, withConnection: Bool) -> String? {
-        if let unavailable = row.unavailable {
-            return label(for: row.source) + " · " + copy.unavailable(unavailable)
-        }
-        // Atum's own line always follows its name, as on the desktop.
-        if let tagline = row.tagline { return copy.tagline(tagline) }
-        guard withConnection else { return nil }
-        if let connectionLabel = row.connectionLabel, row.source != .atum { return connectionLabel }
-        switch row.source {
-        case .atum: return nil
-        case .chatGPTPlan, .opencodeGo: return label(for: row.source)
-        case let .ownKey(provider): return provider + " · " + copy.text(.keyAccount)
-        }
-    }
-
-    /// What a row also answers to in search besides its name: its connection and account words.
-    private func searchWords(_ row: Row) -> String {
-        if let connectionLabel = row.connectionLabel { return connectionLabel }
-        switch row.source {
-        case .atum, .chatGPTPlan, .opencodeGo: return label(for: row.source)
-        case let .ownKey(provider): return provider + " " + copy.text(.keyAccount)
+    /// A provider's mark in its header, 15 pt: its first model's provider (T3
+    /// `ProviderIcon` from the group's first model); a Work plan's own mark.
+    @ViewBuilder
+    private func providerMark(_ id: String) -> some View {
+        if id == "atum" {
+            ProviderMark(design: design, art: .atum, size: 15)
+        } else if let row = catalog.rows.first(where: { $0.connectionID == id }) {
+            ProviderMark(design: design, art: ProviderMark.art(for: row), size: 15)
+        } else if let work = catalog.work.first(where: { $0.connectionID == id }) {
+            AccountPlanMark(design: design, plan: work.id.plan, size: 15)
+        } else {
+            ProviderMark(design: design, art: .monogram(label(forConnection: id)), size: 15)
         }
     }
 
     // MARK: Actions
 
-    private func choose(_ row: Row) {
-        guard row.selectable, !row.selected, savingRowID == nil else { return }
-        select(row)
-    }
-
     private func toggleFavorite(_ favoriteID: String) {
+        pressCount += 1
         preferences = preferences.toggling(favoriteID)
         preferenceStore.write(preferences, matrixAccountID: matrixAccountID, destinationID: destinationID)
+    }
+}
+
+/// T3's choice page for one option (`ThreadSettingsChoiceContent`,
+/// `ThreadSettingsSheet.tsx:1211-1313`): a grouped card of `ChoiceRow`s, each
+/// level by its word with an optional description and the chosen one checked;
+/// a tap applies it and goes back.
+private struct PhoneModelReasoningChoices: View {
+    let design: LiveDesign
+    let levels: [ManagedModelEffort]
+    let current: ManagedModelEffort?
+    let description: (ManagedModelEffort) -> String?
+    let choose: (ManagedModelEffort) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
+    @State private var pressCount = 0
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(levels, id: \.self) { level in
+                    Button {
+                        pressCount += 1
+                        choose(level)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: design.kit.space(.s3)) {
+                            VStack(alignment: .leading, spacing: 2) { // design-lint: allow: T3 ChoiceRow gap-0.5
+                                Text(verbatim: PhoneModelPickerCatalog.effortLabel(level))
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                                if let words = description(level) {
+                                    Text(verbatim: words)
+                                        .font(.subheadline)
+                                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            if level == current {
+                                Image(atum.symbol(.check))
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.vertical, design.kit.space(.s1))
+                        .frame(minHeight: 56) // design-lint: allow: T3 ChoiceRow min-h-14
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(atum.color(.cell, scheme: scheme))
+                    .accessibilityAddTraits(level == current ? .isSelected : [])
+                    .accessibilityIdentifier("phone.model.reasoning." + level.rawValue)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(atum.color(.ground, scheme: scheme))
+        .navigationTitle(Text(verbatim: PhoneModelPickerCatalog.reasoningLabel))
+        .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.selection, trigger: pressCount)
     }
 }

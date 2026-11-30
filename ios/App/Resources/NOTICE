@@ -54,6 +54,10 @@ provider only: Simple Icons paths (CC0-1.0), OpenAI and Grok from Lobe Icons
 Copyright (c) 2026 T3 Tools Inc.). Each brand keeps its trademark rights; see
 ios/App/Resources/ThirdPartyNotices/ProviderMarks-NOTICE.txt.
 
+The model picker's logic and layout are ported from T3 Code's mobile picker
+(MIT, Copyright (c) 2026 T3 Tools Inc., pingdotgg/t3code); see
+ios/App/Resources/ThirdPartyNotices/T3Code-ModelPicker-NOTICE.txt.
+
 Hermes-derived content throughout this tree, including modified files, remains
 subject to the preserved Nous Research MIT notice in LICENSES/Hermes-Agent-MIT.txt.
 An absent per-file provenance record does not assert Atum ownership.

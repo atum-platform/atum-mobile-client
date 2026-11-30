@@ -60,6 +60,11 @@
     "resource": "ProviderMarks-SimpleIcons-CC0-1.0.txt"
   },
   {
+    "title": "Model picker — T3 Code",
+    "bundle": "app",
+    "resource": "T3Code-ModelPicker-NOTICE.txt"
+  },
+  {
     "title": "Math fonts — copyright and licence notices",
     "bundle": "app",
     "resource": "MathFonts-EmbeddedNotices.txt"
