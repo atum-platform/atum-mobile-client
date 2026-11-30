@@ -304,7 +304,13 @@ final class MASProtocol: URLProtocol, @unchecked Sendable {
         func reset() { lock.withLock { block = nil; observed = [] } }
     }
     static let state = State()
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "auth.atum.test" || request.url?.host == "foreign.test" || request.url == MatrixAuthenticatedDevice.whoamiURL || request.url == MASHTTP.domainMeURL }
+    override class func canInit(with request: URLRequest) -> Bool {
+        let issuers = ["auth.atum.test", "foreign.test", "auth.atumplatform.com"]
+        return request.url.map { url in
+            issuers.contains(url.host ?? "") || url == MatrixAuthenticatedDevice.whoamiURL
+                || url == MASHTTP.domainMeURL || url == DriveContract.accountURL
+        } ?? false
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let reply = Self.state.receive(request)

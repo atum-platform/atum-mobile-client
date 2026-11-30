@@ -142,8 +142,7 @@ public struct AgentsRead: Sendable {
                                         // Optional presentation read: a 401 keeps the cached flag and
                                         // never forces a grant rotation that a retired client could
                                         // race against its replacement (W4-Z1 review r1).
-                                        retriesUnauthenticated: false,
-                                        allowsAdditionalErrorFields: true)
+                                        retriesUnauthenticated: false)
         let me = try decode(OIDCMe.self, data: result.body)
         try account.reconcile(me)
         return me
@@ -1629,7 +1628,6 @@ public struct AgentsRead: Sendable {
                           acceptedStatuses: Set<Int> = [200],
                           reportsAuthenticationFailure: Bool = true,
                           retriesUnauthenticated: Bool = true,
-                          allowsAdditionalErrorFields: Bool = false,
                           dispatchGate: NativeDispatchGate? = nil,
                           isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
         do { try Task.checkCancellation() }
@@ -1647,7 +1645,7 @@ public struct AgentsRead: Sendable {
         if first.status == 422, acceptsAssistantNameRefusal {
             throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(first.body))
         }
-        let firstFailure = try httpFailure(first, allowsAdditionalFields: allowsAdditionalErrorFields)
+        let firstFailure = try httpFailure(first, requiresClosedFields: companyWire != nil)
         guard firstFailure.response.error == .unauthenticated, retriesUnauthenticated else {
             throw NativeDomainClientFailure.http(firstFailure)
         }
@@ -1669,7 +1667,7 @@ public struct AgentsRead: Sendable {
             throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(second.body))
         }
         let failure = NativeDomainClientFailure.http(
-            try httpFailure(second, allowsAdditionalFields: allowsAdditionalErrorFields)
+            try httpFailure(second, requiresClosedFields: companyWire != nil)
         )
         if reportsAuthenticationFailure,
            case let .http(http) = failure, http.response.error == .unauthenticated {
@@ -1729,10 +1727,11 @@ public struct AgentsRead: Sendable {
         catch { throw NativeDomainClientFailure.invalidResponse }
     }
 
-    private func httpFailure(_ response: NativeDomainHTTPResponse, allowsAdditionalFields: Bool = false) throws -> NativeHTTPFailure {
+    private func httpFailure(_ response: NativeDomainHTTPResponse,
+                             requiresClosedFields: Bool = false) throws -> NativeHTTPFailure {
         do {
             return try NativeHTTPFailure(status: response.status, headers: response.headers, body: response.body,
-                                         allowsAdditionalFields: allowsAdditionalFields)
+                                         requiresClosedFields: requiresClosedFields)
         }
         catch { throw NativeDomainClientFailure.invalidResponse }
     }
