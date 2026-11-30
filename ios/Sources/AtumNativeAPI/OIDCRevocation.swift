@@ -129,6 +129,16 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         guard status == errSecSuccess, result as? Data == data else { throw OIDCGrantFailure.storageUnavailable }
     }
 
+    /// A known pair must take precedence over replay, including after a
+    /// crash between a successful stage write and clearing its exchange.
+    public func containsSDKAttempt(_ attempt: UUID) throws -> Bool {
+        let query = exact(attempt).merging([kSecReturnAttributes as String: true]) { _, new in new }
+        let (status, _) = operations.copy(query)
+        if status == errSecItemNotFound { return false }
+        guard status == errSecSuccess else { throw OIDCGrantFailure.storageUnavailable }
+        return true
+    }
+
     /// Run only outside admission. Unreadable custody keeps its cleanup
     /// record fenced. A ready envelope must hold the exact pair to retire it.
     public func reconcileSDKGrants() throws {

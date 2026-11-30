@@ -9,6 +9,7 @@ import AtumNativeAPI
 import AtumDrive
 import AtumChat
 import AtumDesign
+import enum MatrixRustSDK.OAuthExchangeRecovery
 
 private enum InstalledStoreArtError: Error { case invalidResource }
 
@@ -118,9 +119,9 @@ final class LiveAppModel {
     private(set) var stage: LiveAppStage = .booting
     #if DEBUG
     @ObservationIgnored private var sdkMatrixLoginEnabled = AtumDebugLaunch.sdkMatrixLoginPilot
+    #endif
     @ObservationIgnored private var sdkMatrixRetryRequiresSignIn = false
     @ObservationIgnored private var sdkMatrixAdmissionInProgress = false
-    #endif
     private let betaFeatureState = AccountBetaFeatures()
     /// Account-scoped presentation flag from the native /me response.
     var betaFeatures: Bool {
@@ -305,6 +306,7 @@ final class LiveAppModel {
     @ObservationIgnored private var signInRetryUntil: Date?
     @ObservationIgnored private var revocationReplayTask: Task<Void, Never>?
     @ObservationIgnored private let oidcRevocations: OIDCRevocationJournal?
+    @ObservationIgnored private let sdkMatrixExchanges: MatrixSDKExchangeStore?
     @ObservationIgnored private weak var domainRefreshForClient: OIDCGrantRefresh?
     /// The vendored copy pack, read once for the roster's waiting line.
     private let copyCatalog = try? AtumCopy()
@@ -382,6 +384,7 @@ final class LiveAppModel {
         usesLiveAccountCleanup = true
         phoneApprovalCleanup = PhoneApprovalLive.signOut
         oidcRevocations = OIDCRevocationJournal()
+        sdkMatrixExchanges = MatrixSDKExchangeStore()
         self.domainClient = domainClient
     }
 
@@ -400,11 +403,14 @@ final class LiveAppModel {
     @ObservationIgnored private var statusFixtureRetry: (() -> LiveAppStage)?
     typealias SDKMatrixLoginFixture = @MainActor (_ onCustodyOwnsGrant: () -> Void) async throws -> Never
     @ObservationIgnored private var sdkMatrixLoginFixture: SDKMatrixLoginFixture?
+    typealias SDKMatrixRecoveryFixture = @MainActor (MatrixSDKExchangeStore.Pending, MatrixSDKTokenCustody) async throws -> OAuthExchangeRecovery
+    @ObservationIgnored private var sdkMatrixRecoveryFixture: SDKMatrixRecoveryFixture?
 
     init(marker: OIDCInstallationMarker, recovery: MatrixRecoveryKeychain,
          localSignOut: LocalSignOutCoordinator?, strandedArchive: StrandedSessionArchive,
          authFixture: AuthFixture? = nil, oidcRevocations: OIDCRevocationJournal? = nil,
          sdkMatrixLoginPilot: Bool = false, sdkMatrixLoginFixture: SDKMatrixLoginFixture? = nil,
+         sdkMatrixExchanges: MatrixSDKExchangeStore? = nil, sdkMatrixRecoveryFixture: SDKMatrixRecoveryFixture? = nil,
          phoneApprovalCleanup: @escaping PhoneApprovalCleanup = { _, _, _, _ in
              PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
                                         unresolvedAttempt: false, keysSuffice: true)
@@ -419,6 +425,8 @@ final class LiveAppModel {
         self.oidcRevocations = oidcRevocations
         sdkMatrixLoginEnabled = sdkMatrixLoginPilot || sdkMatrixLoginFixture != nil
         self.sdkMatrixLoginFixture = sdkMatrixLoginFixture
+        self.sdkMatrixExchanges = sdkMatrixExchanges
+        self.sdkMatrixRecoveryFixture = sdkMatrixRecoveryFixture
         transport = authFixture?.transport ?? MASHTTP(observe: LiveAuthDiagnostics.transport)
     }
 
@@ -1170,6 +1178,7 @@ final class LiveAppModel {
             _ = try strandedArchive.archive(revocations: oidcRevocations,
                                              expectedInstallation: recoveryState?.installation)
             try localSignOut?.archiveJournalAfterRecovery()
+            try sdkMatrixExchanges?.discard()
             LiveFlowLog.session(.continuity, outcome: "sign_out_local_archived")
             replayPendingOIDCRevocations()
             if let installation = recoveryState?.installation {
@@ -1185,9 +1194,7 @@ final class LiveAppModel {
             if usesLiveAccountCleanup { await clearAccountCaches(accountID: nil) }
             signOutInProgress = false
             signInRetryUntil = nil
-            #if DEBUG
             sdkMatrixRetryRequiresSignIn = false
-            #endif
             stage = .signedOut(nil)
             LiveAuthDiagnostics.recordSuccess(phase: "stranded_session_archive")
             return .signedOut
@@ -4882,14 +4889,13 @@ final class LiveAppModel {
     /// on a return to the foreground, spaced, never by a lock screen. A
     /// custody refusal is not retried automatically (nothing can change it).
     private func retryLaunchOnForeground() {
-        #if DEBUG
-        guard !sdkMatrixRetryRequiresSignIn else { return }
-        #endif
-        guard stage == .recoveryRequired || stage == .unavailable, !isBusy,
+        guard !sdkMatrixRetryRequiresSignIn, stage == .recoveryRequired || stage == .unavailable, !isBusy,
               MobileSessionContinuityPolicy.retriesLaunch(launchFailureOutcome ?? .retryLaunch, now: Date(),
                                                           lastAttemptAt: lastLaunchAttemptAt) else {
             return
         }
+        do { guard try sdkMatrixExchanges?.pending() == nil else { return } }
+        catch { return }
         LiveFlowLog.session(.continuity, outcome: "launch_retry_foreground")
         Task { @MainActor [weak self] in await self?.retryBootstrap() }
     }
@@ -5650,22 +5656,18 @@ final class LiveAppModel {
     }
 
     func retryFromStatus() async {
-        #if DEBUG
         if sdkMatrixRetryRequiresSignIn {
             guard !isBusy, !signOutInProgress, bootstrapTask == nil else { return }
             guard signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
             if case .signedOut = await signOutFromStatus(confirmedRecoverySaved: false) { await signIn() }
             return
         }
-        #endif
         await retryBootstrap()
     }
 
     func retryBootstrap() async {
         guard !isBusy, !signOutInProgress, bootstrapTask == nil else { return }
-        #if DEBUG
         guard !sdkMatrixRetryRequiresSignIn else { return }
-        #endif
         lastLaunchAttemptAt = Date()
         await runBootstrap(retryingFrom: stage)
     }
@@ -5726,6 +5728,8 @@ final class LiveAppModel {
 
     private func requireCleanSignInNamespace() throws {
         try localSignOut?.requireReadyForExplicitSignIn()
+        do { guard try sdkMatrixExchanges?.pending() == nil else { throw MatrixCustodyFailure.recoveryRequired } }
+        catch { throw MatrixCustodyFailure.recoveryRequired }
         guard try !strandedArchive.requiresRecovery(allowRetainedRecovery: true) else {
             throw MatrixCustodyFailure.recoveryRequired
         }
@@ -5910,7 +5914,6 @@ final class LiveAppModel {
             if let sdkMatrixLoginFixture {
                 try await sdkMatrixLoginFixture { custodyOwnsGrant = true }
             }
-            try MatrixLiveRuntime.requireSDKLostResponseRecovery()
             _ = try localSignOut?.resumePending()
             try requireCleanSignInNamespace()
             let (clients, metadata) = try await authenticationConfiguration()
@@ -5918,7 +5921,7 @@ final class LiveAppModel {
             let reader = signInReader(clients: clients, metadata: metadata)
             try reader.requireAbsent()
             let presenter = try makeMASPresenter()
-            guard let oidcRevocations else { throw MatrixCustodyFailure.storageUnavailable }
+            guard let oidcRevocations, let sdkMatrixExchanges else { throw MatrixCustodyFailure.storageUnavailable }
             let installation = try marker.createForExplicitSignIn(generation: UUID())
             let (sessionStore, domainStore) = signInStores(generation: installation.generation,
                                                           clients: clients, metadata: metadata)
@@ -5933,7 +5936,7 @@ final class LiveAppModel {
             let (runtime, domain) = try await MatrixLiveRuntime.createFromSDK(deviceID: Self.newDeviceID(), account: account,
                 clients: clients, metadata: metadata, presenter: presenter, transport: transport,
                 installation: installation, store: sessionStore, marker: marker, recoveryStore: recovery,
-                directories: MatrixStoreDirectory(), reader: reader, revocations: oidcRevocations,
+                directories: MatrixStoreDirectory(), reader: reader, revocations: oidcRevocations, exchanges: sdkMatrixExchanges,
                 onCustodyOwnsGrant: { custodyOwnsGrant = true }) { prepared in
                     phase = "sdk_matrix_account_binding"
                     self.stage = .preparingDevice
@@ -5951,7 +5954,10 @@ final class LiveAppModel {
             let notice = rememberRetryWindow(Self.initialNotice(error) ?? .failed)
             if notice == .cancelled { LiveReporting.shared.signInCancelled() }
             else { LiveReporting.shared.signInFailed() }
-            sdkMatrixRetryRequiresSignIn = !custodyOwnsGrant
+            if !custodyOwnsGrant {
+                do { sdkMatrixRetryRequiresSignIn = try sdkMatrixExchanges?.pending() == nil }
+                catch { sdkMatrixRetryRequiresSignIn = false }
+            }
             launchFailureOutcome = .retryLaunch
             stage = .unavailable
         }
@@ -6136,7 +6142,9 @@ final class LiveAppModel {
                 await shareIntake.clearAccount()
             }
             try localSignOut?.requireReadyForExplicitSignIn()
+            let recoveryNeedsAction = await recoverPendingSDKExchange()
             replayPendingOIDCRevocations()
+            if recoveryNeedsAction { return }
         } catch {
             LiveAuthDiagnostics.record(phase: "bootstrap_sign_out_resume", error: error)
             launchFailureOutcome = .retryLaunch
@@ -6228,6 +6236,62 @@ final class LiveAppModel {
         }
     }
 
+    /// A replay can recover custody for cleanup, but the temporary SDK
+    /// client cannot make an interrupted installation ready. A known pair
+    /// always wins over replay and goes through ordinary custody restore.
+    private func recoverPendingSDKExchange() async -> Bool {
+        guard let sdkMatrixExchanges else { return false }
+        sdkMatrixAdmissionInProgress = true
+        defer { sdkMatrixAdmissionInProgress = false }
+        do {
+            guard let pending = try sdkMatrixExchanges.pending() else { return false }
+            guard let installation = try marker.load(), pending.belongs(to: installation), let oidcRevocations else {
+                throw MatrixCustodyFailure.recoveryRequired
+            }
+            if try oidcRevocations.containsSDKAttempt(pending.attemptID) {
+                try sdkMatrixExchanges.clear(attemptID: pending.attemptID, installation: installation)
+                return false
+            }
+            let (clients, metadata) = try await authenticationConfiguration()
+            let custody = MatrixSDKTokenCustody(journal: oidcRevocations, exchanges: sdkMatrixExchanges,
+                installation: installation, marker: marker, clients: clients, metadata: metadata, attemptID: pending.attemptID)
+            let outcome: OAuthExchangeRecovery
+            #if DEBUG
+            if let sdkMatrixRecoveryFixture {
+                outcome = try await sdkMatrixRecoveryFixture(pending, custody)
+            } else {
+                outcome = try await recoverSDKExchange(pending, custody: custody, metadata: metadata)
+            }
+            #else
+            outcome = try await recoverSDKExchange(pending, custody: custody, metadata: metadata)
+            #endif
+            switch outcome {
+            case .deferred:
+                LiveFlowLog.session(.continuity, outcome: "sdk_oauth_recovery_deferred")
+            case .unresolved:
+                LiveFlowLog.session(.continuity, outcome: "sdk_oauth_recovery_unresolved")
+            case .freshSignInRequired:
+                sdkMatrixRetryRequiresSignIn = true
+                LiveFlowLog.session(.continuity, outcome: "sdk_oauth_invalid_grant_unconfirmed")
+            case .signedIn:
+                sdkMatrixRetryRequiresSignIn = true
+                LiveFlowLog.session(.continuity, outcome: "sdk_oauth_recovered_for_revocation")
+            }
+        } catch {
+            LiveAuthDiagnostics.record(phase: "sdk_matrix_exchange_recovery", error: error)
+        }
+        launchFailureOutcome = .retryLaunch
+        stage = .unavailable
+        return true
+    }
+
+    private func recoverSDKExchange(_ pending: MatrixSDKExchangeStore.Pending, custody: MatrixSDKTokenCustody,
+                                    metadata: MASMetadata) async throws -> OAuthExchangeRecovery {
+        try await transport.requireMatrixOAuthMetadata(metadata)
+        do { return try await custody.recover(pending.exchange) }
+        catch { throw MatrixSDKLoginFailure.exchange }
+    }
+
     /// A recovery-key record from an earlier sign-in is kept untouched (it may
     /// be the only copy) and never blocks signing in again.
     private func logRecoveryJournalSurvivor() {
@@ -6282,12 +6346,12 @@ final class LiveAppModel {
             replayDomainQuarantine(clients: clients, metadata: metadata)
         }
         guard let oidcRevocations else { return }
-        #if DEBUG
         if !sdkMatrixAdmissionInProgress {
-            do { try oidcRevocations.reconcileSDKGrants() }
+            do {
+                if try sdkMatrixExchanges?.pending() == nil { try oidcRevocations.reconcileSDKGrants() }
+            }
             catch { LiveAuthDiagnostics.record(phase: "sdk_matrix_cleanup_reconcile", error: error) }
         }
-        #endif
         guard revocationReplayTask == nil else { return }
         do { try strandedArchive.collectRevocations(using: oidcRevocations) }
         catch { LiveAuthDiagnostics.record(phase: "revocation_archive_replay", error: error) }

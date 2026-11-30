@@ -10,25 +10,27 @@ enum MatrixLiveRuntimeFailure: Error {
     case founderUnavailable
 }
 
-#if DEBUG
 enum MatrixSDKLoginFailure: Error, Equatable {
-    case lostResponseRecoveryUnavailable, clientBuild, authorization, exchange, session
+    case clientBuild, authorization, exchange, session
 }
 
 /// UniFFI may call from any executor. Serialize the durable write and
 /// installation check with the app's other Keychain custody operations.
-@MainActor final class MatrixSDKTokenCustody: OAuthIssuedTokenCustody {
-    let attemptID = UUID()
+@MainActor final class MatrixSDKTokenCustody: OAuthIssuedTokenCustody, OAuthExchangeJournal {
+    let attemptID: UUID
     private let journal: OIDCRevocationJournal
+    private let exchanges: MatrixSDKExchangeStore
     private let installation: OIDCInstallation
     private let marker: OIDCInstallationMarker
     private let clients: MASPublicClients
     private let metadata: MASMetadata
     private var issuedPair: (access: String, refresh: String?)?
 
-    init(journal: OIDCRevocationJournal, installation: OIDCInstallation, marker: OIDCInstallationMarker,
-         clients: MASPublicClients, metadata: MASMetadata) {
+    init(journal: OIDCRevocationJournal, exchanges: MatrixSDKExchangeStore, installation: OIDCInstallation,
+         marker: OIDCInstallationMarker, clients: MASPublicClients, metadata: MASMetadata, attemptID: UUID = UUID()) {
+        self.attemptID = attemptID
         self.journal = journal
+        self.exchanges = exchanges
         self.installation = installation
         self.marker = marker
         self.clients = clients
@@ -36,15 +38,36 @@ enum MatrixSDKLoginFailure: Error, Equatable {
     }
 
     func stage(attemptId: String, accessToken: String, refreshToken: String?) async throws {
-        guard attemptId == attemptID.uuidString else { throw OAuthError.CustodyFailed }
         do {
+            try requireCurrent(attemptId)
             try journal.stageSDKGrant(attempt: attemptID, installation: installation, accessToken: accessToken,
                                       refreshToken: refreshToken, clients: clients, metadata: metadata)
-            guard try marker.load() == installation else { throw OAuthError.CustodyFailed }
+            try requireCurrent(attemptId)
         } catch {
             throw OAuthError.CustodyFailed
         }
         issuedPair = (accessToken, refreshToken)
+    }
+
+    func write(attemptId: String, exchange: OAuthPendingExchange?) async throws {
+        do {
+            try requireCurrent(attemptId)
+            if let exchange {
+                guard exchange.attemptId == attemptId else { throw OAuthError.CustodyFailed }
+                try exchanges.save(exchange, attemptID: attemptID, installation: installation)
+            } else {
+                try exchanges.clear(attemptID: attemptID, installation: installation)
+            }
+            try requireCurrent(attemptId)
+        } catch {
+            throw OAuthError.CustodyFailed
+        }
+    }
+
+    private func requireCurrent(_ attemptId: String) throws {
+        guard attemptId == attemptID.uuidString, try marker.load() == installation else {
+            throw OAuthError.CustodyFailed
+        }
     }
 
     func matches(_ session: Session) -> Bool {
@@ -57,11 +80,27 @@ enum MatrixSDKLoginFailure: Error, Equatable {
             authorizationEndpoint: metadata.authorizationEndpoint.absoluteString,
             tokenEndpoint: metadata.tokenEndpoint.absoluteString,
             revocationEndpoint: metadata.revocationEndpoint.absoluteString)
-        try await client.loginWithOauthCallbackWithCustody(callbackUrl: callback.absoluteString, endpoints: endpoints,
-                                                          attemptId: attemptID.uuidString, custody: self)
+        try await client.loginWithOauthCallbackWithJournal(callbackUrl: callback.absoluteString, endpoints: endpoints,
+                                                          attemptId: attemptID.uuidString, custody: self, journal: self)
+    }
+
+    func recover(_ pending: OAuthPendingExchange) async throws -> OAuthExchangeRecovery {
+        try requireCurrent(pending.attemptId)
+        let client = try await ClientBuilder().homeserverUrl(url: MatrixAuthenticatedDevice.homeserver)
+            .disableWellKnownLookup(disableWellKnownLookup: true)
+            .disableAutomaticTokenRefresh()
+            .autoEnableCrossSigning(autoEnableCrossSigning: false)
+            .autoEnableBackups(autoEnableBackups: false)
+            .slidingSyncVersionBuilder(versionBuilder: .native)
+            .build()
+        try Task.checkCancellation()
+        let result = try await client.recoverLostOauthExchange(exchange: pending,
+            tokenEndpoint: metadata.tokenEndpoint.absoluteString, clientId: clients.matrix,
+            redirectUri: MASPublicClients.callback.absoluteString, custody: self, journal: self)
+        if result == .signedIn { try? await client.pause() }
+        return result
     }
 }
-#endif
 
 enum MatrixLiveRecoveryStatus: Equatable, Sendable {
     case unknown
@@ -188,19 +227,14 @@ final class MatrixLiveRuntime {
     }
 
     #if DEBUG
-    static func requireSDKLostResponseRecovery() throws {
-        // A spend can commit at MAS before the SDK receives a pair. Keep
-        // admission before either browser closed until MAS can recover it.
-        throw MatrixSDKLoginFailure.lostResponseRecoveryUnavailable
-    }
-
     static func createFromSDK(deviceID: String, account: OIDCVerifiedGrant,
-                              clients: MASPublicClients, metadata: MASMetadata, presenter: MASWebAuthPresenter,
+                              clients: MASPublicClients, additionalScopes: [String] = ["openid"],
+                              metadata: MASMetadata, presenter: MASWebAuthPresenter,
                               transport: MASHTTP,
                               installation: OIDCInstallation, store: MatrixSessionKeychain,
                               marker: OIDCInstallationMarker, recoveryStore: MatrixRecoveryKeychain,
                               directories: MatrixStoreDirectory, reader: MatrixSessionReader,
-                              revocations: OIDCRevocationJournal,
+                              revocations: OIDCRevocationJournal, exchanges: MatrixSDKExchangeStore,
                               onCustodyOwnsGrant: () -> Void,
                               finishAccount: (MatrixCustodyTicket) async throws -> OIDCDomainSignIn
     ) async throws -> (MatrixLiveRuntime, OIDCDomainSignIn) {
@@ -222,15 +256,15 @@ final class MatrixLiveRuntime {
         let authorization: OAuthAuthorizationData
         do {
             authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
-                                                         deviceId: deviceID, additionalScopes: ["openid"])
+                                                         deviceId: deviceID, additionalScopes: additionalScopes)
         } catch { throw sdkLoginError(error, as: .authorization) }
-        let custody = MatrixSDKTokenCustody(journal: revocations, installation: installation, marker: marker,
-                                           clients: clients, metadata: metadata)
+        let custody = MatrixSDKTokenCustody(journal: revocations, exchanges: exchanges, installation: installation,
+                                           marker: marker, clients: clients, metadata: metadata)
         var committing: MatrixCustodyTicket?
         var custodyOwnsGrant = false
         do {
             let (url, state) = try checkedSDKAuthorizationURL(authorization.loginUrl(), deviceID: deviceID,
-                                                               clientID: clients.matrix, endpoint: metadata.authorizationEndpoint)
+                clientID: clients.matrix, endpoint: metadata.authorizationEndpoint, additionalScopes: additionalScopes)
             let callback = try await presenter.authorizeSDK(url, state: state, issuer: metadata.issuer)
             try Task.checkCancellation()
             guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
@@ -240,8 +274,8 @@ final class MatrixLiveRuntime {
             let session = try sdkLoginSession(client)
             guard let refresh = session.refreshToken, let oauthData = session.oauthData,
                   custody.matches(session),
-                  let registration = try? JSONDecoder().decode([String: String].self, from: Data(oauthData.utf8)),
-                  registration == ["client_id": clients.matrix], session.slidingSyncVersion == .native else {
+                  let registration = try? JSONDecoder().decode(SDKOAuthRegistration.self, from: Data(oauthData.utf8)),
+                  registration.clientID == clients.matrix, session.slidingSyncVersion == .native else {
                 throw MatrixSDKBindingFailure.mismatch
             }
             let grant = MatrixSDKGrant(accessToken: session.accessToken, refreshToken: refresh, userID: session.userId,
@@ -297,8 +331,13 @@ final class MatrixLiveRuntime {
         return failure
     }
 
+    private struct SDKOAuthRegistration: Decodable {
+        let clientID: String
+        enum CodingKeys: String, CodingKey { case clientID = "client_id" }
+    }
+
     private static func checkedSDKAuthorizationURL(_ raw: String, deviceID: String, clientID: String,
-                                                   endpoint: URL) throws -> (URL, String) {
+                                                   endpoint: URL, additionalScopes: [String]) throws -> (URL, String) {
         guard let url = URL(string: raw), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let items = parts.queryItems, Set(items.map(\.name)).count == items.count else {
             throw OIDCFailure.invalidConfiguration
@@ -306,11 +345,12 @@ final class MatrixLiveRuntime {
         parts.query = nil
         let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
         let scope = fields["scope"]?.split(separator: " ").map(String.init) ?? []
+        let expectedScopes = Set(additionalScopes).union(["urn:matrix:client:api:*", "urn:matrix:client:device:" + deviceID])
         guard parts.url == endpoint,
               fields["client_id"] == clientID, fields["redirect_uri"] == MASPublicClients.callback.absoluteString,
               fields["response_type"] == "code", fields["code_challenge_method"] == "S256",
               fields["code_challenge"]?.isEmpty == false, let state = fields["state"], !state.isEmpty,
-              scope.count == 3, Set(scope) == ["openid", "urn:matrix:client:api:*", "urn:matrix:client:device:" + deviceID] else {
+              scope.count == expectedScopes.count, Set(scope) == expectedScopes else {
             throw OIDCFailure.invalidConfiguration
         }
         return (url, state)

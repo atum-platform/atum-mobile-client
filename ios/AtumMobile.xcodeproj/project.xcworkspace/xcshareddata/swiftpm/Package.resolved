@@ -6,7 +6,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/atum-platform/atum-matrix-rust-components-swift.git",
       "state" : {
-        "revision" : "b79c41cc668edc8fec0646593595b34c71a03352"
+        "revision" : "60db161abd5fce4c768dcdec2881db1a16c87dce"
       }
     },
     {
