@@ -71,14 +71,31 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         }
     }
 
-    public func domain(matrix: OIDCMatrixSignIn, installation: OIDCInstallation,
-                       store: OIDCDomainKeychain) async throws -> OIDCDomainSignIn {
+    /// The SDK binding endpoint requires the independent account grant first.
+    /// Stage it privately without authorizing any product calls.
+    public func stageAccountForSDKBinding(installation: OIDCInstallation,
+                                          store: OIDCDomainKeychain,
+                                          requireCurrent: () throws -> Void) async throws -> OIDCVerifiedGrant {
         guard !busy else { throw OIDCFailure.browserBusy }
-        guard matrix.delivery.grant.identity.issuer == metadata.issuer,
-              matrix.delivery.grant.identity.audience == clients.matrix,
-              matrix.delivery.grant.identity.isAuthorizationCode else { throw OIDCGrantFailure.invalidIdentity }
-        return try await domain(matrixSubject: matrix.delivery.grant.identity.subject,
-                                installation: installation, store: store)
+        busy = true; defer { busy = false }
+        return try await stageDomain(matrixSubject: nil, installation: installation, store: store,
+                                     requireCurrent: requireCurrent)
+    }
+
+    public func finishAccountForSDKBinding(matrix: MatrixCustodyTicket, installation: OIDCInstallation,
+                                           store: OIDCDomainKeychain,
+                                           requireCurrent: () throws -> Void) async throws -> OIDCDomainSignIn {
+        guard !busy else { throw OIDCFailure.browserBusy }
+        guard matrix.envelope.sdkOAuth == true, matrix.envelope.phase == .prepared,
+              matrix.envelope.installationID == installation.id, matrix.generation == installation.generation,
+              matrix.envelope.issuer == metadata.issuer, matrix.session.clientID == clients.matrix,
+              matrix.session.expiresAt > Date() else { throw OIDCGrantFailure.invalidIdentity }
+        busy = true; defer { busy = false }
+        guard let result = try await store.finishPendingBinding(matrixSubject: matrix.envelope.subject,
+            installation: installation, using: transport, revocations: revocations, requireCurrent: requireCurrent) else {
+            throw OIDCGrantFailure.storageUnavailable
+        }
+        return result
     }
 
     /// Resume the independent domain grant from a ready Matrix custody ticket.
@@ -155,6 +172,17 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
                                                               using: transport, revocations: revocations, requireCurrent: requireCurrent) {
             return pending
         }
+        _ = try await stageDomain(matrixSubject: matrixSubject, installation: installation, store: store,
+                                  requireCurrent: requireCurrent)
+        guard let result = try await store.finishPendingBinding(matrixSubject: matrixSubject, installation: installation,
+                                                                using: transport, revocations: revocations, requireCurrent: requireCurrent) else {
+            throw OIDCGrantFailure.storageUnavailable
+        }
+        return result
+    }
+
+    private func stageDomain(matrixSubject: String?, installation: OIDCInstallation, store: OIDCDomainKeychain,
+                             requireCurrent: () throws -> Void) async throws -> OIDCVerifiedGrant {
         // Do not authorize over a surviving grant, pending cleanup or prior
         // account. The explicit recovery/revocation path resolves it first.
         try store.requireEmptyForSignIn(installation: installation, clients: clients, metadata: metadata)
@@ -175,23 +203,20 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
             expiresAt: delivery.requestStartedAt, phase: .ready, attempt: nil)
         do {
             try requireCurrent()
-            guard matrixSubject == delivery.grant.identity.subject else { throw OIDCFailure.subjectMismatch }
+            let subject = delivery.grant.identity.subject
+            guard matrixSubject == nil || matrixSubject == subject else { throw OIDCFailure.subjectMismatch }
             try Task.checkCancellation()
             let refresh = try OIDCGrantRefresh(store: store, metadata: metadata, grant: delivery.grant,
                 generation: installation.generation, kind: .domain, clients: clients)
             try store.stageBinding(refresh.initialRecord(now: delivery.requestStartedAt),
-                                   authorization: delivery.grant, installation: installation, matrixSubject: matrixSubject)
+                                   authorization: delivery.grant, installation: installation, matrixSubject: subject)
         } catch {
             await Task {
                 await store.cleanUpFailedGrant(record, using: transport, revocations: revocations)
             }.value
             throw error
         }
-        guard let result = try await store.finishPendingBinding(matrixSubject: matrixSubject, installation: installation,
-                                                                using: transport, revocations: revocations, requireCurrent: requireCurrent) else {
-            throw OIDCGrantFailure.storageUnavailable
-        }
-        return result
+        return delivery.grant
     }
 
     private func grant(_ kind: OIDCFlow.Kind, onIssued: ((OIDCRevocationGrant) -> Void)? = nil) async throws -> MASCodeDelivery {

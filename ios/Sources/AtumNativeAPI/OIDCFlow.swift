@@ -75,9 +75,6 @@ public struct OIDCFlow: Sendable, CustomDebugStringConvertible {
     public let authorizationURL, tokenEndpoint: URL
     public var debugDescription: String { "OIDCFlow(<in-memory secrets redacted>)" }
     public var requestedDeviceID: String? { if case let .matrix(id) = kind { return id }; return nil }
-    public func checkWhoAmI(deviceID: String?) throws {
-        guard requestedDeviceID != nil, requestedDeviceID == deviceID else { throw OIDCFailure.deviceMismatch }
-    }
 }
 
 public struct OIDCAcceptedCallback: Sendable, CustomDebugStringConvertible {

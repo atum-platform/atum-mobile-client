@@ -5,8 +5,15 @@ import Security
 final class FixtureSignOutKeychain: OIDCKeychainOperations, MatrixKeychainReading, @unchecked Sendable {
     private let lock = NSLock()
     nonisolated(unsafe) private var records = [[String: Any]]()
+    private let failedAddService: String?
+    private let mismatchedReadbackService: String?
 
     var failArchiveService: String?
+
+    init(failedAddService: String? = nil, mismatchedReadbackService: String? = nil) {
+        self.failedAddService = failedAddService
+        self.mismatchedReadbackService = mismatchedReadbackService
+    }
 
     func values(service: String) -> [[String: Any]] {
         lock.withLock { records.filter { $0[kSecAttrService as String] as? String == service } }
@@ -24,6 +31,9 @@ final class FixtureSignOutKeychain: OIDCKeychainOperations, MatrixKeychainReadin
             if query[kSecReturnData as String] as? Bool == true,
                query[kSecReturnAttributes as String] as? Bool != true,
                let data = first[kSecValueData as String] as? Data {
+                if let mismatchedReadbackService, query[kSecAttrService as String] as? String == mismatchedReadbackService {
+                    return (errSecSuccess, Data([0]) as CFData)
+                }
                 return (errSecSuccess, data as CFData)
             }
             return (errSecSuccess, first as CFDictionary)
@@ -31,7 +41,10 @@ final class FixtureSignOutKeychain: OIDCKeychainOperations, MatrixKeychainReadin
     }
 
     func add(_ attributes: [String: Any]) -> OSStatus {
-        lock.withLock {
+        if let failedAddService, attributes[kSecAttrService as String] as? String == failedAddService {
+            return errSecInteractionNotAllowed
+        }
+        return lock.withLock {
             guard !records.contains(where: { matches($0, attributes) }) else { return errSecDuplicateItem }
             records.append(attributes)
             return errSecSuccess

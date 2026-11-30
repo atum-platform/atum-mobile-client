@@ -138,6 +138,8 @@ enum MatrixCustodyRecord {
               (e.phase == .prepared) == (e.deviceKeys == nil),
               e.phase == .ready || e.refreshAttempt == nil,
               e.refreshRetryAt.map({ e.refreshAttempt != nil && $0.timeIntervalSince1970.isFinite }) ?? true,
+              e.sdkRevocationEndpoint.map({ e.sdkOAuth == true && MASMetadata.isHTTPS($0) && $0.query == nil &&
+                  $0.host == URL(string: issuer)?.host && $0.port == nil }) ?? true,
               e.deviceKeys.map({ validKey($0.curve) && validKey($0.ed) }) ?? true else {
             throw MatrixCustodyFailure.storageUnavailable
         }
@@ -157,5 +159,7 @@ enum MatrixCustodyRecord {
         let deviceKeys: DeviceKeys?
         var refreshAttempt: UUID? = nil
         var refreshRetryAt: Date? = nil
+        var sdkOAuth: Bool? = nil
+        var sdkRevocationEndpoint: URL? = nil
     }
 }

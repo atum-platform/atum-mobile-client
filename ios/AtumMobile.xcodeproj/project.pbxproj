@@ -144,6 +144,7 @@
 		59400CBE8F4092249C6E9821 /* DeleteAccountRequestSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F92B60C848C7F0C423EF13E7 /* DeleteAccountRequestSheet.swift */; };
 		5C405B89EC0A4686630775AE /* SecurityActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89D7818F3F4500C41FD1D5B4 /* SecurityActions.swift */; };
 		5C54C20454E66949DBD509DD /* AtumChat in Frameworks */ = {isa = PBXBuildFile; productRef = 63A1D47507770A58E34BEA28 /* AtumChat */; };
+		5E2766535B6BF58FDFD5CE5B /* MatrixSDKExchangeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20F5870DA5D3568B55FF9CAC /* MatrixSDKExchangeStore.swift */; };
 		5EB134D76B899F90E0D467B5 /* MessageMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F21F01CD5A7DE4E8C71BFFC /* MessageMenu.swift */; };
 		5EC06AAEDB20A87EC841716D /* ComposerDictationCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3553821F25D476C4DB869723 /* ComposerDictationCopy.swift */; };
 		5F3DD9CAB7D741BC1C2C831F /* AccountDevices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88B5F131AA25CF571308984F /* AccountDevices.swift */; };
@@ -540,6 +541,7 @@
 		1C6E94B50888B8A7A9DB23EB /* FirstRunCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstRunCards.swift; sourceTree = "<group>"; };
 		1D15DA73393A7BB3E51841B5 /* ProtonMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtonMark.swift; sourceTree = "<group>"; };
 		1D9CF44135356E3483D961CF /* TranscriptUITestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptUITestSupport.swift; sourceTree = "<group>"; };
+		20F5870DA5D3568B55FF9CAC /* MatrixSDKExchangeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatrixSDKExchangeStore.swift; sourceTree = "<group>"; };
 		21611383CF05CCCF79003333 /* DriveRevampUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveRevampUITests.swift; sourceTree = "<group>"; };
 		217E49CD3A5C5BA3920263DF /* AtumKitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AtumKitTests.swift; sourceTree = "<group>"; };
 		21E48DC827F8DCEA162870C8 /* StoreCommercePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreCommercePresentation.swift; sourceTree = "<group>"; };
@@ -1246,6 +1248,7 @@
 				335569E8FE2821CC21B60D49 /* LiveRosterRows.swift */,
 				D2FE0A337D7F9A239000E290 /* MASWebAuthPresenter.swift */,
 				023052D06543345DF0DC9F77 /* MatrixLiveRuntime.swift */,
+				20F5870DA5D3568B55FF9CAC /* MatrixSDKExchangeStore.swift */,
 				55FD517430985EDE52675D60 /* NativeRichText.swift */,
 				F97B5BF20A1A5FBA3D1BBF67 /* NativeDisplayRefresh.swift */,
 				C336DA088A3F436B02C52A2C /* PersonalChatRestore.swift */,
@@ -2307,6 +2310,7 @@
 				EC39F51C73A53265408006B4 /* MatrixLiveRuntime.swift in Sources */,
 				50D70AB079CB6CEE06A8063C /* MatrixRecoverySetup.swift in Sources */,
 				81A6B71637B71AFDAF6FE85E /* MatrixSASVerification.swift in Sources */,
+				5E2766535B6BF58FDFD5CE5B /* MatrixSDKExchangeStore.swift in Sources */,
 				A251BDEDFCF1FD320573FAA1 /* MediaRows.swift in Sources */,
 				5652640CB42EC304DBA47862 /* MediaViewer.swift in Sources */,
 				A238FAF6582B06674992DEC5 /* MessageBubbleRow.swift in Sources */,
@@ -2957,7 +2961,7 @@
 			repositoryURL = "https://github.com/atum-platform/atum-matrix-rust-components-swift.git";
 			requirement = {
 				kind = revision;
-				revision = 66c18d378d44d9ad61946f08b926514cccb14fb5;
+				revision = 60db161abd5fce4c768dcdec2881db1a16c87dce;
 			};
 		};
 		ACABA9F6041B895BCF2F1221 /* XCRemoteSwiftPackageReference "textual" */ = {

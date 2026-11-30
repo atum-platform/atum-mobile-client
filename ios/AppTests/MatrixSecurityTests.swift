@@ -9,6 +9,419 @@ import XCTest
 
 @MainActor
 final class MatrixSecurityTests: XCTestCase {
+    #if DEBUG
+    func testSDKOAuthVoidSaveCannotInstallAnUnconfirmedSession() {
+        let session = Session(accessToken: "synthetic-access", refreshToken: "synthetic-refresh",
+            userId: "@synthetic:example.org", deviceId: "EXAMPLEDEVICE", homeserverUrl: "https://example.org/",
+            oauthData: nil, slidingSyncVersion: .native)
+        let delegate = MatrixLiveSessionDelegate(session: nil)
+        XCTAssertThrowsError(try delegate.retrieveSessionFromKeychain(userId: session.userId))
+        delegate.saveSessionInKeychain(session: session)
+        XCTAssertThrowsError(try delegate.retrieveSessionFromKeychain(userId: session.userId))
+        XCTAssertThrowsError(try delegate.confirmInitialSession(session))
+    }
+
+    func testSDKOAuthStageWriteFailureStopsBeforeTokenInstallation() async throws {
+        let keychain = FixtureSignOutKeychain(failedAddService: OIDCRevocationJournal.service)
+        let custody = try makeSDKTokenCustody(keychain: keychain)
+        let session = Session(accessToken: "fixture-access", refreshToken: "fixture-refresh",
+            userId: "@synthetic:example.org", deviceId: "FIXTUREDEVICE", homeserverUrl: "https://example.org/",
+            oauthData: nil, slidingSyncVersion: .native)
+        var installed: Session?
+        do {
+            // The SDK's exchange tests exercise this same callback before
+            // setting session tokens. Inject only the Keychain write failure.
+            try await custody.stage(attemptId: custody.attemptID.uuidString,
+                                    accessToken: session.accessToken, refreshToken: session.refreshToken)
+            installed = session
+        } catch OAuthError.CustodyFailed {}
+        XCTAssertNil(installed)
+        XCTAssertFalse(custody.matches(session))
+        XCTAssertTrue(keychain.isEmpty)
+    }
+
+    func testSDKOAuthStageRejectsReadbackMismatch() async throws {
+        let keychain = FixtureSignOutKeychain(mismatchedReadbackService: OIDCRevocationJournal.service)
+        let custody = try makeSDKTokenCustody(keychain: keychain)
+        do {
+            try await custody.stage(attemptId: custody.attemptID.uuidString,
+                                    accessToken: "fixture-access", refreshToken: "fixture-refresh")
+            XCTFail("Staging accepted mismatched bytes")
+        } catch OAuthError.CustodyFailed {}
+        XCTAssertEqual(keychain.values(service: OIDCRevocationJournal.service).count, 1)
+        XCTAssertFalse(try OIDCRevocationJournal(operations: keychain).hasPendingRevocations())
+    }
+
+    func testSDKOAuthEndpointMismatchStopsWithZeroRequests() async throws {
+        try await exerciseSDKOAuthCallback(mismatchedEndpoint: true)
+    }
+
+    func testSDKOAuthJournalFailureStopsWithZeroRequests() async throws {
+        try await exerciseSDKOAuthCallback(mismatchedEndpoint: false)
+    }
+
+    private func exerciseSDKOAuthCallback(mismatchedEndpoint: Bool) async throws {
+        let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
+        let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let client = try await ClientBuilder().homeserverUrl(url: endpoint)
+            .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh().build()
+        let (clients, _) = try custodyConfiguration()
+        let callback = MASPublicClients.callback
+        let metadata = MASMetadata(issuer: issuer.absoluteString, authorizationEndpoint: issuer.appendingPathComponent("authorize"),
+            tokenEndpoint: issuer.appendingPathComponent(mismatchedEndpoint ? "different-token" : "token"),
+            jwksURI: issuer.appendingPathComponent("keys"),
+            revocationEndpoint: issuer.appendingPathComponent("revoke"), signingAlgorithms: ["ES256"])
+        let config = OAuthConfiguration(clientName: "Atum", redirectUri: callback.absoluteString,
+            clientUri: issuer.absoluteString, logoUri: nil, tosUri: nil, policyUri: nil,
+            staticRegistrations: [issuer.absoluteString: clients.matrix])
+        let authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
+                                                         deviceId: "FIXTUREDEVICE", additionalScopes: ["openid"])
+        let authorizationURL = try XCTUnwrap(URLComponents(string: authorization.loginUrl()))
+        let state = try XCTUnwrap(authorizationURL.queryItems?.first { $0.name == "state" }?.value)
+        var response = try XCTUnwrap(URLComponents(url: callback, resolvingAgainstBaseURL: false))
+        response.queryItems = [URLQueryItem(name: "state", value: state), URLQueryItem(name: "code", value: "fixture-code")]
+        let callbackURL = try XCTUnwrap(response.url)
+        let keychain = FixtureSignOutKeychain(failedAddService: mismatchedEndpoint ? nil : MatrixSDKExchangeStore.service)
+        let custody = try makeSDKTokenCustody(keychain: keychain, configuration: (clients, metadata))
+        let beforeCallback = server.requestCount
+        do {
+            try await custody.exchange(client: client, callback: callbackURL)
+            XCTFail("SDK accepted an exchange with a failed precondition")
+        } catch let error as OAuthError {
+            XCTAssertEqual(error, mismatchedEndpoint ? .EndpointMismatch : .CustodyFailed)
+        }
+        XCTAssertEqual(server.requestCount - beforeCallback, 0)
+        XCTAssertThrowsError(try client.session())
+        XCTAssertTrue(keychain.isEmpty)
+    }
+
+    func testSDKExchangeJournalReadbackReloadAndClear() async throws {
+        let keychain = FixtureSignOutKeychain()
+        let custody = try makeSDKTokenCustody(keychain: keychain)
+        var exchange = try pendingExchange(attempt: custody.attemptID)
+        try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
+        let stored = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first)
+        XCTAssertEqual(stored[kSecAttrAccessGroup as String] as? String, OIDCDomainKeychain.accessGroup)
+        XCTAssertEqual(stored[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        XCTAssertEqual(stored[kSecAttrSynchronizable as String] as? Bool, false)
+        let restarted = MatrixSDKExchangeStore(operations: keychain)
+        XCTAssertEqual(try restarted.pending()?.exchange, exchange)
+        exchange.lastPreparedAtMs += 1
+        try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
+        XCTAssertEqual(try restarted.pending()?.exchange, exchange)
+        let data = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first?[kSecValueData as String] as? Data)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["futureMetadata"] = ["version": 2]
+        let update = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertEqual(keychain.update(stored, attributes: [kSecValueData as String: update]), errSecSuccess)
+        XCTAssertEqual(try restarted.pending()?.exchange, exchange)
+        try await custody.write(attemptId: exchange.attemptId, exchange: nil)
+        XCTAssertNil(try restarted.pending())
+    }
+
+    func testSDKExchangeJournalFailsClosedOnReadbackAndStaleAttempt() async throws {
+        let keychain = FixtureSignOutKeychain(mismatchedReadbackService: MatrixSDKExchangeStore.service)
+        let custody = try makeSDKTokenCustody(keychain: keychain)
+        let exchange = try pendingExchange(attempt: custody.attemptID)
+        do {
+            try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
+            XCTFail("An unverified write was reported durable")
+        } catch OAuthError.CustodyFailed {}
+        XCTAssertEqual(keychain.values(service: MatrixSDKExchangeStore.service).count, 1)
+        XCTAssertFalse(try OIDCRevocationJournal(operations: keychain).containsSDKAttempt(custody.attemptID))
+        do {
+            try await custody.write(attemptId: UUID().uuidString, exchange: nil)
+            XCTFail("Another attempt cleared the journal")
+        } catch OAuthError.CustodyFailed {}
+        XCTAssertEqual(keychain.values(service: MatrixSDKExchangeStore.service).count, 1)
+    }
+
+    private func pendingExchange(attempt: UUID, metadata: MASMetadata? = nil,
+                                 clientID: String? = nil) throws -> OAuthPendingExchange {
+        let (clients, configuration) = try custodyConfiguration()
+        let now = UInt64(Date().timeIntervalSince1970 * 1_000)
+        return OAuthPendingExchange(attemptId: attempt.uuidString, authorizationCode: "fixture-code",
+            pkceVerifier: String(repeating: "v", count: 43), redirectUri: MASPublicClients.callback.absoluteString,
+            clientId: clientID ?? clients.matrix, tokenEndpoint: (metadata ?? configuration).tokenEndpoint.absoluteString,
+            deviceId: "FIXTUREDEVICE", authorizationStartedAtMs: now - 1_000, lastPreparedAtMs: now)
+    }
+
+    private enum SDKExchangeLaunchCase: CaseIterable {
+        case deferred, unresolved, ambiguousInvalidGrant, recoveredPair, replayServerError, alreadyStaged, corrupt
+    }
+
+    func testSDKExchangeLaunchRecoveryRetryAndSignOut() async throws {
+        for scenario in SDKExchangeLaunchCase.allCases {
+            try await exerciseSDKExchangeLaunch(scenario)
+        }
+    }
+
+    private func exerciseSDKExchangeLaunch(_ scenario: SDKExchangeLaunchCase) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let lock = root.appendingPathComponent("matrix-refresh.lock")
+        let keychain = FixtureSignOutKeychain()
+        let journal = OIDCRevocationJournal(operations: keychain)
+        let exchanges = MatrixSDKExchangeStore(operations: keychain)
+        let archive = StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock)
+        let script = try AuthStageTransport()
+        script.setOnline(true)
+        let clients = try MASProduction.clients()
+        let metadata = try await MASProduction.metadata(using: script.transport)
+        let custody = MatrixSDKTokenCustody(journal: journal, exchanges: exchanges, installation: installation,
+            marker: marker, clients: clients, metadata: metadata)
+        let exchange = try pendingExchange(attempt: custody.attemptID, metadata: metadata, clientID: clients.matrix)
+        try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
+        if scenario == .alreadyStaged {
+            try await custody.stage(attemptId: exchange.attemptId, accessToken: "fixture-access", refreshToken: "fixture-refresh")
+        } else if scenario == .corrupt {
+            let record = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first)
+            XCTAssertEqual(keychain.update(record, attributes: [kSecValueData as String: Data([0])]), errSecSuccess)
+        }
+
+        var replayTimes: [UInt64] = []
+        var freshAttempts = 0
+        let freshAttempt: LiveAppModel.SDKMatrixLoginFixture = { _ in
+            freshAttempts += 1
+            throw MASWebAuthFailure.cancelled
+        }
+        let fixture = LiveAppModel.AuthFixture(transport: script.transport,
+            reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
+            stores: { generation, clients, metadata in
+                (MatrixSessionKeychain(generation: generation, clients: clients, metadata: metadata,
+                                       operations: keychain, refreshLockURL: lock),
+                 OIDCDomainKeychain(generation: generation, clients: clients, metadata: metadata, operations: keychain))
+            },
+            signIn: { _, _ in preconditionFailure("Recovery must not open a browser") },
+            prepare: { _, _, _, _ in throw MatrixCustodyFailure.recoveryRequired },
+            resume: { _, _, _, _ in throw MatrixCustodyFailure.recoveryRequired })
+        let model = LiveAppModel(marker: marker, recovery: MatrixRecoveryKeychain(operations: keychain),
+            localSignOut: nil, strandedArchive: archive, authFixture: fixture, oidcRevocations: journal,
+            sdkMatrixLoginFixture: scenario == .deferred ? nil : freshAttempt,
+            sdkMatrixExchanges: MatrixSDKExchangeStore(operations: keychain),
+            sdkMatrixRecoveryFixture: { pending, recoveryCustody in
+                var replay = pending.exchange
+                XCTAssertEqual(replay.attemptId, exchange.attemptId)
+                XCTAssertTrue(pending.belongs(to: installation))
+                replayTimes.append(replay.lastPreparedAtMs)
+                switch scenario {
+                case .deferred: return .deferred(retryAfterMs: replay.lastPreparedAtMs + 180_001)
+                case .unresolved: return .unresolved
+                case .ambiguousInvalidGrant:
+                    try await recoveryCustody.write(attemptId: replay.attemptId, exchange: nil)
+                    return .freshSignInRequired
+                case .recoveredPair:
+                    try await recoveryCustody.stage(attemptId: replay.attemptId, accessToken: "fixture-access", refreshToken: "fixture-refresh")
+                    try await recoveryCustody.write(attemptId: replay.attemptId, exchange: nil)
+                    return .signedIn
+                case .replayServerError:
+                    // An HTTP 500 reaches Swift as this closed SDK error,
+                    // after the replay has updated the durable timestamp.
+                    replay.lastPreparedAtMs += 1
+                    try await recoveryCustody.write(attemptId: replay.attemptId, exchange: replay)
+                    throw OAuthError.CustodyTokenExchangeFailed
+                case .alreadyStaged, .corrupt:
+                    XCTFail("Known or unreadable custody must not be replayed")
+                    throw OAuthError.CustodyFailed
+                }
+            })
+        await model.bootstrap()
+        XCTAssertEqual(freshAttempts, 0)
+        switch scenario {
+        case .alreadyStaged:
+            XCTAssertEqual(model.stage, .recoveryRequired)
+            XCTAssertNil(try exchanges.pending())
+            XCTAssertTrue(try journal.containsSDKAttempt(custody.attemptID))
+        case .corrupt:
+            XCTAssertEqual(model.stage, .unavailable)
+            XCTAssertThrowsError(try exchanges.pending())
+        case .ambiguousInvalidGrant, .recoveredPair:
+            XCTAssertEqual(model.stage, .unavailable)
+            XCTAssertNil(try exchanges.pending())
+            XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs])
+            await model.retryFromStatus()
+            XCTAssertEqual(freshAttempts, 1)
+        case .deferred, .unresolved, .replayServerError:
+            XCTAssertEqual(model.stage, .unavailable)
+            XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
+            await model.retryFromStatus()
+            let rearmed = scenario == .replayServerError ? exchange.lastPreparedAtMs + 1 : exchange.lastPreparedAtMs
+            XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs, rearmed])
+            XCTAssertEqual(freshAttempts, 0)
+        }
+        guard case .signedOut = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
+            return XCTFail("Sign out could not escape \(scenario)")
+        }
+        XCTAssertEqual(model.stage, .signedOut(nil))
+        XCTAssertNil(try exchanges.pending())
+        XCTAssertNil(try marker.load())
+    }
+
+    private func makeSDKTokenCustody(keychain: FixtureSignOutKeychain,
+                                     configuration: (MASPublicClients, MASMetadata)? = nil) throws -> MatrixSDKTokenCustody {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let marker = OIDCInstallationMarker(testDirectory: directory)
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let (clients, metadata) = try configuration ?? custodyConfiguration()
+        return MatrixSDKTokenCustody(journal: OIDCRevocationJournal(operations: keychain),
+            exchanges: MatrixSDKExchangeStore(operations: keychain), installation: installation,
+            marker: marker, clients: clients, metadata: metadata)
+    }
+
+    private enum SDKMatrixAttempt {
+        case cancelled, refused(Int), whoamiMismatch, readyWrite
+    }
+
+    func testSDKMatrixStatusActionsAfterCancellationAndBindingFailures() async throws {
+        try await exerciseSDKMatrixStatus([.cancelled, .refused(401), .refused(403),
+                                          .refused(404), .refused(503), .whoamiMismatch])
+    }
+
+    func testSDKMatrixReadyWriteRoutesStatusRetryToBootstrap() async throws {
+        try await exerciseSDKMatrixStatus([.readyWrite])
+    }
+
+    private func exerciseSDKMatrixStatus(_ scenarios: [SDKMatrixAttempt]) async throws {
+        let device = "FIXTUREDEVICE"
+        let access = "fixture-sdk-matrix-access", refresh = "fixture-sdk-matrix-refresh"
+        for scenario in scenarios {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+            let lock = root.appendingPathComponent("matrix-refresh.lock")
+            let keychain = FixtureSignOutKeychain()
+            let journal = OIDCRevocationJournal(operations: keychain)
+            let exchanges = MatrixSDKExchangeStore(operations: keychain)
+            let archive = StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock)
+            let script = try AuthStageTransport()
+            script.setOnline(true)
+            var attempts = 0
+            var resumed: MatrixCustodyTicket?
+            let fixture = LiveAppModel.AuthFixture(
+                transport: script.transport,
+                reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
+                stores: { generation, clients, metadata in
+                    (MatrixSessionKeychain(generation: generation, clients: clients, metadata: metadata,
+                                           operations: keychain, refreshLockURL: lock),
+                     OIDCDomainKeychain(generation: generation, clients: clients, metadata: metadata,
+                                        operations: keychain))
+                },
+                signIn: { clients, metadata in
+                    let flows = OIDCFlows()
+                    return OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: script.transport) {
+                        try script.authorize($0, flows: flows, failDomainRead: false)
+                    }
+                },
+                prepare: { _, _, _, _ in
+                    XCTFail("The legacy fresh login should not run in the pilot")
+                    throw MatrixCustodyFailure.storageUnavailable
+                },
+                resume: { ticket, _, _, _ in
+                    resumed = ticket
+                    // Stop after proving that real bootstrap reopened the ready record.
+                    throw MatrixCustodyFailure.storageUnavailable
+                }
+            )
+            let attempt: LiveAppModel.SDKMatrixLoginFixture = { onCustodyOwnsGrant in
+                attempts += 1
+                if attempts > 1 { throw MASWebAuthFailure.cancelled }
+                if case .cancelled = scenario { throw MASWebAuthFailure.cancelled }
+                let clients = try MASProduction.clients()
+                let metadata = try await MASProduction.metadata(using: script.transport)
+                let installation = try marker.createForExplicitSignIn(generation: UUID())
+                let (store, accountStore) = fixture.stores(installation.generation, clients, metadata)
+                let signIn = fixture.signIn(clients, metadata)
+                let account = try await signIn.stageAccountForSDKBinding(installation: installation, store: accountStore) {}
+                let grant = MatrixSDKGrant(accessToken: access, refreshToken: refresh, userID: "@me:example.org",
+                    deviceID: device, homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix)
+                let custody = MatrixSDKTokenCustody(journal: journal, exchanges: exchanges,
+                    installation: installation, marker: marker, clients: clients, metadata: metadata)
+                try await custody.stage(attemptId: custody.attemptID.uuidString, accessToken: access, refreshToken: refresh)
+                XCTAssertFalse(try journal.hasPendingRevocations())
+                let pending = try store.stageSDKGrant(grant, account: account, deviceID: device,
+                    passphrase: store.reserveSDKStore(marker: marker), marker: marker)
+                let status: Int
+                if case let .refused(value) = scenario { status = value } else { status = 200 }
+                let mismatch: Bool
+                if case .whoamiMismatch = scenario { mismatch = true } else { mismatch = false }
+                try script.prepareSDKProof(clients: clients, device: device, status: status, mismatch: mismatch)
+                let proven: MatrixCustodyTicket
+                do {
+                    proven = try await store.proveSDKGrant(pending, account: account, marker: marker,
+                                                          using: script.transport)
+                } catch {
+                    XCTAssertEqual(error as? MatrixSDKBindingFailure, mismatch ? .mismatch : .refused(status))
+                    throw error
+                }
+                guard case .readyWrite = scenario else {
+                    XCTFail("A refused proof was accepted")
+                    throw MatrixSDKBindingFailure.malformed
+                }
+                _ = try await signIn.finishAccountForSDKBinding(matrix: proven, installation: installation,
+                                                              store: accountStore) {}
+                let key = String(Data(repeating: 42, count: 32).base64EncodedString().dropLast())
+                _ = try store.commitPrepared(proven, marker: marker, curve25519: key, ed25519: key,
+                                             onReadyWrite: onCustodyOwnsGrant)
+                throw MatrixCustodyFailure.storageUnavailable
+            }
+            let model = LiveAppModel(marker: marker, recovery: MatrixRecoveryKeychain(operations: keychain),
+                localSignOut: nil, strandedArchive: archive, authFixture: fixture, oidcRevocations: journal,
+                sdkMatrixLoginPilot: true, sdkMatrixLoginFixture: attempt, sdkMatrixExchanges: exchanges)
+
+            await model.bootstrap()
+            await model.signIn()
+            XCTAssertEqual(model.stage, .unavailable)
+            let original = try marker.load()
+            if case .readyWrite = scenario {
+                await model.retryFromStatus()
+                XCTAssertEqual(resumed?.generation, original?.generation)
+                XCTAssertEqual(resumed?.session.accessToken, access)
+                XCTAssertEqual(try marker.load(), original)
+                XCTAssertEqual(attempts, 1)
+                XCTAssertFalse(try journal.hasPendingRevocations())
+                XCTAssertEqual(script.revocationCalls, 0)
+                continue
+            }
+
+            model.sceneBecameActive()
+            await Task.yield()
+            await model.retryBootstrap()
+            XCTAssertEqual(model.stage, .unavailable)
+            XCTAssertEqual(try marker.load(), original)
+            XCTAssertEqual(attempts, 1)
+            if original != nil {
+                // The endpoint refuses both revocations. The exact pair
+                // remains journaled while the status actions are available.
+                await waitFor { script.revocationCalls >= 2 }
+                let data = try XCTUnwrap(keychain.values(service: OIDCRevocationJournal.service)
+                    .first?[kSecValueData as String] as? Data)
+                let saved = try JSONDecoder().decode(OIDCRevocationGrant.self, from: data)
+                XCTAssertEqual(saved.accessToken, access)
+                XCTAssertEqual(saved.refreshToken, refresh)
+            }
+            if case .refused(503) = scenario {
+                XCTAssertNotNil(original, "Exercise Sign out with the refused grant still installed")
+            } else {
+                await model.retryFromStatus()
+                XCTAssertEqual(attempts, 2)
+                XCTAssertNil(try marker.load())
+            }
+            guard case .signedOut = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
+                return XCTFail("The status Sign out action did not reach Welcome")
+            }
+            XCTAssertNil(try marker.load())
+            XCTAssertEqual(model.stage, .signedOut(nil))
+        }
+    }
+    #endif
+
     func testSASRequiresMatchingCurrentEmojiAndNativeCompletion() async throws {
         let native = NativeSAS()
         let controller = makeController(native)
@@ -794,7 +1207,8 @@ final class MatrixSecurityTests: XCTestCase {
                 }
             )
             let model = LiveAppModel(marker: marker, recovery: recovery, localSignOut: coordinator,
-                                     strandedArchive: archive, authFixture: fixture, oidcRevocations: revocations)
+                                     strandedArchive: archive, authFixture: fixture, oidcRevocations: revocations,
+                                     sdkMatrixLoginPilot: false)
             currentModel = model
             let oldKey = Data("synthetic orphan key bytes".utf8)
             func installOrphanKey() {
@@ -1178,6 +1592,23 @@ private final class AuthStageTransport {
 
     func setOnline(_ value: Bool) { AuthStageProtocol.setOnline(value) }
 
+    func prepareSDKProof(clients: MASPublicClients, device: String, status: Int, mismatch: Bool) throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        let proof = try JSONSerialization.data(withJSONObject: [
+            "issuer": issuer, "subject": "fixture", "clientId": clients.matrix, "deviceId": device,
+            "expiresAt": now + 300, "notBefore": now - 1, "scopeFamily": "matrix",
+            "future": ["subject": "ignored"]
+        ])
+        let refusal = Data(#"{"error":"matrix_\#(status)"}"#.utf8)
+        AuthStageProtocol.install([
+            MASHTTP.matrixBindingURL: .init(status: status, body: status == 200 ? proof : refusal),
+            MatrixAuthenticatedDevice.whoamiURL: .init(body: try JSONSerialization.data(
+                withJSONObject: ["user_id": mismatch ? "@different:example.org" : "@me:example.org",
+                                 "device_id": device])),
+            URL(string: issuer + "revoke")!: .init(status: 503)
+        ])
+    }
+
     func resumeDomainRead() throws {
         let refresh = try JSONSerialization.data(withJSONObject: [
             "token_type": "Bearer", "expires_in": 120,
@@ -1361,6 +1792,7 @@ private final class NativeSAS: SessionVerificationControllerProtocol, @unchecked
 private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private enum Failure: Error { case unreachable }
     private let listener: NWListener
+    private let oauthIssuer: URL?
     private var requireSigningApproval: Bool
     private let queue = DispatchQueue(label: "MatrixSecurityTests.fixture")
     private var accountData: [String: [String: Any]] = [:]
@@ -1374,9 +1806,11 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private var backupCheckCount = 0
     private var initialAbsence = false
     private var deniesBackupChecks = false
+    private var receivedRequests = 0
 
-    init(requireSigningApproval: Bool = false) throws {
+    init(requireSigningApproval: Bool = false, oauthIssuer: URL? = nil) throws {
         self.requireSigningApproval = requireSigningApproval
+        self.oauthIssuer = oauthIssuer
         let config = NWParameters.tcp
         config.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: config)
@@ -1391,6 +1825,7 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     var hasDefaultStorageKey: Bool { queue.sync { accountData["m.secret_storage.default_key"]?["key"] != nil } }
     var plainMessages: [String] { queue.sync { messages } }
     var backupChecksBeforeFirstWrite: Int { queue.sync { backupCheckCount } }
+    var requestCount: Int { queue.sync { receivedRequests } }
 
     func seedExistingBackup(absentFirst: Bool) {
         queue.sync {
@@ -1467,6 +1902,7 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
         guard body.count >= length else { return false }
         let path = String(request[1]).split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
         let payload = (try? JSONSerialization.jsonObject(with: Data(body.prefix(length)))) as? [String: Any] ?? [:]
+        receivedRequests += 1
         let (status, response) = reply(method: String(request[0]), path: path, payload: payload)
         let responseData = (try? JSONSerialization.data(withJSONObject: response)) ?? Data("{}".utf8)
         let headers = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(responseData.count)\r\nConnection: close\r\n\r\n"
@@ -1481,7 +1917,16 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
             "errcode": "M_NOT_FOUND", "error": "Fixture resource does not exist"
         ])
         if path.hasSuffix("/versions") {
-            return (ok, ["versions": ["v1.17"], "unstable_features": [:]])
+            return (ok, ["versions": [oauthIssuer == nil ? "v1.17" : "v1.19"], "unstable_features": [:]])
+        }
+        if path.hasSuffix("/auth_metadata"), let oauthIssuer {
+            return (ok, ["issuer": oauthIssuer.absoluteString,
+                "authorization_endpoint": oauthIssuer.appendingPathComponent("authorize").absoluteString,
+                "token_endpoint": oauthIssuer.appendingPathComponent("token").absoluteString,
+                "revocation_endpoint": oauthIssuer.appendingPathComponent("revoke").absoluteString,
+                "response_types_supported": ["code"], "response_modes_supported": ["query", "fragment"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "code_challenge_methods_supported": ["S256"]])
         }
         if path.hasSuffix("/keys/query") {
             var keys: [String: Any] = ["failures": [:], "device_keys": ["@me:example.org": deviceKeys]]

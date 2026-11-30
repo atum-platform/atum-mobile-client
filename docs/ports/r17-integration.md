@@ -49,3 +49,10 @@ ComposerDictationTests` and Swift filter `PhoneModelPicker|VoiceNote|AtumCopyTes
 The hosted UI shards cover the eligible picker and voice-note tests.
 LOOK-EDGE, APPS-CS and PET remain separate inputs to the coordinator's r17
 assembly. PET depends on desktop wave 4s.
+
+## 2026-12-01 assembly
+
+- Started from `origin/feat/r17-integration` at `e8a34d05`. Merged client
+  `origin/main` at `ee1778c8` (PR #127, AUTH-A3b) without textual conflicts.
+  The project includes both the voice-note product and `MatrixSDKExchangeStore.swift`,
+  with the SDK pin and sign-in recovery from `main`.
