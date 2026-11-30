@@ -1216,7 +1216,7 @@ final class S2StateTests: XCTestCase {
                                    unreadCount: 3, notificationCount: 2, highlightCount: 1,
                                    isMarkedUnread: true, isPinned: true, isMuted: true,
                                    isLowPriority: true, canOpen: false, isAwaitingRoom: true,
-                                   isComingSoon: true, awaitsStart: true, isFounder: true,
+                                   awaitsStart: true, isFounder: true,
                                    claimsConversationType: true,
                                    roomAvatarURL: "mxc://atum.test/acme-logo")
         XCTAssertEqual(room.withRosterState(), room)
@@ -1925,92 +1925,24 @@ final class S2StateTests: XCTestCase {
             LiveRosterRows.rows(.init(
                 agents: [], apps: [coming], rooms: [], invites: [], pointers: [:],
                 hiddenRooms: MobileHiddenRoomLedger(),
-                appShortcuts: [coming.appID: state], locale: "vi",
-                comingSoonDetail: "Sắp ra mắt"
+                appShortcuts: [coming.appID: state], locale: "vi"
             )).rows.map(\.id)
         }
-        XCTAssertEqual(comingIDs(.shown), ["app:" + comingID],
-                       "explicit shown exposes an eligible coming-soon row")
+        XCTAssertEqual(comingIDs(.shown), [],
+                       "explicit shown never brings back a coming-soon row (owner, 30 Nov 2026)")
         XCTAssertEqual(comingIDs(.hidden), [])
         XCTAssertEqual(comingIDs(.unknown), [])
         XCTAssertEqual(comingIDs(.absent), [], "the server default is false")
     }
 
     @MainActor
-    func testConfirmedShortcutWriteSurvivesOlderBlockedRefreshAndOverlappingRefreshes() async throws {
+    func testANewerShortcutRefreshRetiresAnOlderPass() async throws {
         let appA = try decodeComingSoon(
             appID: "00000000-0000-4000-8000-7e1ae7ae63e3"
         )
-        let appB = try decodeComingSoon(
-            appID: "00000000-0000-4000-8000-141ebcee2e7f"
-        )
-        let gate = ShortcutStateReadGate()
-        let blockedOnB = expectation(description: "old refresh waits on B")
-
-        let oldRefresh = Task { @MainActor in
-            await MobileAppShortcutRefreshPolicy.states(
-                existing: [appA.appID: .hidden, appB.appID: .unknown],
-                candidates: [appA.appID, appB.appID],
-                canReadCachedAccountData: true,
-                read: { appID in
-                    if appID == appA.appID { return .shown }
-                    blockedOnB.fulfill()
-                    return await gate.wait()
-                },
-                isCurrent: { true }
-            )
-        }
-
-        await fulfillment(of: [blockedOnB], timeout: 2)
-        // A's write is still pending: it has advanced to revision 1 and the
-        // server/cache already reads shown, but the UI must remain hidden.
-        let publishedWhilePending: [AppCatalogID: MobileAppShortcutState] = [
-            appA.appID: .hidden,
-            appB.appID: .unknown,
-        ]
-        await gate.release(.absent)
-        let oldRefreshValue = await oldRefresh.value
-        let oldResult = try XCTUnwrap(oldRefreshValue)
-        let whilePending = LiveAppModel.mergeAppShortcutRefresh(
-            existing: publishedWhilePending,
-            refreshed: oldResult,
-            candidates: [appA.appID, appB.appID],
-            capturedMutationRevisions: [appA.appID: 1, appB.appID: 0],
-            currentMutationRevisions: [appA.appID: 1, appB.appID: 0],
-            activeWriteAppIDs: [appA.appID]
-        )
-        XCTAssertEqual(whilePending[appA.appID], .hidden,
-                       "matching revisions do not admit a pending app write")
-        XCTAssertEqual(whilePending[appB.appID], .absent,
-                       "an unrelated result from the same refresh still lands")
-
-        // Failed/unconfirmed completion advances A to revision 2. The same
-        // old refresh remains fenced after the active-write token is removed.
-        let afterUnconfirmed = LiveAppModel.mergeAppShortcutRefresh(
-            existing: whilePending,
-            refreshed: oldResult,
-            candidates: [appA.appID, appB.appID],
-            capturedMutationRevisions: [appA.appID: 1, appB.appID: 0],
-            currentMutationRevisions: [appA.appID: 2, appB.appID: 0],
-            activeWriteAppIDs: []
-        )
-        XCTAssertEqual(afterUnconfirmed[appA.appID], .hidden)
-
-        // A later clean refresh captures revision 2 and may publish shown.
-        // This also proves the active-write guard does not block confirmed
-        // success after its operation token has been removed.
-        let cleanLater = LiveAppModel.mergeAppShortcutRefresh(
-            existing: afterUnconfirmed,
-            refreshed: [appA.appID: .shown, appB.appID: .absent],
-            candidates: [appA.appID, appB.appID],
-            capturedMutationRevisions: [appA.appID: 2, appB.appID: 0],
-            currentMutationRevisions: [appA.appID: 2, appB.appID: 0],
-            activeWriteAppIDs: []
-        )
-        XCTAssertEqual(cleanLater[appA.appID], .shown)
 
         // Starting a newer refresh retires the older pass before it can
-        // publish, independently of per-app mutation revisions.
+        // publish.
         let overlapGate = ShortcutStateReadGate()
         let overlapBlocked = expectation(description: "older overlapping refresh waits")
         let latestRefresh = ShortcutRefreshEpoch()
@@ -2112,46 +2044,27 @@ final class S2StateTests: XCTestCase {
         ))
     }
 
-    func testComingSoonCatalogRowIsInertAndReachesHome() throws {
+    /// Owner, 30 Nov 2026: a coming-soon catalog entry has no Home row and
+    /// no Store row, whatever the person's shortcut choice (desktop parity).
+    func testComingSoonCatalogAppHasNoRowAndNoStoreListing() throws {
         let appID = "00000000-0000-4000-8000-5fb4179b493c"
         let app = try decodeComingSoon(appID: appID,
                                        description: ["vi": "Mô tả ứng dụng"])
-        let output = LiveRosterRows.rows(.init(
-            agents: [], apps: [app], rooms: [], invites: [], pointers: [:],
-            hiddenRooms: MobileHiddenRoomLedger(),
-            appShortcuts: [app.appID: .absent], locale: "vi",
-            comingSoonDetail: "Sắp ra mắt"
-        ))
-        XCTAssertEqual(output.rows.map(\.id), ["app:" + appID])
-        let row = try XCTUnwrap(output.rows.first)
-        XCTAssertEqual(row.title, "VNeID")
-        XCTAssertEqual(row.detail, "Sắp ra mắt")
-        XCTAssertEqual(row.previewContent, .text("Sắp ra mắt"))
-        XCTAssertFalse(row.canOpen)
-        XCTAssertTrue(row.isComingSoon)
-        XCTAssertTrue(output.agentChoices.isEmpty)
+        for state in [MobileAppShortcutState.absent, .shown, .hidden, .unknown] {
+            let output = LiveRosterRows.rows(.init(
+                agents: [], apps: [app], rooms: [], invites: [], pointers: [:],
+                hiddenRooms: MobileHiddenRoomLedger(),
+                appShortcuts: [app.appID: state], locale: "vi"
+            ))
+            XCTAssertEqual(output.rows.map(\.id), [], "\(state)")
+            let snapshot = AppRoot.rosterSnapshot(from: output.rows)
+            XCTAssertTrue(RosterProjection.project(snapshot.projectionInput).chats.isEmpty)
+        }
 
-        let snapshot = AppRoot.rosterSnapshot(from: output.rows)
-        XCTAssertEqual(RosterProjection.project(snapshot.projectionInput).chats.map(\.roomID),
-                       ["app:" + appID],
-                       "the inert row survives the roster projection exactly once")
-
-        let home = HomeRow(product: row, locale: Locale(identifier: "vi"))
-        XCTAssertEqual(home.kind, .app)
-        XCTAssertFalse(home.canOpen)
-        XCTAssertTrue(home.isComingSoon)
-        XCTAssertFalse(HomeRowActionPolicy.canOfferPin(row: home, pinnedCount: 0))
-        XCTAssertFalse(HomeRowActionPolicy.offersDelete(row: home, hasDeleteAction: true))
-        XCTAssertTrue(HomeRowActionPolicy.offersShortcutHide(row: home, hasAction: true))
-        XCTAssertFalse(HomeRowActionPolicy.offersShortcutHide(row: home, hasAction: false))
-
-        XCTAssertEqual(LiveAppModel.storeShortcutVisibility(for: app, state: .shown), true)
-        XCTAssertEqual(LiveAppModel.storeShortcutVisibility(for: app, state: .hidden), false)
-        XCTAssertEqual(LiveAppModel.storeShortcutVisibility(for: app, state: .absent), true)
-        XCTAssertNil(LiveAppModel.storeShortcutVisibility(for: app, state: .unknown))
-
-        let nonDefault = try decodeComingSoon(appID: appID, rosterDefault: false)
-        XCTAssertEqual(LiveAppModel.storeShortcutVisibility(for: nonDefault, state: .absent), false)
+        let moon = try decodeMoon(appID: "00000000-0000-4000-8000-81f131e9deac",
+                                  botID: "@app-moon:atumplatform.com")
+        XCTAssertEqual(LiveAppModel.storeListedApps([app, moon]).map(\.appID), [moon.appID],
+                       "the Store's Apps shelf (and its search) never lists a coming-soon app")
     }
 
     func testAppRosterMetadataFallbackAndActualRoomPreviewPrecedence() throws {

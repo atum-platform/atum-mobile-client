@@ -49,7 +49,7 @@ Desktop shows `AppBotPanel` in the side panel's launcher slot for an app chat
 Desktop wraps app bot rows and not-yet-started catalog app rows in `RosterAppMenu`
 (`src/matrix/roster-conversations.tsx:492`, `:1287`), whose single item "Info" opens the
 card (`src/matrix/roster-context-menu.tsx:578-597`; `src/matrix/app.tsx:8036-8039`).
-Coming-soon placeholders have no menu. Phone: the Home row's long-press menu leads with
+Coming-soon placeholders are no longer drawn on either surface (owner, 30 Nov 2026). Phone: the Home row's long-press menu leads with
 "Info" for app rows (`HomeRowActionPolicy.offersAppInfo`, `ios/App/Home/HomeScreen.swift:2464`;
 menu `:2684`; awaiting-start rows `:2551`), with an accessibility action, and presents
 `AppCardSheet` (`HomeScreen.swift:499`); data from `LiveAppModel.appCardPresentation(rowID:)`

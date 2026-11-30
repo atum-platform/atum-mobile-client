@@ -395,12 +395,10 @@ struct StoreCommerceScriptedHost: View {
                      items: items, apps: AtumDebugLaunch.scriptedDimmedApps ? Self.dimmedApps : [])
     }
 
-    /// `-AtumScriptedDimmedApps` (r16, desktop #191): one coming-soon app and
-    /// one unavailable app, so the Apps shelf's dimmed rows can be walked.
+    /// `-AtumScriptedDimmedApps` (r16, desktop #191): one unavailable app, so
+    /// the Apps shelf's dimmed row can be walked. A coming-soon app is never
+    /// listed (owner, 30 Nov 2026), so the fixture seeds none.
     private static let dimmedApps = [
-        LiveProductStoreApp(id: "atlas", title: "Atlas", subtitle: "Atlas subtitle", avatarCandidates: [],
-                            accent: nil, isAvailable: false, isVerified: false, verification: nil,
-                            roomID: nil, canManageShortcut: true, isComingSoon: true),
         LiveProductStoreApp(id: "orbit", title: "Orbit", subtitle: "Orbit subtitle", avatarCandidates: [],
                             accent: nil, isAvailable: false, isVerified: false, verification: nil,
                             roomID: nil),

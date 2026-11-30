@@ -58,3 +58,6 @@ assembly. PET depends on desktop wave 4s.
   with the SDK pin and sign-in recovery from `main`.
 - Imported the desktop PR #213 merge at `a43bea60`. See the
   [wave 4s and ASR-C1 repin record](r17-copy-repin-wave4s.md).
+- Merged APPS-CS (`feat/drop-coming-soon-apps`, `271e210c`) without textual
+  conflicts. Home and Store filter unavailable catalog placeholders with
+  `roster_state: coming_soon`, while bot shortcut preferences remain readable.

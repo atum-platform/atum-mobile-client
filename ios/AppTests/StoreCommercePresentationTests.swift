@@ -22,18 +22,15 @@ final class StoreCommercePresentationTests: XCTestCase {
     }
 
     /// r16, desktop #191 (`discover-view.tsx`): only an app that cannot open
-    /// has a reason; it is "Coming soon" for a coming-soon app and
-    /// "Unavailable" otherwise, from the pinned export.
+    /// has a reason: "Unavailable", from the pinned export. A coming-soon
+    /// app is never listed (owner, 30 Nov 2026), so no row reads Coming soon.
     func testOnlyAnUnavailableAppHasAReasonLine() {
-        func app(available: Bool, comingSoon: Bool) -> LiveProductStoreApp {
+        func app(available: Bool) -> LiveProductStoreApp {
             LiveProductStoreApp(id: "a", title: "A", subtitle: "sub", avatarCandidates: [], accent: nil,
-                                isAvailable: available, isVerified: false, verification: nil, roomID: nil,
-                                canManageShortcut: comingSoon, isComingSoon: comingSoon)
+                                isAvailable: available, isVerified: false, verification: nil, roomID: nil)
         }
-        XCTAssertNil(app(available: true, comingSoon: false).unavailableReasonKey)
-        XCTAssertNil(app(available: true, comingSoon: true).unavailableReasonKey)
-        XCTAssertEqual(app(available: false, comingSoon: true).unavailableReasonKey, "desktop.atum.discover.comingSoon")
-        XCTAssertEqual(app(available: false, comingSoon: false).unavailableReasonKey, "desktop.atum.discover.unavailable")
+        XCTAssertNil(app(available: true).unavailableReasonKey)
+        XCTAssertEqual(app(available: false).unavailableReasonKey, "desktop.atum.discover.unavailable")
     }
 
     func testMonthlyPriceFormattingUsesDesktopKeysAndBothPreciseAmounts() throws {

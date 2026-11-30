@@ -70,7 +70,6 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
         public var isMuted: Bool
         public var canOpen: Bool
         public var isWaitingForRoom: Bool
-        public var isComingSoon: Bool
         public var awaitsStart: Bool
         public var isFounder: Bool
         /// Display identity from /agents, for matching a positive platform binding
@@ -91,7 +90,7 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
                     highlightCount: Int = 0, isMarkedUnread: Bool = false,
                     isPinned: Bool = false, isMuted: Bool = false,
                     canOpen: Bool = true, isWaitingForRoom: Bool = false,
-                    isComingSoon: Bool = false, awaitsStart: Bool = false,
+                    awaitsStart: Bool = false,
                     isFounder: Bool = false, assistantPrincipal: String? = nil,
                     assistantMatrixUserID: String? = nil) {
             self.id = id
@@ -115,7 +114,6 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
             self.isMuted = isMuted
             self.canOpen = canOpen
             self.isWaitingForRoom = isWaitingForRoom
-            self.isComingSoon = isComingSoon
             self.awaitsStart = awaitsStart
             self.isFounder = isFounder
             self.assistantPrincipal = assistantPrincipal
@@ -189,7 +187,6 @@ public extension ChatListSnapshot {
             row.isMuted = liveRow.isMuted
             row.canOpen = liveRow.canOpen
             row.isWaitingForRoom = liveRow.isWaitingForRoom
-            row.isComingSoon = liveRow.isComingSoon
             row.awaitsStart = liveRow.awaitsStart
             row.isFounder = row.isFounder || liveRow.isFounder
             return row

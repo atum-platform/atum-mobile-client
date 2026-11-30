@@ -568,39 +568,6 @@ final class MatrixLiveRuntime {
         }
     }
 
-    /// Writes one closed app-shortcut preference through the SDK's existing
-    /// global account-data API, then requires the synchronized SDK store to
-    /// read back that exact value. Runtime replacement invalidates the write at
-    /// every await; no raw credential HTTP or second preference store exists.
-    func setAppShortcutVisibility(
-        appID: String,
-        visibility: MobileAppShortcutPolicy.Visibility
-    ) async -> MobileAppShortcutWriteOutcome {
-        guard let eventType = MobileAppShortcutPolicy.eventType(appID: appID) else {
-            return .failed
-        }
-        return await MobileAppShortcutWritePolicy.perform(
-            visibility: visibility,
-            write: { content in
-                try self.requireCurrent()
-                try await self.client.setAccountData(eventType: eventType, content: content)
-                try self.requireCurrent()
-            },
-            read: {
-                try self.requireCurrent()
-                let content = try await self.client.accountData(eventType: eventType)
-                try self.requireCurrent()
-                return content
-            },
-            pause: {
-                try? await Task.sleep(for: .milliseconds(150))
-            },
-            isCurrent: {
-                (try? self.requireCurrent()) != nil
-            }
-        )
-    }
-
     /// The person's Founder-chat record from the synchronized SDK account-data
     /// store. A nil cache entry is authoritative absence only after the local
     /// session is ready and its initial sync has completed; before that point

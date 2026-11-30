@@ -56,9 +56,6 @@ final class AppSidePanelStateTests: XCTestCase {
         let notStarted = HomeRow(id: "app:00000000-0000-4000-8000-00000000a001", kind: .app, name: "Moon",
                                  awaitsStart: true)
         XCTAssertTrue(HomeRowActionPolicy.offersAppInfo(row: notStarted, hasAction: true))
-        let comingSoon = HomeRow(id: "app:00000000-0000-4000-8000-00000000a002", kind: .app, name: "Andy",
-                                 isComingSoon: true)
-        XCTAssertFalse(HomeRowActionPolicy.offersAppInfo(row: comingSoon, hasAction: true))
         for kind in [HomeRow.Kind.person, .group, .assistant, .atum, .invitation] {
             XCTAssertFalse(HomeRowActionPolicy.offersAppInfo(row: HomeRow(id: "!x", kind: kind, name: "X"),
                                                              hasAction: true), "\(kind)")

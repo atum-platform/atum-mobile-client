@@ -1726,37 +1726,37 @@ import AtumChat
             entries.map { entry in
                 switch entry {
                 case .shortcut: return "shortcut:" + entry.app.app
-                case .comingSoon: return "coming:" + entry.app.app
                 }
             }
         }
 
         let both = try rosterCatalog()
         let moon = try XCTUnwrap(both.apps.first { $0.app == "moon" })
+        // Owner, 30 Nov 2026: a coming-soon entry (vneid) draws no row.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: both.apps, shortcuts: absentShortcuts(both.apps)
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
 
         // A bot no longer bypasses roster_default.
         let noBotDefault = try rosterCatalog(moonDefault: false)
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: noBotDefault.apps, shortcuts: absentShortcuts(noBotDefault.apps)
-        )), ["coming:vneid"])
+        )), [])
         // A pin on the bot's chosen chat is an explicit person choice.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: noBotDefault.apps, pinned: [moon.appID],
             shortcuts: absentShortcuts(noBotDefault.apps)
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
         // Ordering is effective roster_order, then UUID.
         let reordered = try rosterCatalog(moonOrder: 6, comingSoonOrder: 0)
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: reordered.apps, shortcuts: absentShortcuts(reordered.apps)
-        )), ["coming:vneid", "shortcut:moon"])
+        )), ["shortcut:moon"])
         // A legacy missing roster_state is available.
         let legacy = try rosterCatalog(moonState: nil)
         XCTAssertEqual(MobileAppRosterPolicy.entries(
             from: legacy.apps, shortcuts: absentShortcuts(legacy.apps)
-        ).map(\.app.app), ["moon", "vneid"])
+        ).map(\.app.app), ["moon"])
         let none = try rosterCatalog(moonDefault: false, comingSoonDefault: false)
         XCTAssertEqual(MobileAppRosterPolicy.entries(
             from: none.apps, shortcuts: absentShortcuts(none.apps)
@@ -1885,17 +1885,16 @@ import AtumChat
             entries.map { entry in
                 switch entry {
                 case .shortcut: return "shortcut:" + entry.app.app
-                case .comingSoon: return "coming:" + entry.app.app
                 }
             }
         }
 
-        // Explicit shown beats a false server default for both live and
-        // coming-soon rows.
+        // Explicit shown beats a false server default for a live row; it
+        // never brings back a coming-soon row (owner, 30 Nov 2026).
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: noDefaults.apps,
             shortcuts: [moon.appID: .shown, vneid.appID: .shown]
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
 
         // Explicit hidden beats a true server default.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
@@ -1906,7 +1905,7 @@ import AtumChat
         // No event follows the server default.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: both.apps, shortcuts: absentShortcuts(both.apps)
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
 
         // Loading, a failed read and malformed content never guess a default.
         for state in [MobileAppShortcutState.unknown,

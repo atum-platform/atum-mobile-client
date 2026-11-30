@@ -15,7 +15,6 @@ struct AccountScreen: View {
     var storeCommerce: LiveStoreCommerce?
     var refreshStore: @MainActor () async -> Void
     var openStoreRoom: (String) -> Void
-    var setAppShortcutVisibility: (@MainActor (String, Bool) async -> Bool)?
     /// The owner's activity switch (`io.atum.desktop.share_activity`), on by
     /// default: public receipts and typing.
     var shareActivity: Bool
@@ -80,7 +79,6 @@ struct AccountScreen: View {
          storeCommerce: LiveStoreCommerce? = nil,
          refreshStore: @escaping @MainActor () async -> Void = {},
          openStoreRoom: @escaping (String) -> Void = { _ in },
-         setAppShortcutVisibility: (@MainActor (String, Bool) async -> Bool)? = nil,
          shareActivity: Bool = true,
          setShareActivity: @escaping @MainActor (Bool) async -> Bool = { _ in true },
          crashReportsEnabled: Bool = true,
@@ -108,7 +106,6 @@ struct AccountScreen: View {
         self.storeCommerce = storeCommerce
         self.refreshStore = refreshStore
         self.openStoreRoom = openStoreRoom
-        self.setAppShortcutVisibility = setAppShortcutVisibility
         self.shareActivity = shareActivity
         self.setShareActivity = setShareActivity
         self.crashReportsEnabled = crashReportsEnabled
@@ -231,7 +228,6 @@ struct AccountScreen: View {
                                 showsStore = false
                                 openStoreRoom(roomID)
                             },
-                            setAppShortcutVisibility: setAppShortcutVisibility,
                             commerce: storeCommerce)
             }
             .alert(copy("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),

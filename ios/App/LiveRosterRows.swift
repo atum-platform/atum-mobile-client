@@ -280,8 +280,6 @@ enum LiveRosterRows {
     /// The vendored line for an active agent whose room has not reached this
     /// phone yet (`uiDeliveryPending`: "Getting ready" / "Đang chuẩn bị").
     static let waitingCopyKey = "src.matrix.mobile-device-copy.mobileDeviceCopy.uiDeliveryPending"
-    /// The existing shared "Coming soon" line used by the inert catalog row.
-    static let comingSoonCopyKey = "desktop.atum.discover.comingSoon"
 
     struct Input {
         /// `/agents`, every status; only active agents are listed.
@@ -309,8 +307,6 @@ enum LiveRosterRows {
         /// The localized "Getting ready" line for an agent whose room is not
         /// on this phone yet. Nil keeps the agent's title.
         var waitingDetail: String? = nil
-        /// The vendored "Coming soon" line for an inert presentation-only row.
-        var comingSoonDetail: String? = nil
         /// The one joined room named by this account's `io.atum.founder_chat`
         /// record, and the platform-named Founder it contains. Only that exact
         /// room may carry the ordinary human Founder row and official mark.
@@ -623,28 +619,9 @@ enum LiveRosterRows {
                                                    pinned: pinnedApps,
                                                    shortcuts: input.appShortcuts) {
             let app = entry.app
+            // A coming-soon catalog entry never reaches here: the roster
+            // policy gives it no row (owner, 30 Nov 2026).
             switch entry {
-            case .comingSoon:
-                // The one inert placeholder row. It names the app and uses the
-                // existing localized "Coming soon" line; it has no destination
-                // and no room, launch, consent or link operation.
-                let title = app.name.localized(locale: input.locale, fallback: app.app)
-                let detail = input.comingSoonDetail
-                rows.append(LiveProductRoom(
-                    id: "app:" + app.appID.rawValue,
-                    kind: .agent,
-                    title: title,
-                    detail: detail,
-                    previewContent: detail.map(RowPreview.Content.text) ?? .none,
-                    avatar: productAvatar(for: app, locale: input.locale),
-                    avatarSHA256: app.displayAvatarCandidates.first?.sha256,
-                    avatarCandidates: remoteArt(for: app),
-                    appAccent: app.accent,
-                    // A presentation-only row makes no trust claim.
-                    appVerification: nil,
-                    canOpen: false,
-                    isComingSoon: true
-                ))
             case .shortcut:
                 // A bot with a chat on this phone reopens it. One without a
                 // chat is listed only when the phone can start it (a running,
