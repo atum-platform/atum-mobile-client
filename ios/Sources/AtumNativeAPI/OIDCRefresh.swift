@@ -15,6 +15,13 @@ public struct MatrixBearerRejection: Sendable {
     }
 }
 
+/// Status recovery gets one refresh for a rejected bearer. Once the request
+/// has already retried, only a newer bearer committed by another caller is usable.
+public enum MatrixBearerRecovery: Sendable {
+    case refresh(MatrixBearerRejection)
+    case reuseSuccessor(MatrixBearerRejection)
+}
+
 public enum OIDCGrantFailure: Error, Equatable {
     case storageUnavailable, reauthenticationRequired, refreshInterrupted, invalidResponse, invalidIdentity
 }

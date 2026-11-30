@@ -81,7 +81,6 @@ enum MatrixCustodyRecord {
          kSecAttrSynchronizable as String: false, kSecUseDataProtectionKeychain as String: true]
     }
     static func load(issuer: String, clientID: String, acceptingCombined: Bool = false,
-                     ignoringUnrecognizedRecords: Bool = false,
                      copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         // Attributes-only presence check refuses legacy/coexisting survivors.
         // This inventory never selects an account or reads a legacy secret.
@@ -98,13 +97,29 @@ enum MatrixCustodyRecord {
             throw MatrixCustodyFailure.storageUnavailable
         }
         guard attributes.count == 1, (try? validateAttributes(attributes[0])) != nil else {
-            if ignoringUnrecognizedRecords { return nil }
             throw MatrixCustodyFailure.storageUnavailable
         }
+        guard let envelope = try loadExact(issuer: issuer, clientID: clientID, acceptingCombined: acceptingCombined,
+                                           forCleanup: false, copy: copy) else {
+            throw MatrixCustodyFailure.storageUnavailable
+        }
+        return envelope
+    }
+
+    /// Reads only the fixed, device-only account for local teardown. Legacy
+    /// neighbors cannot hide its cleanup identity or provide one themselves.
+    static func loadExactForCleanup(copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
+        try loadExact(issuer: MASProduction.issuer, clientID: MASProduction.matrixClientID,
+                      acceptingCombined: true, forCleanup: true, copy: copy)
+    }
+
+    private static func loadExact(issuer: String, clientID: String, acceptingCombined: Bool, forCleanup: Bool,
+                                  copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         var query = match
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true; query[kSecReturnData as String] = true
         let (status, value) = copy(query)
+        if status == errSecItemNotFound { return nil }
         if status == errSecInteractionNotAllowed { throw MatrixRefreshFailure.keychainLocked }
         guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
         do {
@@ -117,7 +132,7 @@ enum MatrixCustodyRecord {
             try validate(envelope, issuer: issuer, clientID: clientID, acceptingCombined: acceptingCombined)
             return envelope
         } catch {
-            if ignoringUnrecognizedRecords { return nil }
+            if forCleanup { return nil }
             throw MatrixCustodyFailure.storageUnavailable
         }
     }

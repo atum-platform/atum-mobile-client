@@ -92,7 +92,7 @@ public struct AgentsRead: Sendable {
     private let authorization: @MainActor @Sendable (MatrixBearerRejection?) async throws -> String
     private let storedAuthorization: StoredAuthorization
     private let authenticationFailureObserver: AuthenticationFailureObserver
-    private let combinedRejectionObserver: (@MainActor @Sendable (MatrixBearerRejection, any Error) -> Void)?
+    private let combinedRejectionObserver: (@MainActor @Sendable (MatrixBearerRecovery, any Error) -> Void)?
     private let protocolClasses: [URLProtocol.Type]?
 
     /// The caller supplies the opaque, Keychain-backed domain grant and its
@@ -122,7 +122,7 @@ public struct AgentsRead: Sendable {
     public init(combinedStore: MatrixSessionKeychain, marker: OIDCInstallationMarker,
                 isCurrent: @escaping @MainActor @Sendable () -> Bool,
                 refreshRejectedBearer: (@MainActor @Sendable (MatrixBearerRejection) async throws -> String)? = nil,
-                onBearerRejection: (@MainActor @Sendable (MatrixBearerRejection, any Error) -> Void)? = nil,
+                onBearerRejection: (@MainActor @Sendable (MatrixBearerRecovery, any Error) -> Void)? = nil,
                 onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
         storedAuthorization = {
             guard isCurrent(), let ticket = try? combinedStore.resume(marker: marker),
@@ -1752,7 +1752,7 @@ public struct AgentsRead: Sendable {
             return try await authorization(rejected)
         } catch {
             if reportsAuthenticationFailure, isCurrent() {
-                if let rejected, let combinedRejectionObserver { combinedRejectionObserver(rejected, error) }
+                if let rejected, let combinedRejectionObserver { combinedRejectionObserver(.refresh(rejected), error) }
                 else { authenticationFailureObserver(error) }
             }
             throw error
@@ -1760,13 +1760,15 @@ public struct AgentsRead: Sendable {
     }
 
     func reportDriveRejection(_ token: String) {
-        combinedRejectionObserver?(MatrixBearerRejection(accessToken: token),
+        combinedRejectionObserver?(.reuseSuccessor(MatrixBearerRejection(accessToken: token)),
                                    NativeDomainClientFailure.authenticationRefused)
     }
 
     private func reportTerminalRejection(_ token: String,
                                          error: any Error = NativeDomainClientFailure.authenticationRefused) {
-        if let combinedRejectionObserver { combinedRejectionObserver(MatrixBearerRejection(accessToken: token), error) }
+        if let combinedRejectionObserver {
+            combinedRejectionObserver(.reuseSuccessor(MatrixBearerRejection(accessToken: token)), error)
+        }
         else { authenticationFailureObserver(error) }
     }
 

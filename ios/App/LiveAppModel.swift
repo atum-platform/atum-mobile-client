@@ -121,7 +121,7 @@ final class LiveAppModel {
     @ObservationIgnored private var sdkMatrixLoginEnabled = AtumDebugLaunch.sdkMatrixLoginPilot
     #endif
     @ObservationIgnored private var sdkMatrixRetryRequiresSignIn = false
-    @ObservationIgnored private var rejectedCombinedBearer: (installation: OIDCInstallation, bearer: MatrixBearerRejection)?
+    @ObservationIgnored private var rejectedCombinedBearer: (installation: OIDCInstallation, recovery: MatrixBearerRecovery)?
     @ObservationIgnored private var sdkMatrixAdmissionInProgress = false
     private let betaFeatureState = AccountBetaFeatures()
     /// Account-scoped presentation flag from the native /me response.
@@ -610,6 +610,7 @@ final class LiveAppModel {
     @ObservationIgnored private var isSceneActive = false
     @ObservationIgnored private let shareIntake = ShareIntake()
     @ObservationIgnored private var keepAliveTask: Task<Void, Never>?
+    @ObservationIgnored private var keepAliveSleep: Task<Void, Error>?
     @ObservationIgnored private var keepAliveGeneration: UInt64 = 0
     private let pushPromptStore = LivePushPromptStore()
     /// Team Space (B19 S4): the company directory, channels, members and the
@@ -1045,6 +1046,7 @@ final class LiveAppModel {
         cancelAssistantLifecycle()
         homeHoldTask?.cancel(); homeHoldTask = nil
         keepAliveTask?.cancel(); keepAliveTask = nil
+        keepAliveSleep = nil
         roomMutationQueue.cancelAll(); pendingRoomMutations = [:]
         // S3: delete the phone's pusher before anything about the session is
         // ended, so the call still authenticates. Best effort: a failure is
@@ -4906,6 +4908,7 @@ final class LiveAppModel {
         keepAliveGeneration &+= 1
         keepAliveTask?.cancel()
         keepAliveTask = nil
+        keepAliveSleep = nil
     }
 
     /// W4 E3: a launch that could not open a Matrix session is tried again
@@ -4946,6 +4949,24 @@ final class LiveAppModel {
         }
     }
 
+    private func wakeSessionKeepAlive() {
+        // Interrupt only the wait. An in-flight runtime replacement owns the
+        // SDK store and must be allowed to finish.
+        keepAliveSleep?.cancel()
+        startSessionKeepAlive()
+    }
+
+    private func waitForSessionKeepAlive(seconds: TimeInterval) async {
+        let sleep = Task { try await Task.sleep(for: .seconds(seconds)) }
+        keepAliveSleep = sleep
+        await withTaskCancellationHandler {
+            _ = await sleep.result
+        } onCancel: {
+            sleep.cancel()
+        }
+        if !Task.isCancelled { keepAliveSleep = nil }
+    }
+
     /// Wakes about 60 s before the access token expires and renews it through
     /// the same runtime replacement pull-to-refresh uses; a session that is
     /// no longer current is rebuilt the same way (W4 E3: custody decides
@@ -4957,6 +4978,9 @@ final class LiveAppModel {
         while !Task.isCancelled, isSceneActive {
             guard !signOutInProgress, case .signedIn = stage, let current = context, let session = liveMatrix else { return }
             let now = Date()
+            let hasReadySuccessor = current.sessionStore.hasReadyCombinedSuccessor(to: current.runtime.ticket,
+                                                                                   marker: marker, now: now)
+            if hasReadySuccessor, renewalRetry.custodyRefused { renewalRetry = .init() }
             guard let backoff = renewalRetry.automaticWait(now: now) else {
                 LiveFlowLog.session(.keepAlive, outcome: "stopped_custody_refused")
                 // Decision 11: the working session runs until its token
@@ -4966,16 +4990,15 @@ final class LiveAppModel {
                     custodyRefused: true, sessionExpiresAt: current.runtime.ticket.session.expiresAt, now: now
                 ) ?? 0
                 if wait > 0 {
-                    do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                    await waitForSessionKeepAlive(seconds: wait)
+                    continue
                 }
-                guard isSceneActive, !signOutInProgress, case .signedIn = stage, context?.installation == current.installation,
-                      renewalRetry.custodyRefused else { return }
                 await endStrandedSession()
                 return
             }
             if backoff > 0 {
                 let seconds = max(MobileMatrixSessionKeepAlivePolicy.minimumWaitSeconds, backoff)
-                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                await waitForSessionKeepAlive(seconds: seconds)
                 continue
             }
             let expiresAt = current.runtime.ticket.session.expiresAt
@@ -4983,15 +5006,17 @@ final class LiveAppModel {
             // invalid, or one an SDK update flagged) is due now, under the
             // same 30 s spacing between attempts.
             let invalid = session.error == .currentSessionInvalid
-            switch MobileMatrixSessionKeepAlivePolicy.nextStep(expiresAt: invalid ? now : expiresAt, now: now,
-                                                                lastAttemptAt: lastRenewalAttemptAt) {
-            case .renewNow:
-                LiveFlowLog.session(.keepAlive, outcome: invalid ? "rebuild_started" : "renew_started")
+            let step = MobileMatrixSessionKeepAlivePolicy.nextStep(expiresAt: invalid ? now : expiresAt, now: now,
+                lastAttemptAt: lastRenewalAttemptAt, hasReadySuccessor: hasReadySuccessor)
+            switch step {
+            case .renewNow, .rebuildStored:
+                let rebuild = invalid || hasReadySuccessor
+                LiveFlowLog.session(.keepAlive, outcome: rebuild ? "rebuild_started" : "renew_started")
                 let result = await renewMatrixRuntime(current: current, session: session, now: now,
-                                                      reason: invalid ? "keep_alive_rebuild" : "keep_alive")
+                    rebuildStoredOnly: step == .rebuildStored, reason: rebuild ? "keep_alive_rebuild" : "keep_alive")
                 LiveFlowLog.session(.keepAlive, outcome: result.rawValue)
             case let .wait(seconds):
-                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                await waitForSessionKeepAlive(seconds: seconds)
             }
         }
     }
@@ -5002,20 +5027,22 @@ final class LiveAppModel {
     /// (only when its own grant is inside the renewal lead), so this is safe
     /// for any reason a session goes invalid, not only expiry (W4 E3). Same
     /// spacing, backoff and custody stop as the keep-alive.
-    private func matrixSessionBecameInvalid(_ matrix: LiveMatrixSession,
-                                            requiredLifetimeSeconds: TimeInterval = MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds) {
-        guard liveMatrix === matrix, !matrixRenewal.isRunning, case .signedIn = stage,
+    private func matrixSessionBecameInvalid(_ matrix: LiveMatrixSession) {
+        guard liveMatrix === matrix, case .signedIn = stage,
               isSceneActive, let current = context else { return }
+        if current.runtime.ticket.usesCombinedGrant {
+            wakeSessionKeepAlive()
+            return
+        }
         let now = Date()
-        guard renewalRetry.automaticWait(now: now) == 0,
+        guard !matrixRenewal.isRunning, renewalRetry.automaticWait(now: now) == 0,
               MobileMatrixSessionKeepAlivePolicy.nextStep(expiresAt: now, now: now,
                                                           lastAttemptAt: lastRenewalAttemptAt) == .renewNow
         else { return }
         LiveFlowLog.session(.keepAlive, outcome: "renew_after_invalid")
         Task { @MainActor [weak self] in
             guard let self, case .signedIn = stage, liveMatrix === matrix else { return }
-            await renewMatrixRuntime(current: current, session: matrix, now: now,
-                                     requiredLifetimeSeconds: requiredLifetimeSeconds, reason: "session_invalid")
+            await renewMatrixRuntime(current: current, session: matrix, now: now, reason: "session_invalid")
         }
     }
 
@@ -5027,8 +5054,7 @@ final class LiveAppModel {
     /// result.
     @discardableResult
     private func renewMatrixRuntime(current: Context, session: LiveMatrixSession, now: Date,
-                                    requiredLifetimeSeconds: TimeInterval =
-                                        MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds,
+                                    rebuildStoredOnly: Bool = false,
                                     reason: String) async -> MobileSessionContinuityPolicy.RenewalResult {
         guard !signOutInProgress else { return .superseded }
         await matrixRenewal.run { [weak self] in
@@ -5041,7 +5067,7 @@ final class LiveAppModel {
             defer { assertion.end() }
             self.isRenewingMatrixSession = true
             let attempt = await self.replaceMatrixRuntimeAfterRefresh(
-                current: current, session: session, now: now, requiredLifetimeSeconds: requiredLifetimeSeconds
+                current: current, session: session, rebuildStoredOnly: rebuildStoredOnly
             )
             self.isRenewingMatrixSession = false
             self.renewalRetry.record(attempt.result, at: Date())
@@ -6218,17 +6244,30 @@ final class LiveAppModel {
                                                           clients: clients, metadata: metadata)
             launchCustody = sessionStore
             failurePhase = "bootstrap_matrix_refresh"
-            let rejected = rejectedCombinedBearer.flatMap { $0.installation == installation ? $0.bearer : nil }
-            _ = try await sessionStore.refreshAccessToken(marker: marker, rejecting: rejected, using: transport)
-            failurePhase = "bootstrap_matrix_custody"
-            let ticket = try sessionStore.resume(marker: marker)
+            let recovery = rejectedCombinedBearer.flatMap { $0.installation == installation ? $0.recovery : nil }
+            let ticket: MatrixCustodyTicket
+            if let recovery {
+                guard let recovered = try await sessionStore.resumeAfterBearerRejection(recovery, marker: marker,
+                                                                                        using: transport) else {
+                    sdkMatrixRetryRequiresSignIn = true
+                    launchFailureOutcome = .retryLaunch
+                    stage = .recoveryRequired
+                    return
+                }
+                ticket = recovered
+            } else {
+                _ = try await sessionStore.refreshAccessToken(marker: marker, using: transport)
+                failurePhase = "bootstrap_matrix_custody"
+                ticket = try sessionStore.resume(marker: marker)
+            }
             var combinedAccount: (account: OIDCRestoredAccount, betaFeatures: Bool)?
             if ticket.usesCombinedGrant {
                 failurePhase = "sdk_matrix_account_binding"
                 do {
                     combinedAccount = try await sessionStore.restoreCombinedAccount(matrix: ticket, marker: marker, using: transport)
                 } catch MASHTTPFailure.authenticationRefused {
-                    rejectedCombinedBearer = (installation, MatrixBearerRejection(accessToken: ticket.session.accessToken))
+                    let rejected = MatrixBearerRejection(accessToken: ticket.session.accessToken)
+                    rejectedCombinedBearer = (installation, recovery == nil ? .refresh(rejected) : .reuseSuccessor(rejected))
                     throw MASHTTPFailure.authenticationRefused
                 }
             }
@@ -6631,20 +6670,23 @@ final class LiveAppModel {
         let refresh: @MainActor @Sendable (MatrixBearerRejection) async throws -> String = { [weak self] rejected in
             guard let self, isCurrent() else { throw CancellationError() }
             let assertion = LiveBackgroundAssertion(name: "atum.matrix-renewal")
-            defer { assertion.end() }
-            let token = try await sessionStore.refreshAccessToken(marker: marker, rejecting: rejected, using: transport) {
+            defer {
+                assertion.end()
+                // The journal can commit even if the resource request was cancelled.
+                if isCurrent(), let matrix = liveMatrix,
+                   sessionStore.hasReadyCombinedSuccessor(to: matrix.runtime.ticket, marker: marker) {
+                    wakeSessionKeepAlive()
+                }
+            }
+            return try await sessionStore.refreshAccessToken(marker: marker, rejecting: rejected, using: transport) {
                 guard isCurrent() else { throw CancellationError() }
             }
-            if isCurrent(), let matrix = liveMatrix, token != matrix.runtime.ticket.session.accessToken {
-                matrixSessionBecameInvalid(matrix, requiredLifetimeSeconds: 0)
-            }
-            return token
         }
         return NativeDomainClient(combinedStore: sessionStore, marker: marker, isCurrent: isCurrent,
                                   refreshRejectedBearer: forCleanup ? nil : refresh,
-                                  onBearerRejection: { [weak self] rejected, error in
+                                  onBearerRejection: { [weak self] recovery, error in
             guard let self, !forCleanup, isCurrent(), !(error is CancellationError) else { return }
-            rejectedCombinedBearer = (installation, rejected)
+            rejectedCombinedBearer = (installation, recovery)
             domainAuthenticationFailed(error)
         }, onAuthenticationFailure: { [weak self] error in
             guard !forCleanup, isCurrent() else { return }
@@ -7828,6 +7870,11 @@ final class LiveAppModel {
         if await matrixRenewal.joinIfRunning() { return }
         guard let liveMatrix, let current = context else { return }
         let now = Date()
+        if current.sessionStore.hasReadyCombinedSuccessor(to: current.runtime.ticket, marker: marker, now: now) {
+            await renewMatrixRuntime(current: current, session: liveMatrix, now: now,
+                                     rebuildStoredOnly: true, reason: "refresh_rebuild")
+            return
+        }
         if MobileMatrixSessionKeepAlivePolicy.needsRefresh(expiresAt: current.runtime.ticket.session.expiresAt,
                                                             now: now) {
             await renewMatrixRuntime(current: current, session: liveMatrix, now: now, reason: "refresh")
@@ -7865,8 +7912,7 @@ final class LiveAppModel {
     /// removed or overwritten.
     private func replaceMatrixRuntimeAfterRefresh(current: Context,
                                                   session: LiveMatrixSession,
-                                                  now: Date,
-                                                  requiredLifetimeSeconds: TimeInterval) async -> RenewalAttempt {
+                                                  rebuildStoredOnly: Bool) async -> RenewalAttempt {
         guard let clients, let metadata else {
             return RenewalAttempt(result: .failed, code: "metadata_missing")
         }
@@ -7877,7 +7923,8 @@ final class LiveAppModel {
         // leaves the working session alone and stops automatic renewals.
         let grant = MobileSessionContinuityPolicy.renewalGrant(
             custody: custodyGrant(current.sessionStore), now: Date(),
-            requiredLifetimeSeconds: requiredLifetimeSeconds
+            requiredLifetimeSeconds: MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds,
+            rebuildStoredOnly: rebuildStoredOnly
         )
         switch grant {
         case .stop: return RenewalAttempt(result: .custodyRefused, code: "custody_refused")
@@ -7888,13 +7935,13 @@ final class LiveAppModel {
         // Refresh custody before taking down the working client. A proven
         // pre-dispatch failure leaves its ticket current and the client live.
         do {
-            _ = try await MASProduction.metadata(using: transport)
+            if !rebuildStoredOnly { _ = try await MASProduction.metadata(using: transport) }
             guard self.liveMatrix === session, context?.runtime === current.runtime, !signOutInProgress else {
                 return RenewalAttempt(result: .superseded)
             }
             if grant == .spend {
                 _ = try await current.sessionStore.refreshAccessToken(marker: marker,
-                    minimumValidity: requiredLifetimeSeconds, using: transport)
+                    minimumValidity: MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds, using: transport)
             }
         } catch {
             guard self.liveMatrix === session,

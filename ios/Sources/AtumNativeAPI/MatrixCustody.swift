@@ -308,6 +308,30 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         }
     }
 
+    /// Returns nil when the retry bearer has already been refused and the
+    /// installation needs a fresh sign-in. A usable successor can be reused.
+    public func resumeAfterBearerRejection(_ recovery: MatrixBearerRecovery, marker: OIDCInstallationMarker,
+                                           using transport: MASHTTP) async throws -> MatrixCustodyTicket? {
+        switch recovery {
+        case let .refresh(rejected):
+            _ = try await refreshAccessToken(marker: marker, rejecting: rejected, using: transport)
+            return try resume(marker: marker)
+        case let .reuseSuccessor(rejected):
+            let ticket = try resume(marker: marker)
+            guard ticket.usesCombinedGrant, ticket.session.expiresAt > Date(),
+                  !rejected.matches(ticket.session.accessToken) else { return nil }
+            return ticket
+        }
+    }
+
+    public func hasReadyCombinedSuccessor(to previous: MatrixCustodyTicket, marker: OIDCInstallationMarker,
+                                          now: Date = Date()) -> Bool {
+        guard previous.usesCombinedGrant, let successor = try? resume(marker: marker), successor.usesCombinedGrant else {
+            return false
+        }
+        return successor.session.expiresAt > now && successor.envelope != previous.envelope
+    }
+
     /// Classify a stranded combined envelope even when a journaled refresh
     /// prevents opening a ready session.
     public func containsCombinedGrant(marker: OIDCInstallationMarker) throws -> Bool {

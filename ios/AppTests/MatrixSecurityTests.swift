@@ -200,9 +200,37 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertNil(try fixture.marker.load())
     }
 
+    func testCombinedStatusRetryWithRefusedSuccessorStartsFreshSignInWithoutAnotherRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var freshAttempts = 0
+        let fixture = try await makeStatusRecoveryFixture(root: root, combined: true, meStatus: 401,
+            freshSignIn: { _ in
+                freshAttempts += 1
+                throw MASWebAuthFailure.cancelled
+            })
+        let reply = Data(#"{"token_type":"Bearer","access_token":"fixture-successor-access","refresh_token":"fixture-successor-refresh","expires_in":300}"#.utf8)
+        AuthStageProtocol.install([fixture.metadata.tokenEndpoint: .init(status: 200, body: reply)])
+
+        await fixture.model.bootstrap()
+        XCTAssertEqual(fixture.model.stage, .recoveryRequired)
+        await fixture.model.retryFromStatus()
+        XCTAssertEqual(fixture.model.stage, .recoveryRequired)
+        XCTAssertEqual(fixture.script.tokenCalls, 1)
+        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.domainMeURL), 2)
+
+        let needsConfirmation = await fixture.model.retryFromStatus()
+        XCTAssertFalse(needsConfirmation)
+        XCTAssertEqual(fixture.script.tokenCalls, 1)
+        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.domainMeURL), 2)
+        XCTAssertEqual(freshAttempts, 1)
+        XCTAssertNil(try fixture.marker.load())
+    }
+
     func testStatusSignOutClearsPhoneApprovalsAfterFailedRestoreAndRetryForBothGrants() async throws {
         let owner = "@me:example.org", device = "PHONE"
-        for combined in [true, false] {
+        for (combined, legacyMatrixItem) in [(true, false), (false, false), (true, true), (false, true)] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -220,6 +248,7 @@ final class MatrixSecurityTests: XCTestCase {
             XCTAssertEqual(vault.keyCount, 2)
             await server.set(offline: true)
             let fixture = try await makeStatusRecoveryFixture(root: root, combined: combined, meStatus: 503,
+                legacyMatrixItem: legacyMatrixItem,
                 cleanup: { actualOwner, settings, actualDevice, client in
                     XCTAssertEqual(actualOwner, owner)
                     XCTAssertEqual(actualDevice, device)
@@ -253,7 +282,7 @@ final class MatrixSecurityTests: XCTestCase {
         }
     }
 
-    private func makeStatusRecoveryFixture(root: URL, combined: Bool, meStatus: Int,
+    private func makeStatusRecoveryFixture(root: URL, combined: Bool, meStatus: Int, legacyMatrixItem: Bool = false,
         freshSignIn: LiveAppModel.SDKMatrixLoginFixture? = nil,
         cleanup: @escaping LiveAppModel.PhoneApprovalCleanup = { _, _, _, _ in
             PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
@@ -285,6 +314,12 @@ final class MatrixSecurityTests: XCTestCase {
             kSecValueData as String: try JSONEncoder().encode(envelope)
         ]) { _, new in new }
         XCTAssertEqual(keychain.add(item), errSecSuccess)
+        if legacyMatrixItem {
+            var legacy = item
+            legacy[kSecAttrAccount as String] = UUID().uuidString
+            legacy[kSecValueData as String] = Data([0])
+            XCTAssertEqual(keychain.add(legacy), errSecSuccess)
+        }
         let fixture = LiveAppModel.AuthFixture(transport: script.transport,
             reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
             stores: { generation, clients, metadata in

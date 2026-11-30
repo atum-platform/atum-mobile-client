@@ -110,9 +110,7 @@ import Security
     /// journaled. An orphan or unfinished grant cannot name a cleanup owner.
     public func phoneApprovalIdentity(installation: OIDCInstallation) throws -> (owner: String, deviceID: String)? {
         guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
-        guard let envelope = try MatrixCustodyRecord.load(issuer: MASProduction.issuer,
-            clientID: MASProduction.matrixClientID, acceptingCombined: true,
-            ignoringUnrecognizedRecords: true, copy: operations.copy), envelope.phase == .ready,
+        guard let envelope = try MatrixCustodyRecord.loadExactForCleanup(copy: operations.copy), envelope.phase == .ready,
             envelope.installationID == installation.id, envelope.generation == installation.generation else { return nil }
         return (envelope.session.userID, envelope.session.deviceID)
     }

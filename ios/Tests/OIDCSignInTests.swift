@@ -564,6 +564,145 @@ final class OIDCSignInTests: XCTestCase {
         }
     }
 
+    @MainActor private func readyCombinedFixture() throws -> (
+        fixture: Fixture, keychain: FixtureSignOutKeychain, lock: URL, store: MatrixSessionKeychain, ticket: MatrixCustodyTicket
+    ) {
+        let root = try directory()
+        let fixture = try Fixture(directory: root.appendingPathComponent("identity"), issuer: MASProduction.issuer)
+        let keychain = FixtureSignOutKeychain()
+        let clients = try MASProduction.clients(combinedMatrixGrant: true)
+        let lock = root.appendingPathComponent("refresh.lock")
+        let store = MatrixSessionKeychain(generation: fixture.installation.generation,
+            clients: clients, metadata: fixture.metadata, operations: keychain, refreshLockURL: lock)
+        let key = Data(repeating: 42, count: 32).base64EncodedString()
+        let publicKey = String(key.dropLast())
+        let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: fixture.installation.id,
+            generation: fixture.installation.generation, issuer: fixture.metadata.issuer, subject: fixture.matrixSubject,
+            session: MatrixStoredSession(userID: fixture.matrixUser, deviceID: "PHONE", homeserver: MatrixAuthenticatedDevice.homeserver,
+                clientID: clients.matrix, accessToken: "fixture-access-a", refreshToken: "fixture-refresh-a",
+                expiresAt: Date().addingTimeInterval(300)),
+            passphrase: key, phase: .ready, deviceKeys: .init(curve: publicKey, ed: publicKey),
+            sdkOAuth: true, sdkRevocationEndpoint: fixture.metadata.revocationEndpoint)
+        var item = MatrixCustodyRecord.match
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecValueData as String] = try JSONEncoder().encode(envelope)
+        XCTAssertEqual(keychain.add(item), errSecSuccess)
+        return (fixture, keychain, lock, store, try store.resume(marker: fixture.marker))
+    }
+
+    private func combinedRefreshReply(_ suffix: String, expiresIn: Int = 300) throws -> MASProtocol.Reply {
+        try .json(JSONSerialization.data(withJSONObject: [
+            "token_type": "Bearer", "access_token": "fixture-access-" + suffix,
+            "refresh_token": "fixture-refresh-" + suffix, "expires_in": expiresIn
+        ]))
+    }
+
+    @MainActor func testRepeatedDriveRefusalRequiresFreshSignInOrAnAlreadyStoredSuccessor() async throws {
+        let (fixture, _, _, store, _) = try readyCombinedFixture()
+        var recovery: MatrixBearerRecovery?
+        let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
+            refreshRejectedBearer: { rejected in
+                try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected, using: fixture.transport)
+            }, onBearerRejection: { outcome, _ in recovery = outcome })
+        let drive = try DriveClient(serverURL: XCTUnwrap(URL(string: "https://drive.atum.test")),
+                                    domainClient: domain, protocolClasses: [MASProtocol.self])
+        let tokenEndpoint = fixture.metadata.tokenEndpoint
+        let refreshReply = try combinedRefreshReply("b")
+        MASProtocol.state.handler = { request in
+            request.url == tokenEndpoint ? refreshReply : .init(status: 401)
+        }
+        do {
+            _ = try await drive.personalDrive()
+            XCTFail("Drive accepted the refused bearer")
+        } catch is DriveFailure {}
+        let requests = MASProtocol.state.requests
+        XCTAssertEqual(requests.filter { $0.url == tokenEndpoint }.count, 1)
+        XCTAssertEqual(requests.filter { $0.url != tokenEndpoint }.map { $0.value(forHTTPHeaderField: "Authorization") },
+                       ["Bearer fixture-access-a", "Bearer fixture-access-b"])
+        let rejected = try XCTUnwrap(recovery)
+        guard case .reuseSuccessor = rejected else { return XCTFail("The retry used its refresh allowance") }
+        let retry = try await store.resumeAfterBearerRejection(rejected, marker: fixture.marker, using: fixture.transport)
+        XCTAssertNil(retry, "A nil ticket sends Try again to fresh sign-in")
+        XCTAssertEqual(MASProtocol.state.requests.count, requests.count)
+
+        let nextRefreshReply = try combinedRefreshReply("c")
+        MASProtocol.state.handler = { _ in nextRefreshReply }
+        _ = try await store.refreshAccessToken(marker: fixture.marker, rejecting: .init(accessToken: "fixture-access-b"),
+                                               using: fixture.transport)
+        let requestCountWithSuccessor = MASProtocol.state.requests.count
+        let reused = try await store.resumeAfterBearerRejection(rejected, marker: fixture.marker, using: fixture.transport)
+        XCTAssertEqual(reused?.session.accessToken, "fixture-access-c")
+        XCTAssertEqual(MASProtocol.state.requests.count, requestCountWithSuccessor)
+    }
+
+    @MainActor func testLegacyMatrixNeighborStillAllowsOfflineApprovalCleanupAndArchiving() async throws {
+        let (fixture, keychain, lock, store, ticket) = try readyCombinedFixture()
+        let root = lock.deletingLastPathComponent()
+        var legacy = MatrixCustodyRecord.match
+        legacy[kSecAttrAccount as String] = UUID().uuidString
+        legacy[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        legacy[kSecValueData as String] = Data([0])
+        XCTAssertEqual(keychain.add(legacy), errSecSuccess)
+        XCTAssertThrowsError(try store.resume(marker: fixture.marker))
+
+        let owner = ticket.session.userID, device = ticket.session.deviceID
+        let registrations = try PhoneApprovalRegistrationStore(file: root.appendingPathComponent("approvals.json"))
+        let revocations = try PhoneRevocationQueue(file: root.appendingPathComponent("approval-revocations.json"))
+        let server = PhoneApprovalScriptedServer(owner: owner)
+        let vault = PhoneApprovalSoftwareKeyVault()
+        let approvals = PhoneApprovalLifecycle(server: server, vault: vault, registrations: registrations, revocations: revocations)
+        _ = try await approvals.setUp(owner: owner, identity: .init(userID: owner, deviceID: device,
+            fingerprint: String(repeating: "c", count: 43)), device: .init(displayName: "iPhone", osVersion: "26.0",
+            authentication: .passcodeOnly), reason: "Enable approvals")
+        let registration = await registrations.registration(owner: owner)
+        let id = try XCTUnwrap(registration?.deviceServiceId)
+        XCTAssertEqual(vault.keyCount, 2)
+        await server.set(offline: true)
+
+        let archive = StrandedSessionArchive(marker: fixture.marker, operations: keychain, refreshLockURL: lock)
+        let identity = try XCTUnwrap(archive.phoneApprovalIdentity(installation: fixture.installation))
+        XCTAssertEqual(identity.owner, owner)
+        XCTAssertEqual(identity.deviceID, device)
+        let cleanup = await approvals.signOut(owner: identity.owner, matrixDeviceID: identity.deviceID, hasClient: false)
+        XCTAssertTrue(cleanup.allowsSignOut)
+        XCTAssertEqual(vault.keyCount, 0)
+        let pending = await approvals.pendingRevocations(owner: owner)
+        XCTAssertEqual(pending, [id])
+        let journal = OIDCRevocationJournal(operations: keychain)
+        XCTAssertEqual(try archive.archive(revocations: journal, expectedInstallation: fixture.installation).matrixRecords, 2)
+        XCTAssertTrue(try journal.hasPendingRevocations())
+        XCTAssertFalse(try archive.requiresRecovery())
+    }
+
+    @MainActor func testCombinedBearerRotationSchedulesStoredRebuildAfterRenewalSpacing() async throws {
+        let (fixture, _, _, store, old) = try readyCombinedFixture()
+        let lastAttempt = Date()
+        let tokenEndpoint = fixture.metadata.tokenEndpoint
+        // Even a successor inside the usual 60-second renewal lead is usable for a rebuild.
+        let refreshReply = try combinedRefreshReply("b", expiresIn: 55)
+        MASProtocol.state.handler = { _ in refreshReply }
+        _ = try await store.refreshAccessToken(marker: fixture.marker, rejecting: .init(accessToken: old.session.accessToken),
+                                               using: fixture.transport)
+        let duringSpacing = lastAttempt.addingTimeInterval(10)
+        let afterSpacing = lastAttempt.addingTimeInterval(30)
+        for (now, expected) in [(duringSpacing, MobileMatrixSessionKeepAlivePolicy.Step.wait(seconds: 20)),
+                                (afterSpacing, .rebuildStored)] {
+            let hasSuccessor = store.hasReadyCombinedSuccessor(to: old, marker: fixture.marker, now: now)
+            XCTAssertTrue(hasSuccessor)
+            XCTAssertEqual(MobileMatrixSessionKeepAlivePolicy.nextStep(expiresAt: old.session.expiresAt, now: now,
+                lastAttemptAt: lastAttempt, hasReadySuccessor: hasSuccessor), expected)
+        }
+        let custody = MobileSessionContinuityPolicy.custodyGrant { try store.renewalExpiry(marker: fixture.marker) }
+        XCTAssertEqual(MobileSessionContinuityPolicy.renewalGrant(custody: custody, now: afterSpacing,
+            requiredLifetimeSeconds: MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds, rebuildStoredOnly: true), .resumeStored)
+        let successor = try store.resume(marker: fixture.marker)
+        XCTAssertEqual(successor.session.accessToken, "fixture-access-b")
+        XCTAssertFalse(store.hasReadyCombinedSuccessor(to: successor, marker: fixture.marker, now: afterSpacing))
+        XCTAssertEqual(MobileSessionContinuityPolicy.renewalGrant(custody: custody, now: successor.session.expiresAt,
+            requiredLifetimeSeconds: MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds, rebuildStoredOnly: true), .retryLater)
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [tokenEndpoint])
+    }
+
     @MainActor func testCombinedGrantSharesRotationAndClearsActiveAndArchivedBearers() async throws {
         let root = try directory()
         let fixture = try Fixture(directory: root.appendingPathComponent("identity"), issuer: MASProduction.issuer)

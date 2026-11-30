@@ -73,13 +73,16 @@ public enum MobileSessionContinuityPolicy {
     /// (`MobileMatrixVerificationPolicy.minimumSessionLifetimeSeconds`). Every
     /// caller asks only when the runtime's own grant falls short of that, so
     /// a stored grant that does not is the runtime's grant and is spent.
+    /// A rebuild prompted by a committed successor only needs an unexpired
+    /// grant. If none is usable, this attempt leaves custody untouched.
     public static func renewalGrant(custody: CustodyGrant, now: Date,
-                                    requiredLifetimeSeconds: TimeInterval) -> RenewalGrant {
+                                    requiredLifetimeSeconds: TimeInterval, rebuildStoredOnly: Bool = false) -> RenewalGrant {
         switch custody {
         case .refused: return .stop
         case .unreadable: return .retryLater
         case let .ready(expiresAt):
             let remaining = expiresAt.timeIntervalSince(now)
+            if rebuildStoredOnly { return remaining.isFinite && remaining > 0 ? .resumeStored : .retryLater }
             return remaining.isFinite && remaining > requiredLifetimeSeconds ? .resumeStored : .spend
         }
     }
