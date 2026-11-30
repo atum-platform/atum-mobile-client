@@ -58,8 +58,8 @@ import AtumChat
     }
 
     /// R17: the companion's actions read desktop's pinned pet copy, distinct
-    /// and moniker-free, and the still draws the poses its menu plays.
-    func testCompanionActionsReadThePinnedPetCopyAndTheStillDrawsTheirPoses() throws {
+    /// and moniker-free, and her sheet draws every pose its menu plays.
+    func testCompanionActionsReadThePinnedPetCopyAndTheSheetDrawsTheirPoses() throws {
         let design = try LiveDesign()
         var words = Set<String>()
         for key in AgentPetCopyKey.allCases {
@@ -70,19 +70,29 @@ import AtumChat
         }
         XCTAssertEqual(words.count, AgentPetCopyKey.allCases.count)
         let art = try XCTUnwrap(AgentPetArt.art(for: .bundled(slug: "gigi")))
-        XCTAssertEqual(art.kind, .still)
-        for (pose, drawn) in [(PetStageEngine.Pose.wave, PetStageEngine.Pose.wave), (.jump, .jump),
-                              (.lounging, .lounging), (.sleep, .lounging), (.run, .run), (.waiting, .idle)] {
-            XCTAssertEqual(PetStageEngine.resolve(pose, rows: art.stateRows), drawn, "\(pose)")
+        let tuning = try XCTUnwrap(AgentPetArt.tuning)
+        XCTAssertTrue(art.isSheet)
+        for pose in [PetStageEngine.Pose.wave, .jump, .lounging, .sleep, .run, .waiting, .failed, .review] {
+            XCTAssertEqual(PetStageEngine.resolve(pose, rows: art.stateRows, tuning: tuning), pose, "\(pose)")
         }
     }
 
-    func testBundledStillsDrawOnlyWhenTheirPinnedDigestMatches() {
-        for slug in ["gigi", "cookie", "bailey", "mochi"] {
-            let art = AgentPetArt.art(for: .bundled(slug: slug))
-            XCTAssertNotNil(art, "\(slug) has no installed still")
-            XCTAssertGreaterThan(art?.aspect ?? 0, 0.5)
-            XCTAssertLessThan(art?.aspect ?? 0, 2)
+    /// Wave 4s: every bundled pet draws its pinned, digest-checked sheet at
+    /// desktop's chat-stage size, feet on the line.
+    func testBundledSheetsDrawOnlyWhenTheirPinnedDigestMatches() throws {
+        let tuning = try XCTUnwrap(AgentPetArt.tuning)
+        for (slug, height) in [("gigi", 96.0), ("cookie", 90), ("bailey", 214), ("mochi", 92)] {
+            let art = try XCTUnwrap(AgentPetArt.art(for: .bundled(slug: slug)), "\(slug) has no installed sheet")
+            guard case let .sheet(sprite, sheet) = art.kind else { return XCTFail("\(slug) draws a still") }
+            let layout = art.layout(scale: 1, tuning: tuning)
+            XCTAssertEqual(layout.height, height, "\(slug)")
+            XCTAssertEqual(layout.belowFeet, height * (208 - 195) / 208, accuracy: 0.01)
+            XCTAssertLessThan(layout.lane, layout.height)
+            let paint = sprite.paint(pose: .run, direction: 1, mirror: false, tuning: tuning)
+            for frame in 0..<paint.frames {
+                let cell = try XCTUnwrap(sheet.cell(row: paint.row, frame: frame))
+                XCTAssertEqual([cell.width, cell.height], [192, 208])
+            }
         }
         XCTAssertNil(AgentPetArt.art(for: .bundled(slug: "unknown")))
         XCTAssertNil(AgentPetArt.art(for: .personal(contentSHA256: String(repeating: "a", count: 64), byteSize: 2_048)),

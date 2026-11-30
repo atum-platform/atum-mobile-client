@@ -12,13 +12,34 @@ public struct PetStageModel: Equatable, Sendable {
 
     public let petWidth: Double
     public let stateRows: [String]
+    public let tuning: PetStageTuning
+    public let locomotion: PetStageTuning.Locomotion?
+    /// The sheet's loop (`pet-sprites.json` `loopMs`), which sets a walker's pace.
+    public let loopMs: Double
     public let roaming: Bool
     public private(set) var state: Engine.State?
 
-    public init(petWidth: Double, stateRows: [String], roaming: Bool = true) {
+    public init(petWidth: Double, stateRows: [String], tuning: PetStageTuning,
+                locomotion: PetStageTuning.Locomotion? = .walk, loopMs: Double = 1_100, roaming: Bool = true) {
         self.petWidth = max(1, petWidth)
         self.stateRows = stateRows
+        self.tuning = tuning
+        self.locomotion = locomotion
+        self.loopMs = loopMs
         self.roaming = roaming
+    }
+
+    /// Desktop's stage profile (`stage.tsx:180-189`): the locomotion's
+    /// personality, docked when roaming is off, and a walker's pace from its
+    /// own width and loop (`roamSpeed`) instead of the profile's fixed speed.
+    public var profile: Engine.Profile {
+        var profile = tuning.profile(locomotion)
+        if !roaming { profile = profile.docked }
+        if (locomotion ?? .walk) == .walk {
+            profile.speedPointsPerSecond = Engine.speed(width: petWidth, loopMs: loopMs,
+                                                        stride: tuning.roam.stridePerLoop)
+        }
+        return profile
     }
 
     /// One walk line across the stage, keeping her whole body `inset` in from both edges.
@@ -66,8 +87,7 @@ public struct PetStageModel: Equatable, Sendable {
     public mutating func beat(now: Double, world: Engine.World, signals: Engine.Signals,
                               commands: Engine.Commands? = nil, restored: Double? = nil,
                               rng: Engine.Rng) -> Engine.State {
-        var profile = roaming ? Engine.Profile() : Engine.Profile.docked
-        profile.speedPointsPerSecond = Engine.speed(width: petWidth)
+        let profile = self.profile
         var current: Engine.State
         if let state {
             current = state
@@ -82,7 +102,7 @@ public struct PetStageModel: Equatable, Sendable {
         } else {
             let x = restored.flatMap { Self.x(restFraction: $0, world: world) }
                 ?? Self.defaultLanding(world, petWidth: petWidth)
-            current = Engine.State(now: now, x: x, profile: profile, stateRows: stateRows)
+            current = Engine.State(now: now, x: x, tuning: tuning, profile: profile, stateRows: stateRows)
         }
         current.now = now
         let next = Engine.decide(current, world: world, signals: signals, commands: commands, rng: rng)

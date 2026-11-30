@@ -2,6 +2,7 @@ import AtumChat
 import AtumDesign
 import AtumNativeAPI
 import CryptoKit
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -91,54 +92,138 @@ private struct AgentPetObservation: ViewModifier {
     }
 }
 
-/// A companion's art from the pinned design export: the seam the exported
-/// sprite sheets replace. Bundled pets are the Store's `pet/<slug>` stills
-/// (`store-art.json`, desktop `src/assets/pets/<slug>-preview.webp`),
-/// checked against the pinned digest before they are drawn. The export has no
-/// sprite sheets yet (desktop `assets/pets/<slug>/spritesheet.webp` and
-/// `pet.json`), and the phone has no route for a personal pet's bytes, so
-/// those draw nothing. A sheet adds a `Kind` and its own rows; the stage,
-/// engine and menu stay as they are.
+/// A companion's art from the pinned design export. A bundled pet draws its
+/// desktop sprite sheet (wave 4s `pets/<slug>/spritesheet.webp` with
+/// `pet-sprites.json`), digest- and size-checked before it is drawn. A pet
+/// without a sheet falls back to its Store still (`store-art.json`), as PET1
+/// drew it. The phone has no route for a personal pet's bytes, so those draw
+/// nothing. The engine's numbers come from the same export (`pet-engine.json`).
 @MainActor
 enum AgentPetArt {
     struct Art {
-        enum Kind { case still }
+        enum Kind {
+            /// The Store still: it glides, and waves, hops and settles as cues.
+            case still(Image, aspect: CGFloat)
+            /// Desktop's sheet and its decoded pixels.
+            case sheet(PetSprite, AgentPetSheet)
+        }
 
-        let image: Image
-        /// Width over height of the still.
-        let aspect: CGFloat
         let kind: Kind
 
-        /// The desktop rows (`pet.json`) this art can draw. A still has none
-        /// of a sheet's frames: it walks by gliding and plays a wave, a hop
-        /// and a settle as small cues; every other pose is the still itself.
+        var isSheet: Bool {
+            if case .sheet = kind { true } else { false }
+        }
+
+        /// The desktop rows this art can draw. The engine resolves every pose
+        /// against them through desktop's alias and stand-in chain.
         var stateRows: [String] {
             switch kind {
             case .still: ["idle", "running", "waving", "jumping", "lounging"]
+            case let .sheet(sprite, _): sprite.stateRows
+            }
+        }
+
+        var locomotion: PetStageTuning.Locomotion? {
+            if case let .sheet(sprite, _) = kind { return sprite.locomotion }
+            return .walk
+        }
+
+        var loopMs: Double {
+            if case let .sheet(sprite, _) = kind { return sprite.loopMs }
+            return 1_100
+        }
+
+        /// The cell she is drawn in, the room the lane keeps above the walk
+        /// line, and how far her cell hangs below it (her feet are on the line,
+        /// desktop `stage.tsx:130`).
+        struct Layout: Equatable {
+            var width: CGFloat
+            var height: CGFloat
+            var lane: CGFloat
+            var belowFeet: CGFloat
+        }
+
+        func layout(scale: Double, tuning: PetStageTuning) -> Layout {
+            switch kind {
+            case let .still(_, aspect):
+                let height = AgentPetStage.height(scale: scale)
+                return Layout(width: height * aspect, height: height, lane: height, belowFeet: 0)
+            case let .sheet(sprite, _):
+                let size = sprite.stageSize(scale: scale, tuning: tuning)
+                let foot = sprite.footY(height: size.height)
+                return Layout(width: CGFloat(size.width), height: CGFloat(size.height),
+                              lane: CGFloat(sprite.standingHeight(height: size.height)),
+                              belowFeet: CGFloat(size.height - foot))
             }
         }
     }
 
-    /// Decoded once per slug for the stage's largest height at 3x.
+    /// Desktop's engine numbers, once per run. Without them nothing draws.
+    static let tuning: PetStageTuning? = try? PetStageTuning.decode(AtumDesign.data(for: "pet-engine.json"))
+
+    private static let sprites: PetSpriteCatalog? = try? PetSpriteCatalog.decode(AtumDesign.data(for: "pet-sprites.json"))
+
+    /// Decoded once per slug.
     private static var cache = [String: Art?]()
 
     static func art(for asset: AgentPetProjection.AssetReference) -> Art? {
-        guard case let .bundled(slug) = asset else { return nil }
+        guard case let .bundled(slug) = asset, tuning != nil else { return nil }
         if let cached = cache[slug] { return cached }
-        let art = load(slug)
+        let art = sheet(slug) ?? still(slug)
         cache[slug] = art
         return art
     }
 
-    private static func load(_ slug: String) -> Art? {
-        guard let catalog = try? AtumStoreArtCatalog.load(), let item = catalog.items["pet/\(slug)"],
-              let data = try? AtumDesign.data(for: item.resource) else { return nil }
+    private static func verified(_ resource: String, sha256: String) -> Data? {
+        guard let data = try? AtumDesign.data(for: resource) else { return nil }
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard digest == item.sha256,
+        return digest == sha256 ? data : nil
+    }
+
+    private static func sheet(_ slug: String) -> Art? {
+        guard let sprite = sprites?.items["pet/\(slug)"],
+              let data = verified(sprite.resource, sha256: sprite.sha256),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(
+                  source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              image.width == sprite.sheetWidth, image.height == sprite.sheetHeight
+        else { return nil }
+        return Art(kind: .sheet(sprite, AgentPetSheet(image: image, sprite: sprite)))
+    }
+
+    private static func still(_ slug: String) -> Art? {
+        guard let catalog = try? AtumStoreArtCatalog.load(), let item = catalog.items["pet/\(slug)"],
+              let data = verified(item.resource, sha256: item.sha256),
               let source = UIImage(data: data), source.size.height > 0,
               let decoded = AtumAvatarArt.decode(data: data, pixelSide: AgentPetStage.decodePixelSide)
         else { return nil }
-        return Art(image: decoded.image, aspect: source.size.width / source.size.height, kind: .still)
+        return Art(kind: .still(decoded.image, aspect: source.size.width / source.size.height))
+    }
+}
+
+/// A decoded sheet and the cells cut from it so far. A cell shares the
+/// sheet's pixels; desktop draws the same way from one image
+/// (`pet-sprite-canvas.tsx:299`).
+@MainActor
+final class AgentPetSheet {
+    private let image: CGImage
+    private let frameWidth: Int
+    private let frameHeight: Int
+    private var cells = [Int: CGImage]()
+
+    init(image: CGImage, sprite: PetSprite) {
+        self.image = image
+        frameWidth = sprite.frameWidth
+        frameHeight = sprite.frameHeight
+    }
+
+    func cell(row: Int, frame: Int) -> CGImage? {
+        let key = row << 8 | frame
+        if let cell = cells[key] { return cell }
+        let rect = CGRect(x: frame * frameWidth, y: row * frameHeight, width: frameWidth, height: frameHeight)
+        guard let cell = image.cropping(to: rect) else { return nil }
+        cells[key] = cell
+        return cell
     }
 }
 
@@ -179,9 +264,11 @@ struct AgentPetStage: View {
         let reader = companions.reader(roomID)
         let companion = reader?.shownCompanion
         let art = companion.flatMap { AgentPetArt.art(for: $0.asset) }
+        let tuning = AgentPetArt.tuning
         VStack(spacing: 0) {
-            if let reader, let companion, let art {
-                AgentPetLane(roomID: roomID, reader: reader, companion: companion, art: art, design: design,
+            if let reader, let companion, let art, let tuning {
+                AgentPetLane(roomID: roomID, reader: reader, companion: companion, art: art, tuning: tuning,
+                             design: design,
                              away: away, working: working, activity: activity, openStore: companions.openStore)
                     .id(companion.id)
                     .chatMotionTransition(.move(edge: .bottom).combined(with: .opacity))
@@ -205,6 +292,8 @@ final class AgentPetStageDriver {
         var width: Double
         var petWidth: Double
         var rows: [String]
+        var locomotion: PetStageTuning.Locomotion?
+        var loopMs: Double
         var still: Bool
         var away: Bool
         var work: PetStageEngine.Work
@@ -215,6 +304,10 @@ final class AgentPetStageDriver {
     private(set) var pose = PetStageEngine.Pose.idle
     private(set) var mirror = false
     private(set) var visible = false
+    /// A walk's direction along the line (+1 toward the trailing end), or 0 standing.
+    private(set) var direction = 0
+    /// Desktop holds the sheet on a still frame when nothing moves (`stage.tsx:272`).
+    private(set) var paused = true
 
     @ObservationIgnored private var model: PetStageModel?
     @ObservationIgnored private var input: Input?
@@ -222,14 +315,16 @@ final class AgentPetStageDriver {
     @ObservationIgnored private var lastActive = 0.0
     @ObservationIgnored private var commandID = 0
     private let restKey: String
+    private let tuning: PetStageTuning
     private let origin = ContinuousClock.now
 
     /// Where each assistant's companion last rested, for this run of the app
     /// (desktop keeps it per agent in window storage, `rest.ts:42`).
     private static var rests = [String: Double]()
 
-    init(restKey: String) {
+    init(restKey: String, tuning: PetStageTuning) {
         self.restKey = restKey
+        self.tuning = tuning
     }
 
     private var now: Double {
@@ -239,9 +334,11 @@ final class AgentPetStageDriver {
 
     func update(_ next: Input) {
         guard next != input else { return }
-        if model?.petWidth != next.petWidth || model?.stateRows != next.rows {
+        if model?.petWidth != next.petWidth || model?.stateRows != next.rows
+            || model?.locomotion != next.locomotion || model?.loopMs != next.loopMs {
             remember()
-            model = PetStageModel(petWidth: next.petWidth, stateRows: next.rows)
+            model = PetStageModel(petWidth: next.petWidth, stateRows: next.rows, tuning: tuning,
+                                  locomotion: next.locomotion, loopMs: next.loopMs)
         }
         input = next
         beat()
@@ -292,6 +389,7 @@ final class AgentPetStageDriver {
                                rng: { Double.random(in: 0..<1) })
         self.model = model
         draw(state, now: now)
+        paused = PetSprite.paused(state, signals: signals)
         if state.motion == nil, state.visible {
             Self.rests[restKey] = PetStageModel.restFraction(state.x, world: world(input))
         }
@@ -299,7 +397,7 @@ final class AgentPetStageDriver {
             motion.startedAt + motion.durationMs
         } else if let wake = state.wakeAt {
             // Reaching the sleep threshold is itself a beat (`stage.tsx:440`).
-            min(wake, now + max(1, PetStageEngine.sleepAfterMs - idle))
+            min(wake, now + max(1, tuning.sleepAfterMs - idle))
         } else {
             nil
         }
@@ -316,6 +414,7 @@ final class AgentPetStageDriver {
         visible = state.visible
         pose = state.intent.pose
         mirror = state.intent.mirror
+        direction = state.motion.map { $0.toX == $0.fromX ? 0 : ($0.toX > $0.fromX ? 1 : -1) } ?? 0
         let current = CGFloat(PetStageEngine.position(state, at: now).x)
         if x != current {
             var still = Transaction()
@@ -329,11 +428,15 @@ final class AgentPetStageDriver {
     }
 }
 
-/// The lane: her width of the column, her height, and her body in it.
+/// The lane: her width of the column, her standing height above the walk
+/// line, and her body on it. A sheet's cell is taller than she stands (its
+/// transparent margin and a jump draw above the lane); her feet stay on the
+/// line, the composer's top edge.
 private struct AgentPetLane: View {
     let reader: AgentPetReader
     let companion: AgentPetProjection.Companion
     let art: AgentPetArt.Art
+    let tuning: PetStageTuning
     let design: LiveDesign
     let away: Bool
     let working: Bool
@@ -347,51 +450,74 @@ private struct AgentPetLane: View {
     @State private var actionsPresented = false
 
     init(roomID: String, reader: AgentPetReader, companion: AgentPetProjection.Companion, art: AgentPetArt.Art,
-         design: LiveDesign, away: Bool, working: Bool, activity: Int,
+         tuning: PetStageTuning, design: LiveDesign, away: Bool, working: Bool, activity: Int,
          openStore: (@MainActor @Sendable (StoreSectionKind) -> Void)?) {
         self.reader = reader
         self.companion = companion
         self.art = art
+        self.tuning = tuning
         self.design = design
         self.away = away
         self.working = working
         self.activity = activity
         self.openStore = openStore
-        _driver = State(initialValue: AgentPetStageDriver(restKey: roomID))
+        _driver = State(initialValue: AgentPetStageDriver(restKey: roomID, tuning: tuning))
     }
 
     var body: some View {
-        let height = AgentPetStage.height(scale: companion.scale)
-        let width = height * art.aspect
+        // The account's binding scale sizes her as desktop's stage does (`profile.ts:58`).
+        let layout = art.layout(scale: companion.scale, tuning: tuning)
         GeometryReader { proxy in
             let input = AgentPetStageDriver.Input(
-                width: proxy.size.width, petWidth: width, rows: art.stateRows,
+                width: proxy.size.width, petWidth: layout.width, rows: art.stateRows,
+                locomotion: art.locomotion, loopMs: art.loopMs,
                 // Desktop holds her still while her menu or picker is open (`stage.tsx:412`).
                 still: reduceMotion || actionsPresented,
                 away: away || scenePhase != .active,
                 work: working ? .working : .idle)
-            petButton(width: width, height: height)
+            petButton(width: layout.width, height: layout.height)
                 // Leading, so right-to-left languages walk her from the other side.
                 .padding(.leading, driver.x ?? 0)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                // Her feet on the line: the cell hangs below it by the margin under her feet.
+                .offset(y: layout.belowFeet)
                 .opacity(driver.x != nil && driver.visible ? 1 : 0)
                 .onAppear { driver.update(input) }
                 .onChange(of: input) { _, next in driver.update(next) }
                 .onChange(of: activity) { _, _ in driver.active() }
                 .onDisappear { driver.stop() }
         }
-        .frame(height: height)
+        .frame(height: layout.lane)
+    }
+
+    @ViewBuilder private func petBody(width: CGFloat, height: CGFloat) -> some View {
+        let rightToLeft = layoutDirection == .rightToLeft
+        switch art.kind {
+        case let .still(image, _):
+            // Desktop's sprites face left; walking toward the trailing side mirrors her.
+            AgentPetBody(image: image, width: width, height: height, pose: driver.pose,
+                         mirrored: driver.mirror != rightToLeft)
+                .contentShape(Rectangle())
+        case let .sheet(sprite, sheet):
+            // On screen, a right-to-left line runs the other way.
+            let paint = sprite.paint(pose: driver.pose, direction: rightToLeft ? -driver.direction : driver.direction,
+                                     mirror: driver.mirror != rightToLeft, tuning: tuning)
+            let box = sprite.hitBox(pose: driver.pose, mirrored: paint.mirrored)
+            let k = height / CGFloat(sprite.frameHeight)
+            AgentPetSheetBody(sheet: sheet, paint: paint, stepMs: sprite.stepMs(frames: paint.frames),
+                              paused: driver.paused, width: width, height: height)
+                // Only her painted body takes a touch (`hit-box.ts`).
+                .contentShape(Rectangle().path(in: CGRect(x: box.x * k, y: box.y * k,
+                                                          width: box.width * k, height: box.height * k)))
+        }
     }
 
     private func petButton(width: CGFloat, height: CGFloat) -> some View {
-        // Desktop's sprites face left; walking toward the trailing side mirrors her.
-        let mirrored = driver.mirror != (layoutDirection == .rightToLeft)
-        return Button {
+        Button {
             driver.active()
             actionsPresented = true
         } label: {
-            AgentPetBody(art: art, width: width, height: height, pose: driver.pose, mirrored: mirrored)
-                .contentShape(Rectangle())
+            petBody(width: width, height: height)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(design.text(AssistantCardCopyKey.pet.rawValue))
@@ -461,9 +587,52 @@ private struct AgentPetActionsPanel<Buttons: View>: View {
     }
 }
 
+/// Her body from desktop's sheet (`pet-sprite-canvas.tsx:219-276`): the
+/// row for the pose, stepping its real frames across the sheet's loop,
+/// nearest-neighbour as the canvas draws (`imageSmoothingEnabled = false`).
+/// A new row starts at its first frame; a paused cell holds its first frame.
+private struct AgentPetSheetBody: View {
+    let sheet: AgentPetSheet
+    let paint: PetSprite.Paint
+    let stepMs: Double
+    let paused: Bool
+    let width: CGFloat
+    let height: CGFloat
+    @State private var started = Date()
+
+    var body: some View {
+        Group {
+            if paused {
+                cell(0)
+            } else {
+                TimelineView(.periodic(from: started, by: stepMs / 1_000)) { context in
+                    let steps = Int(max(0, context.date.timeIntervalSince(started)) * 1_000 / stepMs)
+                    cell(steps % max(1, paint.frames))
+                }
+            }
+        }
+        .frame(width: width, height: height)
+        .onChange(of: paint) { _, _ in started = .now }
+        .onChange(of: paused) { _, _ in started = .now }
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func cell(_ frame: Int) -> some View {
+        if let image = sheet.cell(row: paint.row, frame: frame) {
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .interpolation(.none)
+                .frame(width: width, height: height)
+                .scaleEffect(x: paint.mirrored ? -1 : 1, y: 1)
+        } else {
+            Color.clear
+        }
+    }
+}
+
 /// Her body. A still glides; the wave, hop and settle are its only poses.
 private struct AgentPetBody: View {
-    let art: AgentPetArt.Art
+    let image: Image
     let width: CGFloat
     let height: CGFloat
     let pose: PetStageEngine.Pose
@@ -473,7 +642,7 @@ private struct AgentPetBody: View {
 
     var body: some View {
         let settled = pose == .lounging || pose == .sleep
-        art.image
+        image
             .resizable()
             .interpolation(.high)
             .aspectRatio(contentMode: .fit)

@@ -169,3 +169,22 @@ Every visible string is a pinned key. **No placeholder keys are needed.**
   - 4s: the four sheets, `pet-sprites.json`, `pet-engine.json`, and the four Roam words.
 - Built the sheet renderer, the exported tuning and the size and anchor rules described in "PET2: sprites".
 - Roam switch: not built. There is no phone route for `app.pet_roaming` (see Deviations).
+- No local Xcode build or AppTests/UI run: swap stayed under 1.5 GB free (580–860 MB) all session. Those belong to the
+  hosted lane check. Changed App files passed `swiftc -parse` only, so `AgentPetStage.swift` is **not type-checked**.
+- `swift test` under the build lock **did not run**. Another lane held `.heavy-build.lock` throughout, waiting for
+  swap, and this lane's queued run was stopped by its own 10-minute limit before it got the lock. Stand-in, outside
+  the lock (light, `AtumChat` only):
+  - `swiftc -typecheck` of `ios/Sources/AtumChat/*.swift` exited 0.
+  - `AtumChat` as a static library, plus `PetStageModelTests.swift` and `PetSpriteTests.swift` as an XCTest bundle
+    (`swiftc`, then `xcrun xctest`), exited 0: 21 tests, 0 failures.
+- Local checks (exit codes):
+  - `scripts/import-design-exports --verify` exited 0.
+  - `scripts/design_lint.py` exited 0.
+  - `unittest tests.test_copy_keys_in_pin tests.test_design_lint tests.test_ios_project_sources tests.test_import_design_exports`
+    exited 0 (32 tests).
+  - `tests.test_info_plist_localization`: the exact-projection test passes. `test_dictation_permission_strings_are_projected_once_exported`
+    fails on `NSFaceIDUsageDescription`, the same way it fails on `main`.
+  - `git diff --check` exited 0.
+- Next step for the coordinator: re-pin to merged desktop main, then run the hosted lane check with the inputs above.
+  On a device, check the walk cycle and the facing, the feet on the composer's top edge, Bailey's 126 pt lane, and taps
+  passing through the transparent cell.

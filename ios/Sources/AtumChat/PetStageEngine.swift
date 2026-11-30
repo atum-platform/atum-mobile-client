@@ -70,10 +70,15 @@ public enum PetStageEngine {
 
     public struct Dwell: Equatable, Sendable {
         public var meanMs, minMs, maxMs: Double
+        public init(meanMs: Double, minMs: Double, maxMs: Double) {
+            self.meanMs = meanMs
+            self.minMs = minMs
+            self.maxMs = maxMs
+        }
     }
 
     public enum Step: Equatable, Sendable {
-        public enum WalkTo: Equatable, Sendable { case end, far, back }
+        public enum WalkTo: String, Equatable, Sendable { case end, far, back }
         case walk(WalkTo), hop, pose(Pose, ms: Double)
     }
 
@@ -82,19 +87,30 @@ public enum PetStageEngine {
         public let steps: [Step]
     }
 
+    /// One locomotion's personality (`profile.ts:7-34`), from `PetStageTuning`.
     public struct Profile: Equatable, Sendable {
-        public var restChance = 0.62
-        public var hopChance = 0.2
-        public var dwell = Dwell(meanMs: 4_200, minMs: 1_500, maxMs: 13_000)
-        public var gestureChance = 0.18
-        public var gestureWeights: [(Pose, Double)] = [
-            (.waiting, 0.5), (.review, 0.15), (.wave, 0.15), (.lounging, 0.1), (.jump, 0.1),
-        ]
-        public var routineChance = 0.1
-        public var routines = PetStageEngine.routines
-        public var speedPointsPerSecond = 48.0
+        public var restChance: Double
+        public var hopChance: Double
+        public var dwell: Dwell
+        public var gestureChance: Double
+        /// Read cumulatively (`behaviour.ts:152`).
+        public var gestureWeights: [(Pose, Double)]
+        public var routineChance: Double
+        public var routines: [Routine]
+        public var speedPointsPerSecond: Double
 
-        public init() {}
+        public init(restChance: Double, hopChance: Double, dwell: Dwell, gestureChance: Double,
+                    gestureWeights: [(Pose, Double)], routineChance: Double, routines: [Routine],
+                    speedPointsPerSecond: Double) {
+            self.restChance = restChance
+            self.hopChance = hopChance
+            self.dwell = dwell
+            self.gestureChance = gestureChance
+            self.gestureWeights = gestureWeights
+            self.routineChance = routineChance
+            self.routines = routines
+            self.speedPointsPerSecond = speedPointsPerSecond
+        }
 
         public static func == (lhs: Profile, rhs: Profile) -> Bool {
             lhs.restChance == rhs.restChance && lhs.hopChance == rhs.hopChance && lhs.dwell == rhs.dwell
@@ -105,8 +121,8 @@ public enum PetStageEngine {
         }
 
         /// A docked pet (desktop roaming off, `stage.tsx:351`): she stays put.
-        public static var docked: Profile {
-            var value = Profile()
+        public var docked: Profile {
+            var value = self
             value.restChance = 1
             value.hopChance = 0
             value.routineChance = 0
@@ -147,6 +163,7 @@ public enum PetStageEngine {
         public var intent: Intent
         public var wakeAt: Double?
         public var profile: Profile
+        public var tuning: PetStageTuning
         /// The art's rows; a pose it cannot draw falls back (`behaviour.ts:316`).
         public var stateRows: [String]
         public var motion: Motion?
@@ -154,10 +171,12 @@ public enum PetStageEngine {
         public var pendingActions: [Action]
         public var lastCommands: Int?
 
-        public init(now: Double, x: Double = 0, profile: Profile = Profile(), stateRows: [String] = PetStageEngine.allRows) {
+        public init(now: Double, x: Double = 0, tuning: PetStageTuning, profile: Profile? = nil,
+                    stateRows: [String] = PetStageEngine.allRows) {
             self.now = now
             self.x = x
-            self.profile = profile
+            self.tuning = tuning
+            self.profile = profile ?? tuning.profile(.walk)
             self.stateRows = stateRows
             facing = -1
             visible = true
@@ -172,32 +191,22 @@ public enum PetStageEngine {
 
     // MARK: Behaviour (`behaviour.ts`)
 
-    public static let sleepAfterMs = 3 * 60_000.0
+    /// Desktop's default sheet rows (`pet-sprite-canvas.tsx:13`, Codex taxonomy) plus `lounging`.
     public static let allRows = ["idle", "waving", "jumping", "running", "waiting", "failed", "review", "lounging"]
-
-    public static let routines: [Routine] = [
-        Routine(name: "settle", steps: [.walk(.end), .pose(.lounging, ms: 7_000), .pose(.waiting, ms: 2_200),
-                                        .pose(.review, ms: 1_400), .walk(.back)]),
-        Routine(name: "stretch", steps: [.pose(.lounging, ms: 5_000), .pose(.jump, ms: 1_200), .walk(.far)]),
-        Routine(name: "patrol", steps: [.walk(.far), .pose(.waiting, ms: 2_000), .walk(.back),
-                                        .pose(.waiting, ms: 1_600)]),
-        Routine(name: "lookout", steps: [.hop, .pose(.waiting, ms: 2_400), .pose(.review, ms: 1_400),
-                                         .pose(.lounging, ms: 6_000)]),
-    ]
 
     public static func dwellMs(_ range: Dwell, rng: Rng) -> Double {
         let u = 1 - rng()
         return min(range.maxMs, max(range.minMs, -log(u) * range.meanMs))
     }
 
-    static func strollTarget(_ span: Span, from x: Double, rng: Rng) -> Double {
+    static func strollTarget(_ span: Span, from x: Double, stroll: PetStageTuning.Stroll, rng: Rng) -> Double {
         let width = span.right - span.left
         guard width > 4 else { return span.left }
         let roomLeft = x - span.left
         let roomRight = span.right - x
-        let goRight = (rng() < 0.85) == (roomRight >= roomLeft)
+        let goRight = (rng() < stroll.towardRoom) == (roomRight >= roomLeft)
         let room = max(0, goRight ? roomRight : roomLeft)
-        let minimum = min(room, max(width * 0.45, 110))
+        let minimum = min(room, max(width * stroll.minFraction, stroll.minPoints))
         let distance = minimum + rng() * max(0, room - minimum)
         return goRight ? x + distance : x - distance
     }
@@ -221,16 +230,11 @@ public enum PetStageEngine {
         return feasible[min(feasible.count - 1, Int(rng() * Double(feasible.count)))]
     }
 
-    private static let aliases: [Pose: [String]] = [
-        .idle: ["idle"], .wave: ["wave", "waving"], .jump: ["jump", "jumping"], .run: ["run", "running"],
-        .failed: ["failed"], .review: ["review"], .waiting: ["waiting"], .lounging: ["lounging"],
-        .sleep: ["sleep"], .carried: ["carried"],
-    ]
-    private static let fallbacks: [Pose: Pose] = [.sleep: .lounging, .lounging: .waiting, .carried: .idle]
-
-    public static func resolve(_ pose: Pose, rows: [String]) -> Pose {
-        if aliases[pose, default: []].contains(where: rows.contains) { return pose }
-        return fallbacks[pose].map { resolve($0, rows: rows) } ?? .idle
+    /// The pose the art draws for `pose`: its own rows, else desktop's
+    /// stand-in chain (`behaviour.ts:296-322`), else idle.
+    public static func resolve(_ pose: Pose, rows: [String], tuning: PetStageTuning) -> Pose {
+        if tuning.aliases[pose, default: [pose.rawValue]].contains(where: rows.contains) { return pose }
+        return tuning.fallbacks[pose].map { resolve($0, rows: rows, tuning: tuning) } ?? .idle
     }
 
     // MARK: Lane (`lane.ts`)
@@ -243,9 +247,9 @@ public enum PetStageEngine {
         spans.map { max($0.left, min($0.right, x)) }.min { abs($0 - x) < abs($1 - x) }
     }
 
-    /// Desktop's walk pace (`lane.ts:201`): 0.8 body widths per sprite loop.
-    public static func speed(width: Double, loopMs: Double = 1_100) -> Double {
-        width * 0.8 / (max(200, loopMs) / 1_000)
+    /// Desktop's walk pace (`roamSpeed`, `lane.ts:201`): `stride` body widths per sprite loop.
+    public static func speed(width: Double, loopMs: Double, stride: Double) -> Double {
+        width * stride / (max(200, loopMs) / 1_000)
     }
 
     // MARK: Motion (`motion.ts`)
@@ -270,7 +274,8 @@ public enum PetStageEngine {
     private static func pose(_ state: State, _ value: Pose, delay: Double?, bubble: Bubble? = nil) -> State {
         var next = state
         next.motion = nil
-        return finish(next, Intent(pose: resolve(value, rows: state.stateRows), mirror: state.facing > 0,
+        return finish(next, Intent(pose: resolve(value, rows: state.stateRows, tuning: state.tuning),
+                                   mirror: state.facing > 0,
                                    bubble: bubble), delay: delay)
     }
 
@@ -286,7 +291,8 @@ public enum PetStageEngine {
         let duration = max(200, abs(x - state.x) / state.profile.speedPointsPerSecond * 1_000)
         var next = state
         next.motion = Motion(fromX: state.x, toX: x, startedAt: state.now, durationMs: duration)
-        return finish(next, Intent(pose: resolve(.run, rows: state.stateRows), mirror: x > state.x, targetX: x),
+        return finish(next, Intent(pose: resolve(.run, rows: state.stateRows, tuning: state.tuning),
+                                   mirror: x > state.x, targetX: x),
                       delay: duration)
     }
 
@@ -355,7 +361,7 @@ public enum PetStageEngine {
             state.pendingActions = commands.actions
             state.routine = nil
             state.motion = nil
-        } else if state.pendingActions.isEmpty, signals.idleMs >= sleepAfterMs {
+        } else if state.pendingActions.isEmpty, signals.idleMs >= state.tuning.sleepAfterMs {
             state.routine = nil
             return pose(state, .sleep, delay: nil)
         }
@@ -410,7 +416,7 @@ public enum PetStageEngine {
 
         // `chooseMove(canHop: false)`: rest, or a stroll.
         if rng() >= state.profile.restChance, here.right - here.left > 4 {
-            return travel(state, to: strollTarget(here, from: state.x, rng: rng))
+            return travel(state, to: strollTarget(here, from: state.x, stroll: state.tuning.stroll, rng: rng))
         }
         return pose(state, gesture(state.profile, rng: rng) ?? .idle, delay: dwellMs(state.profile.dwell, rng: rng))
     }
