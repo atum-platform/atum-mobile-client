@@ -61,3 +61,6 @@ assembly. PET depends on desktop wave 4s.
 - Merged APPS-CS (`feat/drop-coming-soon-apps`, `271e210c`) without textual
   conflicts. Home and Store filter unavailable catalog placeholders with
   `roster_state: coming_soon`, while bot shortcut preferences remain readable.
+- Merged LOOK-EDGE (`fix/chat-look-under-header`, `0f6847cb`) without textual
+  conflicts. Chat Look renders under the glass header and the transcript uses
+  the system soft effect on both vertical scroll edges.

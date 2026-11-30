@@ -180,7 +180,10 @@ struct TranscriptView: View {
         // long-press menu) and cancel none; the draft stays in the composer.
         .gesture(TranscriptKeyboardDismissal.Tap())
         .gesture(TranscriptKeyboardDismissal.Pan())
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        // Both edges soft: under the glass header `automatic` resolved to the
+        // hard style (a divider and a flat band), a ledge in every chat
+        // (owner, 30 Nov 2026). The ground runs under the bar instead.
+        .scrollEdgeEffectStyle(.soft, for: .vertical)
         .onScrollPhaseChange { _, phase in
             scratch.motion = ScrollMotion(phase)
             if scratch.motion == .user {

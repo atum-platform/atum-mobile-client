@@ -175,8 +175,12 @@ struct LookGroundView: View {
                 loaded = Loaded(request: request, layers: result.layers)
                 #if DEBUG
                 if let probe {
+                    // `pt=` is the drawn area in points, so a test can check
+                    // the ground reaches the window's edges (no ledge).
+                    let points = "\(Int((request.pixels.width / displayScale).rounded()))x"
+                        + "\(Int((request.pixels.height / displayScale).rounded()))"
                     UITestProbe.append("ground \(probe) \(ground.base) \(ground.tone.rawValue) "
-                                       + "layers=\(result.layers.count)", to: "look.txt")
+                                       + "layers=\(result.layers.count) pt=\(points)", to: "look.txt")
                 }
                 #endif
             }
@@ -206,9 +210,11 @@ struct LookGroundView: View {
     }
 }
 
-/// The chat's ground: Atum's own, or the look's under the navigation bar.
-/// The bar stays Atum's frame (desktop: the title band keeps the window's
-/// theme, the ground fills only the content card).
+/// The chat's ground: Atum's own, or the look's, edge to edge. On iPhone the
+/// navigation bar is Liquid Glass, so the ground runs under it and the status
+/// bar, and the system's soft top scroll edge is the only transition (owner,
+/// 30 Nov 2026). Desktop's opaque title band keeps the window's theme; stopping
+/// the art at the bar left a hard ledge under the glass.
 struct ChatLookBackdrop: View {
     let design: LiveDesign
     let look: ResolvedConversationLook?
@@ -228,7 +234,7 @@ struct ChatLookBackdrop: View {
             design.color("ground", scheme: scheme).ignoresSafeArea()
             if let ground = look?.ground {
                 LookGroundView(ground: ground, materialize: materialize, probe: "chat")
-                    .ignoresSafeArea(edges: [.bottom, .horizontal])
+                    .ignoresSafeArea()
             }
         }
         .task(id: WarmRequest(ground: look?.ground, reduceTransparency: reduceTransparency)) {
