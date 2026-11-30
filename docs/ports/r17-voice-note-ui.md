@@ -128,7 +128,7 @@ Run 2026-11-30 on `fix/r17-voice-note-ui-r2`, one heavy build at a time, output 
 - `python3 scripts/design_lint.py`: OK, 0 new findings (590 baseline findings in 44 files;
   the two "fewer than baseline" notes are in untouched files).
 - `python3 -m unittest tests.test_ios_project_sources tests.test_copy_keys_in_pin tests.test_import_design_exports`: OK, 22 tests.
-- `python3 scripts/public_guard.py --base origin/feat/r17-voice-note-engine --head HEAD`: see the final commit.
+- `python3 scripts/public_guard.py --base origin/feat/r17-voice-note-engine --head HEAD`: exit 0 (PASS, 9 new commits at `d6403af8`; rerun at this docs commit).
 
 ### Fix round 2 gaps
 
