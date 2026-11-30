@@ -88,7 +88,7 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
-    func testPinnedSDKVoiceNoteWireMatchesDesktop() async throws {
+    func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
         defer { server.stop() }
@@ -96,12 +96,7 @@ final class ChatActionsSDKTests: XCTestCase {
         let room = try await client.joinRoomById(roomId: "!fixture:example.test")
         let cached = try await room.latestEncryptionState()
         XCTAssertEqual(cached, .notEncrypted)
-        let mapperRoom = ItemMapperRoom(
-            roomID: room.id(), context: RoomContext(kind: .person, ownUserID: room.ownUserId()),
-            isEncrypted: false, knownNames: [:], catalogBotUserIDs: [], languageCode: "en"
-        )
-        let source = try await SDKTimelineSource.make(room: room, mapperRoom: mapperRoom, aliases: [:])
-
+        room.enableSendQueue(enable: false)
         var bytes = Data(repeating: 0, count: 48)
         bytes.replaceSubrange(0..<4, with: "OggS".utf8)
         bytes[26] = 1
@@ -109,42 +104,26 @@ final class ChatActionsSDKTests: XCTestCase {
         let waveform: [UInt16] = [20, 240, 35]
         let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: waveform))
         let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
-        let errors = QueueErrorRecorder()
-        let errorHandle = client.subscribeToSendQueueStatus(listener: errors)
-        defer { errorHandle.cancel() }
+        try await VoiceNoteMatrixSend.send(
+            note, provider: .groq, room: room, verifiedEncrypted: false,
+            isCurrent: { true }, readEncryption: { false },
+            upload: { try await client.uploadMedia(mimeType: "application/octet-stream", data: $0, progressWatcher: nil) }
+        )
 
-        let currentState = Data("""
-            [
-                {"type":"m.room.create","state_key":"","content":{"type":"io.atum.assistant"}},
-                {"type":"m.room.member","state_key":"@me:example.test","content":{"membership":"join"}},
-                {"type":"m.room.member","state_key":"@agent:example.test","content":{"membership":"join"}},
-                {"type":"m.room.history_visibility","state_key":"","content":{"history_visibility":"joined"}},
-                {"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}}
-            ]
-            """.utf8)
-        let verified = try XCTUnwrap(VoiceNoteAssistantRoom(roomID: room.id(), owner: room.ownUserId(),
-                                                            assistant: "@agent:example.test", state: currentState))
-        do {
-            try await source.send(voiceNote: note, provider: .groq, verifiedEncrypted: verified.encrypted, canQueue: { true })
-            XCTFail("A stale plaintext cache must not enqueue into a verified encrypted room")
-        } catch VoiceNoteMatrixError.unavailable {
-            XCTAssertNil(server.latestUpload)
-            XCTAssertEqual(server.sendCount, 0)
-        }
-
-        try await source.send(voiceNote: note, provider: .groq, verifiedEncrypted: false, canQueue: { true })
-        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while server.sendCount == 0, errors.count == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-
-        let content = try XCTUnwrap(server.latestSend, "send-queue errors: \(errors.messages)")
+        let content = try XCTUnwrap(server.latestSend)
         XCTAssertEqual(server.sendCount, 1)
-        XCTAssertEqual(server.latestUpload, bytes)
+        XCTAssertFalse(room.isSendQueueEnabled())
+        let uploaded = try XCTUnwrap(server.latestUpload)
+        XCTAssertEqual(uploaded.count, bytes.count)
+        XCTAssertNotEqual(uploaded, bytes)
+        XCTAssertFalse(VoiceNoteFormat.isOggOpus(uploaded))
         XCTAssertEqual(content["msgtype"] as? String, "m.audio")
         XCTAssertEqual(content["body"] as? String, note.filename)
         XCTAssertEqual(content["filename"] as? String, note.filename)
-        XCTAssertEqual(content["url"] as? String, "mxc://example.test/voice")
+        XCTAssertNil(content["url"])
+        let file = try XCTUnwrap(content["file"] as? [String: Any])
+        XCTAssertEqual(file["url"] as? String, "mxc://example.test/voice")
+        XCTAssertEqual(file["v"] as? String, "v2")
         XCTAssertEqual(content["org.matrix.msc3245.voice"] as? [String: String], [:])
         XCTAssertEqual(content["io.atum.voice_transcription_provider"] as? String, "groq")
         let audio = try XCTUnwrap(content["org.matrix.msc1767.audio"] as? [String: Any])
@@ -162,6 +141,8 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertNotNil(voice.voice)
         XCTAssertEqual(voice.audio?.waveform, waveform)
         XCTAssertEqual(voice.audio?.duration, 0.5)
+        let downloaded = try await client.getMediaContent(mediaSource: voice.source)
+        XCTAssertEqual(downloaded, bytes)
         try await client.pause()
     }
 
@@ -349,6 +330,9 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
                   path.contains("/media/"), method == "POST" {
             uploaded = body
             response = ["content_uri": "mxc://example.test/voice"]
+        } else if path.contains("/download/"), path.contains("/media/"), let uploaded {
+            reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)
+            return
         } else if path.contains("/send/m.room.message/"), method == "PUT" {
             if let content = try? JSONSerialization.jsonObject(with: body) as? [String: Any] { sends.append(content) }
             response = ["event_id": sends.count == 1 ? "$forwarded" : "$message\(sends.count)"]
@@ -370,8 +354,12 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
             response = ["errcode": "M_NOT_FOUND", "error": "Fixture endpoint unavailable"]
         }
         guard let json = try? JSONSerialization.data(withJSONObject: response) else { connection.cancel(); return }
-        let head = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(json.count)\r\nConnection: close\r\n\r\n"
-        connection.send(content: Data(head.utf8) + json, completion: .contentProcessed { _ in connection.cancel() })
+        reply(connection, status: status, mimeType: "application/json", body: json)
+    }
+
+    private func reply(_ connection: NWConnection, status: String, mimeType: String, body: Data) {
+        let head = "HTTP/1.1 \(status)\r\nContent-Type: \(mimeType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 
     private static var upgradeSync: [String: Any] {

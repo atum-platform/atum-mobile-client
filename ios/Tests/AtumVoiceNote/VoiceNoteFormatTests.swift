@@ -79,6 +79,23 @@ final class VoiceNoteFormatTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: next.url), Data([3]))
     }
 
+    func testPlaybackRejectsInvalidOpusPacketFramingWithValidOggChecksum() throws {
+        var bytes = try VoiceNoteAudio.finish(makeCapture()).bytes
+        let tags = oggPageEnd(in: bytes, start: 0)
+        let audio = oggPageEnd(in: bytes, start: tags)
+        let firstPacket = audio + 27 + Int(bytes[audio + 26])
+        XCTAssertTrue((4..<255).contains(Int(bytes[audio + 27])))
+        // Two VBR frames with a valid duration. Frame one claims 1275 bytes.
+        bytes.replaceSubrange(firstPacket..<(firstPacket + 4), with: [0xfb, 0x82, 0xff, 0xff])
+        updateOggChecksum(&bytes, pageStart: audio, pageEnd: oggPageEnd(in: bytes, start: audio))
+
+        let source = try VoiceNoteFile(extension: "ogg")
+        try bytes.write(to: source.url)
+        XCTAssertThrowsError(try VoiceNoteAudio.playbackFile(ogg: source.url)) { error in
+            guard case VoiceNoteAudioError.invalidAudio = error else { return XCTFail("\(error)") }
+        }
+    }
+
     private func oggPageEnd(in data: Data, start: Int) -> Int {
         let tableStart = start + 27
         let tableEnd = tableStart + Int(data[tableStart - 1])

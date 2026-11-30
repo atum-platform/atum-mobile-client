@@ -56,35 +56,117 @@ final class VoiceNoteMatrixTests: XCTestCase {
                                           allowAssistantInvite: allowAssistantInvite)
     }
 
-    /// Desktop sdk-plain-rooms.test.ts sends these fields in both plaintext
-    /// and encrypted rooms. Rust supplies m.audio, MSC3245 and the media source
-    /// for AttachmentKind.voice, so assert the exact inputs crossing the FFI.
-    func testVoiceAttachmentMatchesDesktopMatrixFixture() throws {
+    @MainActor
+    func testFailedPlaintextAttemptAndRetryAfterEncryptionBothUploadCiphertext() async throws {
+        let room = VoiceNoteUploadRoom(.notEncrypted)
+        let note = try voiceNote()
+        var serverEncrypted = false
+        var uploads = [Data]()
+        do {
+            try await VoiceNoteMatrixSend.send(
+                note, provider: nil, room: room, verifiedEncrypted: serverEncrypted,
+                isCurrent: { true }, readEncryption: { serverEncrypted },
+                upload: { bytes in
+                    uploads.append(bytes)
+                    throw URLError(.cannotConnectToHost)
+                }
+            )
+            XCTFail("The first upload must fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .cannotConnectToHost)
+        }
+        XCTAssertEqual(uploads.count, 1, "The first upload has no queued retry")
+        XCTAssertEqual(room.sends, 0)
+
+        serverEncrypted = true
+        do {
+            try await VoiceNoteMatrixSend.send(
+                note, provider: nil, room: room, verifiedEncrypted: serverEncrypted,
+                isCurrent: { true }, readEncryption: { serverEncrypted },
+                upload: { bytes in
+                    uploads.append(bytes)
+                    return "mxc://example.test/retry"
+                }
+            )
+            XCTFail("The new encryption event disagrees with the stale SDK cache")
+        } catch VoiceNoteMatrixError.unavailable {
+            XCTAssertEqual(room.sends, 0, "The encrypted file key must stay local on disagreement")
+        }
+
+        XCTAssertEqual(room.encryptionState(), .notEncrypted)
+        XCTAssertEqual(uploads.count, 2)
+        for body in uploads {
+            XCTAssertEqual(body.count, note.bytes.count)
+            XCTAssertNotEqual(body, note.bytes)
+        }
+        XCTAssertNotEqual(uploads.first, uploads.last, "Each attempt uses a new key and IV")
+    }
+
+    @MainActor
+    func testLate404AfterSyncCannotDowngradeVoiceNoteUpload() async throws {
+        let room = VoiceNoteUploadRoom(.unknown)
+        let note = try voiceNote()
+        let (started, startSignal) = AsyncStream<Void>.makeStream()
+        let (responses, respond) = AsyncStream<EncryptionState>.makeStream()
+        defer { respond.finish() }
+        let lookup = Task {
+            XCTAssertEqual(room.encryptionState(), .unknown)
+            startSignal.yield()
+            for await response in responses {
+                room.cached = response
+                break
+            }
+        }
+        var starts = started.makeAsyncIterator()
+        await starts.next()
+        room.cached = .encrypted
+
+        var uploaded: Data?
+        do {
+            try await VoiceNoteMatrixSend.send(
+                note, provider: nil, room: room, verifiedEncrypted: true,
+                isCurrent: { true }, readEncryption: { true },
+                upload: { bytes in
+                    respond.yield(.notEncrypted)
+                    await lookup.value
+                    XCTAssertEqual(room.encryptionState(), .notEncrypted)
+                    uploaded = bytes
+                    return "mxc://example.test/stale"
+                }
+            )
+            XCTFail("The stale 404 must prevent sending the descriptor")
+        } catch VoiceNoteMatrixError.unavailable {
+            XCTAssertEqual(room.sends, 0)
+        }
+        let ciphertext = try XCTUnwrap(uploaded)
+        XCTAssertEqual(ciphertext.count, note.bytes.count)
+        XCTAssertNotEqual(ciphertext, note.bytes)
+    }
+
+    private func voiceNote() throws -> OutgoingVoiceNote {
         var bytes = Data(repeating: 0, count: 48)
         bytes.replaceSubrange(0..<4, with: "OggS".utf8)
         bytes[26] = 1
         bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
-        let duration = 500
-        let waveform: [UInt16] = [20, 240, 35]
-        let name = "Voice note.ogg"
-        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: duration, waveform: waveform))
-        let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: name))
-        let upload = try VoiceNoteSDKUpload(note: note, provider: .groq, encrypted: false)
-        XCTAssertEqual(upload.parameters.source, .data(bytes: bytes, filename: name))
-        XCTAssertNil(upload.parameters.caption)
-        XCTAssertNil(upload.parameters.inReplyTo)
-        guard case let .voice(info, samples) = upload.kind else { return XCTFail() }
-        XCTAssertEqual(try XCTUnwrap(info.duration), 0.5, accuracy: 1e-9)
-        XCTAssertEqual(info.size, 48)
-        XCTAssertEqual(info.mimetype, "audio/ogg")
-        XCTAssertEqual(samples.map { UInt16($0 * 1024) }, waveform)
-        let extra = try XCTUnwrap(upload.parameters.extraContentJson)
-        let decoded = try JSONDecoder().decode([String: String].self, from: Data(extra.utf8))
-        XCTAssertEqual(decoded, ["filename": name, "io.atum.voice_transcription_provider": "groq"])
-        XCTAssertNil(try VoiceNoteSDKUpload(note: note, provider: nil, encrypted: true).parameters.extraContentJson)
-        let encrypted = try VoiceNoteSDKUpload(note: note, provider: .groq, encrypted: true)
-        let encryptedExtra = try XCTUnwrap(encrypted.parameters.extraContentJson)
-        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: Data(encryptedExtra.utf8)),
-                       ["io.atum.voice_transcription_provider": "groq"])
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [20, 240, 35]))
+        return try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+    }
+}
+
+private final class VoiceNoteUploadRoom: Room, @unchecked Sendable {
+    var cached: EncryptionState
+    private(set) var sends = 0
+
+    init(_ cached: EncryptionState) {
+        self.cached = cached
+        super.init(noHandle: Room.NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
+    override func membership() -> Membership { .joined }
+    override func encryptionState() -> EncryptionState { cached }
+    override func sendRaw(eventType: String, content: String) async throws -> String {
+        sends += 1
+        return "$voice"
     }
 }

@@ -1,6 +1,9 @@
 import AtumChat
+import CommonCrypto
+import CryptoKit
 import Foundation
 import MatrixRustSDK
+import Security
 
 enum VoiceNoteDestination: Equatable {
     case people
@@ -43,7 +46,21 @@ extension LiveMatrixSession {
         }
     }
 
-    func voiceNotePeopleEncryption(_ room: Room) async throws -> Bool {
+    func sendVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
+                       verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool) async throws {
+        try await VoiceNoteMatrixSend.send(
+            note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted,
+            isCurrent: isCurrent, readEncryption: { try await self.voiceNoteEncryption(room) },
+            upload: { bytes in
+                try self.runtime.requireCurrent()
+                return try await self.runtime.client.uploadMedia(
+                    mimeType: "application/octet-stream", data: bytes, progressWatcher: nil
+                )
+            }
+        )
+    }
+
+    func voiceNoteEncryption(_ room: Room) async throws -> Bool {
         guard let roomID = Self.pathSegment(room.id()) else { throw VoiceNoteMatrixError.unavailable }
         let (data, status) = try await authenticatedHomeserverRequest(
             path: "/_matrix/client/v3/rooms/\(roomID)/state/m.room.encryption"
@@ -238,27 +255,94 @@ struct VoiceNoteAssistantRoom: Sendable {
     }
 }
 
-struct VoiceNoteSDKUpload {
-    let parameters: UploadParameters
-    let kind: AttachmentKind
+enum VoiceNoteMatrixSend {
+    @MainActor
+    static func send(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
+                     verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool,
+                     readEncryption: @MainActor () async throws -> Bool,
+                     upload: @MainActor (Data) async throws -> String) async throws {
+        guard isCurrent(), room.membership() == .joined else { throw VoiceNoteMatrixError.unavailable }
+        try Task.checkCancellation()
 
-    init(note: OutgoingVoiceNote, provider: VoiceNoteProvider?, encrypted: Bool) throws {
-        var extra: [String: String] = [:]
-        if let provider { extra[VoiceNoteFormat.providerKey] = provider.rawValue }
-        // Desktop's plaintext event declares filename alongside the body. The
-        // SDK uses the filename as the body for an attachment without a caption.
-        if !encrypted { extra["filename"] = note.filename }
-        let extraJSON = extra.isEmpty ? nil : String(decoding: try JSONEncoder().encode(extra), as: UTF8.self)
-        parameters = UploadParameters(
-            source: .data(bytes: note.bytes, filename: note.filename),
-            caption: nil, formattedCaption: nil, mentions: nil, inReplyTo: nil,
-            extraContentJson: extraJSON
-        )
-        // UniFFI truncates the fractional seconds to nanoseconds. Half a
-        // nanosecond avoids a rounded-down Double losing a whole wire ms.
-        let duration = Double(note.metadata.duration) / 1000 + 0.000_000_000_5
-        let info = AudioInfo(duration: duration,
-                             size: UInt64(note.bytes.count), mimetype: VoiceNoteFormat.mimeType)
-        kind = .voice(audioInfo: info, waveform: note.metadata.sdkWaveform)
+        // Room state can change between any lookup and the upload. Only
+        // ciphertext ever reaches the media API, including on a retry.
+        let media = try VoiceNoteEncryptedMedia(note.bytes)
+        let url = try await upload(media.ciphertext)
+        let content = try media.event(note, provider: provider, url: url)
+        let encrypted = try await readEncryption()
+        guard isCurrent(), room.membership() == .joined,
+              !verifiedEncrypted || encrypted,
+              SDKTimelineSource.cachedEncryption(of: room) == encrypted else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        try Task.checkCancellation()
+        // Send the event directly so a disabled queue cannot defer the
+        // descriptor until after a later state change.
+        _ = try await room.sendRaw(eventType: "m.room.message", content: content)
+    }
+}
+
+/// Matrix encrypted attachment v2. The AES-CTR key is unique to each
+/// upload, and the IV starts with a random 64-bit nonce and a zero counter.
+private struct VoiceNoteEncryptedMedia {
+    let ciphertext: Data
+    private let key: Data
+    private let iv: Data
+
+    init(_ plaintext: Data) throws {
+        var random = [UInt8](repeating: 0, count: 40)
+        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        let key = Data(random.prefix(32))
+        let iv = Data(random.suffix(8)) + Data(repeating: 0, count: 8)
+        var cryptor: CCCryptorRef?
+        let created = key.withUnsafeBytes { keyBytes in
+            iv.withUnsafeBytes { ivBytes in
+                CCCryptorCreateWithMode(CCOperation(kCCEncrypt), CCMode(kCCModeCTR),
+                                       CCAlgorithm(kCCAlgorithmAES), CCPadding(ccNoPadding),
+                                       ivBytes.baseAddress, keyBytes.baseAddress, keyBytes.count,
+                                       nil, 0, 0, CCModeOptions(kCCModeOptionCTR_BE), &cryptor)
+            }
+        }
+        guard created == kCCSuccess, let cryptor else { throw VoiceNoteMatrixError.unavailable }
+        defer { CCCryptorRelease(cryptor) }
+
+        var ciphertext = Data(count: plaintext.count)
+        var written = 0
+        let status = ciphertext.withUnsafeMutableBytes { output in
+            plaintext.withUnsafeBytes { input in
+                CCCryptorUpdate(cryptor, input.baseAddress, input.count, output.baseAddress, output.count, &written)
+            }
+        }
+        guard status == kCCSuccess, written == plaintext.count else { throw VoiceNoteMatrixError.unavailable }
+        self.ciphertext = ciphertext
+        self.key = key
+        self.iv = iv
+    }
+
+    func event(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, url: String) throws -> String {
+        let encodedKey = Self.base64(key)
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+        var content: [String: Any] = [
+            "msgtype": "m.audio",
+            "body": note.filename,
+            "filename": note.filename,
+            "info": ["duration": note.metadata.duration, "size": note.bytes.count, "mimetype": VoiceNoteFormat.mimeType],
+            "org.matrix.msc3245.voice": [String: String](),
+            "org.matrix.msc1767.audio": ["duration": note.metadata.duration, "waveform": note.metadata.waveform],
+            "file": [
+                "url": url, "v": "v2", "iv": Self.base64(iv),
+                "key": ["alg": "A256CTR", "ext": true, "k": encodedKey, "kty": "oct", "key_ops": ["encrypt", "decrypt"]],
+                "hashes": ["sha256": Self.base64(Data(SHA256.hash(data: ciphertext)))]
+            ]
+        ]
+        if let provider { content[VoiceNoteFormat.providerKey] = provider.rawValue }
+        return String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
+    }
+
+    private static func base64(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "=", with: "")
     }
 }

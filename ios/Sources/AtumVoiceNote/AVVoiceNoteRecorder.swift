@@ -6,8 +6,8 @@ import UIKit
 public extension VoiceNoteEngine {
     /// iOS permission is app-wide. This recorder is the distinct voice-note
     /// purpose, with a local preview and no Speech framework or network input.
-    convenience init(canStart: @escaping @MainActor () -> Bool, enqueue: @escaping Send) {
-        self.init(recorder: AVVoiceNoteRecorder(), canStart: canStart, enqueue: enqueue)
+    convenience init(canStart: @escaping @MainActor () -> Bool, send: @escaping Send) {
+        self.init(recorder: AVVoiceNoteRecorder(), canStart: canStart, send: send)
     }
 }
 

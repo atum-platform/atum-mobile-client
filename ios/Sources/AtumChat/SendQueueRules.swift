@@ -51,14 +51,6 @@ public enum SendQueueRules {
         try await source.send(attachment: attachment, caption: caption, replyTo: eventID)
     }
 
-    public static func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?, verifiedEncrypted: Bool,
-                            on source: any ChatTimelineSource,
-                            canQueue: @escaping @MainActor @Sendable () -> Bool,
-                            woke: @Sendable (Wake) -> Void = { _ in }) async throws {
-        await wakeIfDisabled(source, .beforeSend, woke)
-        try await source.send(voiceNote: voiceNote, provider: provider, verifiedEncrypted: verifiedEncrypted, canQueue: canQueue)
-    }
-
     /// Rule 2, "Thử lại".
     public static func repair(_ repair: SendRepair, on source: any ChatTimelineSource,
                               woke: @Sendable (Wake) -> Void = { _ in }) async throws {

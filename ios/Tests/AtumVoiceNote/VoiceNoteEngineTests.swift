@@ -17,8 +17,8 @@ final class VoiceNoteEngineTests: XCTestCase {
             }
         }
         let otherRecorder = TestRecorder()
-        let engine = VoiceNoteEngine(recorder: recorder, microphone: microphone) { _, _ in .queued }
-        let other = VoiceNoteEngine(recorder: otherRecorder, microphone: microphone) { _, _ in .queued }
+        let engine = VoiceNoteEngine(recorder: recorder, microphone: microphone) { _, _ in .sent }
+        let other = VoiceNoteEngine(recorder: otherRecorder, microphone: microphone) { _, _ in .sent }
         let start = Task { await engine.start() }
         var entries = entered.makeAsyncIterator()
         await entries.next()
@@ -49,7 +49,7 @@ final class VoiceNoteEngineTests: XCTestCase {
     func testPermissionDenialAndCancelDuringPermissionPrompt() async {
         let recorder = TestRecorder()
         recorder.allowed = false
-        let engine = VoiceNoteEngine(recorder: recorder) { _, _ in XCTFail("Unexpected send"); return .queued }
+        let engine = VoiceNoteEngine(recorder: recorder) { _, _ in XCTFail("Unexpected send"); return .sent }
         await engine.start()
         guard case .error(.microphoneDenied, draft: nil) = engine.state else { return XCTFail() }
         XCTAssertEqual(recorder.startCount, 0)
@@ -63,7 +63,7 @@ final class VoiceNoteEngineTests: XCTestCase {
 
     func testRejectsOneFrameBelowHalfSecondAndClearsCaptureOnCancel() async throws {
         let recorder = TestRecorder()
-        let engine = VoiceNoteEngine(recorder: recorder) { _, _ in XCTFail("Unexpected send"); return .queued }
+        let engine = VoiceNoteEngine(recorder: recorder) { _, _ in XCTFail("Unexpected send"); return .sent }
         recorder.file = try makeCapture(frames: 23_999)
         await engine.start()
         guard case .recording = engine.state else { return XCTFail() }
@@ -80,7 +80,7 @@ final class VoiceNoteEngineTests: XCTestCase {
 
     func testLivePeaksAndInterruption() async {
         let recorder = TestRecorder()
-        let engine = VoiceNoteEngine(recorder: recorder) { _, _ in XCTFail("Unexpected send"); return .queued }
+        let engine = VoiceNoteEngine(recorder: recorder) { _, _ in XCTFail("Unexpected send"); return .sent }
         await engine.start()
         for index in 1...35 { recorder.update?(.meter(milliseconds: index * 80, peak: UInt16(index * 8))) }
         XCTAssertEqual(engine.elapsedMilliseconds, 2800)
@@ -95,16 +95,16 @@ final class VoiceNoteEngineTests: XCTestCase {
         XCTAssertTrue(engine.livePeaks.isEmpty)
     }
 
-    func testReviewKeepsLocalPreviewAndARefusedEnqueueCanRetryOnce() async throws {
+    func testReviewKeepsLocalPreviewAndAFailedSendCanRetryOnce() async throws {
         let recorder = TestRecorder()
         recorder.file = try makeCapture()
         var attempts = 0
-        var queued: Data?
+        var sent: Data?
         let engine = VoiceNoteEngine(recorder: recorder) { draft, _ in
             attempts += 1
             if attempts == 1 { throw TestError.refused }
-            queued = draft.bytes
-            return .queued
+            sent = draft.bytes
+            return .sent
         }
 
         await engine.start()
@@ -119,7 +119,7 @@ final class VoiceNoteEngineTests: XCTestCase {
         await engine.send()
         await engine.send()
         guard case .idle = engine.state else { return XCTFail() }
-        XCTAssertEqual(queued, draft.bytes)
+        XCTAssertEqual(sent, draft.bytes)
         XCTAssertEqual(attempts, 2)
     }
 
@@ -133,7 +133,7 @@ final class VoiceNoteEngineTests: XCTestCase {
             attempts.append(confirmed)
             guard confirmed == provider else { return .transcriptionRequired(provider) }
             accepted = true
-            return .queued
+            return .sent
         }
         await engine.start()
         await engine.stop()
@@ -152,7 +152,7 @@ final class VoiceNoteEngineTests: XCTestCase {
         XCTAssertEqual(attempts, [nil, nil, .groq, .openai])
     }
 
-    func testConcurrentSendAttemptsAndCancelCannotDuplicateTheActiveEnqueue() async throws {
+    func testConcurrentSendAttemptsAndCancelCannotDuplicateTheActiveSend() async throws {
         let recorder = TestRecorder()
         recorder.file = try makeCapture()
         let (entered, signal) = AsyncStream<Void>.makeStream()

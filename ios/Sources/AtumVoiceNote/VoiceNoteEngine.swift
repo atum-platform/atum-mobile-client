@@ -19,7 +19,7 @@ public struct VoiceNoteDraft: Sendable {
 }
 
 public enum VoiceNoteSendResult: Equatable, Sendable {
-    case queued
+    case sent
     case transcriptionRequired(VoiceNoteProvider)
     case transcriptionUnavailable
 }
@@ -63,18 +63,18 @@ public final class VoiceNoteEngine: ObservableObject {
     private let recorder: any VoiceNoteRecording
     private let microphone: MicrophoneLease
     private let canStart: @MainActor () -> Bool
-    private let enqueue: Send
+    private let sendDraft: Send
     private var generation = 0
     private var microphoneToken: MicrophoneLease.Token?
     private var finishing: Task<Void, Never>?
 
     init(recorder: any VoiceNoteRecording, microphone: MicrophoneLease? = nil,
          canStart: @escaping @MainActor () -> Bool = { true },
-         enqueue: @escaping Send) {
+         send: @escaping Send) {
         self.recorder = recorder
         self.microphone = microphone ?? .shared
         self.canStart = canStart
-        self.enqueue = enqueue
+        self.sendDraft = send
     }
 
     public func start() async {
@@ -124,8 +124,7 @@ public final class VoiceNoteEngine: ObservableObject {
         await finishing?.value
     }
 
-    /// The SDK owns a note once it queues it. Its timeline owns any later
-    /// retry. Cancel applies only while the composer still holds the draft.
+    /// A send already in flight keeps its draft until it succeeds or fails.
     public func cancel() {
         if case .sending = state { return }
         generation += 1
@@ -161,8 +160,8 @@ public final class VoiceNoteEngine: ObservableObject {
 
         state = .sending(draft)
         do {
-            switch try await enqueue(draft, provider) {
-            case .queued:
+            switch try await sendDraft(draft, provider) {
+            case .sent:
                 state = .idle
                 elapsedMilliseconds = 0
                 livePeaks = []

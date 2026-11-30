@@ -136,6 +136,7 @@ final class ComposerDictation {
         let run = generation
         state = .requesting
         Task { @MainActor [self] in
+            guard run == generation, state == .requesting else { return }
             let availability = await engine.authorize()
             guard run == generation, state == .requesting else { return }
             switch availability {

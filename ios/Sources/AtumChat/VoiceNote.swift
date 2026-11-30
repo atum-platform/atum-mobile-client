@@ -28,8 +28,7 @@ public enum VoiceNoteProvider: String, Codable, CaseIterable, Sendable {
     case deepinfra, elevenlabs, groq, local, mistral, nous, openai, xai
 }
 
-/// The same metadata as desktop's MSC1767 audio object. Media encryption and
-/// the source URL are supplied by the Matrix SDK.
+/// The same metadata as desktop's MSC1767 audio object.
 public struct VoiceNoteMetadata: Encodable, Equatable, Sendable {
     public let duration: Int
     public let waveform: [UInt16]
@@ -40,12 +39,6 @@ public struct VoiceNoteMetadata: Encodable, Equatable, Sendable {
               waveform.allSatisfy({ $0 <= VoiceNoteFormat.maximumPeak }) else { return nil }
         self.duration = duration
         self.waveform = waveform
-    }
-
-    /// The SDK's Float waveform is normalized. All integers on the desktop's
-    /// 1024 scale are exactly representable in this form.
-    public var sdkWaveform: [Float] {
-        waveform.map { Float($0) / Float(VoiceNoteFormat.maximumPeak) }
     }
 }
 

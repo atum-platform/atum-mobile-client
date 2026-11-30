@@ -186,13 +186,12 @@ final class LiveConversationStore: ConversationStore {
             && !info.context.isCompanyPrivateCos && kind != .appBot && editTarget == nil
     }
 
-    func queueVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, verifiedEncrypted: Bool,
-                        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+    func sendVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, verifiedEncrypted: Bool,
+                       room: Room, matrix: LiveMatrixSession, isCurrent: @MainActor () -> Bool) async throws {
         guard allowsVoiceNoteComposer, let controller, roomIsCurrent?() == true, isCurrent()
         else { throw VoiceNoteMatrixError.unavailable }
-        try await controller.send(voiceNote: note, provider: provider, verifiedEncrypted: verifiedEncrypted) { [weak self, weak controller] in
-            guard let self, let controller else { return false }
-            return self.allowsVoiceNoteComposer && self.controller === controller
+        try await matrix.sendVoiceNote(note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted) {
+            self.allowsVoiceNoteComposer && self.controller === controller
                 && self.roomIsCurrent?() == true && isCurrent()
         }
         typing?.messageSent()

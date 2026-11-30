@@ -3237,7 +3237,7 @@ final class LiveAppModel {
     }
 
     /// The UI asks once per open conversation. Closing the conversation
-    /// releases the recorder and any unqueued draft.
+    /// releases the recorder and any draft.
     func voiceNoteEngine(for store: LiveConversationStore) -> VoiceNoteEngine? {
         guard let destination = voiceNoteDestination(for: store) else { return nil }
         if let engine = store.voiceNoteEngine { return engine }
@@ -3247,7 +3247,7 @@ final class LiveAppModel {
                 guard let self, let store else { return false }
                 return self.appAccountGeneration == accountGeneration && self.voiceNoteDestination(for: store) == destination
             },
-            enqueue: { [weak self, weak store] draft, confirmed in
+            send: { [weak self, weak store] draft, confirmed in
                 guard let self, let store, let matrix = self.liveMatrix else {
                     throw VoiceNoteMatrixError.unavailable
                 }
@@ -3267,7 +3267,7 @@ final class LiveAppModel {
                 case .people:
                     let nonPeople = self.knownAgentAndBotUserIDs
                     try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
-                    verifiedEncrypted = try await matrix.voiceNotePeopleEncryption(room)
+                    verifiedEncrypted = try await matrix.voiceNoteEncryption(room)
                     guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
                     provider = nil
                 case let .assistant(userID):
@@ -3280,9 +3280,9 @@ final class LiveAppModel {
                     verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
                 }
                 guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
-                try await store.queueVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
-                                               isCurrent: isCurrent)
-                return .queued
+                try await store.sendVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
+                                              room: room, matrix: matrix, isCurrent: isCurrent)
+                return .sent
             }
         )
         store.voiceNoteEngine = engine

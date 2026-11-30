@@ -302,7 +302,7 @@ final class SpeechDictationEngineTests: XCTestCase {
             }
         })
         let second = rig(microphone: microphone)
-        let voice = VoiceNoteEngine(canStart: { true }, enqueue: { _, _ in .queued })
+        let voice = VoiceNoteEngine(canStart: { true }, send: { _, _ in .sent })
         let pending = Task { await first.engine.authorize() }
         var entries = entered.makeAsyncIterator()
         await entries.next()
@@ -334,6 +334,26 @@ final class SpeechDictationEngineTests: XCTestCase {
         XCTAssertNotNil(microphone.acquire())
         second.engine.cancel()
         XCTAssertEqual(second.session.deactivations, 1)
+    }
+
+    func testCancelBeforeAuthorizationTaskStartsLeavesMicrophoneAvailable() async throws {
+        let microphone = MicrophoneLease()
+        let unexpectedPermission = expectation(description: "Cancelled dictation skips permission")
+        unexpectedPermission.isInverted = true
+        let cancelled = rig(microphone: microphone, permission: {
+            unexpectedPermission.fulfill()
+            return .ready
+        })
+        let composer = ComposerDictation(engine: cancelled.engine)
+        composer.toggle(draft: { "" }, setDraft: { _ in })
+        XCTAssertEqual(composer.state, .requesting)
+        composer.cancel()
+        await fulfillment(of: [unexpectedPermission], timeout: 0.1)
+        XCTAssertEqual(composer.state, .idle)
+        let next = rig(microphone: microphone)
+        let availability = await next.engine.authorize()
+        XCTAssertEqual(availability, .ready)
+        next.engine.cancel()
     }
 
     private var endedCount: Int {
