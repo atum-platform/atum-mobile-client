@@ -52,11 +52,12 @@ import Security
     /// installation can run a fresh domain authorization. The installation
     /// marker, Matrix custody and encrypted SDK stores are never addressed.
     /// This is the recovery for an unresolved domain refresh spend.
-    public func archiveDomain(id: UUID = UUID()) throws -> Int {
-        let domain = try relabel(Self.domain, to: Self.domainArchiveService, id: id)
+    public func archiveDomain(id: UUID = UUID(), revocations: OIDCRevocationJournal? = nil) throws -> Int {
+        let domain = try relabel(Self.domain, to: Self.domainArchiveService, id: id, pendingRevocation: revocations != nil)
         guard try inventory(Self.domain).isEmpty else {
             throw OIDCGrantFailure.storageUnavailable
         }
+        if let revocations { try? collectRevocations(using: revocations) }
         return domain
     }
 
@@ -84,14 +85,64 @@ import Security
     /// nothing is left to block a fresh sign-in. Throws `storageUnavailable`
     /// on any Keychain or file failure; what already moved stays moved, and
     /// nothing is ever lost.
-    public func archive(id: UUID = UUID()) throws -> Receipt {
-        let matrix = try relabel(Self.matrix, to: Self.matrixArchiveService, id: id)
-        let domain = try relabel(Self.domain, to: Self.domainArchiveService, id: id)
+    public func archive(id: UUID = UUID(), revocations: OIDCRevocationJournal? = nil) throws -> Receipt {
+        let lease = try revocations.map { _ in try MatrixRefreshLease.acquire() }
+        defer { withExtendedLifetime(lease) {} }
+        let matrix = try relabel(Self.matrix, to: Self.matrixArchiveService, id: id, pendingRevocation: revocations != nil)
+        let domain = try relabel(Self.domain, to: Self.domainArchiveService, id: id, pendingRevocation: revocations != nil)
         let markers = try marker.archiveForSignInAgain(id: id) ? 1 : 0
         guard try survivors().isEmpty, try marker.load() == nil else {
             throw MatrixCustodyFailure.storageUnavailable
         }
+        if let revocations { try? collectRevocations(using: revocations) }
         return Receipt(matrixRecords: matrix, domainRecords: domain, installationMarkers: markers)
+    }
+
+    private static let pendingPrefix = "pending-revocation."
+
+    /// The label survives a process exit between the local move and journal
+    /// transfer. Historical archives have no cleanup authorization flag.
+    public func collectRevocations(using journal: OIDCRevocationJournal) throws {
+        for (location, isMatrix) in [
+            (Location(service: Self.matrixArchiveService, accessGroup: Self.matrix.accessGroup), true),
+            (Location(service: Self.domainArchiveService, accessGroup: Self.domain.accessGroup), false)
+        ] {
+            for item in try inventory(location) {
+                guard let account = item[kSecAttrAccount as String] as? String,
+                      account.hasPrefix(Self.pendingPrefix) else { continue }
+                let exact = exactQuery(location, account: account, attributes: item)
+                let newAccount = String(account.dropFirst(Self.pendingPrefix.count))
+                try collectGrant(exact, from: item, archivedAccount: newAccount, matrix: isMatrix, using: journal)
+                guard operations.update(exact, attributes: [kSecAttrAccount as String: newAccount]) == errSecSuccess else {
+                    throw MatrixCustodyFailure.storageUnavailable
+                }
+            }
+        }
+    }
+
+    private func collectGrant(_ exact: [String: Any], from attributes: [String: Any], archivedAccount: String,
+                              matrix: Bool, using journal: OIDCRevocationJournal) throws {
+        let expectedProtection = matrix ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let source = archivedAccount.split(separator: ".", maxSplits: 2).last.map(String.init)
+        let generation = source.flatMap(UUID.init(uuidString:))
+        guard (attributes[kSecAttrSynchronizable as String] as? Bool ?? false) == false,
+              attributes[kSecAttrAccessible as String] as? String == expectedProtection as String,
+              matrix ? source == MatrixCustodyRecord.account : generation != nil else {
+            journal.recordUnknownCustody()
+            return
+        }
+        var read = exact
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        read[kSecReturnData as String] = true
+        let (status, result) = operations.copy(read)
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw MatrixCustodyFailure.storageUnavailable
+        }
+        guard let grant = try? OIDCRevocationGrant.fromCustody(data, matrix: matrix, generation: generation) else {
+            journal.recordUnknownCustody()
+            return
+        }
+        try journal.enqueue(grant)
     }
 
     private struct Location { let service, accessGroup: String }
@@ -124,20 +175,22 @@ import Security
 
     /// One `SecItemUpdate` per item, addressed exactly (its account and
     /// synchronization), changing only its service and account.
-    private func relabel(_ location: Location, to archiveService: String, id: UUID) throws -> Int {
+    private func exactQuery(_ location: Location, account: String, attributes: [String: Any]) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: location.service,
+         kSecAttrAccount as String: account,
+         kSecAttrAccessGroup as String: location.accessGroup,
+         kSecAttrSynchronizable as String: attributes[kSecAttrSynchronizable as String] as? Bool ?? false,
+         kSecUseDataProtectionKeychain as String: true]
+    }
+
+    private func relabel(_ location: Location, to archiveService: String, id: UUID, pendingRevocation: Bool) throws -> Int {
         let items = try inventory(location)
         for (index, item) in items.enumerated() {
             let account = item[kSecAttrAccount as String] as? String ?? ""
-            let synchronizable = item[kSecAttrSynchronizable as String] as? Bool ?? false
-            let exact: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: location.service,
-                kSecAttrAccount as String: account,
-                kSecAttrAccessGroup as String: location.accessGroup,
-                kSecAttrSynchronizable as String: synchronizable,
-                kSecUseDataProtectionKeychain as String: true,
-            ]
-            let label = "\(id.uuidString).\(index).\(account)"
+            let exact = exactQuery(location, account: account, attributes: item)
+            let prefix = pendingRevocation ? Self.pendingPrefix : ""
+            let label = "\(prefix)\(id.uuidString).\(index).\(account)"
             let status = operations.update(exact, attributes: [kSecAttrService as String: archiveService,
                                                                kSecAttrAccount as String: label])
             guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }

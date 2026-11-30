@@ -83,7 +83,9 @@ final class OIDCSignInTests: XCTestCase {
         var betaFeatures: Bool?
         var denyDomain = false, revokeStatus = 200
         var domainMeReply: MASProtocol.Reply?
+        var whoamiReply: MASProtocol.Reply?
         var onMe: (() -> Void)?
+        var onRevoke: (() -> Void)?
         var beforeDomainCallback: (() throws -> Void)?
         let principal = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         init(directory: URL) throws {
@@ -129,8 +131,8 @@ final class OIDCSignInTests: XCTestCase {
             item[kSecValueData as String] = try JSONEncoder().encode(ticket.envelope)
             return item
         }
-        func coordinator() -> OIDCSignIn {
-            OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: transport) { [self] flow in
+        func coordinator(revocations: OIDCRevocationJournal? = nil) -> OIDCSignIn {
+            OIDCSignIn(clients: clients, metadata: metadata, flows: flows, transport: transport, revocations: revocations) { [self] flow in
                 issued.append(flow)
                 if flow.kind == .domain && denyDomain { throw OIDCFailure.authorizationDenied }
                 let now = Int64(Date().timeIntervalSince1970)
@@ -153,13 +155,14 @@ final class OIDCSignInTests: XCTestCase {
                 meFields["betaFeatures"] = betaFeatures
                 let me = try JSONSerialization.data(withJSONObject: meFields)
                 let tokenURL = metadata.tokenEndpoint, keysURL = metadata.jwksURI, revokeURL = metadata.revocationEndpoint
-                let status = revokeStatus, meReply = domainMeReply, observedMe = onMe
+                let status = revokeStatus, meReply = domainMeReply, observedMe = onMe, whoamiReply = self.whoamiReply
+                let observedRevoke = onRevoke
                 MASProtocol.state.handler = { request in
                     if request.url == tokenURL { return .json(response) }
                     if request.url == keysURL { return .json(keys) }
-                    if request.url == MatrixAuthenticatedDevice.whoamiURL { return .json(whoami) }
+                    if request.url == MatrixAuthenticatedDevice.whoamiURL { return whoamiReply ?? .json(whoami) }
                     if request.url == MASHTTP.domainMeURL { observedMe?(); return meReply ?? .json(me) }
-                    if request.url == revokeURL { return .init(status: status, headers: [:]) }
+                    if request.url == revokeURL { observedRevoke?(); return .init(status: status, headers: [:]) }
                     return .init(status: 404)
                 }
                 if flow.kind == .domain { try beforeDomainCallback?() }
@@ -168,6 +171,73 @@ final class OIDCSignInTests: XCTestCase {
                 return try flows.consume(callback.url!, expectedState: flow.state)
             }
         }
+    }
+
+    @MainActor func testTemporaryIdentityFailureRetainsVerifiedBindingAcrossRelaunchAndRotation() async throws {
+        let fixture = try Fixture(directory: directory())
+        fixture.domainMeReply = .init(status: 503)
+        let signIn = fixture.coordinator()
+        let matrix = fixture.custodyTicket(phase: .ready)
+        let store = fixture.store()
+        do {
+            _ = try await signIn.domain(matrix: matrix, installation: fixture.installation, store: store)
+            XCTFail("Unavailable /me bound account")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+        XCTAssertEqual(try store.load()?.phase, .ready)
+        XCTAssertThrowsError(try store.resume(installation: fixture.marker))
+
+        // Advance the persisted grant's expiry without delaying the test.
+        let original = try XCTUnwrap(store.load())
+        try store.save(OIDCStoredGrant(generation: original.generation, issuer: original.issuer,
+            clientID: original.clientID, subject: original.subject, accessToken: original.accessToken,
+            refreshToken: original.refreshToken, expiresAt: Date(timeIntervalSince1970: 100), phase: .ready, attempt: nil))
+        let renewed = Data(#"{"token_type":"Bearer","access_token":"synthetic-rotated-access","refresh_token":"synthetic-rotated-refresh","expires_in":120}"#.utf8)
+        MASProtocol.state.reset()
+        MASProtocol.state.handler = { request in
+            if request.url == MASHTTP.domainMeURL { return .init(status: 503) }
+            return .json(renewed)
+        }
+        let relaunch = fixture.store()
+        do {
+            _ = try await fixture.coordinator().domain(matrix: matrix, installation: fixture.installation, store: relaunch)
+            XCTFail("Unavailable /me bound account")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+        XCTAssertEqual(try relaunch.load()?.refreshToken, "synthetic-rotated-refresh")
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [fixture.metadata.tokenEndpoint, MASHTTP.domainMeURL])
+
+        let me = try JSONSerialization.data(withJSONObject: ["issuer": fixture.metadata.issuer,
+            "subject": "synthetic-subject", "principal": fixture.principal])
+        MASProtocol.state.reset()
+        MASProtocol.state.handler = { request in
+            XCTAssertEqual(request.url, MASHTTP.domainMeURL)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-rotated-access")
+            return .json(me)
+        }
+        let rebound = try await fixture.coordinator().domain(matrix: matrix, installation: fixture.installation,
+                                                             store: fixture.store())
+        XCTAssertEqual(rebound.binding.principal.rawValue, fixture.principal)
+        XCTAssertEqual(fixture.issued.count, 1)
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [MASHTTP.domainMeURL])
+    }
+
+    @MainActor func testMatrixDeliveryIsJournaledWhenWhoamiFailsBeforeCustody() async throws {
+        let fixture = try Fixture(directory: directory())
+        let storage = OIDCRevocationTests.Keychain()
+        fixture.whoamiReply = .init(status: 503)
+        fixture.revokeStatus = 503
+        let attempted = expectation(description: "Both failed-creation credentials reached revoke")
+        attempted.expectedFulfillmentCount = 2
+        fixture.onRevoke = { attempted.fulfill() }
+        do {
+            _ = try await fixture.coordinator(revocations: OIDCRevocationJournal(operations: storage))
+                .matrix(deviceID: "P2-DEVICE", sessionReader: fixture.reader())
+            XCTFail("Unavailable whoami admitted Matrix custody")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+        let grant = try XCTUnwrap(storage.grants.first)
+        XCTAssertEqual(grant.clientID, fixture.clients.matrix)
+        XCTAssertEqual(grant.refreshToken, "p2-refresh-" + fixture.clients.matrix)
+        XCTAssertEqual(grant.accessToken, "p2-access-" + fixture.clients.matrix)
+        await fulfillment(of: [attempted], timeout: 2)
     }
 
     private func directory() throws -> URL {

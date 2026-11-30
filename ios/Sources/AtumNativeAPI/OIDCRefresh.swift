@@ -4,9 +4,46 @@ public enum OIDCGrantFailure: Error, Equatable {
     case storageUnavailable, reauthenticationRequired, refreshInterrupted, invalidResponse, invalidIdentity
 }
 
+/// Only closed OAuth codes and bounded timing leave the token transport.
+public struct OIDCRefreshFailure: Error, Equatable, Sendable {
+    public enum Dispatch: String, Sendable { case notSent, uncertain, responded }
+    public enum Stage: String, Sendable { case token, jwks, retryWindow }
+    public enum OAuthCode: String, Sendable {
+        case invalidGrant = "invalid_grant"
+        case invalidClient = "invalid_client"
+        case invalidRequest = "invalid_request"
+        case unauthorizedClient = "unauthorized_client"
+        case unsupportedGrantType = "unsupported_grant_type"
+        case invalidScope = "invalid_scope"
+        case serverError = "server_error"
+        case temporarilyUnavailable = "temporarily_unavailable"
+    }
+
+    public let dispatch: Dispatch
+    public let stage: Stage
+    public let status: Int?
+    public let oauthCode: OAuthCode?
+    public let retryAfterSeconds: Int?
+
+    init(_ dispatch: Dispatch, stage: Stage = .token, status: Int? = nil,
+         oauthCode: OAuthCode? = nil, retryAfterSeconds: Int? = nil) {
+        self.dispatch = dispatch
+        self.stage = stage
+        self.status = status.flatMap { (100...599).contains($0) ? $0 : nil }
+        self.oauthCode = oauthCode
+        self.retryAfterSeconds = retryAfterSeconds.map { min(600, max(0, $0)) }
+    }
+
+    public var refusesGrant: Bool { stage == .token && status == 400 && oauthCode == .invalidGrant }
+    var canRecoverLostResponse: Bool {
+        stage == .jwks || dispatch == .uncertain || (status.map { (400...599).contains($0) } == true && !refusesGrant)
+    }
+}
+
 /// Secret-bearing token endpoint response. Decode errors carry no raw data.
 public struct OIDCTokenResponse: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    public let accessToken, refreshToken: String
+    public let accessToken: String
+    public let refreshToken: String?
     public let idToken: String?
     public let expiresIn: Int64
     public let scope: String?
@@ -21,15 +58,16 @@ public struct OIDCTokenResponse: Sendable, CustomStringConvertible, CustomDebugS
         } catch { throw OIDCGrantFailure.invalidResponse }
     }
     private struct Payload: Decodable {
-        let access, refresh: String
-        let id, scope: String?
+        let access: String
+        let refresh, id, scope: String?
         let expires: Int64
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
             guard try c.string("token_type", minimum: 1, maximum: 32).lowercased() == "bearer" else { throw OIDCGrantFailure.invalidResponse }
             access = try c.string("access_token", minimum: 1, maximum: 8192)
-            refresh = try c.string("refresh_token", minimum: 1, maximum: 8192)
-            guard [access, refresh].allSatisfy({ !$0.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) }) else { throw OIDCGrantFailure.invalidResponse }
+            refresh = try c.contains(Field("refresh_token")) ?
+                c.string("refresh_token", minimum: 1, maximum: 8192) : nil
+            guard [access, refresh].compactMap({ $0 }).allSatisfy({ !$0.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) }) else { throw OIDCGrantFailure.invalidResponse }
             expires = try c.integer("expires_in", minimum: 1)
             id = try c.optional("id_token"); scope = try c.optional("scope")
             guard id.map({ (1...98_304).contains($0.utf8.count) }) ?? true,
@@ -48,6 +86,10 @@ public struct OIDCStoredGrant: Codable, Sendable, Equatable, CustomStringConvert
     public let expiresAt: Date
     public let phase: Phase
     public let attempt: UUID?
+    /// Present only when a lost MAS response can be recovered. Older spending
+    /// records and a proven refusal have no replay authority.
+    var retryAt: Date? = nil
+    var canResumeRefresh: Bool { phase == .ready || retryAt != nil }
     public var description: String { "OIDCStoredGrant(<secrets redacted>)" }
     public var debugDescription: String { description }
 }
@@ -111,13 +153,17 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         initialResponse = grant.response
     }
 
-    public init(resuming resume: OIDCDomainResume) throws {
-        guard let record = try resume.store.load(), record == resume.record, record.phase == .ready else {
+    public convenience init(resuming resume: OIDCDomainResume) throws {
+        try self.init(store: resume.store, metadata: resume.metadata, record: resume.record, expectedScope: "openid")
+    }
+
+    init(store: any OIDCGrantStore, metadata: MASMetadata, record: OIDCStoredGrant, expectedScope: String) throws {
+        guard try store.load() == record, record.canResumeRefresh else {
             throw OIDCGrantFailure.reauthenticationRequired
         }
-        store = resume.store; metadata = resume.metadata; generation = record.generation
-        clientID = record.clientID; subject = record.subject; expectedScope = "openid"
-        initialResponse = nil // Relaunch can never reinstall the original token.
+        self.store = store; self.metadata = metadata; generation = record.generation
+        clientID = record.clientID; subject = record.subject; self.expectedScope = expectedScope
+        initialResponse = nil
     }
 
     public init(resuming resume: OIDCDriveResume) throws {
@@ -139,7 +185,7 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
     public init(resuming resume: OIDCMatrixResume) throws {
         cancelOnCallerCancellation = resume.cancelOnCallerCancellation
         guard let record = try resume.store.load(), record == resume.record,
-              record.phase == .ready else {
+              record.canResumeRefresh else {
             throw OIDCGrantFailure.reauthenticationRequired
         }
         store = resume.store; metadata = resume.metadata; generation = record.generation
@@ -150,11 +196,7 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
 
     public func install(now: Date) throws {
         guard flight == nil else { throw OIDCGrantFailure.storageUnavailable }
-        guard let response = initialResponse else { throw OIDCGrantFailure.invalidIdentity }
-        try checkScope(response)
-        let record = OIDCStoredGrant(generation: generation, issuer: metadata.issuer, clientID: clientID, subject: subject,
-            accessToken: response.accessToken, refreshToken: response.refreshToken,
-            expiresAt: try expiry(response, now: now), phase: .ready, attempt: nil)
+        let record = try initialRecord(now: now)
         do {
             if let existing = try store.load() {
                 // Repeated initial installation cannot undo a rotated/spent token.
@@ -166,13 +208,23 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         catch { throw OIDCGrantFailure.storageUnavailable }
     }
 
+    func initialRecord(now: Date) throws -> OIDCStoredGrant {
+        guard let response = initialResponse, let refreshToken = response.refreshToken else {
+            throw OIDCGrantFailure.invalidIdentity
+        }
+        try checkScope(response)
+        return OIDCStoredGrant(generation: generation, issuer: metadata.issuer, clientID: clientID, subject: subject,
+            accessToken: response.accessToken, refreshToken: refreshToken,
+            expiresAt: try expiry(response, now: now), phase: .ready, attempt: nil)
+    }
+
     public func accessToken(now: Date, minimumValidity: TimeInterval = 0, preflight: @escaping Preflight = {},
                             exchange: @escaping Exchange) async throws -> String {
         try Task.checkCancellation()
         if let flight { return try await flight.task.value }
         let current = try load()
-        guard current.phase == .ready else { throw OIDCGrantFailure.reauthenticationRequired }
-        if current.expiresAt > now.addingTimeInterval(minimumValidity) { return current.accessToken }
+        guard current.canResumeRefresh else { throw OIDCGrantFailure.reauthenticationRequired }
+        if current.phase == .ready, current.expiresAt > now.addingTimeInterval(minimumValidity) { return current.accessToken }
         return try await startRefresh(expected: current, now: now, preflight: preflight, exchange: exchange)
     }
 
@@ -185,6 +237,12 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         guard flight == nil, let current = try? load(), current.phase == .ready,
               current.expiresAt > now.addingTimeInterval(minimumValidity) else { return nil }
         return current.accessToken
+    }
+
+    public func stopRefreshForLocalTeardown() async {
+        guard let task = flight?.task else { return }
+        task.cancel()
+        _ = try? await task.value
     }
 
     /// Explicit 401 retry uses this even before the response-derived expiry.
@@ -217,29 +275,42 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         defer { withExtendedLifetime(lease) {} }
         let current = try load()
         guard current == expected else { throw MatrixRefreshFailure.recordChanged }
-        guard current.phase == .ready else { throw OIDCGrantFailure.reauthenticationRequired }
-        // Match Matrix renewal: prove the issuer is reachable before writing
-        // the one-way spending journal. This avoids stranding a ready grant on
-        // an already-offline phone; ambiguity after the refresh request starts
-        // still remains closed and requires domain-only reauthorization.
+        guard current.canResumeRefresh else { throw OIDCGrantFailure.reauthenticationRequired }
+        if let retryAt = current.retryAt, retryAt > now {
+            let remaining = min(600, retryAt.timeIntervalSince(now))
+            throw OIDCRefreshFailure(.notSent, stage: .retryWindow, retryAfterSeconds: Int(remaining.rounded(.up)))
+        }
         try await preflight()
         try Task.checkCancellation()
         guard try load() == current else { throw MatrixRefreshFailure.recordChanged }
+        // Clear replay authority while dispatch is in flight. A crash at an
+        // unclassified boundary still fails closed, as do legacy journals.
         let pending = OIDCStoredGrant(generation: generation, issuer: current.issuer, clientID: clientID, subject: subject,
             accessToken: current.accessToken, refreshToken: current.refreshToken, expiresAt: current.expiresAt,
             phase: .spending, attempt: UUID())
-        // Write/readback must precede spending. A relaunch refuses this record.
+        // Write/readback must precede spending.
         try persist(pending)
-        var request = URLRequest(url: metadata.tokenEndpoint)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = OIDCForm.encode([("grant_type", "refresh_token"), ("client_id", clientID), ("refresh_token", current.refreshToken)])
         let reply: OIDCRefreshReply
-        do { reply = try await exchange(request) }
-        catch { throw OIDCGrantFailure.reauthenticationRequired } // Never retry an unresolved spend.
+        let dispatchStarted = Date()
+        do {
+            reply = try await exchange(Self.request(metadata: metadata, clientID: clientID, token: current.refreshToken))
+        } catch let failure as OIDCRefreshFailure {
+            if failure.refusesGrant { throw failure }
+            if failure.dispatch == .notSent {
+                try replace(pending, with: current)
+            } else if failure.canRecoverLostResponse && metadata.issuer == MASProduction.issuer &&
+                        clientID != MASPublicClients.drive {
+                // MAS v1.24.0 replaces a lost successor only while neither
+                // successor credential has been used. No reply has left here.
+                var recovering = pending
+                recovering.retryAt = now.addingTimeInterval(
+                    max(0, Date().timeIntervalSince(dispatchStarted)) + Double(max(30, failure.retryAfterSeconds ?? 0))
+                )
+                try replace(pending, with: recovering)
+            }
+            throw failure
+        } catch { throw OIDCGrantFailure.reauthenticationRequired }
         try checkScope(reply.response)
-        guard reply.response.refreshToken != current.refreshToken else { throw OIDCGrantFailure.invalidResponse }
         if let token = reply.response.idToken {
             do {
                 try OIDCVerifier.verifyRefresh(token, jwks: reply.jwks, issuer: current.issuer, audience: clientID,
@@ -247,15 +318,28 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
             } catch { throw OIDCGrantFailure.invalidResponse }
         }
         let updated = OIDCStoredGrant(generation: generation, issuer: current.issuer, clientID: clientID, subject: subject,
-            accessToken: reply.response.accessToken, refreshToken: reply.response.refreshToken,
+            accessToken: reply.response.accessToken, refreshToken: reply.response.refreshToken ?? current.refreshToken,
             expiresAt: try expiry(reply.response, now: now), phase: .ready, attempt: nil)
         // Sign-out/replacement during the await cannot be undone by this reply.
+        try replace(pending, with: updated)
+        return updated.accessToken
+    }
+
+    static func request(metadata: MASMetadata, clientID: String, token: String) -> URLRequest {
+        var request = URLRequest(url: metadata.tokenEndpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = OIDCForm.encode([("grant_type", "refresh_token"), ("client_id", clientID), ("refresh_token", token)])
+        return request
+    }
+
+    private func replace(_ pending: OIDCStoredGrant, with updated: OIDCStoredGrant) throws {
         do {
             guard try store.load() == pending else { throw OIDCGrantFailure.reauthenticationRequired }
         } catch let error as OIDCGrantFailure { throw error }
         catch { throw OIDCGrantFailure.storageUnavailable }
         try persist(updated)
-        return updated.accessToken // The first exposure of the new credential.
     }
     private func load() throws -> OIDCStoredGrant {
         do {
