@@ -60,6 +60,120 @@ final class MatrixSecurityTests: XCTestCase {
         try await exerciseSDKOAuthCallback(mismatchedEndpoint: false)
     }
 
+    func testCombinedSDKSignInCanRetryRefusalAndReoffersAccountChoiceAfterSignOut() async throws {
+        let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
+        let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let sdk = try await ClientBuilder().homeserverUrl(url: endpoint)
+            .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh().build()
+        let sdkMetadata = MASMetadata(issuer: issuer.absoluteString,
+            authorizationEndpoint: issuer.appendingPathComponent("authorize"),
+            tokenEndpoint: issuer.appendingPathComponent("token"), jwksURI: issuer.appendingPathComponent("keys"),
+            revocationEndpoint: issuer.appendingPathComponent("revoke"), signingAlgorithms: ["ES256"])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = OIDCInstallationMarker(testDirectory: root.appendingPathComponent("identity"))
+        let directories = MatrixStoreDirectory(testRoot: root.appendingPathComponent("matrix"))
+        let lock = root.appendingPathComponent("refresh.lock")
+        let keychain = FixtureSignOutKeychain()
+        let revocations = OIDCRevocationJournal(operations: keychain)
+        let exchanges = MatrixSDKExchangeStore(operations: keychain)
+        let archive = StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock)
+        let signOut = LocalSignOutCoordinator(marker: marker, directories: directories, keychain: keychain,
+            journalDirectory: root.appendingPathComponent("signout"), revocations: revocations)
+        let script = try AuthStageTransport()
+        script.setOnline(true)
+        let productionClients = try MASProduction.clients(combinedMatrixGrant: true)
+        let metadata = try await MASProduction.metadata(using: script.transport)
+        var states = Set<String>()
+        var challenges = Set<String>()
+        var devices = Set<String>()
+        var attempts = 0
+        let fixture = LiveAppModel.AuthFixture(transport: script.transport,
+            reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
+            stores: { generation, clients, metadata in
+                (MatrixSessionKeychain(generation: generation, clients: clients, metadata: metadata,
+                                       operations: keychain, refreshLockURL: lock),
+                 OIDCDomainKeychain(generation: generation, clients: clients, metadata: metadata, operations: keychain))
+            },
+            signIn: { _, _ in preconditionFailure("Combined sign-in attempted legacy browser authorization") },
+            prepare: { prepared, store, reader, onReadyWrite in
+                let paths = try directories.createPrepared(generation: prepared.generation)
+                for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+                    try Data([1]).write(to: paths.data.appendingPathComponent(name))
+                }
+                let client = try await self.fixtureClient(endpoint, device: prepared.session.deviceID,
+                                                          autoCrossSigning: false, oauth: true)
+                let encryption = client.encryption()
+                await encryption.waitForE2eeInitializationTasks()
+                let curve = await encryption.curve25519Key(), ed = await encryption.ed25519Key()
+                let ready = try store.commitPrepared(prepared, marker: marker, curve25519: XCTUnwrap(curve),
+                                                      ed25519: XCTUnwrap(ed), onReadyWrite: onReadyWrite)
+                return try MatrixLiveRuntime(loopbackClient: client, ticket: ready, reader: reader, sessionStore: store,
+                    recoverySaveStore: MatrixRecoverySaveStore(ticket: ready, operations: keychain),
+                    recoveryOperations: MatrixRecoveryOperationGate(), marker: marker)
+            },
+            resume: { _, _, _, _ in throw MatrixCustodyFailure.recoveryRequired })
+        let model = LiveAppModel(marker: marker, recovery: MatrixRecoveryKeychain(operations: keychain),
+            localSignOut: signOut, strandedArchive: archive, authFixture: fixture, oidcRevocations: revocations,
+            sdkMatrixLoginPilot: true, combinedSDKGrantFixture: { request, custody in
+                attempts += 1
+                XCTAssertEqual(request.clientID, productionClients.matrix)
+                XCTAssertTrue(request.ephemeral)
+                let authorization = try await request.makeAuthorization(on: sdk, metadata: sdkMetadata)
+                let (url, state) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
+                    deviceID: request.deviceID, endpoint: sdkMetadata.authorizationEndpoint)
+                await sdk.abortOauthAuth(authorizationData: authorization)
+                let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                let fields = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+                XCTAssertEqual(fields["prompt"], "select_account")
+                XCTAssertNil(fields["login_hint"])
+                XCTAssertEqual(fields["scope"],
+                    "openid urn:matrix:client:api:* urn:matrix:client:device:\(request.deviceID) urn:atum:account")
+                XCTAssertEqual(fields["code_challenge_method"], "S256")
+                XCTAssertTrue(states.insert(state).inserted)
+                XCTAssertTrue(devices.insert(request.deviceID).inserted)
+                XCTAssertTrue(challenges.insert(try XCTUnwrap(fields["code_challenge"])).inserted)
+
+                try script.prepareCombinedProof(clients: productionClients, device: request.deviceID,
+                                                meStatus: attempts == 1 ? 401 : 200)
+                let access = "fixture-combined-access-\(attempts)"
+                let refresh = "fixture-combined-refresh-\(attempts)"
+                let pending = try self.pendingExchange(attempt: custody.attemptID, metadata: metadata, clientID: request.clientID)
+                try await custody.write(attemptId: pending.attemptId, exchange: pending)
+                try await custody.stage(attemptId: pending.attemptId, accessToken: access, refreshToken: refresh)
+                try await custody.write(attemptId: pending.attemptId, exchange: nil)
+                return MatrixSDKGrant(accessToken: access, refreshToken: refresh, userID: "@me:example.org",
+                    deviceID: request.deviceID, homeserver: MatrixAuthenticatedDevice.homeserver, clientID: request.clientID)
+            }, sdkMatrixExchanges: exchanges)
+        let reader = fixture.reader(productionClients, metadata)
+        await model.bootstrap()
+        await model.signIn()
+        XCTAssertEqual(model.stage, .unavailable)
+        XCTAssertNoThrow(try reader.requireAbsent())
+        XCTAssertNotNil(try marker.load())
+        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.matrixBindingURL), 0)
+        let needsConfirmation = await model.retryFromStatus()
+        XCTAssertFalse(needsConfirmation)
+        for attempt in 2...3 {
+            XCTAssertEqual(attempts, attempt)
+            guard case .signedIn = model.stage else { return XCTFail("Combined sign-in failed") }
+            XCTAssertEqual(try reader.loadCurrent().session.accessToken, "fixture-combined-access-\(attempt)")
+            XCTAssertTrue(keychain.values(service: OIDCDomainKeychain.service).isEmpty)
+            guard case .signedOut = await model.signOut(confirmedRecoverySaved: false) else {
+                return XCTFail("Combined sign-out failed")
+            }
+            XCTAssertNoThrow(try reader.requireAbsent())
+            XCTAssertNil(try marker.load())
+            XCTAssertNil(try exchanges.pending())
+            if attempt == 2 { await model.signIn() }
+        }
+        XCTAssertEqual(model.stage, .signedOut(nil))
+        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.matrixBindingURL), 2)
+    }
+
     private func exerciseSDKOAuthCallback(mismatchedEndpoint: Bool) async throws {
         let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
         let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)
@@ -1606,6 +1720,14 @@ private final class AuthStageTransport {
                 withJSONObject: ["user_id": mismatch ? "@different:example.org" : "@me:example.org",
                                  "device_id": device])),
             URL(string: issuer + "revoke")!: .init(status: 503)
+        ])
+    }
+
+    func prepareCombinedProof(clients: MASPublicClients, device: String, meStatus: Int) throws {
+        try prepareSDKProof(clients: clients, device: device, status: 200, mismatch: false)
+        AuthStageProtocol.install([
+            MASHTTP.domainMeURL: .init(status: meStatus, body: try domainIdentity()),
+            URL(string: issuer + "revoke")!: .init(status: 200)
         ])
     }
 

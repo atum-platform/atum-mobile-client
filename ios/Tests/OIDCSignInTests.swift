@@ -628,6 +628,15 @@ final class OIDCSignInTests: XCTestCase {
         let after = try await domain.authorize(forceRefresh: false)
         XCTAssertEqual(after, rotated)
         XCTAssertEqual(try reader.loadCurrent().session.accessToken, rotated)
+        let drive = try DriveClient(serverURL: XCTUnwrap(URL(string: "https://drive.atum.test")),
+                                    domainClient: domain, protocolClasses: [MASProtocol.self])
+        MASProtocol.state.handler = { request in
+            XCTAssertEqual(request.url?.path, "/graph/v1.0/me/drives")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + rotated)
+            return .json(Data(#"{"value":[{"id":"fixture-drive","name":"Personal","driveType":"personal"}]}"#.utf8))
+        }
+        let personal = try await drive.personalDrive()
+        XCTAssertEqual(personal.id, "fixture-drive")
 
         let journal = OIDCRevocationJournal(operations: keychain)
         let archive = StrandedSessionArchive(marker: fixture.marker, operations: keychain, refreshLockURL: lock)
