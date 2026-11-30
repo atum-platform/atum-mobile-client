@@ -19,6 +19,7 @@ public enum MobileMatrixSessionKeepAlivePolicy {
 
     public enum Step: Equatable, Sendable {
         case renewNow
+        case rebuildStored
         case wait(seconds: TimeInterval)
     }
 
@@ -34,8 +35,8 @@ public enum MobileMatrixSessionKeepAlivePolicy {
     }
 
     /// What the foreground keep-alive does next.
-    public static func nextStep(expiresAt: Date, now: Date, lastAttemptAt: Date?) -> Step {
-        let remaining = expiresAt.timeIntervalSince(now)
+    public static func nextStep(expiresAt: Date, now: Date, lastAttemptAt: Date?, hasReadySuccessor: Bool = false) -> Step {
+        let remaining = hasReadySuccessor ? 0 : expiresAt.timeIntervalSince(now)
         guard remaining.isFinite else { return .renewNow }
         if remaining > refreshLeadSeconds {
             return .wait(seconds: max(minimumWaitSeconds, remaining - refreshLeadSeconds))
@@ -46,7 +47,7 @@ public enum MobileMatrixSessionKeepAlivePolicy {
                 return .wait(seconds: max(minimumWaitSeconds, attemptSpacingSeconds - elapsed))
             }
         }
-        return .renewNow
+        return hasReadySuccessor ? .rebuildStored : .renewNow
     }
 
     /// A session that reported itself invalid is renewed automatically only

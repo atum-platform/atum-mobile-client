@@ -531,7 +531,7 @@ import Security
 public struct OIDCRestoredAccount: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     public let issuer, subject: String
     public let principal: NativeID
-    fileprivate init(issuer: String, subject: String, principal: NativeID) { self.issuer = issuer; self.subject = subject; self.principal = principal }
+    init(issuer: String, subject: String, principal: NativeID) { self.issuer = issuer; self.subject = subject; self.principal = principal }
     public var description: String { "OIDCRestoredAccount(<identity redacted>)" }
     public var debugDescription: String { description }
     public func reconcile(_ me: OIDCMe) throws {
