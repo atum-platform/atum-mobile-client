@@ -533,6 +533,123 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertThrowsError(try store.resume(marker: fixture.marker))
     }
 
+    func testCombinedGrantSelectsClientAndExactScope() throws {
+        let legacy = try MASProduction.clients(combinedMatrixGrant: false)
+        let combined = try MASProduction.clients(combinedMatrixGrant: true)
+        XCTAssertEqual(legacy.matrix, "01M4AFFPZ5299GNAEJFKC5HAF8")
+        XCTAssertEqual(combined.matrix, "01MDQW96M08CJ0D1ZS9C69PAMX")
+        XCTAssertEqual(legacy.domain, combined.domain)
+        XCTAssertEqual(MASProduction.combinedScopes(deviceID: "FIXTUREDEVICE"),
+                       "openid urn:matrix:client:api:* urn:matrix:client:device:FIXTUREDEVICE urn:atum:account")
+        let endpoint = try XCTUnwrap(URL(string: "https://auth.example/authorize"))
+        let raw = endpoint.absoluteString + "?client_id=" + combined.matrix
+            + "&redirect_uri=https%3A%2F%2Fapi.atumplatform.com%2Foauth%2Fios%2Fcallback"
+            + "&response_type=code&code_challenge_method=S256&code_challenge=fixture-challenge"
+            + "&state=fixture-state&prompt=select_account"
+            + "&scope=urn%3Amatrix%3Aclient%3Aapi%3A%2A+urn%3Amatrix%3Aclient%3Adevice%3AFIXTUREDEVICE+openid+urn%3Aatum%3Aaccount"
+        let (url, state) = try MASProduction.checkedCombinedAuthorizationURL(raw, deviceID: "FIXTUREDEVICE", endpoint: endpoint)
+        XCTAssertEqual(state, "fixture-state")
+        let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(items.first { $0.name == "scope" }?.value, MASProduction.combinedScopes(deviceID: "FIXTUREDEVICE"))
+        XCTAssertEqual(items.first { $0.name == "code_challenge" }?.value, "fixture-challenge")
+        for invalid in [
+            raw + "&login_hint=",
+            raw + "+urn%3Aatum%3Aextra",
+            raw + "+openid",
+            raw.replacingOccurrences(of: "select_account", with: "consent"),
+            raw.replacingOccurrences(of: combined.matrix, with: legacy.matrix)
+        ] {
+            XCTAssertThrowsError(try MASProduction.checkedCombinedAuthorizationURL(invalid, deviceID: "FIXTUREDEVICE",
+                                                                                     endpoint: endpoint))
+        }
+    }
+
+    @MainActor func testCombinedGrantSharesRotationAndClearsActiveAndArchivedBearers() async throws {
+        let root = try directory()
+        let fixture = try Fixture(directory: root.appendingPathComponent("identity"), issuer: MASProduction.issuer)
+        let keychain = FixtureSignOutKeychain()
+        let clients = try MASProduction.clients(combinedMatrixGrant: true)
+        let lock = root.appendingPathComponent("refresh.lock")
+        let store = MatrixSessionKeychain(generation: fixture.installation.generation,
+            clients: clients, metadata: fixture.metadata, operations: keychain, refreshLockURL: lock)
+        let reader = MatrixSessionReader(clients: try MASProduction.clients(), metadata: fixture.metadata,
+                                         operations: keychain)
+        let device = "FIXTUREDEVICE"
+        let grant = MatrixSDKGrant(accessToken: "fixture-combined-access", refreshToken: "fixture-combined-refresh",
+            userID: fixture.matrixUser, deviceID: device, homeserver: MatrixAuthenticatedDevice.homeserver,
+            clientID: clients.matrix)
+        let now = Int64(Date().timeIntervalSince1970)
+        let me = try JSONSerialization.data(withJSONObject: [
+            "issuer": fixture.metadata.issuer, "subject": fixture.matrixSubject, "principal": fixture.principal,
+            "betaFeatures": true, "future": ["version": 2]
+        ])
+        let proof = try fixture.sdkBinding(overrides: ["clientId": clients.matrix, "deviceId": device, "expiresAt": now + 300])
+        let whoami = try JSONSerialization.data(withJSONObject: ["device_id": device, "user_id": fixture.matrixUser])
+        MASProtocol.state.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + grant.accessToken)
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Atum-Matrix-Authorization"))
+            if request.url == MASHTTP.domainMeURL { return .json(me) }
+            if request.url == MatrixAuthenticatedDevice.whoamiURL { return .json(whoami) }
+            XCTAssertEqual(request.url, MASHTTP.matrixBindingURL)
+            XCTAssertEqual(request.httpMethod, "POST")
+            return .json(proof)
+        }
+        let prepared = try await store.prepareCombinedSDKGrant(grant, deviceID: device,
+            passphrase: store.reserveSDKStore(marker: fixture.marker), marker: fixture.marker, using: fixture.transport)
+        XCTAssertEqual(prepared.account.principal.rawValue, fixture.principal)
+        XCTAssertTrue(prepared.betaFeatures)
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url),
+                       [MASHTTP.domainMeURL, MASHTTP.matrixBindingURL, MatrixAuthenticatedDevice.whoamiURL])
+        let key = String(Data(repeating: 42, count: 32).base64EncodedString().dropLast())
+        _ = try store.commitPrepared(prepared.ticket, marker: fixture.marker, curve25519: key, ed25519: key)
+        let restored = try await store.restoreCombinedAccount(matrix: reader.loadCurrent(), marker: fixture.marker,
+                                                               using: fixture.transport)
+        XCTAssertEqual(restored.account, prepared.account)
+        let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true })
+        let before = try await domain.authorize(forceRefresh: false)
+        XCTAssertEqual(before, grant.accessToken)
+
+        // The same client reads the Matrix writer's latest pair, including
+        // rotations performed outside the app's account-service client.
+        let resume = try store.resumeGrantForRefresh(marker: fixture.marker)
+        XCTAssertEqual(resume.expectedScope, MASProduction.combinedScopes(deviceID: device))
+        let refresh = try OIDCGrantRefresh(resuming: resume)
+        let rotated = "fixture-combined-rotated"
+        let token = try JSONSerialization.data(withJSONObject: [
+            "token_type": "Bearer", "access_token": rotated, "refresh_token": "fixture-rotated-refresh",
+            "expires_in": 300, "scope": MASProduction.combinedScopes(deviceID: device)
+        ])
+        let metadata = fixture.metadata
+        MASProtocol.state.handler = { _ in .json(token) }
+        _ = try await refresh.refresh(now: Date()) { request in
+            XCTAssertEqual(request.url, metadata.tokenEndpoint)
+            return try await fixture.transport.refresh(request, metadata: metadata)
+        }
+        let after = try await domain.authorize(forceRefresh: false)
+        XCTAssertEqual(after, rotated)
+        XCTAssertEqual(try reader.loadCurrent().session.accessToken, rotated)
+
+        let journal = OIDCRevocationJournal(operations: keychain)
+        let archive = StrandedSessionArchive(marker: fixture.marker, operations: keychain, refreshLockURL: lock)
+        _ = try archive.archive(revocations: journal, expectedInstallation: fixture.installation)
+        XCTAssertNoThrow(try reader.requireAbsent())
+        XCTAssertNil(try fixture.marker.load())
+        let value = try XCTUnwrap(keychain.values(service: StrandedSessionArchive.matrixArchiveService)
+            .first?[kSecValueData as String] as? Data)
+        let archived = try XCTUnwrap(JSONSerialization.jsonObject(with: value) as? [String: Any])
+        let session = try XCTUnwrap(archived["session"] as? [String: Any])
+        XCTAssertNil(session["accessToken"])
+        XCTAssertNil(session["refreshToken"])
+        XCTAssertNotNil(archived["passphrase"])
+        XCTAssertTrue(try journal.hasPendingRevocations())
+        do {
+            _ = try await domain.authorize(forceRefresh: false)
+            XCTFail("Signed-out custody authorized a request")
+        } catch let failure as MatrixCustodyFailure {
+            XCTAssertEqual(failure, .recoveryRequired)
+        }
+    }
+
     @MainActor func testGeneratedContractSignOutThenFreshSignInWithAnotherAccount() async throws {
         let root = try directory()
         let identity = root.appendingPathComponent("identity")

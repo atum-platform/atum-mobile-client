@@ -44,9 +44,9 @@ public struct AgentsRead: Sendable {
     public let timeZoneAck: String?
 }
 
-/// Main-process-only client for explicit operations on the fixed native domain API. The
-/// refresh coordinator remains the only authority that can expose a bearer;
-/// SwiftUI receives typed domain values and safe failures only.
+/// Main-process-only client for explicit operations on the fixed native domain
+/// API. Credential custody supplies authorization; SwiftUI receives typed
+/// domain values and safe failures.
 @MainActor public final class NativeDomainClient: CompanyWorkspaceAPI, CompanyConversationsAPI, CompanyPrivateCosAPI, CompanyInvitesAPI, ApplePurchasesAPI {
     private static let baseURL = URL(string: "https://api.atumplatform.com/api/matrix/v1")!
     private static let lookGalleryURL = baseURL.appendingPathComponent("looks/gallery")
@@ -110,6 +110,31 @@ public struct AgentsRead: Sendable {
         // request itself never meets an expired token mid-flight.
         storedAuthorization = {
             refresh.storedAccessTokenWithoutRefresh(now: Date(), minimumValidity: Self.pollBearerMargin)
+        }
+        authenticationFailureObserver = onAuthenticationFailure
+        protocolClasses = nil
+    }
+
+    /// Read the current Matrix bearer for Shell and Drive. The existing
+    /// Matrix renewal owner rotates it for both services, including the NSE.
+    public init(combinedStore: MatrixSessionKeychain, marker: OIDCInstallationMarker,
+                isCurrent: @escaping @MainActor @Sendable () -> Bool,
+                onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
+        storedAuthorization = {
+            guard isCurrent(), let ticket = try? combinedStore.resume(marker: marker),
+                  ticket.usesCombinedGrant,
+                  ticket.session.expiresAt > Date().addingTimeInterval(Self.pollBearerMargin) else { return nil }
+            return ticket.session.accessToken
+        }
+        authorization = { forceRefresh in
+            guard isCurrent() else { throw CancellationError() }
+            // A resource refusal cannot start an independent token rotation.
+            guard !forceRefresh else { throw NativeDomainClientFailure.authenticationRefused }
+            let ticket = try combinedStore.resume(marker: marker)
+            guard ticket.usesCombinedGrant, ticket.session.expiresAt > Date() else {
+                throw OIDCGrantFailure.storageUnavailable
+            }
+            return ticket.session.accessToken
         }
         authenticationFailureObserver = onAuthenticationFailure
         protocolClasses = nil

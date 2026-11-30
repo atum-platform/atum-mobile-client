@@ -140,9 +140,9 @@ public final class MASHTTP: Sendable {
 
     static let matrixBindingURL = URL(string: "matrix-binding", relativeTo: domainMeURL)!.absoluteURL
 
-    func matrixBinding(domainAccessToken: String, matrixAccessToken: String) async throws -> MatrixSDKBinding {
+    func matrixBinding(domainAccessToken: String, matrixAccessToken: String? = nil) async throws -> MatrixSDKBinding {
         let domainBearer = "Bearer " + domainAccessToken
-        let matrixBearer = "Bearer " + matrixAccessToken
+        let matrixBearer = matrixAccessToken.map { "Bearer " + $0 }
         var request = URLRequest(url: Self.matrixBindingURL)
         request.httpMethod = "POST"
         request.setValue(domainBearer, forHTTPHeaderField: "Authorization")
@@ -152,8 +152,8 @@ public final class MASHTTP: Sendable {
                                                    bearer: domainBearer, tokenRequest: .matrixBinding))
         }
     }
-    /// The sole domain read allowed before three-way account binding. A Matrix
-    /// grant cannot authorize it, and no caller-supplied URL is accepted.
+    /// The sole domain read allowed before account binding. Shell admits the
+    /// domain grant or the pilot's combined bearer at this fixed endpoint.
     static let domainMeURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/me")!
     func domainMe(accessToken: String) async throws -> OIDCMe {
         var request = get(Self.domainMeURL)
@@ -261,7 +261,7 @@ public final class MASHTTP: Sendable {
         if binding {
             guard url == Self.matrixBindingURL, input.httpMethod == "POST", input.httpBody == nil,
                   input.value(forHTTPHeaderField: "Content-Type") == nil,
-                  bearer != nil, matrixAuthorization != nil else { throw MASHTTPFailure.invalidRequest }
+                  bearer != nil else { throw MASHTTPFailure.invalidRequest }
         } else if input.httpMethod == "POST" {
             guard input.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded",
                   let body = input.httpBody, !body.isEmpty, body.count <= 65_536 else { throw MASHTTPFailure.invalidRequest }

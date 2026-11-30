@@ -27,6 +27,7 @@ public struct MatrixSessionReader: Sendable {
     /// recovery decision and is never overwritten by a new browser grant.
     public func requireAbsent() throws {
         guard try MatrixCustodyRecord.load(issuer: issuer, clientID: clientID,
+                                           acceptingCombined: MASProduction.admitsExistingCombinedGrant,
                                            copy: operations.copy) == nil else {
             throw MatrixCustodyFailure.recoveryRequired
         }
@@ -43,7 +44,8 @@ public struct MatrixSessionReader: Sendable {
         return MatrixCustodyTicket(envelope: envelope)
     }
     func loadForRefresh() throws -> MatrixCustodyTicket {
-        guard let envelope = try MatrixCustodyRecord.load(issuer: issuer, clientID: clientID, copy: operations.copy) else {
+        guard let envelope = try MatrixCustodyRecord.load(issuer: issuer, clientID: clientID,
+                acceptingCombined: MASProduction.admitsExistingCombinedGrant, copy: operations.copy) else {
             throw MatrixCustodyFailure.recoveryRequired
         }
         guard envelope.phase == .ready else { throw MatrixCustodyFailure.interruptedPreparation }
@@ -78,7 +80,7 @@ enum MatrixCustodyRecord {
          kSecAttrAccount as String: account, kSecAttrAccessGroup as String: accessGroup,
          kSecAttrSynchronizable as String: false, kSecUseDataProtectionKeychain as String: true]
     }
-    static func load(issuer: String, clientID: String,
+    static func load(issuer: String, clientID: String, acceptingCombined: Bool = false,
                      copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         // Attributes-only presence check refuses legacy/coexisting survivors.
         // This inventory never selects an account or reads a legacy secret.
@@ -107,7 +109,7 @@ enum MatrixCustodyRecord {
         try validateAttributes(item)
         do {
             let envelope = try JSONDecoder().decode(Envelope.self, from: data)
-            try validate(envelope, issuer: issuer, clientID: clientID)
+            try validate(envelope, issuer: issuer, clientID: clientID, acceptingCombined: acceptingCombined)
             return envelope
         } catch { throw MatrixCustodyFailure.storageUnavailable }
     }
@@ -121,11 +123,15 @@ enum MatrixCustodyRecord {
             throw MatrixCustodyFailure.storageUnavailable
         }
     }
-    static func validate(_ e: Envelope, issuer: String, clientID: String) throws {
+    static func validate(_ e: Envelope, issuer: String, clientID: String, acceptingCombined: Bool = false) throws {
         func safe(_ value: String, _ max: Int) -> Bool {
             !value.isEmpty && value.utf8.count <= max && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         }
-        guard e.version == 1, e.issuer == issuer, e.session.clientID == clientID, safe(e.subject, 1024),
+        let combined = e.session.clientID == MASProduction.combinedMatrixClientID
+        let permittedClient = e.session.clientID == clientID ||
+            (acceptingCombined && clientID == MASProduction.matrixClientID && combined)
+        guard e.version == 1, e.issuer == issuer, permittedClient, safe(e.subject, 1024),
+              !combined || (issuer == MASProduction.issuer && e.sdkOAuth == true && e.sdkRevocationEndpoint != nil),
               e.session.homeserver == MatrixAuthenticatedDevice.homeserver,
               e.session.userID.hasPrefix("@"), e.session.userID.dropFirst().contains(":"), safe(e.session.userID, 1024),
               !e.session.userID.unicodeScalars.contains(where: CharacterSet.whitespacesAndNewlines.contains),

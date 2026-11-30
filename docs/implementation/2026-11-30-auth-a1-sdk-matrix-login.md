@@ -118,3 +118,17 @@ The focused `test-without-building` run used the same lock, simulator, DerivedDa
   can't-connect (Try again / Sign out) instead of continuing. Only likely after a DEBUG pilot build ran on the device.
 - **Merge condition:** the Matrix Rust SDK rc2 repin touches every Release Matrix path (sync, crypto, refresh): hosted
   lane check + PR CI green on the current head, then a TestFlight sign-out → sign-in check before release.
+
+## AUTH-1B combined iPhone grant
+
+The existing `-AtumSDKMatrixLogin` Debug pilot selects the combined iPhone registration. Flag-off fresh sign-in and Release use the existing Matrix and Atum account registrations. A Debug build can reopen an existing combined session after the launch argument is removed. Release can replay its cleanup journal or archive its stranded custody without opening a combined session.
+
+Shell `/me` establishes the subject, then Matrix binding and `whoami` check the issuer, subject, combined client, expiry, SDK user and exact requested device. The binding POST sends only the combined bearer. The pilot requires the platform's binding endpoint because it supplies the admitted access-token expiry. The active Matrix record is the only usable credential pair. Shell and Drive read that record on demand, including after a Matrix or notification-extension refresh. The account identity is re-established from `/me` on bootstrap. A definitive resource 401 opens the status screen without starting a domain-only authorization or a separate refresh.
+
+Sign-out revokes the pair through the existing durable MAS cleanup journal. Offline cleanup can continue after the phone reaches Welcome. A recovery-preserving sign-out also removes the combined access and refresh tokens from the history archive after the journal takes ownership. The archive retains the encrypted store's passphrase.
+
+The rc2 SDK owns the authorization state, PKCE challenge and verifier, code exchange, and issued-pair journal. Its request adds both `openid` and `urn:atum:account` because this pin supplies only the Matrix API and device scopes. The phone validates the exact scope set and puts it in contract order while preserving the other encoded parameters. The combined browser always requests `prompt=select_account`, omits `login_hint`, and uses a fresh ephemeral session, including the first login and each login after sign-out.
+
+The platform contract lists an OIDC nonce. The pinned rc2 SDK uses its OAuth code builder, which generates state and S256 PKCE and exposes no nonce input or verification seam. The phone uses the pinned bearer proofs above for admission. Resolve that contract discrepancy before activation. [Pinned Rust OAuth code builder](https://github.com/matrix-org/matrix-rust-sdk/blob/97a1589b70bd122c1d66e0d68ea008d8554076a5/crates/matrix-sdk/src/authentication/oauth/auth_code_builder.rs#L135-L166).
+
+The broader bearer reaches the notification extension through existing Matrix custody. The rc2 lost-response risk still applies when MAS issues a pair that never reaches the phone. Keep the server audience disabled pending hosted app-unit checks and an installed-phone check against the disposable MAS realm covering the S256 exchange, one system browser handoff, account choice, Drive and Shell admission, refresh, and revocation.

@@ -9,13 +9,14 @@ import Security
 /// lại" moves those records aside, then signs in as a new installation beside
 /// them.
 ///
-/// Nothing is deleted or overwritten:
+/// Recovery material is preserved:
 /// - each Matrix custody and account-service Keychain item keeps its bytes,
 ///   access group and protection class; only its service and account change,
 ///   in one `SecItemUpdate` per item, to an archive service no custody read,
 ///   sign-in preflight or the notification extension ever queries. An archive
 ///   label is new each time (the archive's own ID), and a label already taken
-///   fails with `errSecDuplicateItem`, changing nothing;
+///   fails with `errSecDuplicateItem`, changing nothing. The combined grant's
+///   tokens leave the archive after durable transfer to the revocation journal;
 /// - the installation marker file is renamed into `archived/` in its own
 ///   folder (not backed up, same file protection);
 /// - the Matrix store folder of the old installation is not touched (a new
@@ -158,9 +159,11 @@ import Security
                 let newAccount = String(account.dropFirst(Self.pendingPrefix.count))
                 if let domainGeneration, !newAccount.hasSuffix("." + domainGeneration.uuidString) { continue }
                 let exact = Self.exactQuery(location, account: account, attributes: item)
-                try collectGrant(exact, from: item, archivedAccount: newAccount, matrix: isMatrix,
-                                 using: journal, operations: operations)
-                guard operations.update(exact, attributes: [kSecAttrAccount as String: transferredPrefix + newAccount]) == errSecSuccess else {
+                let scrubbed = try collectGrant(exact, from: item, archivedAccount: newAccount, matrix: isMatrix,
+                                               using: journal, operations: operations)
+                var attributes: [String: Any] = [kSecAttrAccount as String: transferredPrefix + newAccount]
+                attributes[kSecValueData as String] = scrubbed
+                guard operations.update(exact, attributes: attributes) == errSecSuccess else {
                     throw MatrixCustodyFailure.storageUnavailable
                 }
             }
@@ -168,7 +171,8 @@ import Security
     }
 
     private static func collectGrant(_ exact: [String: Any], from attributes: [String: Any], archivedAccount: String,
-                              matrix: Bool, using journal: OIDCRevocationJournal, operations: any OIDCKeychainOperations) throws {
+                              matrix: Bool, using journal: OIDCRevocationJournal,
+                              operations: any OIDCKeychainOperations) throws -> Data? {
         let expectedProtection = matrix ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let source = archivedAccount.split(separator: ".", maxSplits: 2).last.map(String.init)
         let generation = source.flatMap(UUID.init(uuidString:))
@@ -176,7 +180,7 @@ import Security
               attributes[kSecAttrAccessible as String] as? String == expectedProtection as String,
               matrix ? source == MatrixCustodyRecord.account : generation != nil else {
             journal.recordUnknownCustody()
-            return
+            return nil
         }
         var read = exact
         read[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -187,9 +191,20 @@ import Security
         }
         guard let grant = try? OIDCRevocationGrant.fromCustody(data, matrix: matrix, generation: generation) else {
             journal.recordUnknownCustody()
-            return
+            return nil
         }
         try journal.enqueue(grant)
+        guard matrix, grant.clientID == MASProduction.combinedMatrixClientID else { return nil }
+        // Retain the encrypted store's passphrase and identity information
+        // while removing the broad bearer and its refresh credential.
+        guard var archive = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var session = archive["session"] as? [String: Any] else {
+            throw MatrixCustodyFailure.storageUnavailable
+        }
+        session.removeValue(forKey: "accessToken")
+        session.removeValue(forKey: "refreshToken")
+        archive["session"] = session
+        return try JSONSerialization.data(withJSONObject: archive)
     }
 
     struct Location { let service, accessGroup: String }
