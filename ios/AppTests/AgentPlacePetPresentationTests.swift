@@ -3,6 +3,7 @@ import UIKit
 import XCTest
 @testable import AtumMobile
 @testable import AtumNativeAPI
+import AtumChat
 
 /// W4-AK2: the place icon's words and glyphs, and when the chat companion
 /// draws (desktop `agent-place-icon.tsx`, `agent-place-copy.ts`,
@@ -53,6 +54,26 @@ import XCTest
         for glyph in [AtumGlyph.cloud, .laptop, .monitor] {
             let symbol = AtumVisualSystem(design: design).symbol(glyph)
             XCTAssertNotNil(UIImage(named: symbol), "\(glyph) has no Phosphor symbol asset")
+        }
+    }
+
+    /// R17: the companion's actions read desktop's pinned pet copy, distinct
+    /// and moniker-free, and the still draws the poses its menu plays.
+    func testCompanionActionsReadThePinnedPetCopyAndTheStillDrawsTheirPoses() throws {
+        let design = try LiveDesign()
+        var words = Set<String>()
+        for key in AgentPetCopyKey.allCases {
+            let text = design.text(key.rawValue)
+            XCTAssertFalse(text.isEmpty, key.rawValue)
+            XCTAssertFalse(text.contains("Nguyệt Thực"))
+            words.insert(text)
+        }
+        XCTAssertEqual(words.count, AgentPetCopyKey.allCases.count)
+        let art = try XCTUnwrap(AgentPetArt.art(for: .bundled(slug: "gigi")))
+        XCTAssertEqual(art.kind, .still)
+        for (pose, drawn) in [(PetStageEngine.Pose.wave, PetStageEngine.Pose.wave), (.jump, .jump),
+                              (.lounging, .lounging), (.sleep, .lounging), (.run, .run), (.waiting, .idle)] {
+            XCTAssertEqual(PetStageEngine.resolve(pose, rows: art.stateRows), drawn, "\(pose)")
         }
     }
 

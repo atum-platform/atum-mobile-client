@@ -71,11 +71,25 @@ enum ScriptedAssistantProjections {
 
     private static var reader: AgentPetReader?
 
+    @MainActor final class PetAccount {
+        var selection: AgentPetSelection?
+        init(_ selection: AgentPetSelection?) { self.selection = selection }
+
+        func write(_ revision: Int64, _ pet: AgentPetSelection.Binding) throws -> AgentPetSelection {
+            guard let current = selection, current.revision == revision else {
+                throw NativeDomainClientFailure.invalidResponse
+            }
+            let saved = AgentPetSelection(agent: current.agent, revision: revision + 1, pet: pet)
+            selection = saved
+            return saved
+        }
+    }
+
     static var companions: AssistantCompanions? {
         guard let state = value(petFlag) else { return nil }
         let current = Self.reader ?? makeReader(state)
         Self.reader = current
-        return AssistantCompanions(reader: { _ in current })
+        return AssistantCompanions(reader: { _ in current }, openStore: { _ in })
     }
 
     private static func makeReader(_ state: String) -> AgentPetReader {
@@ -93,12 +107,17 @@ enum ScriptedAssistantProjections {
             .init(petID: "pet-1", displayName: "Bơ", contentSHA256: String(repeating: "a", count: 64),
                   byteSize: 2_048),
         ])
+        // R17: Hide and Show save to this scripted account, as the platform keeps the binding.
+        let account = PetAccount(selection)
         return AgentPetReader(agentPrincipal: agent, isPrimary: true, isCurrent: { true },
                               readSelection: {
-                                  guard let selection else { throw NativeDomainClientFailure.invalidResponse }
+                                  guard let selection = account.selection else {
+                                      throw NativeDomainClientFailure.invalidResponse
+                                  }
                                   return selection
                               },
-                              readCatalog: { catalog })
+                              readCatalog: { catalog },
+                              writeSelection: { revision, pet in try account.write(revision, pet) })
     }
 }
 #endif
