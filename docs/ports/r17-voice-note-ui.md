@@ -29,7 +29,7 @@ row). Parity means the live, rendered behaviour.
 | `MatrixVoiceStart`: ghost icon `AudioLines`, `aria-label` "Record voice note", beside Send, never in its place (owner 2026-11-29) | `VoiceNoteStartButton` in the controls row immediately before Send; the dictation mic is unchanged and stays where it was | `ios/App/Chat/Views/Composer.swift` (`showsVoiceNoteStart`), `ios/App/Chat/VoiceNotes/VoiceNoteViews.swift` |
 | Start shown only when `!disabled && !paused && !sending && !attachClosed && !teamSpaceBox && !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() && voiceRoom` | `VoiceNotePresentation.showsStart`: engine available (VN1 admission covers closed rooms, threads, company/team space, app bots, edit mode), empty draft, no attachments, not editing or replying, no Stop (a running turn), dictation not active | `ios/Sources/AtumChat/VoiceNotePresentation.swift` |
 | `voiceRoom = matrixHumanVoiceRoom(...) \|\| cloudAssistant` | `LiveAppModel.voiceNoteEngine(for:)` returns nil outside people rooms and cloud assistants (VN1). The composer hides Start and, in an open ledge, disables Send and Record again when it turns nil | `ios/App/LiveAppModel.swift:3241` (VN1), `Composer.swift` |
-| While `state.kind !== 'idle'` the composer surface is hidden and `MatrixVoiceLedge` takes its place | `VoiceNoteDock` swaps the pill for `VoiceNoteLedgeView` in the same glass shape and radius | `VoiceNoteViews.swift` |
+| While `state.kind !== 'idle'` the composer surface is hidden and `MatrixVoiceLedge` takes its place | The composer swaps the pill for `VoiceNoteLedgeView` in the same glass shape and radius | `VoiceNoteViews.swift` |
 | Ledge row order: Discard (trash), then meter / player / status, then review error, then Record again (error, no note), then Stop or Send (round ink `atum-composer-send`) | Same order; Stop and Send use the composer's 36–44 pt ink circle with desktop's 12 % idle tint when disabled | `VoiceNoteLedgeView` |
 | Starting: "Starting microphone…" | `.status(.starting)` | |
 | Recording: red `size-2` dot, `voiceTime(elapsed)`, live `VoiceWaveform` | 8 pt `danger` dot, `m:ss` from the engine's 80 ms meter, 30 bars of `livePeaks` | |
@@ -73,4 +73,5 @@ row). Parity means the live, rendered behaviour.
 
 ## Checks
 
-Recorded in the final section after the runs.
+- The `chat.voice-notes` scenario uses the synthetic cast member Minh Anh: the public
+  guard reads that other cast member's constant as a LAN host name.

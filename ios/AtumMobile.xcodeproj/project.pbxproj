@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		91C647C6211E2EEDE0438DC8 /* VoiceNoteUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */; };
+		6CA75B2938D3419DC2A09725 /* VoiceNoteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */; };
+		2D428684BC222DD8A39BB73C /* VoiceNotePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2088DBB19CEFADF9B4D014AA /* VoiceNotePlayback.swift */; };
 		00760029C103D9E9BE3762B1 /* LiveMatrixSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C556E604E3FCF2BBD412F45D /* LiveMatrixSession.swift */; };
 		018C2AB6FE456B5406B8819E /* ConnectionGlyph.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8892D5382728FCA1137C973 /* ConnectionGlyph.swift */; };
 		02927E05A7B82D005884500F /* ChatMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF4B8E8C5CC0221C7DA59E66 /* ChatMenuModel.swift */; };
@@ -491,6 +494,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteUITests.swift; sourceTree = "<group>"; };
+		ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteViews.swift; sourceTree = "<group>"; };
+		2088DBB19CEFADF9B4D014AA /* VoiceNotePlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNotePlayback.swift; sourceTree = "<group>"; };
 		000C5802F5DA2B1CD68F6163 /* MathFonts-MIT-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "MathFonts-MIT-LICENSE.txt"; sourceTree = "<group>"; };
 		00AA1C01CBCBF54986F755DA /* S6SystemUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = S6SystemUITests.swift; sourceTree = "<group>"; };
 		00AB21F5CFF8004E21E6065F /* AppBotNoticeProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBotNoticeProjection.swift; sourceTree = "<group>"; };
@@ -1361,6 +1367,7 @@
 				BFB5649325870D0239138E77 /* AccountConnectionsUITests.swift */,
 				3AE30B85404E378DB55846FB /* AgentDeskBellUITests.swift */,
 				819F47376FD86AEC034DFBAF /* R16L7ParityUITests.swift */,
+				3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */,
 				1C2105D3DD1E69141E4E0DA1 /* AgentPlacePetUITests.swift */,
 				5BC90126B61ED7B1D9D95402 /* AgentScreenUITests.swift */,
 				4C87AE2438AF5DBDEE71EA62 /* AppSidePanelUITests.swift */,
@@ -1694,6 +1701,8 @@
 			isa = PBXGroup;
 			children = (
 				66DE130D24CF587D2132FE38 /* VoiceNoteMatrix.swift */,
+				ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */,
+				2088DBB19CEFADF9B4D014AA /* VoiceNotePlayback.swift */,
 			);
 			path = VoiceNotes;
 			sourceTree = "<group>";
@@ -2090,6 +2099,7 @@
 				1DAA7E2AE451ADF1AA10637C /* AccountConnectionsUITests.swift in Sources */,
 				DEA2D9E926F9070CCD1A8AA7 /* AgentDeskBellUITests.swift in Sources */,
 				E4840E72F562BE37815D7A02 /* R16L7ParityUITests.swift in Sources */,
+				91C647C6211E2EEDE0438DC8 /* VoiceNoteUITests.swift in Sources */,
 				2B4DBAC57D5952CEFBD7DBF2 /* AgentPlacePetUITests.swift in Sources */,
 				FF4A3F894DB7CB26795D5390 /* AgentScreenUITests.swift in Sources */,
 				211BF435A9160708E2F74C3B /* AppSidePanelUITests.swift in Sources */,
@@ -2339,6 +2349,8 @@
 				687C54AD09A246F9A915D372 /* SDKSharedCollectionsSource.swift in Sources */,
 				1AD41E78A49825E6CBA2DD01 /* SDKTimelineSource.swift in Sources */,
 				DFB4F03884B43AE06C958A1F /* VoiceNoteMatrix.swift in Sources */,
+				6CA75B2938D3419DC2A09725 /* VoiceNoteViews.swift in Sources */,
+				2D428684BC222DD8A39BB73C /* VoiceNotePlayback.swift in Sources */,
 				B7A3C1B1F746DAB67FA4B3C6 /* SDKValueMapping.swift in Sources */,
 				FDF1C5ADB4D91BFBC6612F31 /* SafariView.swift in Sources */,
 				D7FD0D38959BF73BB9D8D41E /* ScriptedAgentDesk.swift in Sources */,

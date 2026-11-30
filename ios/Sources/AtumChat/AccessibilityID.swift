@@ -41,6 +41,21 @@ public enum AccessibilityID {
     public static let appBotRoomRetry = "appbot.room.retry"
 
     /// `row.<displayId>` for any other row.
+    /// R17 VN2: the voice-note control beside Send, and its ledge.
+    public static let voiceNoteStart = "composer.voiceNote"
+    public static let voiceNoteLedge = "voiceNote.ledge"
+    public static let voiceNoteDiscard = "voiceNote.discard"
+    public static let voiceNoteStop = "voiceNote.stop"
+    public static let voiceNoteSend = "voiceNote.send"
+    public static let voiceNoteStatus = "voiceNote.status"
+    public static let voiceNoteTime = "voiceNote.time"
+    public static let voiceNotePlay = "voiceNote.play"
+    public static let voiceNotePosition = "voiceNote.position"
+    public static let voiceNoteConsent = "voiceNote.consent"
+    public static let voiceNoteConsentOK = "voiceNote.consent.ok"
+    public static let voiceNoteConsentNotNow = "voiceNote.consent.notNow"
+    /// A voice note's play button in the timeline.
+    public static func voiceNoteBubble(id: String) -> String { "voiceNote.bubble." + id }
     public static func row(id: String) -> String { "row." + id }
 
     public static func noticeAction(id: String) -> String { "notice.action." + id }

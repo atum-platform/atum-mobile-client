@@ -8,6 +8,7 @@
     "ArrowLeft": "arrow-left",
     "ArrowUp": "arrow-up",
     "ArrowUpRight": "arrow-up-right",
+    "AudioLines": "wave-sine",
     "Bell": "bell",
     "BellOff": "bell-slash",
     "Briefcase": "briefcase",
@@ -86,6 +87,7 @@
     "Monitor": "monitor",
     "MoreHorizontal": "dots-three",
     "Movie": "film-strip",
+    "Pause": "pause",
     "PawPrint": "paw-print",
     "PenNib": "pen-nib",
     "Pencil": "pencil-simple",
@@ -96,6 +98,7 @@
       "weight": "fill"
     },
     "PinOff": "push-pin-slash",
+    "Play": "play",
     "Plus": "plus",
     "Refresh": "arrow-clockwise",
     "RefreshCw": "arrows-clockwise",
@@ -111,6 +114,7 @@
     "SlidersHorizontal": "sliders-horizontal",
     "Smiley": "smiley",
     "Sparkles": "sparkle",
+    "Square": "square",
     "Star": "star",
     "StarFilled": {
       "name": "star",

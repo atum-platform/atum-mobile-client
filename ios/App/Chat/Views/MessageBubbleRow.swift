@@ -246,6 +246,13 @@ struct MessageBubbleRow: View {
                     }
                     .rowSpeech(speech)
             }
+        case .file where row.item.media?.isVoice == true:
+            // R17 VN2: a voice note plays in its bubble (desktop
+            // `rich-row.tsx` `case 'voice'`), sent or received.
+            if let media = row.item.media {
+                VoiceNoteBubble(row: row, media: media, trailing: trailing, fill: fill, shape: AnyShape(shape),
+                                speech: speech, meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+            }
         case let .file(name):
             // Kit file card (STYLE §10): `surface` with `shadow-1` on either
             // side, a 40 pt `fill-quiet` tile; never the ink bubble.

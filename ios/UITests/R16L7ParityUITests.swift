@@ -6,8 +6,8 @@ import XCTest
 ///
 /// - Send: the round ink Send is always drawn, disabled at idle, and does not
 ///   move or resize when a draft enables it; the mic stays the quiet control
-///   beside it. (Voice-note recording is deferred, see
-///   `docs/ports/r16-l7-190-gaps.md`.)
+///   beside it. (R17 VN2 adds the voice-note control beside Send; see
+///   `VoiceNoteUITests` and `docs/ports/r17-voice-note-ui.md`.)
 /// - Rail-foot circles: the account face, the roster funnel and the plus are
 ///   one circle size; the open face wears desktop's soft ring.
 /// - Work startup hold: a Work assistant's chip pulses, unnamed and without a

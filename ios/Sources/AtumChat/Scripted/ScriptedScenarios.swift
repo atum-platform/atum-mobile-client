@@ -95,6 +95,7 @@ public enum ScriptedScenarios {
         case .chatMediaUpload: return chat(ScriptedChats.chatMediaUpload(env))
         case .chatMediaRefusal: return chat(ScriptedChats.chatMediaRefusal(env))
         case .chatMediaAnswers: return chat(ScriptedChats.chatMediaAnswers(env))
+        case .chatVoiceNotes: return chat(ScriptedChats.chatVoiceNotes(env))
         case .chatActions: return chat(ScriptedChats.chatActions(env))
         case .chatKinds: return chat(ScriptedChats.chatKinds(env))
         case .chatTurnStop: return chat(ScriptedChats.chatTurnStop(env))
