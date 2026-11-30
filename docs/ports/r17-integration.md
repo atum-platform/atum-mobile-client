@@ -117,3 +117,13 @@ verification to the hosted lane and UI shards. Relevant UI classes include
 `StoreCommerceUITests`, `ChatLookUITests` and `AgentPlacePetUITests`.
 `ChatInfoUITests/testAssistantComposerReasoningLevelSavesTheCurrentModelWithTheChosenLevel`
 remains in the hosted quarantine. The selector resolves to the current test.
+
+## 2026-12-01 coordinator merge of AUTH-1B
+
+- Merged client `origin/main` at `bb8b676a` (PR #128, AUTH-1B, pilot flag
+  off) into the assembly without conflicts. `import-design-exports --verify`,
+  `tests.test_copy_keys_in_pin`, `tests.test_ios_project_sources` and
+  `public_guard.py --base origin/main --head HEAD` each exited 0.
+- Local Xcode build and UI tests were not run (swap and disk below the
+  local-build bar). The r17 client PR's hosted checks are the build, app-test
+  and UI-test evidence.
