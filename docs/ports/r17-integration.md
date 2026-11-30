@@ -11,5 +11,41 @@
 - Merged `feat/r17-t3-model-picker` at `271620c7`. Kept the voice audio
   and T3 Code notices in the app bundle. The shared chat UI test exercises
   the T3 Reasoning page. The picker copy test asserts the exact T3 words,
-  including `None`. Package copy tests cover the designer export's `Off`
+  including `None`. Package copy tests cover the desktop export's `Off`
   and the level labels the two surfaces share.
+- Updated the hosted UI quarantine selector to the renamed Reasoning
+  test so the existing exclusion remains in force.
+- Repinned to desktop PR #204's merge commit. The export files and manifest
+  compared byte-for-byte with VN3. See [the repin record](r17-copy-repin-wave4q.md).
+
+## Verification
+
+- `python3 -m unittest tests.test_copy_keys_in_pin tests.test_import_design_exports tests.test_info_plist_localization tests.test_design_lint tests.test_ios_project_sources`
+  passed 36 tests, exit 0. Discovery runs for `test_native_catalog.py` and
+  `test_native_push_projection.py` passed another six tests, exit 0.
+- `python3 scripts/import-design-exports --verify`,
+  `python3 scripts/design_lint.py`, and `plutil -lint` on the Xcode
+  project and app property list each exited 0. `swiftc -frontend -parse
+  -enable-bare-slash-regex` parsed 58 changed Swift files, exit 0.
+- `xcrun xcstringstool compile ios/App/InfoPlist.xcstrings` exited 0.
+  The compiled microphone permission string matched the export in all
+  five locales.
+- The quarantine selector resolves to the renamed XCTest method.
+- `swift package --package-path ios dump-package` exited 0 and included
+  the `AtumVoiceNote` product and its test target.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD` passed
+  on the two-merge checkpoint, exit 0. Re-run it on the repin commit.
+- `lockf -k -t 300 /Volumes/AtumTestFlight/.heavy-build.lock` exited 75
+  while another lane held the lock. The queued arm64 Debug
+  `xcodebuild build-for-testing` and focused `test-without-building`
+  never started. The command used the AtumMobile scheme, iPhone 17e
+  simulator, two jobs, and external `r17-integration/dd` and
+  `r17-integration/spm` paths. Local UI verification is pending for both
+  features, including the quarantined current-model Reasoning test.
+
+The coordinator can run the [hosted lane check](../ci-lane-check.md) on
+the assembled revision with `PhoneModelPickerCopyTests VoiceNoteMatrixTests
+ComposerDictationTests` and Swift filter `PhoneModelPicker|VoiceNote|AtumCopyTests`.
+The hosted UI shards cover the eligible picker and voice-note tests.
+LOOK-EDGE, APPS-CS and PET remain separate inputs to the coordinator's r17
+assembly. PET depends on desktop wave 4s.

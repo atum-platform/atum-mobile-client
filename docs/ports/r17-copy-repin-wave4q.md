@@ -5,8 +5,7 @@
 manifest SHA-256 `fad3f9507fe34a51065cdb454832df0cdb65aef80fc5af33cec5e923a9515e55`.
 This follows the pin to `a0e27fd70c15ab741295288bc5b1e89d71e872bd`
 (manifest `3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0`).
-Neither desktop branch is merged yet. **The coordinator re-pins to merged
-desktop main at assembly** with the same importer.
+These were the provisional pins. The integration pin is recorded below.
 
 `python3 scripts/import-design-exports 2ee373b73d191ec3cabcc2164211e1e6da533c0e --source ~/projects/atum-desktop`
 updated `atum-design.lock`, the String Catalog, copy contract, copy inventory
@@ -33,3 +32,20 @@ Medium/High) and `tests/test_copy_keys_in_pin.py` (pin, manifest, key count).
 
 - `scripts/import-design-exports --verify` passed.
 - `python3 -m unittest tests.test_copy_keys_in_pin tests.test_import_design_exports`: 16 tests OK.
+
+## Merged integration pin for waves 4q and 4r
+
+On 2026-12-01, r17 integration imported atum-desktop PR #204's merge commit
+`da496acd31423badfd69f729d7a12de2d6394639` using
+`python3 scripts/import-design-exports da496acd31423badfd69f729d7a12de2d6394639 --source <atum-desktop checkout>`.
+The desktop `packages/mobile-design-exports/dist` tree is byte-identical
+at the provisional VN3 pin `c0db677f`, the PR head `d0333dd0`, and the
+merge commit. The importer changed only the source revision in
+`atum-design.lock`. The vendored catalog still has 4,387 keys, and the
+manifest SHA-256 is
+`a1f8f9d118940e23ea26ed8f2e3db82ce800ac565dcb805c54f70fe9f4c666f8`.
+
+`scripts/import-design-exports --verify`, the copy-key and importer
+tests, and all four Info.plist localization tests passed. Xcode's string
+catalog compiler produced the expected microphone prompt in en, vi, ja,
+zh and zh-Hant.

@@ -10,8 +10,8 @@ The iPhone pins atum-desktop `c0db677f53e00edff1cc0e4194f5fac1279b77aa`
 desktop PR #204, **not merged**), manifest SHA-256
 `a1f8f9d118940e23ea26ed8f2e3db82ce800ac565dcb805c54f70fe9f4c666f8`.
 The previous pin was `2ee373b7` (manifest `fad3f950…`, see
-`r17-copy-repin-wave4q.md`). **The coordinator re-pins to merged desktop main
-at assembly** with the same importer and re-runs the checks below.
+`r17-copy-repin-wave4q.md`). The integration pin to merged desktop main and
+its byte comparison are recorded there.
 
 `python3 scripts/import-design-exports c0db677f53e00edff1cc0e4194f5fac1279b77aa --source <atum-desktop checkout>`
 updated `atum-design.lock`, the String Catalog, copy contract and manifest
