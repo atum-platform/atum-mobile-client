@@ -173,7 +173,8 @@ final class VoiceNoteUITests: TranscriptUITestCase {
         let notNow = element(app, AccessibilityID.voiceNoteConsentNotNow)
         XCTAssertTrue(consent.waitForExistence(timeout: 5), boundedHierarchy(app))
         XCTAssertTrue(ok.exists)
-        XCTAssertEqual(notNow.label, "Để sau")
+        // Wave 4r: desktop's `copies.notNow` is "Not now" in every locale.
+        XCTAssertEqual(notNow.label, "Not now")
         XCTAssertFalse(send.isEnabled, "Send waits for an answer")
         keepScreenshot("r17-vn2-consent", of: app)
 

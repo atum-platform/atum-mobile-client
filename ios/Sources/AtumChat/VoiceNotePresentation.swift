@@ -2,7 +2,8 @@ import Foundation
 
 /// The voice note's composer and player decisions on plain values, as
 /// desktop `voice-note/composer.tsx` and `player.tsx` draw them
-/// (desktop `2ee373b7`). The views draw what these return; the engine
+/// (desktop `2ee373b7`; copy at
+/// `c0db677f`, wave 4r). The views draw what these return; the engine
 /// (`AtumVoiceNote.VoiceNoteEngine`) owns capture, review and send.
 public enum VoiceNotePresentation {
     /// The words the ledge and the player read, all from the desktop export
@@ -16,11 +17,10 @@ public enum VoiceNotePresentation {
         case play, pause, position, playFailed
 
         public static let prefix = "src.matrix.voice-note.copy.copies."
-        /// The desktop export omits `copies.notNow` (desktop `2ee373b7`, also
-        /// `b215b778` and main `56007e11`); the phone reads its own exported
-        /// "Not now" until the export carries it.
-        public static let phoneNotNow = "src.matrix.mobile-copy.mobilePhoneCopy.notNow"
-        public var key: String { self == .notNow ? Self.phoneNotNow : Self.prefix + rawValue }
+        /// Every word, `notNow` included, is the export's
+        /// `copies.<name>` (wave 4r, desktop `c0db677f`, adds `copies.notNow`:
+        /// "Not now" in every locale, as desktop draws it).
+        public var key: String { Self.prefix + rawValue }
     }
 
     /// What went wrong, as the engine reports it.
@@ -190,20 +190,12 @@ public enum VoiceNotePresentation {
 }
 
 public extension VoiceNoteProvider {
-    /// Desktop `MATRIX_VOICE_TRANSCRIPTION_NAMES`, the name in
-    /// "Transcribe with %@?". **Export gap:** desktop keeps this table in
-    /// `shared/matrix-rich-content.ts`, outside the phone export; the two
-    /// generic names are English until it is exported.
-    var displayName: String {
-        switch self {
-        case .deepinfra: "DeepInfra"
-        case .elevenlabs: "ElevenLabs"
-        case .groq: "Groq"
-        case .local: "Local speech model"
-        case .mistral: "Mistral"
-        case .nous: "External speech provider"
-        case .openai: "OpenAI"
-        case .xai: "xAI"
-        }
+    /// Desktop `copy.transcriptionProvider(provider)`, the name in
+    /// "Transcribe with %@?": the export's choice key
+    /// `copies.transcriptionProvider.provider=<raw value>` (wave 4r, desktop
+    /// `c0db677f`), read with the raw value as its one choice argument. The
+    /// export gives every locale desktop's English names, as desktop draws them.
+    var displayNameKey: String {
+        VoiceNotePresentation.Copy.prefix + "transcriptionProvider.provider=" + rawValue
     }
 }

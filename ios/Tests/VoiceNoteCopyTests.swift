@@ -20,4 +20,25 @@ final class VoiceNoteCopyTests: XCTestCase {
         XCTAssertEqual(try copy.text(VoiceNotePresentation.Copy.transcribeWith.key, locale: "en",
                                      arguments: [.text("Groq")]), "Transcribe with Groq?")
     }
+
+    /// Wave 4r (desktop `c0db677f`): `copies.notNow` and the provider names
+    /// are the export's, desktop's English in every locale.
+    func testNotNowAndProviderNamesAreDesktopsInEveryLocale() throws {
+        let copy = try AtumCopy()
+        let names: [VoiceNoteProvider: String] = [
+            .deepinfra: "DeepInfra", .elevenlabs: "ElevenLabs", .groq: "Groq", .local: "Local speech model",
+            .mistral: "Mistral", .nous: "External speech provider", .openai: "OpenAI", .xai: "xAI",
+        ]
+        XCTAssertEqual(Set(names.keys), Set(VoiceNoteProvider.allCases))
+        for locale in copy.locales {
+            XCTAssertEqual(try copy.text(VoiceNotePresentation.Copy.notNow.key, locale: locale), "Not now", locale)
+            for (provider, name) in names {
+                XCTAssertEqual(try copy.text(provider.displayNameKey, locale: locale,
+                                             arguments: [.text(provider.rawValue)]), name, "\(locale) \(provider)")
+            }
+        }
+        // The choice argument must be the one the key was exported for.
+        XCTAssertThrowsError(try copy.text(VoiceNoteProvider.groq.displayNameKey, locale: "en",
+                                           arguments: [.text("openai")]))
+    }
 }

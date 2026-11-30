@@ -37,8 +37,10 @@ final class VoiceNotePresentationTests: XCTestCase {
         let ledge = P.ledge(.review(consent: .groq), available: true)
         XCTAssertEqual(ledge.consent, .groq)
         XCTAssertEqual(ledge.round, .send(enabled: false))
-        XCTAssertEqual(VoiceNoteProvider.groq.displayName, "Groq")
-        XCTAssertEqual(VoiceNoteProvider(rawValue: "local")?.displayName, "Local speech model")
+        XCTAssertEqual(VoiceNoteProvider.groq.displayNameKey,
+                       "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=groq")
+        XCTAssertEqual(VoiceNoteProvider(rawValue: "local")?.displayNameKey,
+                       "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=local")
     }
 
     func testErrorsWithAndWithoutANote() {
@@ -54,7 +56,7 @@ final class VoiceNotePresentationTests: XCTestCase {
         }
         XCTAssertEqual(P.Failure.microphoneDenied.copy, .microphoneDeniedPhone)
         XCTAssertEqual(P.Failure.tooShort.copy.key, "src.matrix.voice-note.copy.copies.tooShort")
-        XCTAssertEqual(P.Copy.notNow.key, "src.matrix.mobile-copy.mobilePhoneCopy.notNow")
+        XCTAssertEqual(P.Copy.notNow.key, "src.matrix.voice-note.copy.copies.notNow")
 
         // Send failed or transcription unavailable: the note stays for retry.
         for failure in [P.Failure.sendFailed, .transcriptionUnavailable] {

@@ -8280,6 +8280,7 @@
     "src.matrix.voice-note.copy.copies.discard": [],
     "src.matrix.voice-note.copy.copies.microphoneDenied": [],
     "src.matrix.voice-note.copy.copies.microphoneDeniedPhone": [],
+    "src.matrix.voice-note.copy.copies.notNow": [],
     "src.matrix.voice-note.copy.copies.ok": [],
     "src.matrix.voice-note.copy.copies.pause": [],
     "src.matrix.voice-note.copy.copies.play": [],
@@ -8297,6 +8298,134 @@
       {
         "kind": "string",
         "nullable": false
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=deepinfra": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=elevenlabs": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=groq": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=local": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=mistral": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=nous": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=openai": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
+      }
+    ],
+    "src.matrix.voice-note.copy.copies.transcriptionProvider.provider=xai": [
+      {
+        "kind": "choice",
+        "nullable": false,
+        "values": [
+          "local",
+          "openai",
+          "groq",
+          "mistral",
+          "elevenlabs",
+          "xai",
+          "deepinfra",
+          "nous"
+        ]
       }
     ],
     "src.matrix.voice-note.copy.copies.transcriptionUnavailable": [],

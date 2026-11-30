@@ -15,7 +15,12 @@ extension LiveDesign {
     func text(_ word: VoiceNoteWords) -> String { text(word.key) }
 
     func transcribeWith(_ provider: VoiceNoteProvider) -> String {
-        text(VoiceNoteWords.transcribeWith.key, arguments: [.text(provider.displayName)])
+        text(VoiceNoteWords.transcribeWith.key, arguments: [.text(displayName(provider))])
+    }
+
+    /// The provider's name from the export's choice key (wave 4r).
+    func displayName(_ provider: VoiceNoteProvider) -> String {
+        text(provider.displayNameKey, arguments: [.text(provider.rawValue)])
     }
 }
 
