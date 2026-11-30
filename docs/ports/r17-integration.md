@@ -18,7 +18,7 @@
 - Repinned to desktop PR #204's merge commit. The export files and manifest
   compared byte-for-byte with VN3. See [the repin record](r17-copy-repin-wave4q.md).
 
-## Verification
+## Initial checkpoint verification
 
 - `python3 -m unittest tests.test_copy_keys_in_pin tests.test_import_design_exports tests.test_info_plist_localization tests.test_design_lint tests.test_ios_project_sources`
   passed 36 tests, exit 0. Discovery runs for `test_native_catalog.py` and
@@ -47,8 +47,8 @@ The coordinator can run the [hosted lane check](../ci-lane-check.md) on
 the assembled revision with `PhoneModelPickerCopyTests VoiceNoteMatrixTests
 ComposerDictationTests` and Swift filter `PhoneModelPicker|VoiceNote|AtumCopyTests`.
 The hosted UI shards cover the eligible picker and voice-note tests.
-LOOK-EDGE, APPS-CS and PET remain separate inputs to the coordinator's r17
-assembly. PET depends on desktop wave 4s.
+LOOK-EDGE, APPS-CS and PET were separate inputs at this checkpoint. PET depended
+on desktop wave 4s.
 
 ## 2026-12-01 assembly
 
@@ -74,3 +74,46 @@ assembly. PET depends on desktop wave 4s.
   page and the shared wave 4q copy. The provisional UI assertion targeted the
   previous segmented control. The existing account and sign-in screens retain
   their branch-provided copy wiring.
+
+### Assembly verification
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `python3 -m unittest tests.test_copy_keys_in_pin tests.test_import_design_exports tests.test_info_plist_localization tests.test_design_lint tests.test_ios_project_sources` | 0 | 36 tests passed. |
+| `python3 -m unittest discover -s tests -p 'test_native_catalog.py'` | 0 | 4 tests passed. |
+| `python3 -m unittest discover -s tests -p 'test_native_push_projection.py'` | 0 | 2 tests passed. |
+| `python3 scripts/import-design-exports --verify` | 0 | Local pin and resource digests passed. All 51 vendor files, including the manifest, also matched desktop `a43bea60` byte for byte. |
+| `python3 scripts/design_lint.py` | 0 | 561 baseline findings across 43 files. |
+| `plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj ios/App/Info.plist` | 0 | Both property lists passed. |
+| `swiftc -frontend -parse -enable-bare-slash-regex` and the same invocation with `-D DEBUG` | 0 | 119 changed Swift files, combining the diffs against `origin/main` and `e8a34d05`. |
+| `git diff --check origin/main...HEAD` | 0 | No whitespace errors. |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | 0 | Standalone outbound guard passed on assembly merge `66e86b26`. |
+
+The local SwiftPM attempt resolved the dependencies and started compiling.
+It reached the 150-second limit before the selected tests could run (timeout
+exit 124). It used one job, external scratch space, and no simulator:
+
+```sh
+swift test --package-path ios --scratch-path /Volumes/AtumTestFlight/r17-assembly/spm -j 1 \
+  --filter 'PhoneModelPicker|VoiceNote|AtumCopyTests|Pet(StageModel|Sprite)Tests|AgentPet(Visibility|Projection|Name)Tests|NativeDomainClientTests|S2PolicyTests|AppStartTests|MobileFounderTests|RosterProjection|ChatListSnapshot|Look|OIDC|MatrixSDKBindingTests|MASHTTPTests'
+```
+
+### Hosted lane check
+
+Use these inputs with [lane-check.yml](../ci-lane-check.md) on the assembled
+head. The AppTests cover the picker, audio and dictation, roster and Store,
+chat looks, pets and the AUTH-A3b merge. The package filter covers their
+corresponding policy, rendering data, copy, audio and custody tests.
+
+```sh
+app_tests='PhoneModelPickerCopyTests VoiceNoteMatrixTests ComposerDictationTests SpeechDictationEngineTests ChatActionsSDKTests S2StateTests StoreCommercePresentationTests AppSidePanelStateTests AccountSettingsStateTests ChatLookStateTests AgentPlacePetPresentationTests LiveAssistantProjectionsTests MatrixSecurityTests'
+swift_filter='PhoneModelPicker|VoiceNote|AtumCopyTests|Pet(StageModel|Sprite)Tests|AgentPet(Visibility|Projection|Name)Tests|NativeDomainClientTests|S2PolicyTests|AppStartTests|MobileFounderTests|ChatListSnapshot|LookPresentationTests|LookPackTests|LookAssetTests|RoomLookTests|ChatPanelPolicyTests|ChatCopyContractTests|OIDC|MatrixSDKBindingTests|MASHTTPTests|LocalSignOutTests'
+```
+
+The lightweight local assembly leaves app compilation and simulator UI
+verification to the hosted lane and UI shards. Relevant UI classes include
+`VoiceNoteUITests`, `R16L7ParityUITests`, `ChatInfoUITests`,
+`PhoneModelPickerCatalogUITests`, `PhoneModelPickerWorkUITests`,
+`StoreCommerceUITests`, `ChatLookUITests` and `AgentPlacePetUITests`.
+`ChatInfoUITests/testAssistantComposerReasoningLevelSavesTheCurrentModelWithTheChosenLevel`
+remains in the hosted quarantine. The selector resolves to the current test.
