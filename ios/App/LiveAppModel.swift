@@ -8,6 +8,7 @@ import UserNotifications
 import AtumNativeAPI
 import AtumDrive
 import AtumChat
+import AtumVoiceNote
 import AtumDesign
 
 private enum InstalledStoreArtError: Error { case invalidResource }
@@ -3232,6 +3233,79 @@ final class LiveAppModel {
         return (agentsRead.value?.agents ?? []).first { agent in
             agent.status == .active
                 && agent.matrixUser.map { candidates.contains($0.rawValue) } == true
+        }
+    }
+
+    /// The UI asks once per open conversation. Closing the conversation
+    /// releases the recorder and any unqueued draft.
+    func voiceNoteEngine(for store: LiveConversationStore) -> VoiceNoteEngine? {
+        guard let destination = voiceNoteDestination(for: store) else { return nil }
+        if let engine = store.voiceNoteEngine { return engine }
+        let accountGeneration = appAccountGeneration
+        let engine = VoiceNoteEngine(
+            canStart: { [weak self, weak store] in
+                guard let self, let store else { return false }
+                return self.appAccountGeneration == accountGeneration && self.voiceNoteDestination(for: store) == destination
+            },
+            enqueue: { [weak self, weak store] draft, confirmed in
+                guard let self, let store, let matrix = self.liveMatrix else {
+                    throw VoiceNoteMatrixError.unavailable
+                }
+                let isCurrent: @MainActor @Sendable () -> Bool = { [weak self, weak store, weak matrix] in
+                    guard let self, let store, let matrix else { return false }
+                    return self.appAccountGeneration == accountGeneration && self.liveMatrix === matrix
+                        && self.voiceNoteDestination(for: store) == destination
+                        && (try? matrix.runtime.requireCurrent()) != nil
+                }
+                guard isCurrent(), let note = draft.outgoing(filename: "Voice note.ogg") else {
+                    throw VoiceNoteMatrixError.unavailable
+                }
+                let room = try matrix.room(id: store.roomID)
+                let provider: VoiceNoteProvider?
+                switch destination {
+                case .people:
+                    let nonPeople = self.knownAgentAndBotUserIDs
+                    try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
+                    guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
+                    provider = nil
+                case let .assistant(userID):
+                    switch try await matrix.voiceNoteConsent(room: room, assistantID: userID,
+                                                            confirmed: confirmed, isCurrent: isCurrent) {
+                    case .unavailable: return .transcriptionUnavailable
+                    case let .required(value): return .transcriptionRequired(value)
+                    case let .allowed(value): provider = value
+                    }
+                }
+                guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
+                try await store.queueVoiceNote(note, provider: provider, isCurrent: isCurrent)
+                return .queued
+            }
+        )
+        store.voiceNoteEngine = engine
+        return engine
+    }
+
+    private func voiceNoteDestination(for store: LiveConversationStore) -> VoiceNoteDestination? {
+        guard isSceneActive, !signOutInProgress, case .signedIn = stage,
+              conversation === store, store.allowsVoiceNoteComposer, let liveMatrix,
+              let row = liveMatrix.cachedJoinedRoomRow(store.roomID) else { return nil }
+        switch companyWorkspace.roomClassification(store.roomID) {
+        case .personal, .unknown: break
+        default: return nil
+        }
+        switch store.kind {
+        case .person, .group:
+            guard case .personal = companyWorkspace.personalChatRestoreClassification(store.roomID),
+                  row.roomType == nil, agentsRead.value != nil, appsRead.value != nil,
+                  knownAgentAndBotUserIDs.isDisjoint(with: row.memberUserIDs) else { return nil }
+            return .people
+        case .assistant:
+            guard row.roomType == "io.atum.assistant", agentsRead.condition == .fresh,
+                  let agent = agentForRoom(store.roomID), agent.answering == .cloud,
+                  let userID = agent.matrixUser?.rawValue else { return nil }
+            return .assistant(userID: userID)
+        case .appBot:
+            return nil
         }
     }
 

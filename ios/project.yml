@@ -85,6 +85,8 @@ targets:
       - package: AtumDesign
         product: AtumChat
       - package: AtumDesign
+        product: AtumVoiceNote
+      - package: AtumDesign
         product: AtumTelemetry
       - package: Sentry
         product: Sentry

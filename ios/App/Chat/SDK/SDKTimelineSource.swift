@@ -345,6 +345,21 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         }
     }
 
+    func send(voiceNote: OutgoingVoiceNote, provider: VoiceNoteProvider?,
+              canQueue: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard await canQueue(), !isStopped, threadRootID == nil,
+              room.membership() == .joined, let encrypted = Self.cachedEncryption(of: room) else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        try Task.checkCancellation()
+        let upload = try VoiceNoteSDKUpload(note: voiceNote, provider: provider, encrypted: encrypted)
+        let handle = try timeline.sendAttachment(params: upload.parameters, attachment: upload.kind)
+        // join() confirms enqueue in the Rust SDK. After that, upload/send
+        // failures belong to the timeline's existing local-echo retry, even
+        // when the composer disappears while the SDK is accepting the note.
+        try await Task.detached { try await handle.join() }.value
+    }
+
     func edit(_ item: ChatEventRef, text: String) async throws {
         try await timeline.edit(eventOrTransactionId: item.sdk,
                                 newContent: .roomMessage(content: Self.plainText(text)))

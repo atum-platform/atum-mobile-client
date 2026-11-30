@@ -1,5 +1,6 @@
 import AtumChat
 import AtumNativeAPI
+import AtumVoiceNote
 import Foundation
 import MatrixRustSDK
 import Observation
@@ -178,6 +179,25 @@ final class LiveConversationStore: ConversationStore {
     let ownUserID: String
     private(set) var roomIsEncrypted: Bool?
     let mediaComposer: ChatMediaComposerState
+    var voiceNoteEngine: VoiceNoteEngine?
+
+    var allowsVoiceNoteComposer: Bool {
+        !isClosed && info.threadRootID == nil && info.context.companyTurnScope == nil
+            && !info.context.isCompanyPrivateCos && kind != .appBot && editTarget == nil
+    }
+
+    func queueVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?,
+                        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard allowsVoiceNoteComposer, let controller, roomIsCurrent?() == true, isCurrent()
+        else { throw VoiceNoteMatrixError.unavailable }
+        try await controller.send(voiceNote: note, provider: provider) { [weak self, weak controller] in
+            guard let self, let controller else { return false }
+            return self.allowsVoiceNoteComposer && self.controller === controller
+                && self.roomIsCurrent?() == true && isCurrent()
+        }
+        typing?.messageSent()
+    }
+
     let turnStop: AssistantTurnStopController
     /// The reopened store has read a transcript that can identify the turn.
     private var hasTurnStopSnapshot = false
@@ -957,6 +977,8 @@ final class LiveConversationStore: ConversationStore {
         guard !isClosed else { return }
         let leaving = core.leaving()
         isClosed = true
+        voiceNoteEngine?.cancel()
+        voiceNoteEngine = nil
         encryptionRefresh?.cancel()
         encryptionRefresh = nil
         roomMentionPowerTask?.cancel()

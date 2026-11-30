@@ -88,6 +88,59 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
+    func testPinnedSDKVoiceNoteWireMatchesDesktop() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let client = try await fixtureClient(endpoint: endpoint)
+        let room = try await client.joinRoomById(roomId: "!fixture:example.test")
+        let timeline = try await room.timeline()
+
+        var bytes = Data(repeating: 0, count: 48)
+        bytes.replaceSubrange(0..<4, with: "OggS".utf8)
+        bytes[26] = 1
+        bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
+        let waveform: [UInt16] = [20, 240, 35]
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: waveform))
+        let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+        let upload = try VoiceNoteSDKUpload(note: note, provider: .groq, encrypted: false)
+        let errors = QueueErrorRecorder()
+        let errorHandle = client.subscribeToSendQueueStatus(listener: errors)
+        defer { errorHandle.cancel() }
+
+        let handle = try timeline.sendAttachment(params: upload.parameters, attachment: upload.kind)
+        try await handle.join()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while server.sendCount == 0, errors.count == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let content = try XCTUnwrap(server.latestSend, "send-queue errors: \(errors.messages)")
+        XCTAssertEqual(server.latestUpload, bytes)
+        XCTAssertEqual(content["msgtype"] as? String, "m.audio")
+        XCTAssertEqual(content["body"] as? String, note.filename)
+        XCTAssertEqual(content["filename"] as? String, note.filename)
+        XCTAssertEqual(content["url"] as? String, "mxc://example.test/voice")
+        XCTAssertEqual(content["org.matrix.msc3245.voice"] as? [String: String], [:])
+        XCTAssertEqual(content["io.atum.voice_transcription_provider"] as? String, "groq")
+        let audio = try XCTUnwrap(content["org.matrix.msc1767.audio"] as? [String: Any])
+        XCTAssertEqual(audio["duration"] as? Int, 500)
+        XCTAssertEqual(audio["waveform"] as? [Int], waveform.map(Int.init))
+        let info = try XCTUnwrap(content["info"] as? [String: Any])
+        XCTAssertEqual(info["duration"] as? Int, 500)
+        XCTAssertEqual(info["size"] as? Int, bytes.count)
+        XCTAssertEqual(info["mimetype"] as? String, "audio/ogg")
+
+        let readBack = try await room.loadOrFetchEvent(eventId: "$forwarded")
+        guard case let .messageLike(.roomMessage(.audio(voice), _)) = try readBack.content() else {
+            return XCTFail("The voice event should parse as an audio message")
+        }
+        XCTAssertNotNil(voice.voice)
+        XCTAssertEqual(voice.audio?.waveform, waveform)
+        XCTAssertEqual(voice.audio?.duration, 0.5)
+        try await client.pause()
+    }
+
     func testPinnedSDKReadsBothUpgradeLinksFromSync() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
@@ -183,6 +236,7 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "ChatActionsHomeserver")
     private var sends = [[String: Any]]()
+    private var uploaded: Data?
     private var previews = 0
 
     init() throws {
@@ -191,6 +245,7 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
         listener = try NWListener(using: parameters)
     }
 
+    var latestUpload: Data? { queue.sync { uploaded } }
     var latestSend: [String: Any]? { queue.sync { sends.last } }
     var sendCount: Int { queue.sync { sends.count } }
     var authenticatedPreviews: Int { queue.sync { previews } }
@@ -266,6 +321,10 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
             response = Self.upgradeSync
         } else if path.contains("/join/") || path.hasSuffix("/join") {
             response = ["room_id": "!fixture:example.test"]
+        } else if path.split(separator: "?").first?.hasSuffix("/upload") == true,
+                  path.contains("/media/"), method == "POST" {
+            uploaded = body
+            response = ["content_uri": "mxc://example.test/voice"]
         } else if path.contains("/send/m.room.message/"), method == "PUT" {
             if let content = try? JSONSerialization.jsonObject(with: body) as? [String: Any] { sends.append(content) }
             response = ["event_id": sends.count == 1 ? "$forwarded" : "$message\(sends.count)"]

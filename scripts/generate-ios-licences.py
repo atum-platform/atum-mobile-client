@@ -17,6 +17,8 @@ SOURCES = [
     ("Hermes Agent", "LICENSES/Hermes-Agent-MIT.txt"),
     ("Sentry Cocoa", NOTICES + "Sentry-LICENSE.txt"),
     ("Sentry Cocoa third-party licences", NOTICES + "Sentry-THIRD_PARTY_NOTICES.txt"),
+    ("Voice audio — SwiftOGG, YbridOpus, YbridOgg and their codec licences",
+     NOTICES + "VoiceAudio-LICENSE.txt"),
     ("Textual", NOTICES + "Textual-LICENSE.txt"),
     ("SwiftUI Math", NOTICES + "SwiftUIMath-LICENSE.txt"),
     ("Swift Concurrency Extras", NOTICES + "ConcurrencyExtras-LICENSE.txt"),
