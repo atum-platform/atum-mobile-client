@@ -76,3 +76,18 @@ No VN1 engine files changed.
   (`VoiceNoteViews.swift`, `LiveDesign.displayName(_:)`) is compiled only by
   that build, and `VoiceNoteUITests` ("Not now") only runs on a simulator;
   both are left for the assembly build.
+
+## Coordinator follow-up: VN2 review r2 P3-a (30 Nov 04:4x UTC)
+
+VN2 targeted review r2 (Opus) returned MERGE with three P3s. P3-a is fixed here:
+closing a thread store (Back from a thread, a thread store re-made on session
+re-ready, a failed thread open) no longer stops every playing voice note.
+`LiveConversationStore.close()` calls `VoiceNotePlaybackCoordinator.shared.stopAll()`
+only for the room's own timeline (`info.threadRootID == nil`), matching desktop,
+which keeps the room's player running while its thread panel opens and closes.
+Not compiled locally (swap under the 1.5 GB bar); the hosted CI build compiles it.
+
+Recorded follow-ups, not fixed: P3-b switching notes briefly lets other apps'
+audio resume (`VoiceNotePlayback.swift` `willPlay`/`didStop` deactivate between
+notes); P3-c a tap still loading, or a paused note's position, is lost when the
+row's view is re-created.

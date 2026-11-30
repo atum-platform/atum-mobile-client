@@ -983,7 +983,12 @@ final class LiveConversationStore: ConversationStore {
         voiceNoteEngine = nil
         // A note scrolled out of view keeps playing while the chat is open;
         // leaving the chat stops it (desktop unmounts the room's players).
-        VoiceNotePlaybackCoordinator.shared.stopAll()
+        // A thread store closing (Back from a thread, a thread re-made on
+        // session re-ready, a failed thread open) leaves the room open, so
+        // the room's note keeps playing, as on desktop's thread panel.
+        if info.threadRootID == nil {
+            VoiceNotePlaybackCoordinator.shared.stopAll()
+        }
         encryptionRefresh?.cancel()
         encryptionRefresh = nil
         roomMentionPowerTask?.cancel()
