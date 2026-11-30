@@ -425,7 +425,7 @@ final class MASProtocol: URLProtocol, @unchecked Sendable {
         let issuers = ["auth.atum.test", "foreign.test", "auth.atumplatform.com"]
         return request.url.map { url in
             issuers.contains(url.host ?? "") || url == MatrixAuthenticatedDevice.whoamiURL
-                || url == MASHTTP.domainMeURL || url == DriveContract.accountURL
+                || url == MASHTTP.domainMeURL || url == MASHTTP.matrixBindingURL || url == DriveContract.accountURL
         } ?? false
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

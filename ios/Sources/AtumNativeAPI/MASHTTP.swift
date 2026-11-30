@@ -28,7 +28,7 @@ public struct MASCodeDelivery: Sendable, CustomStringConvertible, CustomDebugStr
 /// redirects, caches, automatic application retries or raw error propagation.
 public final class MASHTTP: Sendable {
     public enum Phase: String, Sendable {
-        case discovery, token, jwks, whoami, me, refresh, revoke
+        case discovery, token, jwks, whoami, me, refresh, revoke, matrixBinding
     }
 
     private let protocols: [URLProtocol.Type]?
@@ -114,14 +114,47 @@ public final class MASHTTP: Sendable {
             return try MatrixAuthenticatedDevice.delivered(bytes, grant: grant, requested: requested)
         }
     }
+    public func requireMatrixOAuthMetadata(_ expected: MASMetadata) async throws {
+        let url = URL(string: MatrixAuthenticatedDevice.homeserver + "_matrix/client/v1/auth_metadata")!
+        let actual = try MASMetadata.decode(await json(get(url)), expectedIssuer: expected.issuer)
+        guard let issuer = URL(string: expected.issuer), issuer.port == nil,
+              actual.authorizationEndpoint == expected.authorizationEndpoint,
+              actual.tokenEndpoint == expected.tokenEndpoint,
+              actual.jwksURI == expected.jwksURI,
+              actual.revocationEndpoint == expected.revocationEndpoint,
+              [actual.authorizationEndpoint, actual.tokenEndpoint, actual.jwksURI, actual.revocationEndpoint]
+                .allSatisfy({ $0.host == issuer.host && $0.port == nil }) else {
+            throw OIDCFailure.invalidConfiguration
+        }
+    }
+
+    func verifySDKDevice(_ session: MatrixStoredSession) async throws {
+        var request = get(MatrixAuthenticatedDevice.whoamiURL)
+        let authorization = "Bearer " + session.accessToken
+        request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        try await observed(.whoami) {
+            let bytes = try await json(request, matrixAuthorization: authorization)
+            try MatrixAuthenticatedDevice.verifySDKWhoami(bytes, session: session)
+        }
+    }
+
+    static let matrixBindingURL = URL(string: "matrix-binding", relativeTo: domainMeURL)!.absoluteURL
+
+    func matrixBinding(domainAccessToken: String, matrixAccessToken: String) async throws -> MatrixSDKBinding {
+        let domainBearer = "Bearer " + domainAccessToken
+        let matrixBearer = "Bearer " + matrixAccessToken
+        var request = URLRequest(url: Self.matrixBindingURL)
+        request.httpMethod = "POST"
+        request.setValue(domainBearer, forHTTPHeaderField: "Authorization")
+        request.setValue(matrixBearer, forHTTPHeaderField: "X-Atum-Matrix-Authorization")
+        return try await observed(.matrixBinding) {
+            try MatrixSDKBinding.decode(await json(request, matrixAuthorization: matrixBearer,
+                                                   bearer: domainBearer, tokenRequest: .matrixBinding))
+        }
+    }
     /// The sole domain read allowed before three-way account binding. A Matrix
     /// grant cannot authorize it, and no caller-supplied URL is accepted.
     static let domainMeURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/me")!
-    public func domainMe(grant: OIDCVerifiedGrant) async throws -> OIDCMe {
-        guard grant.requestedDeviceID == nil, grant.identity.isAuthorizationCode,
-              grant.response.scope == nil || grant.response.scope == "openid" else { throw OIDCGrantFailure.invalidIdentity }
-        return try await domainMe(accessToken: grant.response.accessToken)
-    }
     func domainMe(accessToken: String) async throws -> OIDCMe {
         var request = get(Self.domainMeURL)
         let authorization = "Bearer " + accessToken
@@ -154,7 +187,10 @@ public final class MASHTTP: Sendable {
     }
     func revoke(_ token: String, kind: RevocationKind, grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
         try grant.validate()
-        guard grant.issuer == metadata.issuer else { throw MASHTTPFailure.invalidRequest }
+        guard grant.issuer == metadata.issuer,
+              grant.sdkRevocationEndpoint.map({ $0.absoluteString == metadata.revocationEndpoint.absoluteString }) ?? true else {
+            throw MASHTTPFailure.invalidRequest
+        }
         let request = Self.revocationRequest(token, hint: kind.rawValue, clientID: grant.clientID, metadata: metadata)
         _ = try await json(request, acknowledgementOnly: true)
     }
@@ -211,16 +247,22 @@ public final class MASHTTP: Sendable {
     }
     private func json(_ input: URLRequest, matrixAuthorization: String? = nil, bearer: String? = nil,
                       acknowledgementOnly: Bool = false, tokenRequest: MASRequestKind = .other) async throws -> Data {
-        let authorization = matrixAuthorization ?? bearer
+        let binding = tokenRequest == .matrixBinding
+        let authorization = binding ? bearer : matrixAuthorization ?? bearer
         guard let url = input.url, MASMetadata.isHTTPS(url), url.query == nil,
               ["GET", "POST"].contains(input.httpMethod),
               input.value(forHTTPHeaderField: "Authorization") == authorization,
-              authorization == nil || (input.httpMethod == "GET" &&
+              input.value(forHTTPHeaderField: "X-Atum-Matrix-Authorization") == (binding ? matrixAuthorization : nil),
+              binding || authorization == nil || (input.httpMethod == "GET" &&
                   (matrixAuthorization != nil ? url == MatrixAuthenticatedDevice.whoamiURL : url == Self.domainMeURL)),
               input.value(forHTTPHeaderField: "Cookie") == nil,
               input.value(forHTTPHeaderField: "Origin") == nil,
               input.httpBodyStream == nil else { throw MASHTTPFailure.invalidRequest }
-        if input.httpMethod == "POST" {
+        if binding {
+            guard url == Self.matrixBindingURL, input.httpMethod == "POST", input.httpBody == nil,
+                  input.value(forHTTPHeaderField: "Content-Type") == nil,
+                  bearer != nil, matrixAuthorization != nil else { throw MASHTTPFailure.invalidRequest }
+        } else if input.httpMethod == "POST" {
             guard input.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded",
                   let body = input.httpBody, !body.isEmpty, body.count <= 65_536 else { throw MASHTTPFailure.invalidRequest }
         } else if input.httpBody != nil { throw MASHTTPFailure.invalidRequest }
@@ -292,8 +334,8 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
             input.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             input.setValue("application/json", forHTTPHeaderField: "Accept")
             let task: URLSessionTask
-            if input.httpMethod == "POST" {
-                input.setValue(String(input.httpBody!.count), forHTTPHeaderField: "Content-Length")
+            if input.httpMethod == "POST", let body = input.httpBody {
+                input.setValue(String(body.count), forHTTPHeaderField: "Content-Length")
                 input.httpBody = nil
                 task = session.uploadTask(withStreamedRequest: input)
             } else { task = session.dataTask(with: input) }
@@ -351,7 +393,7 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
         }
         guard response.statusCode == 200 else {
             let failure = MASResponseFailure(status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
-            let readOAuthBody = kind == .refresh || (kind == .authorizationCode && response.statusCode == 400)
+            let readOAuthBody = kind == .refresh || kind == .matrixBinding || (kind == .authorizationCode && response.statusCode == 400)
             if readOAuthBody, response.mimeType?.lowercased() == "application/json",
                response.expectedContentLength <= Self.maximumOAuthError {
                 lock.withLock { tokenFailure = failure }
@@ -414,7 +456,7 @@ private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @uncheck
 }
 
 private enum MASRequestKind: Sendable {
-    case other, authorizationCode, refresh
+    case other, authorizationCode, refresh, matrixBinding
 }
 
 private struct MASResponseFailure {
@@ -423,6 +465,7 @@ private struct MASResponseFailure {
     let retryAfter: String?
 
     func error(for kind: MASRequestKind, body: Data? = nil) -> any Error {
+        if kind == .matrixBinding { return MatrixSDKBinding.refusal(status: status, body: body) }
         let code = body.flatMap { try? JSONDecoder().decode(OAuthErrorBody.self, from: $0).error }
         if kind == .refresh {
             let delay = (status == 429 || retryAfter != nil) ? MASHTTP.retryAfterSeconds(retryAfter) : nil

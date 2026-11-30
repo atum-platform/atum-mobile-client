@@ -1,4 +1,5 @@
 import Foundation
+@testable import AtumNativeAPI
 
 /// Registration is provider configuration, never permission to register a client.
 public struct OIDCClientRegistration: Decodable, Sendable {
@@ -52,5 +53,30 @@ public struct OIDCDomainLifecycle: Sendable {
         state = next
         if next == .revoked || next == .signedOut { binding = nil }
         return true
+    }
+}
+
+/// Untrusted provider conformance facts; never converted to verified identities.
+public struct OIDCBindingFacts: Decodable, Sendable {
+    private struct Token: Decodable, Sendable {
+        let issuer, subject, audience: String
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Field.self); try c.closed(["iss", "sub", "aud", "nonceMatches"])
+            issuer = try c.string("iss", minimum: 9, maximum: 2048, pattern: "https://[!-~]+")
+            subject = try c.string("sub", minimum: 1, maximum: 1024)
+            audience = try c.string("aud", minimum: 26, maximum: 26, pattern: "[0-9A-HJKMNP-TV-Z]{26}")
+            guard try c.value("nonceMatches", as: Bool.self) else { throw ContractViolation.invariant }
+        }
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self); try c.closed(["matrixClientId", "domainClientId", "matrixIdToken", "domainIdToken", "me"])
+        let clients = try MASPublicClients(matrix: c.value("matrixClientId"), domain: c.value("domainClientId"))
+        let matrix: Token = try c.value("matrixIdToken"), domain: Token = try c.value("domainIdToken")
+        let meFields = try c.nestedContainer(keyedBy: Field.self, forKey: Field("me"))
+        try meFields.closed(["issuer", "subject", "principal", "betaFeatures"])
+        let me: OIDCMe = try c.value("me")
+        guard matrix.audience == clients.matrix, domain.audience == clients.domain,
+              matrix.issuer == domain.issuer, domain.issuer == me.issuer,
+              matrix.subject == domain.subject, domain.subject == me.subject else { throw ContractViolation.invariant }
     }
 }
