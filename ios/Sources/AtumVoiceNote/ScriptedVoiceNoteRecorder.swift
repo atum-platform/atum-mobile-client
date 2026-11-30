@@ -1,4 +1,5 @@
 #if DEBUG
+import AtumChat
 import AVFoundation
 import Foundation
 
