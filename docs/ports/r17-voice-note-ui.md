@@ -1,7 +1,7 @@
 # R17 iPhone voice-note UI (lane VN2)
 
 2026-11-30. Branch `feat/r17-voice-note-ui`, stacked on the VN1 engine
-(`feat/r17-voice-note-engine` at `99995c37`, `docs/ports/r17-voice-note-engine.md`).
+(`feat/r17-voice-note-engine` at `714f0cf3`, after VN1 fix r3, `docs/ports/r17-voice-note-engine.md`).
 Desktop reference: atum-desktop `2ee373b7` (branch
 `feat/mobile-export-wave4q-refresh`, stacked on desktop PR #201), files
 `apps/desktop/src/matrix/voice-note/{composer,player,copy}.tsx|ts`,
@@ -61,7 +61,7 @@ row). Parity means the live, rendered behaviour.
 
 ## Engine hook (separate commit, for the coordinator to reconcile with VN1 fix r3)
 
-- New file `ios/Sources/AtumVoiceNote/ScriptedVoiceNoteRecorder.swift` (`#if DEBUG`): `VoiceNoteEngine.scripted(enqueue:)` builds the real engine on a recorder that writes a 440 Hz tone in the capture format instead of opening the microphone. It touches no existing engine file, no upload/encryption path and not `MicrophoneLease` (it uses its own lease instance). Release builds compile none of it.
+- New file `ios/Sources/AtumVoiceNote/ScriptedVoiceNoteRecorder.swift` (`#if DEBUG`): `VoiceNoteEngine.scripted(send:)` builds the real engine on a recorder that writes a 440 Hz tone in the capture format instead of opening the microphone. It touches no existing engine file, no upload/encryption path and not `MicrophoneLease` (it uses its own lease instance). Release builds compile none of it.
 
 ## Gaps and follow-ups
 

@@ -104,7 +104,7 @@ final class VoiceNoteUITests: TranscriptUITestCase {
     }
 
     @MainActor
-    func testReviewSendQueuesTheNoteAndClearsTheLedge() {
+    func testReviewSendSendsTheNoteAndClearsTheLedge() {
         let app = launch(.chatPeople)
         let record = element(app, AccessibilityID.voiceNoteStart)
         XCTAssertTrue(record.waitForExistence(timeout: 15), boundedHierarchy(app))
@@ -117,7 +117,7 @@ final class VoiceNoteUITests: TranscriptUITestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 10), boundedHierarchy(app))
         send.tap()
         XCTAssertTrue(element(app, AccessibilityID.voiceNoteLedge).waitForNonExistence(timeout: 5))
-        XCTAssertTrue(waitFor(3) { self.probeLines("voice-note.txt").last?.text == "queued true none" })
+        XCTAssertTrue(waitFor(3) { self.probeLines("voice-note.txt").last?.text == "sent true none" })
         XCTAssertTrue(element(app, AccessibilityID.composerSend).exists)
     }
 

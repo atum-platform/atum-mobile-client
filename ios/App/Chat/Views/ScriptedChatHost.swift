@@ -152,15 +152,15 @@ struct ScriptedChatHost: View {
     private static let isTeamChannel = ProcessInfo.processInfo.arguments.contains(teamChannelFlag)
     private static let showsConnectionGlyph = ProcessInfo.processInfo.arguments.contains(connectionGlyphFlag)
     /// R17 VN2 (`-AtumScriptedVoiceNote`): the real engine on a tone recorder;
-    /// a queued note is logged to `voice-note.txt` and the composer clears.
+    /// a sent note is logged to `voice-note.txt` and the composer clears.
     private static var voiceNotes: ChatVoiceNotes? {
         ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedVoiceNoteFlag)
         ? ChatVoiceNotes(engine: { store in
             if let engine = store.voiceNoteEngine { return engine }
             let engine = VoiceNoteEngine.scripted { draft, provider in
-                UITestProbe.append("queued \(draft.metadata.duration >= VoiceNoteFormat.minimumMilliseconds)"
+                UITestProbe.append("sent \(draft.metadata.duration >= VoiceNoteFormat.minimumMilliseconds)"
                                    + " \(provider?.rawValue ?? "none")", to: "voice-note.txt")
-                return .queued
+                return .sent
             }
             store.voiceNoteEngine = engine
             return engine

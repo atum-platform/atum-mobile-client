@@ -12,7 +12,7 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     public static let scriptedMissingAccentFlag = "-AtumScriptedMissingAccent"
     public static let scriptedSlowFileDownloadFlag = "-AtumScriptedSlowFileDownload"
     /// R17 VN2: gives a scripted chat a voice-note engine whose recorder writes
-    /// a tone (no microphone). Sends are logged to `voice-note.txt`.
+    /// a tone (no microphone). Sent notes are logged to `voice-note.txt`.
     public static let scriptedVoiceNoteFlag = "-AtumScriptedVoiceNote"
     /// `-AtumScriptedTurnStop <answer>` gives a scripted assistant chat a
     /// stop route that answers `stopped`, `stop_requested`, `completed` or

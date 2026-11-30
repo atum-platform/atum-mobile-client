@@ -9,8 +9,8 @@ import Foundation
 /// review, send and discard. Permission, capture length, the half-second
 /// minimum and Ogg Opus encoding are the production paths.
 public extension VoiceNoteEngine {
-    static func scripted(enqueue: @escaping Send) -> VoiceNoteEngine {
-        VoiceNoteEngine(recorder: ScriptedVoiceNoteRecorder(), microphone: MicrophoneLease(), enqueue: enqueue)
+    static func scripted(send: @escaping Send) -> VoiceNoteEngine {
+        VoiceNoteEngine(recorder: ScriptedVoiceNoteRecorder(), microphone: MicrophoneLease(), send: send)
     }
 }
 
