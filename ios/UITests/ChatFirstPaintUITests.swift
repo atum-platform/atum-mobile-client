@@ -81,7 +81,9 @@ final class ChatFirstPaintUITests: TranscriptUITestCase {
     /// flashes one), then one small spoken mark, then the rows replace it.
     @MainActor
     func testColdRoomShowsADelayedSpokenMarkThenRows() {
-        let app = launchChat(ScriptedScenario.chatKeyboard.rawValue, extra: ["-AtumScriptedColdOpen", "4"])
+        // XCTest can see the mark and then spend several seconds resolving
+        // its label. The scripted hold gives both automation queries time to finish.
+        let app = launchChat(ScriptedScenario.chatKeyboard.rawValue, extra: ["-AtumScriptedColdOpen", "20"])
         let mark = element(app, Self.loadingMark)
         XCTAssertTrue(element(app, "chat.title").exists, "the header waits for the rows")
         XCTAssertTrue(mark.waitForExistence(timeout: 3), "no loading mark in a cold room")
@@ -89,7 +91,7 @@ final class ChatFirstPaintUITests: TranscriptUITestCase {
         XCTAssertFalse(latest(app).exists, "rows before the cold room loaded")
         keepScreenshot("r16c-cold-mark", of: app)
 
-        XCTAssertTrue(latest(app).waitForExistence(timeout: 10), "the cold room's rows never painted")
+        XCTAssertTrue(latest(app).waitForExistence(timeout: 30), "the cold room's rows never painted")
         XCTAssertTrue(waitFor(2) { !mark.exists }, "the loading mark stayed over the rows")
         assertVisible(latest(app), in: app, "cold room latest")
     }
