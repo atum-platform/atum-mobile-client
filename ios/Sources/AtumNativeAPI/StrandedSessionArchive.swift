@@ -90,10 +90,16 @@ import Security
                   domainRecords: try Self.inventory(Self.domain, operations: operations).count)
     }
 
-    /// Attribute/file inventory works even if the marker's contents are corrupt.
-    public func requiresRecovery() throws -> Bool {
+    /// A validated recovery root can survive independently of sign-in. The
+    /// default still inventories orphaned keys for an explicit recovery audit.
+    public func requiresRecovery(allowRetainedRecovery: Bool = false) throws -> Bool {
         if marker.hasActiveInstallationFile() { return true }
-        return try !survivors().isEmpty || !Self.inventory(Self.recovery, operations: operations).isEmpty
+        if try !survivors().isEmpty { return true }
+        if allowRetainedRecovery,
+           (try? MatrixRecoveryKeychain(operations: operations).hasRetainedInput(excluding: nil)) == true {
+            return false
+        }
+        return try !Self.inventory(Self.recovery, operations: operations).isEmpty
     }
 
     /// Moves every Matrix custody and account-service record and the
@@ -101,20 +107,28 @@ import Security
     /// nothing is left to block a fresh sign-in. Throws `storageUnavailable`
     /// on any Keychain or file failure; what already moved stays moved, and
     /// nothing is ever lost.
-    public func archive(id: UUID = UUID(), revocations: OIDCRevocationJournal? = nil) throws -> Receipt {
+    public func archive(id: UUID = UUID(), revocations: OIDCRevocationJournal? = nil,
+                        expectedInstallation: OIDCInstallation? = nil) throws -> Receipt {
         let lease = try revocations.map { _ in try MatrixRefreshLease.acquire() }
         defer { withExtendedLifetime(lease) {} }
+        let installation = try? marker.load()
+        if let expectedInstallation, installation != expectedInstallation {
+            throw MatrixCustodyFailure.recoveryRequired
+        }
+        let retainRecovery = (try? MatrixRecoveryKeychain(operations: operations)
+            .hasRetainedInput(excluding: installation)) == true
         let matrix = try Self.relabel(Self.matrix, to: Self.matrixArchiveService, id: id,
                                       operations: operations, pendingRevocation: revocations != nil).count
         let domain = try Self.quarantineDomain(generation: nil, id: id, operations: operations,
                                                pendingRevocation: revocations != nil).count
-        _ = try Self.relabel(Self.recovery, to: Self.recoveryArchiveService, id: id,
-                             operations: operations)
+        if !retainRecovery {
+            _ = try Self.relabel(Self.recovery, to: Self.recoveryArchiveService, id: id,
+                                 operations: operations)
+        }
         let markers = try marker.archiveForSignInAgain(id: id) ? 1 : 0
-        guard try !requiresRecovery() else {
+        guard try !requiresRecovery(allowRetainedRecovery: retainRecovery) else {
             throw MatrixCustodyFailure.storageUnavailable
         }
-        if let revocations { try? collectRevocations(using: revocations) }
         if let revocations { try? collectRevocations(using: revocations) }
         return Receipt(matrixRecords: matrix, domainRecords: domain, installationMarkers: markers)
     }
@@ -128,16 +142,19 @@ import Security
         try Self.collectRevocations(using: journal, operations: operations)
     }
 
-    static func collectRevocations(using journal: OIDCRevocationJournal, operations: any OIDCKeychainOperations) throws {
+    static func collectRevocations(using journal: OIDCRevocationJournal, operations: any OIDCKeychainOperations,
+                                   domainGeneration: UUID? = nil) throws {
         for (location, isMatrix) in [
             (Location(service: Self.matrixArchiveService, accessGroup: Self.matrix.accessGroup), true),
             (Location(service: Self.domainArchiveService, accessGroup: Self.domain.accessGroup), false)
         ] {
+            if isMatrix, domainGeneration != nil { continue }
             for item in try Self.inventory(location, operations: operations) {
                 guard let account = item[kSecAttrAccount as String] as? String,
                       account.hasPrefix(Self.pendingPrefix) else { continue }
-                let exact = Self.exactQuery(location, account: account, attributes: item)
                 let newAccount = String(account.dropFirst(Self.pendingPrefix.count))
+                if let domainGeneration, !newAccount.hasSuffix("." + domainGeneration.uuidString) { continue }
+                let exact = Self.exactQuery(location, account: account, attributes: item)
                 try collectGrant(exact, from: item, archivedAccount: newAccount, matrix: isMatrix,
                                  using: journal, operations: operations)
                 guard operations.update(exact, attributes: [kSecAttrAccount as String: transferredPrefix + newAccount]) == errSecSuccess else {
@@ -236,3 +253,25 @@ import Security
         return labels
     }
 }
+
+#if DEBUG
+extension StrandedSessionArchive {
+    /// An isolated status fixture for the real AppRoot sign-out action.
+    /// The marker moves on disk. No product Keychain item is accessible here.
+    public static func makeStatusFixture() throws -> (OIDCInstallationMarker, MatrixRecoveryKeychain, StrandedSessionArchive) {
+        let directory = URL.temporaryDirectory.appendingPathComponent("atum-status-" + UUID().uuidString)
+        let marker = OIDCInstallationMarker(testDirectory: directory)
+        _ = try marker.createForExplicitSignIn(generation: UUID())
+        let keychain = EmptyStatusKeychain()
+        return (marker, MatrixRecoveryKeychain(operations: keychain),
+                StrandedSessionArchive(marker: marker, operations: keychain))
+    }
+}
+
+@MainActor private final class EmptyStatusKeychain: OIDCKeychainOperations {
+    func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) { (errSecItemNotFound, nil) }
+    func add(_ attributes: [String: Any]) -> OSStatus { errSecInteractionNotAllowed }
+    func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus { errSecInteractionNotAllowed }
+    func delete(_ query: [String: Any]) -> OSStatus { errSecInteractionNotAllowed }
+}
+#endif

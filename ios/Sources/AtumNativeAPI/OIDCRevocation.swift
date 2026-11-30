@@ -123,6 +123,10 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         Task { await drain(using: transport, metadata: metadata) }
     }
 
+    public func hasPendingRevocations() throws -> Bool {
+        try !entries().isEmpty
+    }
+
     public func drain(using transport: MASHTTP, metadata: MASMetadata) async {
         guard !draining else { return }
         draining = true

@@ -27,6 +27,7 @@ public final class LocalSignOutCoordinator {
     private let directories: MatrixStoreDirectory
     private let operations: any LocalSignOutOperations
     private let revocations: OIDCRevocationJournal?
+    private let coordinatesMatrixRefresh: Bool
     private let journalStore: LocalSignOutJournalStore
 
     public convenience init() throws {
@@ -34,25 +35,28 @@ public final class LocalSignOutCoordinator {
         self.init(marker: OIDCInstallationMarker(), directories: try MatrixStoreDirectory(), keychain: keychain,
                   journalDirectory: URL.applicationSupportDirectory
                     .appendingPathComponent("AtumSignOut", isDirectory: true),
-                  revocations: OIDCRevocationJournal(operations: keychain))
+                  revocations: OIDCRevocationJournal(operations: keychain), coordinatesMatrixRefresh: true)
     }
 
     convenience init(marker: OIDCInstallationMarker, directories: MatrixStoreDirectory,
-                     keychain: any OIDCKeychainOperations, journalDirectory: URL, revocations: OIDCRevocationJournal? = nil) {
+                     keychain: any OIDCKeychainOperations, journalDirectory: URL, revocations: OIDCRevocationJournal? = nil,
+                     coordinatesMatrixRefresh: Bool = false) {
         self.init(marker: marker, directories: directories,
                   operations: SystemLocalSignOutOperations(marker: marker, directories: directories,
                                                            keychain: keychain, revocations: revocations),
-                  journalDirectory: journalDirectory, revocations: revocations)
+                  journalDirectory: journalDirectory, revocations: revocations,
+                  coordinatesMatrixRefresh: coordinatesMatrixRefresh)
     }
 
     init(marker: OIDCInstallationMarker,
          directories: MatrixStoreDirectory,
          operations: any LocalSignOutOperations,
-         journalDirectory: URL, revocations: OIDCRevocationJournal? = nil) {
+         journalDirectory: URL, revocations: OIDCRevocationJournal? = nil, coordinatesMatrixRefresh: Bool = false) {
         self.marker = marker
         self.directories = directories
         self.operations = operations
         self.revocations = revocations
+        self.coordinatesMatrixRefresh = coordinatesMatrixRefresh
         journalStore = LocalSignOutJournalStore(directory: journalDirectory)
     }
 
@@ -72,16 +76,15 @@ public final class LocalSignOutCoordinator {
             let lease = try sessionStore.acquireLocalTeardownLease()
             defer { withExtendedLifetime(lease) {} }
             if let earlier = try journalStore.load() {
-                guard !(try advance(earlier, rollbackOnFailure: false)).purgePending else {
-                    throw LocalSignOutFailure.storageUnavailable
-                }
+                _ = try advance(earlier, rollbackOnFailure: false)
+                guard try journalStore.load() == nil else { throw LocalSignOutFailure.storageUnavailable }
             }
             let session = try sessionStore.localTeardownTicket(matching: session, marker: marker)
             _ = try directories.requireExisting(generation: installation.generation)
             guard try marker.load() == installation else { throw LocalSignOutFailure.identityChanged }
-            let recoveryPresent = try recoveryStore.currentInput(
+            let recoveryPresent = try recoveryStore.hasInputForLocalSignOut(
                 session: session, sessionStore: sessionStore, marker: marker
-            ) != nil
+            )
             guard !recoveryPresent || confirmedRecoverySaved else {
                 throw LocalSignOutFailure.confirmationRequired
             }
@@ -109,7 +112,17 @@ public final class LocalSignOutCoordinator {
     /// completed; active credentials are never silently reactivated.
     public func resumePending() throws -> LocalSignOutReceipt? {
         guard let value = try journalStore.load() else { return nil }
+        let lease = try coordinatesMatrixRefresh && value.phase == .staging ? MatrixRefreshLease.acquire() : nil
+        defer { withExtendedLifetime(lease) {} }
         return try advance(value, rollbackOnFailure: false)
+    }
+
+    /// A deactivated journal only purges transaction-specific quarantine.
+    /// A staging journal can still address the fixed Matrix credential slot.
+    public func requireReadyForExplicitSignIn() throws {
+        guard try journalStore.load()?.phase != .staging else {
+            throw LocalSignOutFailure.storageUnavailable
+        }
     }
 
     /// An explicit lossless recovery exit has archived the active namespace.
@@ -285,9 +298,8 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
               try inventoryCount(service: OIDCDomainKeychain.service,
                                  accessGroup: OIDCDomainKeychain.accessGroup)
                 == (value.steps.contains(.domain) ? 1 : 0),
-              try inventoryCount(service: MatrixRecoveryKeychain.service,
-                                 accessGroup: MatrixRecoveryKeychain.accessGroup)
-                == (value.steps.contains(.recovery) ? 1 : 0),
+              try (!value.steps.contains(.recovery) || inventoryCount(service: MatrixRecoveryKeychain.service,
+                                 accessGroup: MatrixRecoveryKeychain.accessGroup) == 1),
               try exists(LocalSignOutStep.recoverySave.originalRecord(value)) == value.steps.contains(.recoverySave) else {
             throw LocalSignOutFailure.identityChanged
         }
@@ -332,6 +344,10 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
         case .matrix, .domain, .recovery, .recoverySave:
             let record = step.quarantineRecord(value)
             if let revocations, step == .matrix || step == .domain {
+                if step == .matrix {
+                    try StrandedSessionArchive.collectRevocations(using: revocations, operations: keychain,
+                                                                  domainGeneration: value.generation)
+                }
                 // Deactivation already committed. A journal write failure
                 // retains the quarantined item for bootstrap's next purge.
                 var query = record.query

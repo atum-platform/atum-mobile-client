@@ -138,7 +138,7 @@ final class MASHTTPTests: XCTestCase {
         }
     }
 
-    func testTokenRefusalsOnlyExposeAllowlistedOAuthCodes() async throws {
+    @MainActor func testTokenRefusalsOnlyExposeAllowlistedOAuthCodes() async throws {
         let variants: [(Data, MASHTTPFailure)] = [
             (Data(#"{"error":"invalid_grant","error_description":"synthetic private details"}"#.utf8),
              .oauthRefused(.invalidGrant)),
@@ -147,10 +147,16 @@ final class MASHTTPTests: XCTestCase {
             (Data(#"{"error":"synthetic-private-provider-value"}"#.utf8), .httpStatus(400)),
             (Data(repeating: 120, count: 4097), .httpStatus(400)),
         ]
+        let flows = OIDCFlows(), metadata = try metadata()
+        let clients = try MASProduction.clients()
         for (body, expected) in variants {
             MASProtocol.state.handler = { _ in .init(status: 400, chunks: [body]) }
+            let flow = try flows.begin(.domain, clients: clients, metadata: metadata)
+            var callback = URLComponents(url: MASPublicClients.callback, resolvingAgainstBaseURL: false)!
+            callback.queryItems = [.init(name: "state", value: flow.state), .init(name: "code", value: "synthetic-code")]
+            let accepted = try flows.consume(XCTUnwrap(callback.url), expectedState: flow.state)
             do {
-                _ = try await http().refresh(post(), metadata: metadata())
+                _ = try await http().exchange(accepted, metadata: metadata)
                 XCTFail("Token refusal succeeded")
             } catch {
                 XCTAssertEqual(error as? MASHTTPFailure, expected)

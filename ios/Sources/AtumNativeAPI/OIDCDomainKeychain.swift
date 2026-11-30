@@ -105,20 +105,25 @@ import Security
     }
 
     public func hasPendingBinding(matrix: MatrixCustodyTicket, installation: OIDCInstallation) throws -> Bool {
-        try pendingBinding(installation: installation, matrixSubject: matrix.envelope.subject) != nil
+        try requireBindingTicket(matrix, installation: installation)
+        return try pendingBinding(installation: installation, matrixSubject: matrix.envelope.subject) != nil
     }
 
     public func finishPendingBinding(matrix: MatrixCustodyTicket, installation: OIDCInstallation,
                                      using transport: MASHTTP, revocations: OIDCRevocationJournal?,
                                      requireCurrent: () throws -> Void = {}) async throws -> OIDCDomainSignIn? {
+        try requireBindingTicket(matrix, installation: installation)
+        return try await finishPendingBinding(matrixSubject: matrix.envelope.subject, installation: installation,
+                                             using: transport, revocations: revocations, requireCurrent: requireCurrent)
+    }
+
+    private func requireBindingTicket(_ matrix: MatrixCustodyTicket, installation: OIDCInstallation) throws {
         guard matrix.envelope.generation == installation.generation,
               matrix.envelope.installationID == installation.id,
               matrix.envelope.issuer == issuer, matrix.envelope.session.clientID == matrixClientID else {
             throw OIDCGrantFailure.invalidIdentity
         }
         _ = try matrix.requiredDeviceKeys()
-        return try await finishPendingBinding(matrixSubject: matrix.envelope.subject, installation: installation,
-                                             using: transport, revocations: revocations, requireCurrent: requireCurrent)
     }
 
     func finishPendingBinding(matrixSubject: String, installation: OIDCInstallation,
@@ -181,7 +186,8 @@ import Security
     func completeBinding(_ record: OIDCStoredGrant, me: OIDCMe, installation: OIDCInstallation,
                          matrixSubject: String) throws -> OIDCAccountBinding {
         guard try pendingBinding(installation: installation, matrixSubject: matrixSubject) == record,
-              record.phase == .ready, me.issuer == issuer, me.subject == matrixSubject else {
+              record.phase == .ready, me.issuer == issuer, me.subject == matrixSubject,
+              try priorBindingMatches(me.principal, installation: installation, subject: matrixSubject) else {
             throw OIDCFailure.subjectMismatch
         }
         let verified = OIDCAccountBinding(issuer: issuer, subject: matrixSubject, principal: me.principal,
@@ -190,6 +196,25 @@ import Security
             subject: matrixSubject, principal: me.principal, matrixClientID: matrixClientID, domainClientID: clientID)
         try persist(Envelope(version: 1, grant: record, binding: binding), replacing: true)
         return verified
+    }
+
+    /// Bound envelopes survive quarantine and revocation. They supply the
+    /// prior principal even when a repair is interrupted or the app relaunches.
+    private func priorBindingMatches(_ principal: NativeID, installation: OIDCInstallation,
+                                     subject: String) throws -> Bool {
+        let location = StrandedSessionArchive.Location(service: StrandedSessionArchive.domainArchiveService,
+                                                       accessGroup: Self.accessGroup)
+        for attributes in try StrandedSessionArchive.inventory(location, operations: operations) {
+            guard let account = attributes[kSecAttrAccount as String] as? String,
+                  account.hasSuffix("." + generation.uuidString),
+                  let data = try Self.quarantineBytes(Self.quarantineMatch(account), operations: operations),
+                  let envelope = try? JSONDecoder().decode(Envelope.self, from: data), envelope.version == 1,
+                  let binding = envelope.binding, binding.installationID == installation.id,
+                  binding.generation == generation, binding.issuer == issuer, binding.subject == subject,
+                  binding.matrixClientID == matrixClientID, binding.domainClientID == clientID else { continue }
+            if binding.principal != principal { return false }
+        }
+        return true
     }
 
     private func loadEnvelope() throws -> Envelope? {
@@ -315,7 +340,7 @@ import Security
                             revocations: OIDCRevocationJournal?) async {
         if let revocations {
             // Move a matching active record before transferring cleanup authority.
-            if let envelope = try? loadEnvelope(), envelope.grant == grant {
+            if let envelope = try? matchingEnvelope(for: grant) {
                 guard envelope.binding == nil else { return }
                 do {
                     try quarantineActiveGeneration(revocations: revocations)
@@ -340,9 +365,7 @@ import Security
     /// an active envelope only when both tokens and the verified subject match.
     func quarantineFailedGrant(_ grant: OIDCStoredGrant) throws -> [String] {
         try validate(grant)
-        if let envelope = try? loadEnvelope(), envelope.grant.subject == grant.subject,
-           envelope.grant.accessToken == grant.accessToken,
-           envelope.grant.refreshToken == grant.refreshToken {
+        if let envelope = try? matchingEnvelope(for: grant) {
             guard envelope.binding == nil else { return [] }
             return try StrandedSessionArchive.quarantineDomain(generation: generation, operations: operations)
         }
@@ -354,6 +377,14 @@ import Security
         query[kSecValueData as String] = data
         guard operations.add(query) == errSecSuccess else { throw OIDCGrantFailure.storageUnavailable }
         return [account]
+    }
+
+    private func matchingEnvelope(for grant: OIDCStoredGrant) throws -> Envelope? {
+        guard let envelope = try loadEnvelope(),
+              envelope.grant.subject == grant.subject,
+              envelope.grant.accessToken == grant.accessToken,
+              envelope.grant.refreshToken == grant.refreshToken else { return nil }
+        return envelope
     }
 
     public static func replayQuarantine(using transport: MASHTTP, clients: MASPublicClients,

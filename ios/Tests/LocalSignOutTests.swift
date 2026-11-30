@@ -56,8 +56,14 @@ final class LocalSignOutTests: XCTestCase {
         value.completed = completed
         try fixture.journal.save(value)
 
+        XCTAssertThrowsError(try fixture.coordinator.requireReadyForExplicitSignIn())
+        fixture.operations.failStageOnce = .marker
+        XCTAssertThrowsError(try fixture.coordinator.resumePending())
+        XCTAssertThrowsError(try fixture.coordinator.requireReadyForExplicitSignIn())
+
         let receipt = try XCTUnwrap(fixture.coordinator.resumePending())
 
+        XCTAssertNoThrow(try fixture.coordinator.requireReadyForExplicitSignIn())
         XCTAssertFalse(receipt.purgePending)
         XCTAssertTrue(fixture.operations.active.isEmpty)
         XCTAssertTrue(fixture.operations.quarantine.isEmpty)
@@ -106,6 +112,7 @@ final class LocalSignOutTests: XCTestCase {
         XCTAssertTrue(first.purgePending)
         XCTAssertTrue(fixture.operations.active.isEmpty)
         XCTAssertNotNil(try fixture.journal.load())
+        XCTAssertNoThrow(try fixture.coordinator.requireReadyForExplicitSignIn())
 
         let second = try XCTUnwrap(fixture.coordinator.resumePending())
         XCTAssertFalse(second.purgePending)

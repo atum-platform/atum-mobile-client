@@ -104,6 +104,19 @@ public struct MatrixRecoveryInput: Codable, Sendable, Equatable, CustomStringCon
         return value?.input
     }
 
+    /// An older installation's valid root can remain in the fixed slot.
+    /// Teardown only stages a key proven to belong to this device and installation.
+    func hasInputForLocalSignOut(session: MatrixCustodyTicket, sessionStore: MatrixSessionKeychain,
+                                 marker: OIDCInstallationMarker) throws -> Bool {
+        try checkSession(session, store: sessionStore, marker: marker)
+        guard let value = try load() else { return false }
+        let current = Binding(session.envelope)
+        guard value.binding.installationID == current.installationID ||
+                value.binding.generation == current.generation else { return false }
+        guard value.binding == current else { throw MatrixRecoveryFailure.identityChanged }
+        return true
+    }
+
     /// Reads the current installation's key before a Matrix runtime can be
     /// opened (S6's can't-connect escape). This is deliberately narrower than
     /// survivor recovery: both marker reads and the envelope's original local
@@ -123,6 +136,12 @@ public struct MatrixRecoveryInput: Codable, Sendable, Equatable, CustomStringCon
             throw MatrixRecoveryFailure.identityChanged
         }
         return value?.input
+    }
+
+    func hasRetainedInput(excluding installation: OIDCInstallation?) throws -> Bool {
+        guard let value = try load() else { return false }
+        guard let installation else { return true }
+        return value.binding.installationID != installation.id && value.binding.generation != installation.generation
     }
 
     /// Replace the locally prepared root only after the Matrix SDK has

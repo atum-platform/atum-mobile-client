@@ -289,10 +289,12 @@ final class LiveAppModel {
     private let strandedArchive: StrandedSessionArchive
     private let recoverySavedStore = LiveRecoverySavedStore()
     @ObservationIgnored private let localSignOut: LocalSignOutCoordinator?
+    private let usesLiveAccountCleanup: Bool
     private let transport: MASHTTP
     @ObservationIgnored private var domainQuarantineReplayTask: Task<Void, Never>?
     @ObservationIgnored private var domainQuarantineRetryUntil: Date?
     @ObservationIgnored private var signInRetryUntil: Date?
+    @ObservationIgnored private var revocationReplayTask: Task<Void, Never>?
     @ObservationIgnored private let oidcRevocations: OIDCRevocationJournal?
     @ObservationIgnored private weak var domainRefreshForClient: OIDCGrantRefresh?
     /// The vendored copy pack, read once for the roster's waiting line.
@@ -368,6 +370,7 @@ final class LiveAppModel {
         strandedArchive = StrandedSessionArchive(marker: marker)
         transport = MASHTTP(observe: LiveAuthDiagnostics.transport)
         localSignOut = try? LocalSignOutCoordinator()
+        usesLiveAccountCleanup = true
         oidcRevocations = OIDCRevocationJournal()
         self.domainClient = domainClient
     }
@@ -383,15 +386,23 @@ final class LiveAppModel {
     @ObservationIgnored private var authFixture: AuthFixture?
 
     init(marker: OIDCInstallationMarker, recovery: MatrixRecoveryKeychain,
-         localSignOut: LocalSignOutCoordinator, strandedArchive: StrandedSessionArchive,
+         localSignOut: LocalSignOutCoordinator?, strandedArchive: StrandedSessionArchive,
          authFixture: AuthFixture? = nil, oidcRevocations: OIDCRevocationJournal? = nil) {
         self.marker = marker
         self.recovery = recovery
         self.strandedArchive = strandedArchive
         self.localSignOut = localSignOut
+        usesLiveAccountCleanup = false
         self.authFixture = authFixture
         self.oidcRevocations = oidcRevocations
         transport = authFixture?.transport ?? MASHTTP(observe: LiveAuthDiagnostics.transport)
+    }
+
+    convenience init(statusFixture stage: LiveAppStage, expired: Bool = false) throws {
+        let (marker, recovery, archive) = try StrandedSessionArchive.makeStatusFixture()
+        self.init(marker: marker, recovery: recovery, localSignOut: nil, strandedArchive: archive)
+        self.stage = stage
+        launchFailureOutcome = expired ? .sessionExpired : .retryLaunch
     }
 
     convenience init(domainStatusRuntime: MatrixLiveRuntime, installation: OIDCInstallation,
@@ -830,6 +841,11 @@ final class LiveAppModel {
     func currentRecoveryKey() -> String? {
         do {
             if let current = context {
+                switch stage {
+                case .domainRequired, .recoveryRequired, .unavailable:
+                    return try recovery.currentInput(installation: current.installation, marker: marker)?.recoveryKey
+                default: break
+                }
                 return try recovery.currentInput(session: current.runtime.ticket,
                                                  sessionStore: current.sessionStore,
                                                  marker: marker)?.recoveryKey
@@ -982,7 +998,7 @@ final class LiveAppModel {
             let recoverySavePresent = try checkedReceipt()
             try shareIntake.suspendIntake()
             if preserveHistory {
-                _ = try strandedArchive.archive(revocations: oidcRevocations)
+                _ = try strandedArchive.archive(revocations: oidcRevocations, expectedInstallation: current.installation)
                 try localSignOut?.archiveJournalAfterRecovery()
             } else {
                 guard let localSignOut else { throw LocalSignOutFailure.storageUnavailable }
@@ -1082,8 +1098,7 @@ final class LiveAppModel {
                                  allowUnfinishedRecovery: allowUnfinishedRecovery,
                                  preserveHistory: true)
         }
-        guard !signOutInProgress,
-              stage == .recoveryRequired || stage == .unavailable else {
+        guard !signOutInProgress, bootstrapTask == nil else {
             signOutFailureToken &+= 1
             return .failed
         }
@@ -1098,9 +1113,12 @@ final class LiveAppModel {
                 throw LocalSignOutFailure.confirmationRequired
             }
             retireDisplayScopes(clear: true)
-            await withdrawContextlessDrive(reason: .signOut)
-            try shareIntake.suspendIntake()
-            _ = try strandedArchive.archive(revocations: oidcRevocations)
+            if usesLiveAccountCleanup {
+                await withdrawContextlessDrive(reason: .signOut)
+                try shareIntake.suspendIntake()
+            }
+            _ = try strandedArchive.archive(revocations: oidcRevocations,
+                                             expectedInstallation: recoveryState?.installation)
             try localSignOut?.archiveJournalAfterRecovery()
             LiveFlowLog.session(.continuity, outcome: "sign_out_local_archived")
             replayPendingOIDCRevocations()
@@ -1114,7 +1132,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
-            await clearAccountCaches(accountID: nil)
+            if usesLiveAccountCleanup { await clearAccountCaches(accountID: nil) }
             signOutInProgress = false
             signInRetryUntil = nil
             stage = .signedOut(nil)
@@ -1135,7 +1153,13 @@ final class LiveAppModel {
         guard let installation = try marker.load() else {
             return (nil, nil, false)
         }
-        let input = try recovery.currentInput(installation: installation, marker: marker)
+        let input: MatrixRecoveryInput?
+        do {
+            input = try recovery.currentInput(installation: installation, marker: marker)
+        } catch MatrixRecoveryFailure.identityChanged {
+            guard try marker.load() == installation else { throw MatrixRecoveryFailure.identityChanged }
+            input = nil
+        }
         return (installation, input,
                 input != nil && recoverySavedStore.isSaved(installationID: installation.id))
     }
@@ -5499,10 +5523,16 @@ final class LiveAppModel {
     }
 
     func bootstrap() async {
-        guard stage == .booting, bootstrapTask == nil else { return }
+        guard stage == .booting, bootstrapTask == nil, !signOutInProgress else { return }
+        await runBootstrap(retryingFrom: nil)
+    }
+
+    private func runBootstrap(retryingFrom previousStage: LiveAppStage?) async {
+        stage = .booting
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performBootstrap()
+            if previousStage == .recoveryRequired { await prepareRecoveryBootstrapRetry() }
+            await performBootstrap()
         }
         bootstrapTask = task
         await task.value
@@ -5560,26 +5590,25 @@ final class LiveAppModel {
     func retryBootstrap() async {
         guard !isBusy, !signOutInProgress, bootstrapTask == nil else { return }
         lastLaunchAttemptAt = Date()
-        let previousStage = stage
-        stage = .booting
-        if previousStage == .recoveryRequired {
-            LiveFlowLog.session(.blockedRetry, outcome: "started")
-            productTask?.cancel()
-            productTask = nil
-            clearAssistantLifecycle()
-            assistantPlacementTask?.cancel()
-            assistantPlacementTask = nil
-            homeHoldTask?.cancel()
-            homeHoldTask = nil
-            roomMutationQueue.cancelAll()
-            pendingRoomMutations = [:]
-            if let liveMatrix { await liveMatrix.stop() }
-            liveMatrix = nil
-            if let runtime = context?.runtime { await runtime.pause() }
-            context = nil
-            ownerTimeZone.end(clearStoredValue: false)
-        }
-        await bootstrap()
+        await runBootstrap(retryingFrom: stage)
+    }
+
+    private func prepareRecoveryBootstrapRetry() async {
+        LiveFlowLog.session(.blockedRetry, outcome: "started")
+        productTask?.cancel()
+        productTask = nil
+        clearAssistantLifecycle()
+        assistantPlacementTask?.cancel()
+        assistantPlacementTask = nil
+        homeHoldTask?.cancel()
+        homeHoldTask = nil
+        roomMutationQueue.cancelAll()
+        pendingRoomMutations = [:]
+        if let liveMatrix { await liveMatrix.stop() }
+        liveMatrix = nil
+        if let runtime = context?.runtime { await runtime.pause() }
+        context = nil
+        ownerTimeZone.end(clearStoredValue: false)
     }
 
     private func authenticationConfiguration() async throws -> (MASPublicClients, MASMetadata) {
@@ -5619,7 +5648,8 @@ final class LiveAppModel {
     }
 
     private func requireCleanSignInNamespace() throws {
-        guard try !strandedArchive.requiresRecovery() else {
+        try localSignOut?.requireReadyForExplicitSignIn()
+        guard try !strandedArchive.requiresRecovery(allowRetainedRecovery: true) else {
             throw MatrixCustodyFailure.recoveryRequired
         }
     }
@@ -5651,7 +5681,7 @@ final class LiveAppModel {
     }
 
     func signIn() async {
-        guard case .signedOut = stage, !signOutInProgress,
+        guard case .signedOut = stage, !signOutInProgress, bootstrapTask == nil,
               signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
         stage = .authorizingMatrix
         LiveAuthDiagnostics.clear()
@@ -5660,6 +5690,7 @@ final class LiveAppModel {
         var durableIdentityStarted = false
         var preparingMatrixGrant: OIDCRevocationGrant?
         do {
+            _ = try localSignOut?.resumePending()
             // An offline discovery must not hide local custody, including an
             // installation that appeared after the original launch inventory.
             try requireCleanSignInNamespace()
@@ -5736,7 +5767,7 @@ final class LiveAppModel {
             } else {
                 LiveReporting.shared.signInFailed()
             }
-            let needsRecovery = durableIdentityStarted ? nil : try? strandedArchive.requiresRecovery()
+            let needsRecovery = durableIdentityStarted ? nil : try? strandedArchive.requiresRecovery(allowRetainedRecovery: true)
             if durableIdentityStarted || needsRecovery == nil {
                 launchFailureOutcome = .retryLaunch
                 stage = .recoveryRequired
@@ -5744,7 +5775,13 @@ final class LiveAppModel {
                 launchFailureOutcome = .sessionExpired
                 stage = .recoveryRequired
             } else {
-                stage = .signedOut(notice)
+                do {
+                    try localSignOut?.requireReadyForExplicitSignIn()
+                    stage = .signedOut(notice)
+                } catch {
+                    launchFailureOutcome = .retryLaunch
+                    stage = .unavailable
+                }
             }
         }
     }
@@ -5774,16 +5811,7 @@ final class LiveAppModel {
         var phase: StaticString = "domain_quarantine"
         do {
             try requireCurrentDomainAuthorization(context)
-            let canResume: Bool
-            do {
-                canResume = try context.domainStore.hasPendingBinding(matrix: context.runtime.ticket,
-                                                                      installation: context.installation)
-            } catch {
-                canResume = false
-            }
-            if !canResume {
-                try context.domainStore.quarantineActiveGeneration(revocations: oidcRevocations)
-            }
+            try quarantineDomainUnlessBindingPending(context)
             phase = "domain_discovery"
             let (clients, metadata) = try await authenticationConfiguration()
             try requireCurrentDomainAuthorization(context)
@@ -5816,6 +5844,14 @@ final class LiveAppModel {
         }
     }
 
+    private func quarantineDomainUnlessBindingPending(_ current: Context) throws {
+        let pending = try? current.domainStore.hasPendingBinding(matrix: current.runtime.ticket,
+                                                                installation: current.installation)
+        if pending != true {
+            try current.domainStore.quarantineActiveGeneration(revocations: oidcRevocations)
+        }
+    }
+
     /// Repairs only the independent account/domain grant while the Matrix
     /// session, rooms and drafts stay live. A refresh has already been tried
     /// before this action is offered. The unresolved record is preserved under
@@ -5833,7 +5869,9 @@ final class LiveAppModel {
         var phase: StaticString = "domain_quarantine"
         do {
             try requireCurrentDomainAuthorization(current)
-            try current.domainStore.quarantineActiveGeneration(revocations: oidcRevocations)
+            await (domainRefreshForClient ?? current.domainRefresh)?.stopRefreshForLocalTeardown()
+            try requireCurrentDomainAuthorization(current)
+            try quarantineDomainUnlessBindingPending(current)
             phase = "domain_discovery"
             let (clients, metadata) = try await authenticationConfiguration()
             try requireCurrentDomainAuthorization(current)
@@ -5889,8 +5927,9 @@ final class LiveAppModel {
                                     code: receipt.purgePending ? "purge_pending" : "purged")
                 await shareIntake.clearAccount()
             }
-        }
-        catch {
+            try localSignOut?.requireReadyForExplicitSignIn()
+            replayPendingOIDCRevocations()
+        } catch {
             LiveAuthDiagnostics.record(phase: "bootstrap_sign_out_resume", error: error)
             launchFailureOutcome = .retryLaunch
             stage = .unavailable
@@ -5902,7 +5941,7 @@ final class LiveAppModel {
             guard let installation = try marker.load() else {
                 await shareIntake.clearAccount()
                 failurePhase = "bootstrap_empty_inventory"
-                if try strandedArchive.requiresRecovery() {
+                if try strandedArchive.requiresRecovery(allowRetainedRecovery: true) {
                     launchFailureOutcome = .sessionExpired
                     LiveFlowLog.session(.continuity, outcome: "launch_records_without_installation")
                     stage = .recoveryRequired
@@ -6040,12 +6079,31 @@ final class LiveAppModel {
     }
 
     private func replayPendingOIDCRevocations() {
-        guard let metadata, let clients else { return }
-        replayDomainQuarantine(clients: clients, metadata: metadata)
-        guard let oidcRevocations else { return }
+        if let metadata, let clients {
+            replayDomainQuarantine(clients: clients, metadata: metadata)
+        }
+        guard let oidcRevocations, revocationReplayTask == nil else { return }
         do { try strandedArchive.collectRevocations(using: oidcRevocations) }
         catch { LiveAuthDiagnostics.record(phase: "revocation_archive_replay", error: error) }
-        Task { await oidcRevocations.drain(using: transport, metadata: metadata) }
+        do {
+            guard try oidcRevocations.hasPendingRevocations() else { return }
+        } catch {
+            LiveAuthDiagnostics.record(phase: "revocation_journal", error: error)
+            return
+        }
+        let transport = self.transport
+        let cachedMetadata = metadata
+        revocationReplayTask = Task { @MainActor [weak self] in
+            defer { self?.revocationReplayTask = nil }
+            do {
+                let metadata: MASMetadata
+                if let cachedMetadata { metadata = cachedMetadata }
+                else { metadata = try await MASProduction.metadata(using: transport) }
+                await oidcRevocations.drain(using: transport, metadata: metadata)
+            } catch {
+                LiveAuthDiagnostics.record(phase: "revocation_discovery", error: error)
+            }
+        }
     }
 
     private func publishSignedIn(_ current: Context, betaFeatures: Bool? = nil,
@@ -8439,6 +8497,13 @@ final class LiveAppModel {
             case let .httpStatus(status) where (500...599).contains(status): .network
             case .invalidResponse, .responseTooLarge: .schema
             default: nil
+            }
+        }
+        if let failure = error as? OIDCRefreshFailure {
+            if failure.refusesGrant { return .refused }
+            if failure.status == 429 || failure.stage == .retryWindow,
+               let seconds = failure.retryAfterSeconds {
+                return .rateLimited(retryAfterSeconds: seconds)
             }
         }
         if let failure = error as? OIDCFailure {

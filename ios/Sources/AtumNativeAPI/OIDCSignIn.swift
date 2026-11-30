@@ -172,14 +172,15 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         let record = OIDCStoredGrant(generation: installation.generation, issuer: metadata.issuer,
             clientID: clients.domain, subject: delivery.grant.identity.subject,
             accessToken: delivery.grant.response.accessToken, refreshToken: delivery.grant.refreshToken,
-            expiresAt: delivery.requestStartedAt.addingTimeInterval(Double(delivery.grant.response.expiresIn)),
-            phase: .ready, attempt: nil)
+            expiresAt: delivery.requestStartedAt, phase: .ready, attempt: nil)
         do {
             try requireCurrent()
             guard matrixSubject == delivery.grant.identity.subject else { throw OIDCFailure.subjectMismatch }
             try Task.checkCancellation()
-            try store.stageBinding(record, authorization: delivery.grant, installation: installation,
-                                   matrixSubject: matrixSubject)
+            let refresh = try OIDCGrantRefresh(store: store, metadata: metadata, grant: delivery.grant,
+                generation: installation.generation, kind: .domain, clients: clients)
+            try store.stageBinding(refresh.initialRecord(now: delivery.requestStartedAt),
+                                   authorization: delivery.grant, installation: installation, matrixSubject: matrixSubject)
         } catch {
             await Task {
                 await store.cleanUpFailedGrant(record, using: transport, revocations: revocations)

@@ -54,6 +54,7 @@ final class MatrixRecoveryTests: XCTestCase {
     @MainActor private struct Context {
         let operations: Operations, session: MatrixCustodyTicket, sessions: MatrixSessionKeychain
         let marker: OIDCInstallationMarker, directory: URL
+        let clients: MASPublicClients, metadata: MASMetadata
     }
     @MainActor private func setup() throws -> Context {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -72,7 +73,8 @@ final class MatrixRecoveryTests: XCTestCase {
         let prepared = try sessions.prepare(device: device, marker: marker, requestStartedAt: Date(timeIntervalSince1970: 100))
         let key = Data(repeating: 42, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
         let session = try sessions.commitPrepared(prepared, marker: marker, curve25519: key, ed25519: key)
-        return Context(operations: operations, session: session, sessions: sessions, marker: marker, directory: directory)
+        return Context(operations: operations, session: session, sessions: sessions, marker: marker, directory: directory,
+                       clients: clients, metadata: metadata)
     }
     private func input() throws -> MatrixRecoveryInput {
         let iv = Data(repeating: 1, count: 16).base64EncodedString().replacingOccurrences(of: "=", with: "")
@@ -103,6 +105,49 @@ final class MatrixRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try prepare(fresh, c) { called = true; return input })
         XCTAssertFalse(called); XCTAssertEqual(c.operations.additions, 1)
         XCTAssertFalse(String(reflecting: ticket).contains(input.recoveryKey))
+    }
+
+    @MainActor func testUnrelatedRecoveryKeySurvivesTransactionalAndContextlessSignOut() throws {
+        let old = try setup()
+        defer { try? FileManager.default.removeItem(at: old.directory) }
+        _ = try prepare(MatrixRecoveryKeychain(operations: old.operations), old) { try input() }
+        let oldKey = try XCTUnwrap(old.operations.recoveryItems.first)
+        let oldData = try XCTUnwrap(oldKey[kSecValueData as String] as? Data)
+
+        for useArchive in [false, true] {
+            let current = try setup()
+            defer { try? FileManager.default.removeItem(at: current.directory) }
+            let installation = try XCTUnwrap(current.marker.load())
+            let keychain = FixtureSignOutKeychain()
+            for item in current.operations.items + [oldKey] {
+                XCTAssertEqual(keychain.add(item), errSecSuccess)
+            }
+            let archive = StrandedSessionArchive(marker: current.marker, operations: keychain)
+            if useArchive {
+                _ = try archive.archive(expectedInstallation: installation)
+            } else {
+                let directories = MatrixStoreDirectory(testRoot: current.directory.appendingPathComponent("store"))
+                let paths = try directories.createPrepared(generation: installation.generation)
+                for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+                    try Data([1]).write(to: paths.data.appendingPathComponent(name))
+                }
+                let sessions = MatrixSessionKeychain(generation: installation.generation, clients: current.clients,
+                    metadata: current.metadata, operations: keychain,
+                    refreshLockURL: current.directory.appendingPathComponent("refresh.lock"))
+                let domain = OIDCDomainKeychain(generation: installation.generation, clients: current.clients,
+                    metadata: current.metadata, operations: keychain)
+                let coordinator = LocalSignOutCoordinator(marker: current.marker, directories: directories,
+                    keychain: keychain, journalDirectory: current.directory.appendingPathComponent("signout"))
+                let receipt = try coordinator.signOut(installation: installation, session: current.session,
+                    sessionStore: sessions, domainStore: domain, recoveryStore: MatrixRecoveryKeychain(operations: keychain),
+                    confirmedRecoverySaved: false)
+                XCTAssertFalse(receipt.purgePending)
+            }
+            XCTAssertNil(try current.marker.load())
+            XCTAssertEqual(keychain.values(service: MatrixRecoveryKeychain.service).first?[kSecValueData as String] as? Data, oldData)
+            XCTAssertTrue(keychain.values(service: StrandedSessionArchive.recoveryArchiveService).isEmpty)
+            XCTAssertFalse(try archive.requiresRecovery(allowRetainedRecovery: true))
+        }
     }
 
     @MainActor func testBoundInputCanBeSavedBeforeRuntimeButNeverCrossesInstallations() throws {

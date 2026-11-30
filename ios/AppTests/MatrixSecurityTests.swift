@@ -573,7 +573,8 @@ final class MatrixSecurityTests: XCTestCase {
         let reader = MatrixSessionReader(clients: clients, metadata: metadata, operations: keychain)
         let ticket = try reader.loadCurrent()
         let sessionStore = MatrixSessionKeychain(generation: generation, clients: clients,
-                                                 metadata: metadata, operations: keychain)
+                                                 metadata: metadata, operations: keychain,
+                                                 refreshLockURL: directory.appendingPathComponent("refresh.lock"))
         let domainStore = OIDCDomainKeychain(generation: generation, clients: clients,
                                              metadata: metadata, operations: keychain)
         let recovery = MatrixRecoveryKeychain(operations: keychain)
@@ -592,6 +593,15 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertThrowsError(try domainStore.load()) {
             XCTAssertEqual($0 as? OIDCGrantFailure, .reauthenticationRequired)
         }
+        let rotated = MatrixStoredSession(userID: envelope.session.userID, deviceID: envelope.session.deviceID,
+            homeserver: envelope.session.homeserver, clientID: envelope.session.clientID,
+            accessToken: "fixture-nse-access", refreshToken: "fixture-nse-refresh", expiresAt: envelope.session.expiresAt)
+        let rotatedEnvelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id,
+            generation: generation, issuer: envelope.issuer, subject: envelope.subject, session: rotated,
+            passphrase: envelope.passphrase, phase: .ready, deviceKeys: envelope.deviceKeys)
+        XCTAssertEqual(keychain.update(MatrixCustodyRecord.match,
+            attributes: [kSecValueData as String: try JSONEncoder().encode(rotatedEnvelope)]), errSecSuccess)
+        XCTAssertThrowsError(try sessionStore.recheck(ticket, marker: marker))
         let result = await model.signOutFromStatus(confirmedRecoverySaved: false)
         guard case .signedOut = result else { return XCTFail("Domain status sign-out did not complete") }
 
@@ -634,7 +644,7 @@ final class MatrixSecurityTests: XCTestCase {
                 reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
                 stores: { generation, clients, metadata in
                     (MatrixSessionKeychain(generation: generation, clients: clients, metadata: metadata,
-                                           operations: keychain),
+                                           operations: keychain, refreshLockURL: directory.appendingPathComponent("refresh.lock")),
                      OIDCDomainKeychain(generation: generation, clients: clients, metadata: metadata,
                                         operations: keychain))
                 },

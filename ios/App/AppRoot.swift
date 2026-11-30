@@ -83,7 +83,7 @@ private struct HomeSnapshotPublication: Equatable {
 }
 
 struct AppRoot: View {
-    @State private var model = LiveAppModel()
+    @State private var model: LiveAppModel
     @State private var reporting = LiveReporting.shared
     @State private var router = Router()
     @State private var rosterStore = RosterStore()
@@ -112,6 +112,10 @@ struct AppRoot: View {
     @State private var groupThreads = GroupThreadsCoordinator()
     private let design = try! LiveDesign()
     @Environment(\.colorScheme) private var scheme
+
+    init(model: LiveAppModel? = nil) {
+        _model = State(initialValue: model ?? LiveAppModel())
+    }
 
     var body: some View {
         ZStack {

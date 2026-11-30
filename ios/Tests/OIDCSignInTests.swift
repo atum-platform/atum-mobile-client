@@ -128,7 +128,7 @@ final class OIDCSignInTests: XCTestCase {
         var onMe: (() -> Void)?
         var onRevoke: (() -> Void)?
         var beforeDomainCallback: (() throws -> Void)?
-        let principal = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        var principal = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         init(directory: URL, issuer: String = "https://auth.atum.test/",
              subject: String = "synthetic-subject") throws {
             matrixSubject = subject
@@ -391,7 +391,7 @@ final class OIDCSignInTests: XCTestCase {
             let installation = fixture.installation
             let reader = MatrixSessionReader(clients: fixture.clients, metadata: fixture.metadata, operations: keychain)
             let matrixStore = MatrixSessionKeychain(generation: installation.generation, clients: fixture.clients,
-                metadata: fixture.metadata, operations: keychain)
+                metadata: fixture.metadata, operations: keychain, refreshLockURL: root.appendingPathComponent("refresh.lock"))
             let domainStore = OIDCDomainKeychain(generation: installation.generation, clients: fixture.clients,
                 metadata: fixture.metadata, operations: keychain)
             try domainStore.requireAbsentForExplicitSignIn()
@@ -583,6 +583,42 @@ final class OIDCSignInTests: XCTestCase {
         try await fixture.store().revokeUnbound(using: fixture.transport)
         XCTAssertEqual(MASProtocol.state.requests.count, 2) // No duplicate cleanup after removal.
         XCTAssertEqual(matrix.device.deviceID, "P2-DEVICE")
+    }
+
+    @MainActor func testFailedRevocationSurvivesNewStoreAndRefusesExposureOrRemovalUntilAck() async throws {
+        let fixture = try Fixture(directory: directory())
+        let record = OIDCStoredGrant(generation: fixture.installation.generation, issuer: fixture.metadata.issuer,
+            clientID: fixture.clients.domain, subject: "synthetic-subject", accessToken: "fixture-access",
+            refreshToken: "fixture-refresh", expiresAt: Date(), phase: .ready, attempt: nil)
+        // Earlier clients could leave the revoking envelope in the active slot.
+        try fixture.store().save(record)
+        var item = try XCTUnwrap(fixture.operations.item)
+        item[kSecValueData as String] = try JSONEncoder().encode(
+            OIDCDomainKeychain.Envelope(version: 1, grant: record, binding: nil, revoking: true))
+        fixture.operations.item = item
+        let reopened = fixture.store()
+        XCTAssertThrowsError(try reopened.load())
+        XCTAssertThrowsError(try reopened.resume(installation: fixture.marker))
+        XCTAssertThrowsError(try reopened.remove())
+        XCTAssertThrowsError(try reopened.requireEmptyForSignIn(installation: fixture.installation,
+                                                                clients: fixture.clients, metadata: fixture.metadata))
+
+        MASProtocol.state.handler = { _ in .init(status: 503) }
+        do {
+            try await reopened.revokeUnbound(using: fixture.transport)
+            XCTFail("An unacknowledged grant was discarded")
+        } catch { XCTAssertEqual(error as? MASHTTPFailure, .httpStatus(503)) }
+
+        let afterRelaunch = fixture.store()
+        XCTAssertNil(try afterRelaunch.load())
+        XCTAssertEqual(fixture.operations.pending.count, 1)
+        XCTAssertNoThrow(try afterRelaunch.requireAbsentForExplicitSignIn())
+        MASProtocol.state.reset()
+        MASProtocol.state.handler = { _ in .init(headers: [:]) }
+        try await afterRelaunch.revokeUnbound(using: fixture.transport)
+        try await fixture.store().revokeUnbound(using: fixture.transport)
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), Array(repeating: fixture.metadata.revocationEndpoint, count: 2))
+        XCTAssertTrue(fixture.operations.pending.isEmpty)
     }
 
     @MainActor func testDeniedDomainBrowserKeepsVerifiedMatrixAndDoesNotCreateDomainRecord() async throws {
@@ -787,19 +823,20 @@ final class OIDCSignInTests: XCTestCase {
     @MainActor func testLocalSignOutQuarantinesUnusableDomainCustodyOffline() async throws {
         enum Custody: CaseIterable { case unbound, revoking, malformed }
         for custody in Custody.allCases {
-            let fixture = try Fixture(directory: directory())
+            let dataDirectory = try directory()
+            let fixture = try Fixture(directory: dataDirectory.appendingPathComponent("identity"))
             let domain = fixture.store(), operations = fixture.operations
             let installation = fixture.installation
             let matrixSignIn = try await fixture.coordinator().matrix(deviceID: "P2-DEVICE",
                                                                      sessionReader: fixture.reader())
             let matrix = MatrixSessionKeychain(generation: installation.generation,
-                clients: fixture.clients, metadata: fixture.metadata, operations: operations)
+                clients: fixture.clients, metadata: fixture.metadata, operations: operations,
+                refreshLockURL: dataDirectory.appendingPathComponent("refresh.lock"))
             let prepared = try matrix.prepare(device: matrixSignIn.device, marker: fixture.marker,
                                               requestStartedAt: matrixSignIn.delivery.requestStartedAt)
             let key = Data(repeating: 42, count: 32).base64URL
             let ticket = try matrix.commitPrepared(prepared, marker: fixture.marker, curve25519: key, ed25519: key)
 
-            let dataDirectory = try directory()
             let directories = MatrixStoreDirectory(root: dataDirectory.appendingPathComponent("matrix"))
             let paths = try directories.createPrepared(generation: installation.generation)
             for file in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
@@ -835,6 +872,29 @@ final class OIDCSignInTests: XCTestCase {
             XCTAssertEqual(operations.pending.first?[kSecValueData as String] as? Data, envelope)
             XCTAssertEqual(MASProtocol.state.requests.count, requestCount, "Local sign-out must leave remote work pending")
         }
+    }
+
+    @MainActor func testRepairRetainsPriorPrincipalAcrossQuarantineAndRelaunch() async throws {
+        let fixture = try Fixture(directory: directory())
+        let ticket = fixture.custodyTicket(phase: .ready)
+        let first = try await fixture.coordinator().domain(matrix: ticket,
+            installation: fixture.installation, store: fixture.store())
+        let prior = first.binding.principal.rawValue
+        try fixture.store().quarantineActiveGeneration()
+
+        fixture.principal = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        for _ in 0..<2 {
+            do {
+                _ = try await fixture.coordinator().domain(matrix: ticket,
+                    installation: fixture.installation, store: fixture.store())
+                XCTFail("A different principal was bound to the same installation")
+            } catch { XCTAssertEqual(error as? OIDCFailure, .subjectMismatch) }
+            XCTAssertNil(try fixture.store().load())
+        }
+        fixture.principal = prior
+        let repaired = try await fixture.coordinator().domain(matrix: ticket,
+            installation: fixture.installation, store: fixture.store())
+        XCTAssertEqual(repaired.binding.principal, first.binding.principal)
     }
 
     @MainActor func testDomainCallbackAfterLocalExitCannotReinstallGrant() async throws {
