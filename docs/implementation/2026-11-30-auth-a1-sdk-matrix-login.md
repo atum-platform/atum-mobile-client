@@ -101,3 +101,5 @@ TMPDIR=/Volumes/AtumTestFlight/tmp lockf -k /Volumes/AtumTestFlight/.heavy-build
   -clonedSourcePackagesDirPath /Volumes/AtumTestFlight/auth-a3b/spm -jobs 2 \
   CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build-for-testing
 ```
+
+The focused `test-without-building` run used the same lock, simulator, DerivedData, SDK checkout and two-job limit. `/bin/zsh /Volumes/AtumTestFlight/auth-a3b/focused-auth-tests.zsh` exited 0 with 13 selected `MatrixSecurityTests` passing. Coverage included the rc2 callback refusing a failed journal write before session installation, recovery and status actions, and the inherited domain refresh and sign-out cases. The exact XCTest selectors are recorded in `/Volumes/AtumTestFlight/auth-a3b/focused-auth-tests.log`. Live MAS and physical-device browser acceptance remain pending.
