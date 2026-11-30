@@ -5655,14 +5655,22 @@ final class LiveAppModel {
         stage = .recoveryRequired
     }
 
-    func retryFromStatus() async {
+    /// Returns true when the fresh sign-in behind Try again needs the status sign-out
+    /// confirmation first (an unsaved recovery key), so the screen can show it instead of
+    /// silently doing nothing (AUTH-A3b review r1 P3-2).
+    @discardableResult
+    func retryFromStatus() async -> Bool {
         if sdkMatrixRetryRequiresSignIn {
-            guard !isBusy, !signOutInProgress, bootstrapTask == nil else { return }
-            guard signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
-            if case .signedOut = await signOutFromStatus(confirmedRecoverySaved: false) { await signIn() }
-            return
+            guard !isBusy, !signOutInProgress, bootstrapTask == nil else { return false }
+            guard signInRetryUntil.map({ Date() >= $0 }) ?? true else { return false }
+            switch await signOutFromStatus(confirmedRecoverySaved: false) {
+            case .signedOut: await signIn(); return false
+            case .failed: return true
+            case .interrupted: return false
+            }
         }
         await retryBootstrap()
+        return false
     }
 
     func retryBootstrap() async {

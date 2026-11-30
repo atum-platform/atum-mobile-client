@@ -103,3 +103,18 @@ TMPDIR=/Volumes/AtumTestFlight/tmp lockf -k /Volumes/AtumTestFlight/.heavy-build
 ```
 
 The focused `test-without-building` run used the same lock, simulator, DerivedData, SDK checkout and two-job limit. `/bin/zsh /Volumes/AtumTestFlight/auth-a3b/focused-auth-tests.zsh` exited 0 with 13 selected `MatrixSecurityTests` passing. Coverage included the rc2 callback refusing a failed journal write before session installation, recovery and status actions, and the inherited domain refresh and sign-out cases. The exact XCTest selectors are recorded in `/Volumes/AtumTestFlight/auth-a3b/focused-auth-tests.log`. Live MAS and physical-device browser acceptance remain pending.
+
+## AUTH-A3b review r1 (Opus, 1 Dec): MERGE, P3 dispositions
+
+- **P3-2 fixed (coordinator).** Try again on the can't-connect screen could silently do nothing when the fresh
+  sign-in's sign-out needed the unsaved-recovery-key confirmation. `retryFromStatus()` now returns `true` on that
+  `.failed` result and the status screen opens the existing sign-out confirmation (`beginStatusSignOut`).
+- **P3-1 accepted risk.** If MAS issued a token pair whose response was lost before `stage()` saved it, recovery
+  reports `unresolved`; a Sign out then discards the code and verifier, so that orphan Matrix session/device is never
+  revoked from the phone. The user is never stuck. Follow-up: one best-effort recovery call before `discard()`.
+- **P3-3 deferred (DEBUG pilot only).** Cancelling the browser in the pilot shows can't-connect instead of Welcome.
+  Fix before the pilot flag turns on: on `.cancelled` with an empty journal, clean up and return to `.signedOut`.
+- **P3-4 accepted.** Release now reads the exchange journal before the marker; a Keychain error there lands on
+  can't-connect (Try again / Sign out) instead of continuing. Only likely after a DEBUG pilot build ran on the device.
+- **Merge condition:** the Matrix Rust SDK rc2 repin touches every Release Matrix path (sync, crypto, refresh): hosted
+  lane check + PR CI green on the current head, then a TestFlight sign-out → sign-in check before release.

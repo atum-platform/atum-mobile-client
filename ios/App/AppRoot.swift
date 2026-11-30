@@ -171,7 +171,11 @@ struct AppRoot: View {
                 } else {
                     S6StatusScreen(design: design, kind: .cannotConnect,
                                    busy: false,
-                                   retry: { Task { await model.retryFromStatus() } },
+                                   retry: {
+                                       Task {
+                                           if await model.retryFromStatus() { beginStatusSignOut() }
+                                       }
+                                   },
                                    signOut: beginStatusSignOut)
                 }
             }
