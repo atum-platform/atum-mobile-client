@@ -229,13 +229,25 @@ import Security
                 operations: operations
             ).compactMap { $0[kSecAttrAccount as String] as? String }
         }
+        var firstFailure: (any Error)?
         for account in accounts {
             guard let original = account.split(separator: ".").last,
                   let originalGeneration = UUID(uuidString: String(original)),
                   generation == nil || generation == originalGeneration else { continue }
-            try await replay(account, generation: originalGeneration, clientID: clients, metadata: metadata,
-                             transport: transport, operations: operations)
+            do {
+                try await replay(account, generation: originalGeneration, clientID: clients, metadata: metadata,
+                                 transport: transport, operations: operations)
+            } catch MASHTTPFailure.transportUnavailable {
+                throw MASHTTPFailure.transportUnavailable
+            } catch let failure as MASHTTPFailure {
+                if case .rateLimited = failure { throw failure }
+                if failure == .cancelled { throw failure }
+                if firstFailure == nil { firstFailure = failure }
+            } catch {
+                if firstFailure == nil { firstFailure = error }
+            }
         }
+        if let firstFailure { throw firstFailure }
     }
 
     private static func replay(_ account: String, generation: UUID, clientID: String, metadata: MASMetadata,

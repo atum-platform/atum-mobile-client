@@ -291,6 +291,7 @@ final class LiveAppModel {
     @ObservationIgnored private let localSignOut: LocalSignOutCoordinator?
     private let transport: MASHTTP
     @ObservationIgnored private var domainQuarantineReplayTask: Task<Void, Never>?
+    @ObservationIgnored private var domainQuarantineRetryUntil: Date?
     @ObservationIgnored private var signInRetryUntil: Date?
     /// The vendored copy pack, read once for the roster's waiting line.
     private let copyCatalog = try? AtumCopy()
@@ -5474,7 +5475,7 @@ final class LiveAppModel {
     }
 
     func bootstrap() async {
-        guard bootstrapTask == nil else { return }
+        guard stage == .booting, bootstrapTask == nil else { return }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performBootstrap()
@@ -5574,12 +5575,19 @@ final class LiveAppModel {
         #if DEBUG
         if authFixture != nil { return }
         #endif
-        guard domainQuarantineReplayTask == nil else { return }
+        guard domainQuarantineReplayTask == nil,
+              domainQuarantineRetryUntil.map({ Date() >= $0 }) ?? true else { return }
         let transport = transport
         domainQuarantineReplayTask = Task { @MainActor [weak self] in
             defer { self?.domainQuarantineReplayTask = nil }
             do {
                 try await OIDCDomainKeychain.replayQuarantine(using: transport, clients: clients, metadata: metadata)
+                self?.domainQuarantineRetryUntil = nil
+            } catch let failure as MASHTTPFailure {
+                if case let .rateLimited(seconds) = failure {
+                    self?.domainQuarantineRetryUntil = Date().addingTimeInterval(Double(seconds))
+                }
+                LiveAuthDiagnostics.record(phase: "domain_quarantine_replay", error: failure)
             } catch {
                 LiveAuthDiagnostics.record(phase: "domain_quarantine_replay", error: error)
             }
@@ -5714,6 +5722,9 @@ final class LiveAppModel {
     private func requireCurrentDomainAuthorization(_ current: Context) throws {
         guard !signOutInProgress, context?.installation == current.installation,
               context?.runtime === current.runtime else { throw CancellationError() }
+        guard try marker.load() == current.installation else {
+            throw MatrixCustodyFailure.recoveryRequired
+        }
         try current.runtime.requireCurrent()
     }
 
