@@ -45,6 +45,13 @@ struct S6ScriptedHost: View {
                     S6StatusScreen(design: design, kind: .domain(.domainUnavailable), busy: false,
                                    retry: {}, signOut: { signedOut = true })
                 }
+            case .statusExpired:
+                if signedOut {
+                    welcome(.idle)
+                } else {
+                    S6StatusScreen(design: design, kind: .expired, busy: false,
+                                   retry: {}, signOut: { signedOut = true })
+                }
             case .bootSlow: S6BootWait(design: design, revealAfter: AtumDebugLaunch.s6ClockZero)
             case .storeCatalog, .storeFirstLoad, .storeEmpty, .storeUnavailable,
                  .storeStale, .storePartial, .storeOpenApp:

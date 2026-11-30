@@ -109,6 +109,13 @@ final class S6SystemUITests: TranscriptUITestCase {
         XCTAssertTrue(element(domain, "welcome.screen").waitForExistence(timeout: 3))
         domain.terminate()
 
+        let expired = launchS6("status.expired")
+        XCTAssertTrue(element(expired, "status.screen").waitForExistence(timeout: 15))
+        XCTAssertTrue(expired.buttons["Đăng xuất"].exists)
+        expired.buttons["Đăng xuất"].tap()
+        XCTAssertTrue(element(expired, "welcome.screen").waitForExistence(timeout: 3))
+        expired.terminate()
+
         let ax = launchS6("status.cant-connect", contentSize: Self.ax5Size)
         XCTAssertTrue(element(ax, "status.screen").waitForExistence(timeout: 15))
         XCTAssertTrue(ax.buttons["Đăng xuất"].isHittable)

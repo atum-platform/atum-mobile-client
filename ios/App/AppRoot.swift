@@ -160,17 +160,10 @@ struct AppRoot: View {
                         }
                 }
             case .recoveryRequired, .unavailable:
-                // W4 E3 (coordinator decisions 5 and 11): a launch that could
-                // not open a session is never a lock screen and never says
-                // the device needs recovery. Quiet, retried on each return to
-                // the foreground, and "Thử lại" now. When the session can no
-                // longer be renewed here (custody refuses, or records survived
-                // a reinstall) it is the sign-in screen with the
-                // expired-session notice; "Đăng nhập lại" moves the stranded
-                // records aside (never deleted) and signs in.
                 if model.launchSessionExpired {
-                    S6WelcomeScreen(design: design, presentation: .expired,
-                                    onContinue: beginSignInAgain, onOpenLegal: openLegal)
+                    S6StatusScreen(design: design, kind: .expired,
+                                   busy: signInAttempt.isInProgress,
+                                   retry: beginSignInAgain, signOut: beginStatusSignOut)
                 } else {
                     S6StatusScreen(design: design, kind: .cannotConnect,
                                    busy: false,
@@ -349,6 +342,10 @@ struct AppRoot: View {
     }
 
     private func beginSignInAgain() {
+        if model.statusRequiresRecoverySave {
+            beginStatusSignOut()
+            return
+        }
         guard signInAttempt.begin() else { return }
         Task {
             await model.signInAgain()

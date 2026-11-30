@@ -82,7 +82,7 @@ enum MASWebAuthFailure: Error, Equatable {
     private func cancel(expectedState: String?) {
         guard expectedState != nil, expectedState == state, let attempt else { return }
         let browser = session
-        finish(attempt, url: nil, failure: OIDCFailure.authorizationDenied)
+        finish(attempt, url: nil, failure: MASWebAuthFailure.cancelled)
         browser?.cancel()
     }
     private func finish(_ id: UUID, url: URL?, failure: any Error) {

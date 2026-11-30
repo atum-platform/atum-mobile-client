@@ -106,7 +106,10 @@ final class MASHTTPTests: XCTestCase {
     func testStatusURLContentTypeAndStreamingSizeBoundaries() async throws {
         let url = URL(string: issuer + "discovery")!, good = try document()
         let variants: [(MASProtocol.Reply, MASHTTPFailure)] = [
-            (.init(status: 429, chunks: [Data("private server error".utf8)]), .httpStatus(429)),
+            (.init(status: 401, chunks: [Data("private refusal".utf8)]), .authenticationRefused),
+            (.init(status: 429, headers: ["Retry-After": "600"], chunks: [Data("private server error".utf8)]),
+             .rateLimited(retryAfterSeconds: 300)),
+            (.init(status: 429, chunks: []), .rateLimited(retryAfterSeconds: 30)),
             (.init(headers: ["Content-Type": "text/html"], chunks: [good]), .invalidResponse),
             (.init(headers: ["Content-Type": "application/json", "Content-Length": "-1"], chunks: []), .invalidResponse),
             (.init(headers: ["Content-Type": "application/json", "Content-Length": "262145"], chunks: []), .responseTooLarge),
@@ -119,7 +122,41 @@ final class MASHTTPTests: XCTestCase {
             do { _ = try await http().discovery(at: url, expectedIssuer: issuer); XCTFail("Invalid reply accepted") }
             catch { XCTAssertEqual(error as? MASHTTPFailure, expected) }
         }
-        XCTAssertFalse(String(describing: MASHTTPFailure.httpStatus(429)).contains("private server error"))
+        XCTAssertFalse(String(describing: MASHTTPFailure.rateLimited(retryAfterSeconds: 300))
+            .contains("private server error"))
+    }
+
+    func testRetryAfterIsBoundedForSecondsDatesAndUntrustedHeaders() {
+        let now = Date(timeIntervalSince1970: 784_111_777)
+        let cases: [(String?, Int)] = [
+            (nil, 30), ("0", 1), (" 12 ", 12), ("-2", 30), ("1000", 300),
+            ("99999999999999999999", 300), ("Sun, 06 Nov 1994 08:49:47 GMT", 10),
+            ("Sun, 06 Nov 1994 08:49:30 GMT", 1), ("synthetic-secret", 30)
+        ]
+        for (header, seconds) in cases {
+            XCTAssertEqual(MASHTTP.retryAfterSeconds(header, now: now), seconds)
+        }
+    }
+
+    func testTokenRefusalsOnlyExposeAllowlistedOAuthCodes() async throws {
+        let variants: [(Data, MASHTTPFailure)] = [
+            (Data(#"{"error":"invalid_grant","error_description":"synthetic private details"}"#.utf8),
+             .oauthRefused(.invalidGrant)),
+            (Data(#"{"error":"access_denied","error_uri":"https://private.invalid/"}"#.utf8),
+             .oauthRefused(.accessDenied)),
+            (Data(#"{"error":"synthetic-private-provider-value"}"#.utf8), .httpStatus(400)),
+            (Data(repeating: 120, count: 4097), .httpStatus(400)),
+        ]
+        for (body, expected) in variants {
+            MASProtocol.state.handler = { _ in .init(status: 400, chunks: [body]) }
+            do {
+                _ = try await http().refresh(post(), metadata: metadata())
+                XCTFail("Token refusal succeeded")
+            } catch {
+                XCTAssertEqual(error as? MASHTTPFailure, expected)
+                XCTAssertFalse(String(describing: error).contains("private"))
+            }
+        }
     }
 
     func testRedirectNeverSendsRequestToRedirectTarget() async throws {

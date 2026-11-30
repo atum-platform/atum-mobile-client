@@ -24,10 +24,10 @@ public enum MobileDomainRecoveryPolicy {
         }
         if let failure = error as? MASHTTPFailure {
             return switch failure {
-            case .authenticationRefused:
+            case .authenticationRefused, .oauthRefused:
                 .reauthenticationRequired
             case .invalidRequest, .invalidResponse, .responseTooLarge, .redirectRefused,
-                 .bodyReplayRefused, .transportUnavailable, .cancelled, .httpStatus:
+                 .bodyReplayRefused, .transportUnavailable, .cancelled, .httpStatus, .rateLimited:
                 .temporarilyUnavailable
             }
         }

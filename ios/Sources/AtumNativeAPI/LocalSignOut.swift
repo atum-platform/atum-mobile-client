@@ -66,16 +66,18 @@ public final class LocalSignOutCoordinator {
         recoverySavePresent: Bool = false
     ) throws -> LocalSignOutReceipt {
         do {
+            guard try journalStore.load() == nil else { throw LocalSignOutFailure.storageUnavailable }
             try sessionStore.recheck(session, marker: marker)
             _ = try directories.requireExisting(generation: installation.generation)
             guard try marker.load() == installation else { throw LocalSignOutFailure.identityChanged }
-            let domainPresent = try domainStore.hasRecordForLocalSignOut()
             let recoveryPresent = try recoveryStore.currentInput(
                 session: session, sessionStore: sessionStore, marker: marker
             ) != nil
             guard !recoveryPresent || confirmedRecoverySaved else {
                 throw LocalSignOutFailure.confirmationRequired
             }
+            try domainStore.quarantineUnusableForSignOut(generation: installation.generation)
+            let domainPresent = try domainStore.hasRecordForLocalSignOut()
 
             let value = LocalSignOutJournal(
                 transactionID: UUID(), installationID: installation.id,
@@ -99,6 +101,13 @@ public final class LocalSignOutCoordinator {
     public func resumePending() throws -> LocalSignOutReceipt? {
         guard let value = try journalStore.load() else { return nil }
         return try advance(value, rollbackOnFailure: false)
+    }
+
+    /// An explicit lossless recovery exit has archived the active namespace.
+    /// Retire even an unreadable old journal while preserving its contents and
+    /// any items it had already staged.
+    public func archiveJournalAfterRecovery() throws {
+        try journalStore.archive()
     }
 
     func executePrepared(_ value: LocalSignOutJournal,
@@ -466,6 +475,14 @@ struct LocalSignOutJournalStore {
         do {
             guard FileManager.default.fileExists(atPath: file.path) else { return }
             try FileManager.default.removeItem(at: file)
+        } catch { throw LocalSignOutFailure.storageUnavailable }
+    }
+
+    func archive() throws {
+        do {
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            let target = directory.appendingPathComponent("archived-\(UUID().uuidString).json")
+            try FileManager.default.moveItem(at: file, to: target)
         } catch { throw LocalSignOutFailure.storageUnavailable }
     }
 }

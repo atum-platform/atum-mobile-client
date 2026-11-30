@@ -7,10 +7,24 @@ import XCTest
 final class S6PresentationTests: XCTestCase {
     @MainActor
     func testSignInFailureIsVisibleUnlessThePersonCancels() {
-        XCTAssertEqual(LiveAppModel.initialNotice(OIDCFailure.authorizationDenied), .cancelled)
-        XCTAssertEqual(LiveAppModel.initialNotice(OIDCFailure.browserUnavailable), .cancelled)
-        XCTAssertEqual(LiveAppModel.initialNotice(URLError(.notConnectedToInternet)), .failed)
-        XCTAssertEqual(LiveAppModel.initialNotice(OIDCFailure.invalidToken), .failed)
+        let classifications: [(any Error, LiveSignInNotice, String)] = [
+            (MASWebAuthFailure.cancelled, .cancelled, "browser_cancelled"),
+            (OIDCFailure.authorizationDenied, .refused, "oidc_authorization_denied"),
+            (MASHTTPFailure.authenticationRefused, .refused, "http_authentication_refused"),
+            (MASHTTPFailure.rateLimited(retryAfterSeconds: 89), .rateLimited(retryAfterSeconds: 89), "http_rate_limited"),
+            (URLError(.notConnectedToInternet), .network, "url_unavailable"),
+            (OIDCFailure.invalidToken, .schema, "oidc_invalid_token"),
+            (OIDCGrantFailure.storageUnavailable, .storage, "grant_storage_unavailable"),
+            (ContractViolation.unknownField, .schema, "contract_unknown_field"),
+            (DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "synthetic secret")),
+             .schema, "decode_invalid_data")
+        ]
+        for (error, notice, code) in classifications {
+            XCTAssertEqual(LiveAppModel.initialNotice(error), notice)
+            XCTAssertEqual(LiveAppModel.domainNotice(error), notice)
+            XCTAssertEqual(LiveAuthDiagnostics.code(error), code)
+        }
+        XCTAssertEqual(LiveAppModel.initialNotice(OIDCFailure.browserUnavailable), .failed)
         XCTAssertEqual(LiveSignInNotice.failed.welcomePresentation, .failed)
         XCTAssertEqual(LiveSignInNotice.cancelled.welcomePresentation, .cancelled)
     }

@@ -10,7 +10,9 @@ public struct MatrixStorePaths: Sendable {
 
 public struct MatrixStoreDirectory: Sendable {
     private let root: URL
+    private let validatesPlatformProtection: Bool
     public init() throws {
+        validatesPlatformProtection = true
         #if os(iOS)
         guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.atum.mobile.shared") else {
             throw MatrixCustodyFailure.storageUnavailable
@@ -20,7 +22,17 @@ public struct MatrixStoreDirectory: Sendable {
         throw MatrixCustodyFailure.storageUnavailable
         #endif
     }
-    init(root: URL) { self.root = root }
+    init(root: URL) {
+        self.root = root
+        validatesPlatformProtection = true
+    }
+    #if DEBUG
+    /// Unsigned simulator fixtures still exercise the real directory moves.
+    init(testRoot: URL) {
+        root = testRoot
+        validatesPlatformProtection = false
+    }
+    #endif
 
     /// First creation is explicit and exclusive. An interrupted directory is
     /// preserved, including empty/partial files; it cannot be silently retried.
@@ -30,8 +42,10 @@ public struct MatrixStoreDirectory: Sendable {
             guard !FileManager.default.fileExists(atPath: folder.path) else { throw MatrixCustodyFailure.interruptedPreparation }
             if !FileManager.default.fileExists(atPath: root.path) {
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: attributes)
-                var value = root; var resources = URLResourceValues(); resources.isExcludedFromBackup = true
-                try value.setResourceValues(resources)
+                if validatesPlatformProtection {
+                    var value = root; var resources = URLResourceValues(); resources.isExcludedFromBackup = true
+                    try value.setResourceValues(resources)
+                }
             }
             try check(root)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: attributes)
@@ -56,7 +70,8 @@ public struct MatrixStoreDirectory: Sendable {
                 guard a[.type] as? FileAttributeType == .typeRegular,
                       (a[.size] as? NSNumber)?.intValue ?? 0 > 0 else { throw MatrixCustodyFailure.recoveryRequired }
                 #if os(iOS)
-                guard a[.protectionKey] as? String == FileProtectionType.completeUntilFirstUserAuthentication.rawValue else {
+                guard !validatesPlatformProtection
+                    || a[.protectionKey] as? String == FileProtectionType.completeUntilFirstUserAuthentication.rawValue else {
                     throw MatrixStoreFailure.locked
                 }
                 #endif
@@ -64,7 +79,7 @@ public struct MatrixStoreDirectory: Sendable {
             // SQLite journals/WAL/SHM and cache files must share the directory's
             // locked-phone accessibility. Never repair protection from the NSE.
             #if os(iOS)
-            for directory in [paths.data, paths.cache] {
+            for directory in [paths.data, paths.cache] where validatesPlatformProtection {
                 for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
                     let a = try FileManager.default.attributesOfItem(atPath: file.path)
                     guard a[.protectionKey] as? String == FileProtectionType.completeUntilFirstUserAuthentication.rawValue else {
@@ -146,21 +161,25 @@ public struct MatrixStoreDirectory: Sendable {
     private var attributes: [FileAttributeKey: Any] {
         var values: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         #if os(iOS)
-        values[.protectionKey] = FileProtectionType.completeUntilFirstUserAuthentication
+        if validatesPlatformProtection { values[.protectionKey] = FileProtectionType.completeUntilFirstUserAuthentication }
         #endif
         return values
     }
     private func check(_ directory: URL) throws {
         let a = try FileManager.default.attributesOfItem(atPath: directory.path)
         guard a[.type] as? FileAttributeType == .typeDirectory,
-              (a[.posixPermissions] as? NSNumber)?.intValue == 0o700,
-              try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+              (a[.posixPermissions] as? NSNumber)?.intValue == 0o700 else {
             throw MatrixCustodyFailure.recoveryRequired
         }
-        #if os(iOS)
-        guard a[.protectionKey] as? String == FileProtectionType.completeUntilFirstUserAuthentication.rawValue else {
-            throw MatrixStoreFailure.locked
+        if validatesPlatformProtection {
+            guard try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+                throw MatrixCustodyFailure.recoveryRequired
+            }
+            #if os(iOS)
+            guard a[.protectionKey] as? String == FileProtectionType.completeUntilFirstUserAuthentication.rawValue else {
+                throw MatrixStoreFailure.locked
+            }
+            #endif
         }
-        #endif
     }
 }
