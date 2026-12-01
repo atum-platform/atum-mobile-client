@@ -48,3 +48,7 @@ The verification batch used the shared build lock, two build jobs, the shared pa
 The first package run exposed the transport's fixed extra-header allowlist. The corrected route permits projection 1.4 only on the wallet GET. The app build used that correction. The first roster UI attempt stopped in setup because the public checkout lacked the appearance helper. A temporary helper serviced the retry, which the build-volume disconnect interrupted. The resumed roster test passed and the batch shut down the simulator. The build intermediates were removed and the result bundles retained.
 
 The public guard exited 0 on implementation head `a49df76`. Live Matrix sync, live platform billing and switching from a live ChatGPT plan to Atum in the composer remain unverified. This port applies the retry rules to the phone's existing model routes. The phone composer prefers its 1.1 offer when present, while `writeMatrixCloudAtumChoice` on desktop uses the destination route when configured.
+
+## Hosted lane check fix (1 Dec)
+
+Lane check 46574660027 failed to compile: the app (Swift 6 mode) spelled the destination write gate as `@MainActor () -> Bool`, which Swift 6 treats as implicitly Sendable, while `NativeDispatchGate` from the Swift 5 package is not. The write closure now takes `NativeDispatchGate`, so the gate passes straight through.

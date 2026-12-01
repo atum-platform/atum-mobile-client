@@ -3245,7 +3245,7 @@ final class LiveAppModel {
         requestID: NativeID, isSelectionCurrent: @escaping @MainActor () -> Bool = { true },
         revalidate: (() async -> Bool)? = nil,
         write: @MainActor (NativeDomainClient, NativeID, ManagedModelDestinationSnapshot, NativeID,
-                           @MainActor () -> Bool) async throws -> ManagedModelDestinationSnapshot
+                           NativeDispatchGate) async throws -> ManagedModelDestinationSnapshot
     ) async -> ManagedModelPickerState<ManagedModelDestinationSnapshot>.SaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.agentPrincipal == agent.principal else { return .failed }
