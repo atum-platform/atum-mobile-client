@@ -177,6 +177,37 @@ covers everything outside the sheet, and any tap on it dismisses the sheet.
 - **Reduce Motion.** Element X scales the bubble regardless. We keep the shadow
   and skip the scale when Reduce Motion is on.
 
-## 7. Verification
+## 7. Verification (1 Dec 2026, worker run)
 
-See the session entry `docs/implementation/2026-12-01-touch1-element-x-gestures.md`.
+| Check | Result |
+|-------|--------|
+| `python3 scripts/design_lint.py` | OK. One raw spring is marked `design-lint: allow` (spec X2). The baseline was updated for the raw values that were removed. |
+| `python3 -m unittest tests.test_design_lint tests.test_copy_keys_in_pin tests.test_ios_project_sources` | OK (24 tests). |
+| `python3 -m unittest discover -s tests` | 7 failures and 34 errors, all in the SDK pin, founder-pack, longpoll and app-icon modules. None of them reads a file this change touches, and CI does not run those modules in `public-client.yml`. |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` (run by itself) | Exit 0 ("PASS: 50 new commits"). |
+| Local Debug compile | **Skipped.** Swap had 1.17 GB free, below the brief's 1.5 GB floor. The code was reviewed by hand against the APIs the deleted code already used (`UIGestureRecognizerRepresentable`, `sensoryFeedback`, `presentation*`). |
+| Unit and UI tests | Not run locally (the brief allows no local suite). |
+
+**Hosted lane check to dispatch** (see `docs/ci-lane-check.md`):
+
+```sh
+gh workflow run lane-check.yml --ref main -f ref=wip/touch1 \
+  -f app_tests="S6PresentationTests S2StateTests" \
+  -f swift_filter="AssistantTurnStopTests|AssistantTurnSignalTests|AssistantTurnStopControllerTests"
+```
+
+The pull request's UI shards then cover `ComposerAndMenuUITests` (including
+the new `testATapAnywhereOutsideTheMenuClosesIt` and
+`testTheMenuSheetShowsTheMessageReactionsAndItems`), `KitBoardCaptureUITests`,
+`ChatKindsUITests` and `TranscriptKeyboardAndFoldUITests`.
+
+**Device check (owner or coordinator):**
+
+1. Scroll a chat with a finger resting on a bubble, then stop a fling on a
+   bubble. Expected: no wobble.
+2. Hold a bubble. Expected: it lifts at about 0.35 s and the sheet opens at
+   about 0.75 s with a heavy tick.
+3. Tap the dim at several places, and swipe the sheet down. Expected: each
+   closes it.
+4. Drag the transcript with the keyboard up. Expected: the keyboard hides at
+   once.

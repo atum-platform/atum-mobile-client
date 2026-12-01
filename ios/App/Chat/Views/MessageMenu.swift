@@ -361,7 +361,6 @@ enum MessageMenuActions {
     }
 }
 
-
 /// TOUCH1 (docs/plans/touch1-element-x-gestures.md, spec X5–X8): the
 /// message's actions as a system sheet, at half height and draggable to full
 /// height. The system dims the chat behind it, and any tap on the dim, a
