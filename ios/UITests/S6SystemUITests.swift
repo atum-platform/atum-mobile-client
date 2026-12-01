@@ -174,15 +174,19 @@ final class S6SystemUITests: TranscriptUITestCase {
         let app = launchS6("store.catalog")
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
         XCTAssertTrue(element(app, "store.balance").exists)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Mở")).count, 1)
+        let featuredMoon = element(app, "store.featured.app.moon")
+        XCTAssertTrue(featuredMoon.waitForExistence(timeout: 3))
+        XCTAssertTrue(featuredMoon.label.hasSuffix("Mở"))
         keepScreenshot("U-S6-7-store-catalog-light-vi", of: app)
-        for section in ["Nổi bật", "Ứng dụng", "Trợ lý"] {
+        for section in ["Nổi bật", "Kỹ năng", "Trợ lý"] {
             XCTAssertTrue(scrollTo(labelled(app, section), in: app), "missing Store section \(section)")
         }
-        XCTAssertTrue(scrollTo(app.staticTexts["Miễn phí"], in: app))
-        for section in ["Kỹ năng", "Thú cưng"] {
-            XCTAssertTrue(scrollTo(labelled(app, section), in: app), "missing Store section \(section)")
-        }
+        let assistant = element(app, "store.item.assistant")
+        XCTAssertTrue(scrollTo(assistant, in: app))
+        XCTAssertTrue(assistant.label.hasSuffix("Miễn phí"))
+        XCTAssertTrue(scrollTo(labelled(app, "Ứng dụng"), in: app))
+        XCTAssertTrue(scrollTo(element(app, "store.open.moon"), in: app))
+        XCTAssertTrue(scrollTo(labelled(app, "Thú cưng"), in: app))
         assertNoStorePurchaseWords(app)
         assertS6TextSafe(app)
         keepScreenshot("U-S6-7-store-catalog-light-vi-bottom", of: app)
@@ -259,8 +263,8 @@ final class S6SystemUITests: TranscriptUITestCase {
     func testU9StoreOpenPushesItsScriptedRoom() {
         let app = launchS6("store.open-app")
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
-        // The app row is the button (design review S1), labelled with its action.
-        let open = element(app, "store.open.moon")
+        // Featured reuses the app row, including the existing Open action.
+        let open = element(app, "store.featured.app.moon")
         XCTAssertTrue(scrollTo(open, in: app))
         XCTAssertTrue(open.label.hasSuffix("Mở"))
         open.tap()

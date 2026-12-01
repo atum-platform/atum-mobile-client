@@ -143,7 +143,7 @@ struct StoreScreen: View {
     /// The first row of a shelf as `catalogList` draws it (no search query:
     /// a card opening a shelf lands on the unfiltered Store).
     private func firstItemID(on shelf: StoreSectionKind) -> String? {
-        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: "", listed: listed)
+        let plan = shelfPlan(query: "")
         switch shelf {
         case .featured: return plan.featured.first?.id
         case .apps: return plan.apps.first?.id
@@ -154,9 +154,9 @@ struct StoreScreen: View {
     }
 
     private var catalogList: some View {
-        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: query, listed: listed)
+        let plan = shelfPlan(query: query)
         return List {
-            if !plan.featured.isEmpty { itemSection(.featured, items: plan.featured) }
+            if !plan.featured.isEmpty { featuredSection(plan.featured) }
             if !plan.skills.isEmpty { itemSection(.skills, items: plan.skills) }
             if !plan.assistants.isEmpty {
                 itemSection(.assistants, items: plan.assistants)
@@ -218,6 +218,11 @@ struct StoreScreen: View {
         if let value = store.walletText(locale: design.locale) {
             ToolbarItem(placement: .topBarTrailing) { balanceChip(value, inBar: true) }
         }
+    }
+
+    private func shelfPlan(query: String) -> StoreShelfPlan {
+        StoreShelfPlan(items: store.items, apps: store.apps, query: query, listed: listed,
+                       canStartApps: onStartApp != nil) { status(for: $0) == .comingSoon }
     }
 
     /// Desktop's Assistants shelf while nothing is for hire: "Coming soon".
@@ -330,42 +335,65 @@ struct StoreScreen: View {
         }
     }
 
-    private func itemSection(_ kind: StoreSectionKind,
-                             items: [StoreListing]) -> some View {
+    private func featuredSection(_ rows: [StoreShelfPlan.FeaturedRow]) -> some View {
+        Section {
+            ForEach(rows) { row in
+                switch row {
+                case .app(let app):
+                    appRow(app, featuredID: row.id)
+                case .item(let listing):
+                    itemRow(listing)
+                        .accessibilityIdentifier(row.id)
+                }
+            }
+        } header: {
+            sectionHeader(copy(sectionKey(.featured)))
+        }
+    }
+
+    private func itemSection(_ kind: StoreSectionKind, items: [StoreListing]) -> some View {
         Section {
             ForEach(items) { listing in
-                let item = listing.item
-                Button { selectedItem = item } label: {
-                    StoreItemRow(design: design, item: item, status: status(for: item),
-                                 regularOffer: listing.regularOffer)
-                }
-                .buttonStyle(StoreRowButtonStyle(design: design))
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                // A featured item is listed again in its kind's shelf.
-                .accessibilityIdentifier(kind == .featured ? "store.featured.\(item.id)" : "store.item.\(item.id)")
+                itemRow(listing)
+                    .accessibilityIdentifier("store.item.\(listing.id)")
             }
         } header: {
             sectionHeader(copy(sectionKey(kind)))
         }
     }
 
+    private func itemRow(_ listing: StoreListing) -> some View {
+        let item = listing.item
+        return Button { selectedItem = item } label: {
+            StoreItemRow(design: design, item: item, status: status(for: item),
+                         regularOffer: listing.regularOffer)
+        }
+        .buttonStyle(StoreRowButtonStyle(design: design))
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+    }
+
     private func appSection(_ apps: [LiveProductStoreApp]) -> some View {
         Section {
             ForEach(apps) { app in
-                StoreAppRow(
-                    design: design,
-                    app: app,
-                    open: {
-                        guard let roomID = app.roomID else { return }
-                        onOpenRoom(roomID)
-                    },
-                    start: onStartApp.map { start in { start(app.slug) } }
-                )
+                appRow(app)
             }
         } header: {
             sectionHeader(copy(sectionKey(.apps)))
         }
+    }
+
+    private func appRow(_ app: LiveProductStoreApp, featuredID: String? = nil) -> some View {
+        StoreAppRow(
+            design: design,
+            app: app,
+            open: {
+                guard let roomID = app.roomID else { return }
+                onOpenRoom(roomID)
+            },
+            start: onStartApp.map { start in { start(app.slug) } },
+            featuredID: featuredID
+        )
     }
 
     private var emptySection: some View {
@@ -764,6 +792,7 @@ private struct StoreAppRow: View {
     let app: LiveProductStoreApp
     let open: () -> Void
     let start: (() -> Void)?
+    let featuredID: String?
     @State private var art: AtumAvatarArt?
     @Environment(\.colorScheme) private var scheme
 
@@ -789,11 +818,11 @@ private struct StoreAppRow: View {
             case .open?:
                 Button(action: open) { row(trailing: design.text("desktop.atum.discover.open")) }
                     .buttonStyle(StoreRowButtonStyle(design: design))
-                    .accessibilityIdentifier("store.open.\(app.id)")
+                    .accessibilityIdentifier(featuredID ?? "store.open.\(app.id)")
             case .start?:
                 Button { start?() } label: { row(trailing: design.text("desktop.atum.roster.startChat")) }
                     .buttonStyle(StoreRowButtonStyle(design: design))
-                    .accessibilityIdentifier("store.start.\(app.id)")
+                    .accessibilityIdentifier(featuredID ?? "store.start.\(app.id)")
             case nil:
                 // No action: an unavailable app already says why in its line.
                 row(trailing: nil, quiet: true)
