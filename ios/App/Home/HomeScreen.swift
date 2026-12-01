@@ -594,7 +594,7 @@ struct HomeScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         // The search is full screen: the root tab bar steps aside for its own.
         .toolbarVisibility(searchPresented ? .hidden : .automatic, for: .tabBar)
-        .sheet(isPresented: $startChatPresented) {
+        .atumSheet(isPresented: $startChatPresented) {
             HomeStartChatSheet(design: design,
                                rows: presentation.rows,
                                actions: actions,
@@ -605,7 +605,7 @@ struct HomeScreen: View {
                 startChatPresented = false
             }
         }
-        .sheet(item: $appCard) { card in
+        .atumSheet(item: $appCard) { card in
             AppCardSheet(design: design, card: card, loadMatrixThumbnail: actions.loadMatrixThumbnail,
                          open: {
                              appCard = nil
@@ -613,7 +613,7 @@ struct HomeScreen: View {
                          },
                          close: { appCard = nil })
         }
-        .sheet(isPresented: $founderDraftPresented) {
+        .atumSheet(isPresented: $founderDraftPresented) {
             if let draft = actions.founderDraft {
                 FounderDraftSheet(design: design, draft: draft) {
                     founderDraftPresented = false

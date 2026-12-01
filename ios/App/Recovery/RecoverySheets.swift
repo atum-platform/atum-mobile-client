@@ -437,7 +437,7 @@ struct SecuritySheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .sheet(isPresented: $restorePresented, onDismiss: { Task { await refresh() } }) {
+        .atumSheet(isPresented: $restorePresented, onDismiss: { Task { await refresh() } }) {
             RestoreMessagesSheet(design: design, restore: actions.restore,
                                  onDone: { restorePresented = false })
         }

@@ -545,7 +545,7 @@ struct ChatInfoHome: View {
                 Text(design.text("src.matrix.chat-copy.copies.blockPersonBody"))
             }
         }
-        .sheet(item: $reporting) { request in
+        .atumSheet(item: $reporting) { request in
             ReportSheet(design: design, subject: .person) { reason in
                 await actions.reportPerson?(request.userID, reason) ?? false
             }

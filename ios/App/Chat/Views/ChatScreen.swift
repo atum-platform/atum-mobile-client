@@ -344,7 +344,7 @@ struct ChatScreen: View {
                                       working: Self.agentWorking(store.snapshot.rows),
                                       presented: $agentScreenPresented))
             .messageActionSheets(presenter, design: design, actions: actions)
-            .sheet(isPresented: $addPeoplePresented) {
+            .atumSheet(isPresented: $addPeoplePresented) {
                 if let conversation = conversationChat {
                     let kept = conversation.kept
                     ConversationPickerSheet(
@@ -365,7 +365,7 @@ struct ChatScreen: View {
             // inside the app's NavigationStack, it left the whole chat blank on
             // iPhone (CI 2026-11-06, every scripted chat). The iPad column waits
             // for an inspector placed outside the stack (M1 follow-up).
-            .sheet(isPresented: $infoPresented) {
+            .atumSheet(isPresented: $infoPresented) {
                 if let info {
                     ChatPanelHost(design: design, info: info, actions: panelActions,
                                   loadMatrixThumbnail: loadMatrixThumbnail,
@@ -382,7 +382,7 @@ struct ChatScreen: View {
                 // A panel never outlives its chat or its account.
                 if !ChatPanelPolicy.staysOpen(from: old, to: new) { infoPresented = false }
             }
-            .sheet(item: $appBotPresenter.continueRequest) { request in
+            .atumSheet(item: $appBotPresenter.continueRequest) { request in
                 ContinueOnMacSheet(request: request, design: design) {
                     appBotPresenter.continueRequest = nil
                 }
@@ -440,10 +440,10 @@ struct ChatScreen: View {
                 }
             }
             .onDisappear { store.setTurnStopAnnouncement(nil) }
-            .fullScreenCover(item: $links.presented) { page in
+            .atumFullScreenCover(item: $links.presented) { page in
                 SafariView(url: page.url).ignoresSafeArea()
             }
-            .fullScreenCover(item: $mediaPresenter.viewer) { request in
+            .atumFullScreenCover(item: $mediaPresenter.viewer) { request in
                 MediaViewer(request: request, design: design, access: mediaAccess,
                             namespace: mediaNamespace) {
                     mediaPresenter.viewer = nil

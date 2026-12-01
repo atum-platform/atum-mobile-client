@@ -345,12 +345,12 @@ struct AssistantCard: View {
         }
         // On the card, not its lazily built About row, so scrolling never
         // tears the editor down.
-        .sheet(isPresented: Binding(get: { aboutEditing != nil },
-                                    set: { if !$0 { aboutEditing = nil } }),
-               onDismiss: closeAboutEditor) {
+        .atumSheet(isPresented: Binding(get: { aboutEditing != nil },
+                                        set: { if !$0 { aboutEditing = nil } }),
+                   onDismiss: closeAboutEditor) {
             if let persona { aboutEditor(persona) }
         }
-        .sheet(isPresented: $modelPresented) {
+        .atumSheet(isPresented: $modelPresented) {
             NavigationStack {
                 if let models {
                     PhoneConversationModelPicker(
@@ -373,7 +373,7 @@ struct AssistantCard: View {
                 }
             }
         }
-        .sheet(isPresented: $destinationsPresented) {
+        .atumSheet(isPresented: $destinationsPresented) {
             NavigationStack {
                 if let modelDestinations {
                     PhoneModelDestinationsPicker(design: design, actions: modelDestinations)
@@ -385,7 +385,7 @@ struct AssistantCard: View {
                 }
             }
         }
-        .sheet(isPresented: $routinesPresented) {
+        .atumSheet(isPresented: $routinesPresented) {
             NavigationStack {
                 if let routines {
                     AssistantRoutinesView(design: design, assistantName: displayName,

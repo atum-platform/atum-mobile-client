@@ -75,7 +75,7 @@ struct DriveGalleryView: View {
             }
         }
         .accessibilityIdentifier("drive.gallery")
-        .sheet(item: $sharing, onDismiss: discardStagedShare) { staged in
+        .atumSheet(item: $sharing, onDismiss: discardStagedShare) { staged in
             DriveShareSheet(url: staged.url)
                 .ignoresSafeArea(edges: .bottom)
         }
@@ -389,11 +389,17 @@ private struct DrivePDFView: UIViewRepresentable {
         view.displayDirection = .vertical
         view.backgroundColor = .clear
         view.document = document
+        // HDR2: PDFKit's own scroll view sits under the gallery's bar, where
+        // the SwiftUI edge style does not reach; the soft edge, not the hard.
+        view.atumSoftScrollEdgesInSubviews()
+        // PDFKit can build its scroll view on the first layout.
+        Task { @MainActor in view.atumSoftScrollEdgesInSubviews() }
         return view
     }
 
     func updateUIView(_ view: PDFView, context: Context) {
         if view.document !== document { view.document = document }
+        view.atumSoftScrollEdgesInSubviews()
     }
 }
 

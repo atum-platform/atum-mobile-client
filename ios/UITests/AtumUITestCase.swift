@@ -86,3 +86,50 @@ class AtumUITestCase: XCTestCase {
         add(attachment)
     }
 }
+
+// MARK: - The top scroll edge (HDR2)
+
+extension AtumUITestCase {
+    /// The launch arguments that turn on the app's scroll-edge probe
+    /// (`ScrollEdgeProbe`, Debug): it writes `scroll-edges.txt` into `folder`.
+    static func scrollEdgeProbeArguments(_ folder: URL) -> [String] {
+        ["-AtumUITestProbeDir", folder.path, "-AtumUITestScrollEdgeProbe"]
+    }
+
+    /// HDR2 (owner, 1 Dec 2026: "every page on mobile seems to have that
+    /// weird ledge on the header"). The ledge is a scroll view under a bar
+    /// left `automatic`, which iOS 26 resolves to the hard edge: a divider
+    /// over a flat opaque band. The app's probe reports each vertical scroll
+    /// view under a bar with the style UIKit holds; every one must be `soft`.
+    /// A screenshot of the surface is kept beside the verdict.
+    ///
+    /// If a run reads `automatic` on every surface, the transcript included
+    /// (LOOK-EDGE's verified soft edge), the probe cannot see SwiftUI's style
+    /// on that OS; fix the probe, never the app's visuals.
+    @MainActor
+    func assertSoftTopEdges(_ surface: String, in app: XCUIApplication, probe folder: URL,
+                            requiresScrollView: Bool = false,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        // The probe samples twice a second and writes only on a change.
+        Thread.sleep(forTimeInterval: 1.5)
+        keepScreenshot("hdr2-edge-\(surface)", of: app)
+        let url = folder.appendingPathComponent("scroll-edges.txt")
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        guard let last = text.split(separator: "\n").last else {
+            XCTFail("\(surface): the scroll-edge probe wrote nothing to \(url.path)", file: file, line: line)
+            return
+        }
+        // "<seconds> n=<count> | top=… | …"
+        let fields = last.split(separator: " ", maxSplits: 1).last.map(String.init) ?? ""
+        let entries = fields.components(separatedBy: " | ").dropFirst()
+        print("MEASURE hdr2.edge \(surface) \(fields)")
+        if requiresScrollView {
+            XCTAssertFalse(entries.isEmpty, "\(surface): no scroll view under a bar: \(fields)", file: file, line: line)
+        }
+        let ledges = entries.filter { entry in
+            !entry.contains("/hidden") && (entry.hasPrefix("top=hard") || entry.hasPrefix("top=automatic"))
+        }
+        XCTAssertTrue(ledges.isEmpty, "\(surface): a top scroll edge is not soft (the ledge): \(ledges)",
+                      file: file, line: line)
+    }
+}

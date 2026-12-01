@@ -69,7 +69,7 @@ struct AppOnboardingSheet: View {
             }
         }
         .interactiveDismissDisabled(!canDismiss)
-        .fullScreenCover(item: $termsPage) { page in
+        .atumFullScreenCover(item: $termsPage) { page in
             SafariView(url: page.url).ignoresSafeArea()
         }
         .accessibilityIdentifier("app.onboarding.sheet")

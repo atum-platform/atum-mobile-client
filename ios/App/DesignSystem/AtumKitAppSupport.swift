@@ -1,5 +1,6 @@
 import AtumDesign
 import SwiftUI
+import UIKit
 
 extension AtumKit {
     /// The tokens in the committed app design bundle.
@@ -28,7 +29,78 @@ extension View {
     func atumDesign(visual atum: AtumVisualSystem?) -> some View {
         environment(\.atum, atum)
             .environment(\.atumKit, atum?.kit)
-            .scrollEdgeEffectStyle(.soft, for: .vertical)
+            .atumSoftScrollEdges()
+    }
+
+    /// The app's one scroll edge: the system soft edge, top and bottom.
+    ///
+    /// HDR2: `atumDesign` and every app presentation (`atumSheet`,
+    /// `atumFullScreenCover`) install it, so no scroll view is left
+    /// `automatic`. A view that sets its own style still wins (innermost).
+    func atumSoftScrollEdges() -> some View {
+        scrollEdgeEffectStyle(.soft, for: .vertical)
+    }
+}
+
+// MARK: - Presentations (HDR2)
+
+/// HDR2 (owner, 1 Dec 2026: "every page on mobile seems to have that weird
+/// ledge on the header"). A sheet or full-screen cover is its own
+/// presentation hierarchy, so the soft edge `atumDesign` pins on the tabs does
+/// not reach it, and a sheet that never reinstalled `atumDesign` fell back to
+/// `automatic`: under its bar iOS 26 drew the hard edge (a divider over a
+/// flat opaque band). Every app sheet and cover presents through these, which
+/// put the soft edge on the presented root; nothing else about the
+/// presentation changes. `tests/test_scroll_edge_seam.py` fails on a bare
+/// `.sheet(` or `.fullScreenCover(` under `ios/App`.
+extension View {
+    func atumSheet<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
+                                  @ViewBuilder content: @escaping () -> Content) -> some View {
+        sheet(isPresented: isPresented, onDismiss: onDismiss) {
+            content().atumSoftScrollEdges()
+        }
+    }
+
+    func atumSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
+                                                      @ViewBuilder content: @escaping (Item) -> Content) -> some View {
+        sheet(item: item, onDismiss: onDismiss) { value in
+            content(value).atumSoftScrollEdges()
+        }
+    }
+
+    func atumFullScreenCover<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
+                                            @ViewBuilder content: @escaping () -> Content) -> some View {
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) {
+            content().atumSoftScrollEdges()
+        }
+    }
+
+    func atumFullScreenCover<Item: Identifiable, Content: View>(
+        item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> Content
+    ) -> some View {
+        fullScreenCover(item: item, onDismiss: onDismiss) { value in
+            content(value).atumSoftScrollEdges()
+        }
+    }
+}
+
+extension UIScrollView {
+    /// HDR2: the UIKit twin of `atumSoftScrollEdges()`, for scroll views the
+    /// SwiftUI modifier does not reach (a `UIViewRepresentable`'s own
+    /// `UIScrollView`, PDFKit's).
+    func atumSoftScrollEdges() {
+        topEdgeEffect.style = .soft
+        bottomEdgeEffect.style = .soft
+    }
+}
+
+extension UIView {
+    /// Sets the soft edge on every scroll view inside this view (PDFKit
+    /// builds its scroll view itself).
+    func atumSoftScrollEdgesInSubviews() {
+        if let scroll = self as? UIScrollView, !(scroll is UITextView) { scroll.atumSoftScrollEdges() }
+        for view in subviews { view.atumSoftScrollEdgesInSubviews() }
     }
 }
 

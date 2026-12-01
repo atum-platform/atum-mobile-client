@@ -57,7 +57,7 @@ struct DeleteAccountRequestSheet: View {
         .atumDesign(design)
         .presentationDetents([.medium])
         .presentationDragIndicator(.visible)
-        .sheet(isPresented: $composing) {
+        .atumSheet(isPresented: $composing) {
             DeleteAccountMailComposer(draft: draft) { result in
                 composing = false
                 switch result {

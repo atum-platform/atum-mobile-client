@@ -704,14 +704,14 @@ private struct MessageActionSheets: ViewModifier {
     func body(content: Content) -> some View {
         content
             // TOUCH1: a system sheet (spec X5); its own dim closes it on any tap.
-            .sheet(item: $presenter.actionsOverlay, onDismiss: { presenter.overlayDismissed() }) { request in
+            .atumSheet(item: $presenter.actionsOverlay, onDismiss: { presenter.overlayDismissed() }) { request in
                 MessageActionsSheet(request: request, design: design, actions: actions, presenter: presenter)
             }
             // TOUCH2: the reaction picker, once the menu has gone.
-            .sheet(item: $presenter.emojiPicker) { request in
+            .atumSheet(item: $presenter.emojiPicker) { request in
                 EmojiReactionPicker(request: request, design: design, actions: actions)
             }
-            .sheet(item: $presenter.selectText, onDismiss: {
+            .atumSheet(item: $presenter.selectText, onDismiss: {
                 guard let link = presenter.linkAfterSelectText else { return }
                 presenter.linkAfterSelectText = nil
                 actions.openLink(link)
@@ -720,10 +720,10 @@ private struct MessageActionSheets: ViewModifier {
                     presenter.openLinkFromSelectText(url)
                 }
             }
-            .sheet(item: $presenter.failedSend) { request in
+            .atumSheet(item: $presenter.failedSend) { request in
                 FailedSendSheet(request: request, design: design, actions: actions)
             }
-            .sheet(item: $presenter.reportRequest) { request in
+            .atumSheet(item: $presenter.reportRequest) { request in
                 ReportSheet(design: design, subject: .message) { reason in
                     await actions.report(request.itemID, reason)
                 }

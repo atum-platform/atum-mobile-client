@@ -2,6 +2,25 @@ import AtumChat
 import XCTest
 
 final class ChatInfoUITests: TranscriptUITestCase {
+    /// HDR2: the chat transcript (pushed) and its info sheet keep the soft
+    /// top scroll edge; the sheet is its own presentation hierarchy.
+    @MainActor
+    func testTranscriptAndInfoSheetKeepTheSoftTopEdge() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.chatEmpty.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+            + Self.scrollEdgeProbeArguments(probeFolder)
+        app.launch()
+        let title = app.descendants(matching: .any).matching(identifier: "chat.title").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 15))
+        assertSoftTopEdges("transcript", in: app, probe: probeFolder)
+        title.tap()
+        XCTAssertTrue(app.textFields.matching(identifier: "assistant.card.name").firstMatch
+            .waitForExistence(timeout: 5))
+        assertSoftTopEdges("chat-info-sheet", in: app, probe: probeFolder, requiresScrollView: true)
+    }
+
     @MainActor
     func testAssistantInfoOpensTheOneCardWithoutAnEditStep() {
         let app = XCUIApplication()

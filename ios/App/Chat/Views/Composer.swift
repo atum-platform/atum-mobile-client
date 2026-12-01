@@ -569,7 +569,7 @@ struct ChatComposer: View {
         .accessibilityLabel(appBot?.composerAction?.label ?? ChatCopy.text(design, .addFiles))
         .accessibilityIdentifier(AccessibilityID.mediaAdd)
         .chatMotionTransition(ChatMotion.controlSwap)
-        .sheet(isPresented: $attachSheetPresented) {
+        .atumSheet(isPresented: $attachSheetPresented) {
             AttachSheet(design: design,
                         appAction: appComposerAction,
                         closedReason: attachmentsClosedReason,
@@ -807,7 +807,7 @@ private struct ComposerModelChoiceButton: View {
             try? await Task.sleep(for: WorkStartupHold.grace)
             if !Task.isCancelled { workGraceOver = true }
         }
-        .sheet(isPresented: $presented) {
+        .atumSheet(isPresented: $presented) {
             NavigationStack {
                 PhoneConversationModelPicker(
                     design: design, actions: actions, destinations: destinations,

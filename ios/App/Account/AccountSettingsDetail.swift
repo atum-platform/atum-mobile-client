@@ -110,7 +110,7 @@ struct AccountSettingsDetail: View {
                 PhoneApprovalSettingsPage(design: design, model: model)
             }
         }
-        .sheet(isPresented: $deletesAccount) {
+        .atumSheet(isPresented: $deletesAccount) {
             DeleteAccountRequestSheet(design: design, accountID: presentation.matrixUserID) {
                 deletesAccount = false
             }
@@ -127,7 +127,7 @@ struct AccountSettingsDetail: View {
             // Back from the Mac, as the desktop re-reads on focus.
             if phase == .active, section == .connections { Task { await reloadConnections() } }
         }
-        .sheet(item: $connectionsModel.connecting) { request in
+        .atumSheet(item: $connectionsModel.connecting) { request in
             if let connections = actions.accountConnections {
                 AccountPlanConnectSheet(design: design, request: request, makePoll: connections.makePoll) {
                     poll, request, announce in

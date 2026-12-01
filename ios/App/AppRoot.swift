@@ -175,7 +175,7 @@ struct AppRoot: View {
                         .overlay {
                             if coversLaunch { S6BootWait(design: design) }
                         }
-                        .sheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
+                        .atumSheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
                             // Closed without an answer: wait for the next launch.
                             if !presented, model.aiProviderConsent == nil {
                                 aiConsentDismissedAccount = account.matrixUserID
@@ -241,16 +241,16 @@ struct AppRoot: View {
         .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
             validatePendingPush()
         }
-        .fullScreenCover(item: $legalLinks.presented) { page in
+        .atumFullScreenCover(item: $legalLinks.presented) { page in
             SafariView(url: page.url).ignoresSafeArea()
         }
-        .fullScreenCover(item: Binding(
+        .atumFullScreenCover(item: Binding(
             get: { model.appContentPage },
             set: { if $0 == nil { model.dismissAppContent() } }
         )) { page in
             SafariView(url: page.url).ignoresSafeArea()
         }
-        .sheet(item: Binding(
+        .atumSheet(item: Binding(
             get: { model.appOnboarding },
             set: { if $0 == nil { model.cancelAppOnboarding() } }
         )) { item in
@@ -265,13 +265,13 @@ struct AppRoot: View {
             )
             .atumDesign(design)
         }
-        .sheet(item: $roomlessAppFallback) { request in
+        .atumSheet(item: $roomlessAppFallback) { request in
             ContinueOnMacSheet(request: request, design: design) {
                 roomlessAppFallback = nil
             }
             .atumDesign(design)
         }
-        .sheet(isPresented: $statusRecoverySheet, onDismiss: {
+        .atumSheet(isPresented: $statusRecoverySheet, onDismiss: {
             let allowUnfinished = statusAllowUnfinishedAfterLegacySave
             statusAllowUnfinishedAfterLegacySave = false
             guard statusSavedLegacyKey else { return }
@@ -289,7 +289,7 @@ struct AppRoot: View {
                                  return true
                              })
         }
-        .sheet(item: $statusPendingRecoverySave, onDismiss: {
+        .atumSheet(item: $statusPendingRecoverySave, onDismiss: {
             guard statusSavedPendingKey else { return }
             statusSavedPendingKey = false
             if model.statusRequiresRecoverySave { statusRecoverySheet = true }

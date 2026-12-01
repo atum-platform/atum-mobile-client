@@ -320,7 +320,7 @@ struct TeamSpaceScreen: View {
         .safeAreaBar(edge: .top, spacing: 0) { rootHeader }
         .sensoryFeedback(.selection, trigger: page.wrappedValue)
         .sensoryFeedback(.selection, trigger: boardPreference.wrappedValue.view)
-        .sheet(isPresented: $showsOverview) {
+        .atumSheet(isPresented: $showsOverview) {
             if let workspace = presentation.workspace {
                 CompanyOverviewSheet(design: design, workspace: workspace,
                                      logoURI: presentation.logos[workspace.id],
@@ -333,7 +333,7 @@ struct TeamSpaceScreen: View {
                     .atumDesign(visual: atum)
             }
         }
-        .sheet(isPresented: $showsActivity) {
+        .atumSheet(isPresented: $showsActivity) {
             TeamSpaceActivitySheet(design: design, rows: activity, isLoading: activityLoading,
                                    reload: { await reloadActivity() },
                                    open: { row in
@@ -342,7 +342,7 @@ struct TeamSpaceScreen: View {
                                    })
                 .atumDesign(visual: atum)
         }
-        .sheet(isPresented: $showsThreads) {
+        .atumSheet(isPresented: $showsThreads) {
             if let threads = actions.threads {
                 TeamSpaceThreadsSheet(design: design, rows: threadRows, isLoading: threadsLoading,
                                       reload: { await reloadThreads() },
@@ -359,7 +359,7 @@ struct TeamSpaceScreen: View {
             // A thread read or followed in the list changes the row's mark.
             if !shown { Task { await reloadThreads() } }
         }
-        .sheet(isPresented: $showsSaved) {
+        .atumSheet(isPresented: $showsSaved) {
             TeamSpaceSavedSheet(design: design, pointers: savedPointers,
                                 load: { await actions.loadSavedRows?($0) ?? [] },
                                 open: { row in
@@ -384,13 +384,13 @@ struct TeamSpaceScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await reloadStructure() } }
         }
-        .sheet(isPresented: $showsSwitcher) {
+        .atumSheet(isPresented: $showsSwitcher) {
             CompanySwitcherSheet(design: design, presentation: presentation, actions: actions,
                                  joiningID: joiningID,
                                  join: { row, finished in join(row, finished: finished) })
                 .atumDesign(visual: atum)
         }
-        .sheet(isPresented: $showsCreate) {
+        .atumSheet(isPresented: $showsCreate) {
             NavigationStack {
                 CompanyCreateForm(design: design, canCreate: presentation.canCreate,
                                   create: actions.createCompany,
@@ -411,7 +411,7 @@ struct TeamSpaceScreen: View {
         .onChange(of: presentation.canCreate) { _, canCreate in
             if !canCreate { showsCreate = false }
         }
-        .sheet(isPresented: $showsInvite) {
+        .atumSheet(isPresented: $showsInvite) {
             if let workspace = presentation.workspace, let invites = actions.invites {
                 CompanyInviteSheet(design: design, companyID: workspace.id, companyName: workspace.title,
                                    abilities: presentation.inviteAbilities, actions: invites,
@@ -435,7 +435,7 @@ struct TeamSpaceScreen: View {
         .onChange(of: presentation.activeRoomID) { _, _ in
             channelOpen.navigated(toCompany: presentation.workspace?.id)
         }
-        .sheet(item: $messageSearch) { request in
+        .atumSheet(item: $messageSearch) { request in
             if let search = actions.messageSearch {
                 TeamSpaceMessageSearchSheet(design: design, companyID: request.companyID,
                                             initialQuery: request.query, actions: search,
@@ -443,14 +443,14 @@ struct TeamSpaceScreen: View {
                     .atumDesign(visual: atum)
             }
         }
-        .sheet(isPresented: $showsJoin) {
+        .atumSheet(isPresented: $showsJoin) {
             if let invites = actions.invites {
                 CompanyInviteJoinSheet(design: design, actions: invites,
                                        onJoined: { _ in showsJoin = false })
                     .atumDesign(visual: atum)
             }
         }
-        .sheet(isPresented: $showsCreateChannel) {
+        .atumSheet(isPresented: $showsCreateChannel) {
             if let workspace = presentation.workspace, let invites = actions.invites {
                 CompanyChannelCreateSheet(design: design, companyID: workspace.id,
                                           create: invites.createChannel,
@@ -1522,7 +1522,7 @@ struct CompanyCreateForm: View {
                 }
             }
         }
-        .sheet(isPresented: $showsJoin) {
+        .atumSheet(isPresented: $showsJoin) {
             if let invites {
                 CompanyInviteJoinSheet(design: design, actions: invites, onJoined: { _ in
                     showsJoin = false

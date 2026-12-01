@@ -124,7 +124,7 @@ struct AgentDeskPage: View {
         .onChange(of: info.isMuted) { _, value in muted = value }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
-        .sheet(item: $saving) { file in
+        .atumSheet(item: $saving) { file in
             AgentDeskExporter(url: file.url) { saving = nil }
                 .ignoresSafeArea()
         }
