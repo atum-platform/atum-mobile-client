@@ -1,0 +1,10 @@
+# R19 integration, 2026-12-01
+
+The integration starts at R18 `ff57d0b8`. Its one-row headers, full-screen
+search, Team Space beta gate, AI consent and first Element X gestures are
+the baseline for the lanes below.
+
+## Merge sequence
+
+1. `feat/w4-turn-state` (`d07289a2`).
+ Applies the interim, status, Company binding and scheduled Stop rules. No conflicts.

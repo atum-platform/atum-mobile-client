@@ -401,6 +401,7 @@ extension AssistantTurnStopTests {
         stop.observe(.init(unanswered: "$q1", working: true))
         XCTAssertNil(stop.notice)
         XCTAssertEqual(stop.control, .stop(enabled: true))
+        XCTAssertFalse(stop.presentsScheduledStop)
     }
 
     func testAScheduledStopRequestedIsReofferedAndAnUnresolvedRunIsDisabled() throws {
@@ -410,6 +411,7 @@ extension AssistantTurnStopTests {
         let intent = try XCTUnwrap(stop.beginStop(newRequestID: "r1"))
         stop.resolve(.stopRequested, for: intent)
         XCTAssertEqual(stop.control, .stopping)
+        XCTAssertTrue(stop.presentsScheduledStop)
         stop.retryPendingSchedule(for: intent)
         XCTAssertEqual(stop.control, .stop(enabled: true))
         XCTAssertNil(stop.notice)
@@ -417,6 +419,7 @@ extension AssistantTurnStopTests {
         var unresolved = AssistantTurnStop()
         unresolved.observe(.init(unanswered: "$q1", working: true, hasScheduledWork: true))
         XCTAssertEqual(unresolved.control, .stop(enabled: false), "no exact target: a disabled Stop")
+        XCTAssertTrue(unresolved.presentsScheduledStop)
     }
 
     func testAScheduledStoppedBandClearsWhenAnUnresolvedRunAppears() throws {

@@ -35,6 +35,7 @@ struct TimelinePublication: Sendable {
     let agentScreenAskEventID: String?
     let companyTurnScope: RoomContext.CompanyTurnScope?
     let mappedSenderIDs: Set<String>
+    var channelTurnItems: [ChatItem] = []
     var followsChanges = true
 }
 
@@ -87,7 +88,11 @@ actor TimelinePipeline {
                           fields: ["ops": ChatDiff.probeShape(batch.diffs), "before": String(before),
                                    "change": String(describing: projected.snapshot.change)])
         }
-        return publication(projected)
+        var next = publication(projected)
+        if case .channel(.some, _) = projector.context.companyTurnScope {
+            next.channelTurnItems = touched.filter { $0.companyTurn != nil }
+        }
+        return next
     }
 
     func setTyping(_ names: [String], now: Date) -> TimelinePublication? {

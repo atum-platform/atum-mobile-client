@@ -45,6 +45,63 @@ final class TransientLinesTests: XCTestCase {
         XCTAssertEqual(ids(TransientLines.visibleItems(answered, agents: agents)), ["q", "i", "a"])
     }
 
+    func testOnlyARelatedRepeatedInterimIsRemovedWhenTheFinalAnswerArrives() {
+        var interim = message("i", "Two meetings.", interim: true)
+        interim.replyTo = "$q"
+        var differentReply = interim
+        differentReply.id = "other-question"
+        differentReply.replyTo = "$elsewhere"
+        var differentThread = interim
+        differentThread.id = "other-thread"
+        differentThread.threadRoot = "$thread"
+        var unmarked = interim
+        unmarked.id = "ordinary-text"
+        unmarked.interim = false
+        var answer = message("a", interim.body, minute: 3)
+        answer.replyTo = "$q"
+        var distinct = interim
+        distinct.id = "distinct"
+        distinct.body = "Reading the calendar."
+
+        let turn = [own(), progress(), interim, distinct, differentReply, differentThread]
+        XCTAssertEqual(ids(TransientLines.visibleItems(turn, agents: agents)),
+                       ["q", "p", "i", "distinct", "other-question", "other-thread"])
+        XCTAssertEqual(ids(TransientLines.visibleItems(turn + [unmarked, answer], agents: agents)),
+                       ["q", "distinct", "other-question", "other-thread", "ordinary-text", "a"])
+    }
+
+    func testTypedResultClosesOnlyTheReplyItNames() {
+        let question = own()
+        var line = progress()
+        line.replyTo = "$q"
+        var outcome = notice("outcome", "Result notice", minute: 2)
+        outcome.turnStatus = .resumingOnDevice
+        outcome.replyTo = "$q"
+        let context = F.assistantRoom()
+
+        func assertOpen(_ outcome: ChatItem, file: StaticString = #filePath, lineNumber: UInt = #line) {
+            let items = [question, line, outcome]
+            let rows = Projection.rows(items, context: context)
+            XCTAssertEqual(rows.last?.id, Projection.typingRowID, file: file, line: lineNumber)
+            XCTAssertEqual(AssistantTurnSignal.read(rows, kind: .assistant).unanswered, "$q",
+                           file: file, line: lineNumber)
+            XCTAssertEqual(Delivery.noAnswerItemID(items, context: context, now: F.at(3)), "q",
+                           file: file, line: lineNumber)
+        }
+        assertOpen(outcome)
+        outcome.turnStatus = .failed
+        outcome.replyTo = "$elsewhere"
+        assertOpen(outcome)
+        outcome.replyTo = nil
+        assertOpen(outcome)
+        outcome.replyTo = "$q"
+        let items = [question, line, outcome]
+        let rows = Projection.rows(items, context: context)
+        XCTAssertEqual(F.ids(rows), ["q", "outcome"])
+        XCTAssertNil(AssistantTurnSignal.read(rows, kind: .assistant).unanswered)
+        XCTAssertNil(Delivery.noAnswerItemID(items, context: context, now: F.at(3)))
+    }
+
     func testHidesSettledLinesAndRetiredFixedWaitLines() {
         let history = [
             own("q1"),
