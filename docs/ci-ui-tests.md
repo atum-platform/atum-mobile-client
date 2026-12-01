@@ -807,3 +807,7 @@ filtered classes. The pull-request trigger covers the actual shard 2.
 Local `build-for-testing` passed on Xcode 27. CoreSimulator stalled launching
 the test runner before any test case ran. Restarting the iPhone 16e simulator
 and reinstalling the app allowed a warm-up launch.
+
+## Shards select test classes, not files (1 Dec 2026)
+
+The planner used to pass each `*UITests.swift` file name as `-only-testing:AtumMobileUITests/<name>`. A file whose classes are named differently therefore ran nothing, silently: `ComposerAndMenuUITests.swift` holds `ComposerUITests`, `MessageMenuUITests`, `TurnStopUITests` and `PhoneModelPickerVisualsUITests`, and `AccountConnectionsPickerUITests` and `ExpiredSessionUITests` sat in files with other names. The planner now reads every `class <Name>UITests:` declaration from files that aren't local-only. `LOCAL_ONLY` still excludes whole files by stem. `HOSTED_TESTS` also runs REL-B2's consent regressions (`S6SystemUITests/testU18…`, `testU19…`), because that file is local-only.
