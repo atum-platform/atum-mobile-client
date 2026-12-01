@@ -183,3 +183,7 @@ These are local commits on `feat/hdr1-root-headers` and have not been pushed.
 The order is plan, soft edges with the audit, shared header with Home, then
 Discover and Drive. The coordinator pushes to `wip/hdr1` and dispatches the
 lane check above.
+
+- 1 Dec (SMALL1): Team Space's root now uses the one row as a coordinator
+  decision; see `docs/plans/small1-ux-decisions.md`. Return in the root
+  header's field also ends editing now.

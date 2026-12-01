@@ -355,7 +355,7 @@ extension View {
 /// row draws no background: an opaque band there is the ledge the owner
 /// reported. While the field has focus or a query, Cancel replaces the
 /// root's controls, as on Home.
-struct PhoneRootHeader<Trailing: View>: View {
+struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     let design: LiveDesign
     @Binding var query: String
     let prompt: String
@@ -364,6 +364,12 @@ struct PhoneRootHeader<Trailing: View>: View {
     /// The field's accessibility identifier; Clear and Cancel extend it.
     let identifier: String
     var focused: FocusState<Bool>.Binding
+    /// What Return does before editing ends (Team Space: company message
+    /// search); nil only ends editing.
+    var submit: (() -> Void)?
+    /// Before the field, like Home's account face (Team Space's company
+    /// switcher); hidden while searching, as Home hides the face.
+    @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
     @Environment(\.colorScheme) private var scheme
@@ -371,13 +377,30 @@ struct PhoneRootHeader<Trailing: View>: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var searching: Bool { focused.wrappedValue || !query.isEmpty }
 
+    init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
+         focused: FocusState<Bool>.Binding, submit: (() -> Void)? = nil,
+         @ViewBuilder leading: @escaping () -> Leading, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.design = design
+        _query = query
+        self.prompt = prompt
+        self.label = label
+        self.identifier = identifier
+        self.focused = focused
+        self.submit = submit
+        self.leading = leading
+        self.trailing = trailing
+    }
+
     var body: some View {
         // The field is one stable child of the row in every state; only the
         // controls beside it change (Home: rebuilding it on focus dropped
         // the keyboard).
         HStack(spacing: 10) { // design-lint: allow: Home header's control gap, moved unchanged
+            if !searching {
+                leading()
+            }
             HomeSearchField(query: $query, prompt: prompt, label: label, focused: focused,
-                            identifier: identifier)
+                            identifier: identifier, submit: submit)
             if searching {
                 Button(design.text("src.matrix.chat-copy.copies.cancel")) {
                     query = ""
@@ -406,7 +429,33 @@ struct PhoneRootHeader<Trailing: View>: View {
     /// Ends editing in the root header's field: the keyboard goes down and
     /// the field gives up first responder, as the focus binding intends.
     @MainActor static func endEditing() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        HomeSearchField.endEditing()
+    }
+}
+
+extension PhoneRootHeader where Leading == EmptyView {
+    /// A root header with nothing before the field (Discover, Drive).
+    init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
+         focused: FocusState<Bool>.Binding, submit: (() -> Void)? = nil,
+         @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.init(design: design, query: query, prompt: prompt, label: label, identifier: identifier,
+                  focused: focused, submit: submit, leading: { EmptyView() }, trailing: trailing)
+    }
+}
+
+/// A root header's own control on Home's 44 pt glass: plain, ink, and on
+/// `LiveGlass` (opaque under Reduce Transparency). Drive's "…" and Team
+/// Space's menus.
+struct PhoneRootHeaderGlass: ViewModifier {
+    let design: LiveDesign
+    var radius: Double = 22
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(.plain)
+            .foregroundStyle(AtumVisualSystem(design: design).color(.ink, scheme: scheme))
+            .modifier(LiveGlass(design: design, radius: radius))
     }
 }
 

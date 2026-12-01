@@ -7,7 +7,8 @@ import XCTest
 ///   listed, primary providers open, the rest folded with their count, and no
 ///   short list (`-AtumScriptedSubscriptions many`). The relay's long-context
 ///   alias (`gpt-6.1-900k`) is never listed.
-/// - Atum's models read by their plain names and the Sonnet announcement is disabled.
+/// - Atum's models read by their plain names. No coming-soon or unavailable
+///   model is listed (SMALL1: the Sonnet announcement is gone for every account).
 /// - A slow offer keeps the last resolved face visible, or a globe on cold open.
 ///
 /// `ATUM_PICKER_AX=1` runs at an accessibility text size; `ATUM_CAPTURE_TAG`
@@ -37,12 +38,10 @@ final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
         let savedID = "phone.model.row.gpt-6.1"
         XCTAssertTrue(reveal(app, savedID).isSelected, "the fixture saved the ChatGPT model")
         reveal(app, "phone.model.row.gpt-5.6-codex")
-        let announcement = reveal(app, "phone.model.row.announced-sonnet-5.5", swipeUp: false)
-        XCTAssertTrue(announcement.label.contains("Sonnet 5.5"))
-        XCTAssertFalse(announcement.isEnabled)
         let confirm = element(app, "phone.model.confirm")
         XCTAssertEqual(confirm.label, "Xong", "nothing staged: the check is Done")
         keepScreenshot("picker-\(tag)", of: app)
+        assertNoComingSoonRows(app)
 
         // A tap stages the model: the check moves to it and the bar's check is Save.
         let hard = reveal(app, "phone.model.row.nhat-thuc", swipeUp: false)
@@ -135,6 +134,35 @@ final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
             + extra + probeArguments
         app.launch()
         return app
+    }
+
+    /// SMALL1 (App Store 2.1/2.3): the picker lists no announced model and no
+    /// "Coming soon" ("Sắp có") row. The list is lazy, so every screenful is
+    /// checked on the way to its foot. Unavailable rows are pinned by
+    /// `PhoneModelPickerCatalogTests`.
+    @MainActor
+    func testThePickerListsNoComingSoonModel() {
+        let app = launch(["-AtumScriptedSubscriptions", "many"])
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        XCTAssertTrue(element(app, "phone.model.row.nguyet-thuc").waitForExistence(timeout: 10))
+        assertNoComingSoonRows(app)
+        keepScreenshot("picker-no-coming-soon-\(tag)", of: app)
+    }
+
+    @MainActor
+    private func assertNoComingSoonRows(_ app: XCUIApplication) {
+        let comingSoon = NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "Sắp có", "Coming soon")
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.64))
+        for _ in 0..<8 {
+            XCTAssertFalse(app.buttons["phone.model.row.announced-sonnet-5.5"].exists,
+                           "the announced model is never listed")
+            XCTAssertEqual(app.buttons.matching(comingSoon).count, 0, boundedHierarchy(app))
+            XCTAssertEqual(app.staticTexts.matching(comingSoon).count, 0, boundedHierarchy(app))
+            lower.press(forDuration: 0.05, thenDragTo: upper)
+        }
     }
 
     /// A lazy list row can exist behind either glass bar. Reveal the entire

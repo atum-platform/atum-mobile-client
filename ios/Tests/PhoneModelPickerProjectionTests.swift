@@ -65,6 +65,16 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         )
     }
 
+    /// SMALL1: the projection still carries the announcement for the
+    /// contract, and the picker's `listed` rule leaves only the served models.
+    func testThePickerListsTheLineUpWithoutTheAnnouncement() throws {
+        let entries = PhoneModelPickerProjection.cloud(try cloudSnapshot()).map {
+            PhoneModelPickerCatalog.Entry(row: $0, label: $0.displayName, subtitle: "")
+        }
+        XCTAssertEqual(entries.filter(\.isComingSoon).map(\.model), [ManagedModelLineup.announcedID])
+        XCTAssertEqual(PhoneModelPickerCatalog.listed(entries).map(\.model), ManagedModelLineup.servedAliases)
+    }
+
     func testCloudProjectsTheLineUpWithOfferEligibilityAndCleanNames() throws {
         let rows = PhoneModelPickerProjection.cloud(try cloudSnapshot())
         XCTAssertEqual(rows.map(\.source), [.atum, .atum, .atum])

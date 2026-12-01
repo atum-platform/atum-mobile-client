@@ -205,6 +205,28 @@ final class PhoneModelPickerCatalogTests: XCTestCase {
         XCTAssertTrue(pending.isDisabled)
     }
 
+    // MARK: SMALL1: no coming-soon or unavailable models listed
+
+    func testComingSoonAndUnavailableModelsAreNotListedButTheSavedChoiceStays() {
+        let announced = Row(favoriteID: nil, source: .atum, model: ManagedModelLineup.announcedID,
+                            displayName: "Sonnet 5.5", selected: false, selectable: false, tagline: .flagship)
+        let down = plan("gpt-5.5-sol", name: "GPT-5.5 Sol", unavailable: .signedOut)
+        let savedDown = Row(favoriteID: nil, source: .chatGPTPlan, model: "gpt-5.6-sol", displayName: "GPT-5.6 Sol",
+                            selected: false, selectable: false, isSavedChoice: true, isSubscription: true,
+                            unavailable: .signedOut)
+        let entries = (rows + [announced, down, savedDown]).map {
+            Entry(row: $0, label: $0.displayName, subtitle: "")
+        }
+        let listed = PhoneModelPickerCatalog.listed(entries)
+        XCTAssertFalse(listed.contains { $0.model == ManagedModelLineup.announcedID }, "no Coming soon row")
+        XCTAssertFalse(listed.contains(where: \.isComingSoon))
+        XCTAssertFalse(listed.contains { $0.key == entries[entries.count - 2].key }, "no unavailable row")
+        XCTAssertTrue(listed.contains { $0.key == entries[entries.count - 1].key },
+                      "the account's own saved choice stays, with its reason")
+        XCTAssertEqual(Array(listed.prefix(rows.count)).map(\.key), Array(entries.prefix(rows.count)).map(\.key),
+                       "every choosable model stays, in catalog order")
+    }
+
     func testTheDefaultBadgeIsTheContractsOwn() {
         let entries = groups().flatMap(\.entries)
         XCTAssertEqual(entries.filter(\.isDefault).map(\.model), [ManagedModelLineup.defaultAlias])

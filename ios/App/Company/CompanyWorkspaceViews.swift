@@ -151,6 +151,8 @@ struct TeamSpaceScreen: View {
     /// The open card per company (desktop `selectedCardId` in the company's space preferences).
     @State private var boardCards = [String: String]()
     @State private var query = ""
+    /// The root header's search field (SMALL1).
+    @FocusState private var searchFocused: Bool
     /// A channel being opened and a failed open, held with its company (W4-E7).
     @State private var channelOpen = CompanyChannelOpenState()
     /// Company message search asked from the header box; a new ask is a new sheet.
@@ -299,19 +301,23 @@ struct TeamSpaceScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         // P6 (UX audit issue 7, owner decision 4): one header row. The open
-        // company's logo leads the bar and opens the company switcher menu;
-        // the page, Board · List and Mine sit in one bar menu. It replaces the
+        // company's logo leads it and opens the company switcher menu; the
+        // page, Board · List and Mine sit in one menu. It replaced the
         // company capsule, the large title and the segmented rows.
+        // SMALL1 (coordinator decision, 1 Dec 2026): that row is now HDR1's
+        // root header (`PhoneRootHeader`) in a top `safeAreaBar`, with the
+        // search field in it, so the switcher, the field and the menus share
+        // one row instead of a bar over a search drawer. A pushed Team Space
+        // screen keeps its system bar and Back.
         // No drawn title (owner, 29 Nov 2026: "no i don't want the screen
         // titles on any screen on mobile"): the company's name, or "Team
-        // space" with no company, is spoken only. With nothing in the bar (no
-        // company and no invitation) the bar is hidden and its height goes to
-        // the page.
+        // space" with no company, is spoken only. With nothing to put in the
+        // row (no company and no invitation) there is no header and its
+        // height goes to the page.
         .phoneScreenName(presentation.workspace?.title
                          ?? design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceTitle"))
-        .toolbar { toolbar }
-        .toolbarVisibility(presentation.workspace == nil && presentation.invitations.isEmpty
-                           ? .hidden : .automatic, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaBar(edge: .top, spacing: 0) { rootHeader }
         .sensoryFeedback(.selection, trigger: page.wrappedValue)
         .sensoryFeedback(.selection, trigger: boardPreference.wrappedValue.view)
         .sheet(isPresented: $showsOverview) {
@@ -655,10 +661,8 @@ struct TeamSpaceScreen: View {
             await actions.refresh()
             await reloadStructure()
         }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: Text(verbatim: team.sidebarSearch(company: presentation.workspace?.title ?? "")))
-        // The box filters as you type; the keyboard's Search runs company message search.
-        .onSubmit(of: .search) { openMessageSearch() }
+        // The header's field filters as you type; Return runs company
+        // message search (`rootHeader`).
         .accessibilityIdentifier("company.channels")
     }
 
@@ -765,38 +769,77 @@ struct TeamSpaceScreen: View {
 
     // MARK: Header
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
+    /// The header row has something to hold: a company or an invitation.
+    private var showsHeader: Bool {
+        presentation.workspace != nil || !presentation.invitations.isEmpty
+    }
+
+    /// The field filters the channel list, so it is in the row wherever that
+    /// list is (not on the Board page, which never had search).
+    private var headerSearches: Bool {
+        presentation.workspace == nil || page.wrappedValue != .board
+    }
+
+    private var searchPrompt: String {
+        team.sidebarSearch(company: presentation.workspace?.title ?? "")
+    }
+
+    /// SMALL1: HDR1's one root row. The company switcher leads (drawn as
+    /// the logo, like Home's account face), then the Kit search field, then
+    /// the page menu, Activity and the company "…" on Home's 44 pt glass.
+    /// While searching, Cancel replaces the switcher and the menus, as on
+    /// Home. On the Board page, which has no search, the row keeps the
+    /// switcher and the menus.
+    @ViewBuilder private var rootHeader: some View {
+        if showsHeader {
+            if headerSearches {
+                PhoneRootHeader(design: design, query: $query, prompt: searchPrompt, label: searchPrompt,
+                                identifier: "company.search", focused: $searchFocused,
+                                submit: { openMessageSearch() }) {
+                    headerLeading
+                } trailing: {
+                    headerTrailing
+                }
+            } else {
+                HStack(spacing: 10) { // design-lint: allow: Home header's control gap (PhoneRootHeader)
+                    headerLeading
+                    Spacer(minLength: 0)
+                    headerTrailing
+                }
+                .phoneRootHeaderInsets(atum.kit)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("phone.rootHeader")
+            }
+        }
+    }
+
+    @ViewBuilder private var headerLeading: some View {
+        if let workspace = presentation.workspace { switcherMenu(workspace) }
+    }
+
+    /// P6 root header rule: the page's view menu, then the company's
+    /// Activity and "…".
+    @ViewBuilder private var headerTrailing: some View {
         if let workspace = presentation.workspace {
-            // The company switcher, where the title menu was before titles
-            // left the phone (owner, 29 Nov 2026). Drawn without the bar's
-            // shared glass, like Home's account face, so it reads as the logo.
-            ToolbarItem(placement: .topBarLeading) { switcherMenu(workspace) }
-                .sharedBackgroundVisibility(.hidden)
-            // P6 root header rule: the page's view menu, then the company's
-            // Activity and "…" as their own group.
-            ToolbarItem(placement: .topBarTrailing) { viewMenu }
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            viewMenu
             // Desktop: Activity is an icon at the end of the switcher's row, always there
             // while a company is open (`activity-button.tsx`).
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showsActivity = true } label: {
-                    atum.barIcon(.bell)
-                        .overlay(alignment: .topTrailing) {
-                            if activityBadge != .none {
-                                HomeBadgeView(design: design, badge: activityBadge, pinned: false)
-                                    .scaleEffect(0.8)
-                                    .offset(x: 8, y: -8)
-                                    .accessibilityIdentifier("company.activity.badge")
-                            }
+            Button { showsActivity = true } label: {
+                PhoneRootHeaderGlyph(design: design, glyph: .bell)
+                    .overlay(alignment: .topTrailing) {
+                        if activityBadge != .none {
+                            HomeBadgeView(design: design, badge: activityBadge, pinned: false)
+                                .scaleEffect(0.8)
+                                .accessibilityIdentifier("company.activity.badge")
                         }
-                }
-                .accessibilityLabel(Text(verbatim: team.activityTitle))
-                .accessibilityValue(Text(verbatim: copy.markDescription(activityBadge).joined(separator: ", ")))
-                .accessibilityIdentifier("company.activity.open")
+                    }
             }
+            .modifier(PhoneRootHeaderGlass(design: design))
+            .accessibilityLabel(Text(verbatim: team.activityTitle))
+            .accessibilityValue(Text(verbatim: copy.markDescription(activityBadge).joined(separator: ", ")))
+            .accessibilityIdentifier("company.activity.open")
             if presentation.menu.inCompany || presentation.menu.exits {
-                ToolbarItem(placement: .topBarTrailing) { companyMenu(workspace) }
+                companyMenu(workspace)
             }
         }
     }
@@ -843,8 +886,10 @@ struct TeamSpaceScreen: View {
                 }
             }
         } label: {
-            atum.barIcon(.moreHorizontal)
+            PhoneRootHeaderGlyph(design: design, glyph: .moreHorizontal)
         }
+        .modifier(PhoneRootHeaderGlass(design: design))
+        .accessibilityLabel(Text(verbatim: design.text("desktop.atum.chat.more")))
         .accessibilityIdentifier("company.menu")
     }
 
@@ -856,6 +901,7 @@ struct TeamSpaceScreen: View {
             CompanyLogo(name: workspace.title, logoURI: presentation.logos[workspace.id],
                         size: HomeAccountFace.size, loadMatrixThumbnail: actions.loadMatrixThumbnail)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: workspace.title))
         .accessibilityIdentifier("company.switcher")
     }
@@ -896,9 +942,9 @@ struct TeamSpaceScreen: View {
 
     /// Chat · Board (then Marketplace), and on the Board its Board · List and
     /// Mine (desktop `company-space-tabs.tsx`, `company-board.tsx` header), in
-    /// one bar menu: Drive's "…" pattern (UX audit issue 7). The bar shows the
-    /// page by name; the system menu's rows follow Dynamic Type, and the bar
-    /// item gets the system large-content view at accessibility sizes.
+    /// one menu: Drive's "…" pattern (UX audit issue 7). The root row shows it
+    /// as a glass circle and says the page in its value; the system menu's
+    /// rows follow Dynamic Type.
     private var viewMenu: some View {
         Menu {
             // Titled sections (the exported "Company pages" and "Board views"):
@@ -939,8 +985,12 @@ struct TeamSpaceScreen: View {
                 }
             }
         } label: {
-            Text(verbatim: team.page(page.wrappedValue))
+            // SMALL1: a 44 pt glass circle in the root row (the page's name
+            // as a capsule left the field too narrow beside the switcher,
+            // Activity and "…"); the page is still the menu's spoken value.
+            PhoneRootHeaderGlyph(design: design, glyph: .slidersHorizontal)
         }
+        .modifier(PhoneRootHeaderGlass(design: design))
         .accessibilityLabel(Text(verbatim: team.pagesLabel))
         .accessibilityValue(Text(verbatim: viewValue))
         .accessibilityIdentifier("company.pages")

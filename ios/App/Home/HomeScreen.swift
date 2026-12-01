@@ -509,6 +509,8 @@ struct HomeScreen: View {
     @State private var searchExpanded = Set<String>()
     /// Rooms opened from search, most recent first (this Home only).
     @State private var searchOpened = [String]()
+    /// SMALL1: the Unread or Favourites chip chosen on the empty Chats tab.
+    @State private var searchQuickFilter: ChatRoomListFilter?
     /// Set when a result opens from search, so the router's dismisses for that
     /// open (staging, then opening) keep the search for Back (review r1 P2).
     /// Cleared when Back returns to the Chats root or the search ends.
@@ -870,6 +872,7 @@ struct HomeScreen: View {
     private func beginSearch() {
         searchTab = .chats
         searchExpanded = []
+        searchQuickFilter = nil
         searchPresented = true
     }
 
@@ -898,6 +901,7 @@ struct HomeScreen: View {
         searchFocused = false
         searchPresented = false
         searchExpanded = []
+        searchQuickFilter = nil
     }
 
     /// The controller clears the field before anything is typed in the new
@@ -1279,6 +1283,15 @@ struct HomeScreen: View {
     /// three with "See all" when more than one has something.
     @ViewBuilder private func chatsTab(now: Date) -> some View {
         if !hasQuery {
+            quickFilterChips
+        }
+        if !hasQuery, let filter = searchQuickFilter {
+            // SMALL1: a chosen chip lists its chats in place of the faces
+            // and recents, under the chip's own name.
+            let rows = HomeChatsSearchPolicy.quickFiltered(filteredRows, by: filter)
+            rosterSection(searchWords.filter(filter), section: .chats, rows: rows, collapses: false, now: now)
+            if rows.isEmpty { noResultsRow(coverage: nil) }
+        } else if !hasQuery {
             let faces = HomeChatsSearchPolicy.faces(filteredRows)
             if !faces.isEmpty {
                 HomeChatsSearchFaces(design: design, rows: faces,
@@ -1304,6 +1317,22 @@ struct HomeScreen: View {
             if !globalSearching, matches.isEmpty, people.isEmpty, channels.isEmpty {
                 noResultsRow(coverage: nil)
             }
+        }
+    }
+
+    /// SMALL1: Unread and Favourites, the S16 filters the funnel held, as
+    /// quick chips at the top of the empty Chats tab.
+    @ViewBuilder private var quickFilterChips: some View {
+        let chips = HomeChatsSearchPolicy.quickFilterChips(filteredRows, selected: searchQuickFilter)
+        if !chips.isEmpty {
+            HomeChatsSearchQuickFilters(design: design, filters: chips, selected: searchQuickFilter,
+                                        title: { searchWords.filter($0) }) { tapped in
+                searchQuickFilter = HomeChatsSearchPolicy.toggled(searchQuickFilter, tapping: tapped)
+            }
+            .padding(.top, atum.kit.space(.s2))
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
     }
 
@@ -1672,6 +1701,8 @@ struct HomeSearchField: View {
     let label: String
     var focused: FocusState<Bool>.Binding
     var identifier = "home.search"
+    /// Return's action before editing ends (Team Space's message search).
+    var submit: (() -> Void)? = nil
     @Environment(\.atum) private var atum
     @Environment(\.colorScheme) private var scheme
 
@@ -1695,6 +1726,11 @@ struct HomeSearchField: View {
                     guard value.contains("\n") else { return }
                     query = value.replacingOccurrences(of: "\n", with: "")
                     focused.wrappedValue = false
+                    submit?()
+                    // Return ends editing as Cancel does (SMALL1): inside a
+                    // root `safeAreaBar` the focus binding alone can leave
+                    // the field first responder with the keyboard up.
+                    Self.endEditing()
                 }
                 .focused(focused)
                 .textInputAutocapitalization(.never)
@@ -1718,6 +1754,12 @@ struct HomeSearchField: View {
             .frame(maxWidth: .infinity, minHeight: atum.kit.phoneControlHeight(.regular))
             .background(atum.kitColor(.fillQuiet, scheme: scheme), in: Capsule())
         }
+    }
+
+    /// Ends editing in the field: the keyboard goes down and the field gives
+    /// up first responder, as the focus binding intends.
+    @MainActor static func endEditing() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
