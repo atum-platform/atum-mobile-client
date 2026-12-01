@@ -1,5 +1,10 @@
 import AppIntents
 import Foundation
+import OSLog
+
+#if !ATUM_WIDGET_EXTENSION
+private let captureIntentLog = Logger(subsystem: "com.atum.mobile", category: "capture")
+#endif
 
 enum CaptureSource: String, Codable, Sendable {
     case actionButton = "action_button"
@@ -30,7 +35,9 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
     @Dependency private var controller: any VoiceCaptureControlling
     #endif
 
-    init() {}
+    init() {
+        isShortcut = false
+    }
 
     init(isShortcut: Bool) {
         self.isShortcut = isShortcut
@@ -38,6 +45,7 @@ struct VoiceCaptureToggleIntent: AudioRecordingIntent, LiveActivityIntent {
 
     @MainActor func perform() async throws -> some IntentResult {
         #if !ATUM_WIDGET_EXTENSION
+        captureIntentLog.info("VoiceCaptureToggleIntent.perform")
         await controller.toggle(source: isShortcut ? .shortcut : .control)
         #endif
         return .result()
@@ -70,6 +78,7 @@ struct VoiceCaptureStopIntent: AudioRecordingIntent, LiveActivityIntent {
     @MainActor func perform() async throws -> some IntentResult {
         #if !ATUM_WIDGET_EXTENSION
         if let id = UUID(uuidString: captureID) {
+            captureIntentLog.info("VoiceCaptureStopIntent.perform")
             await controller.stopAndSend(captureID: id, trigger: fromDynamicIsland ? .islandExpanded : .lockScreenCard)
         }
         #endif

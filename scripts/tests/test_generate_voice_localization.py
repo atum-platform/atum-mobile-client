@@ -1,0 +1,48 @@
+import json
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+
+from test_generate_widget_localization import translations, write_export
+
+GENERATOR = runpy.run_path(str(Path(__file__).resolve().parents[1] / "generate-voice-localization.py"))
+
+
+class CaptureLocalizationTests(unittest.TestCase):
+    def test_current_pin_has_all_intent_control_and_activity_keys(self):
+        table = json.loads(GENERATOR["generate"]())["strings"]
+        suffixes = {key.removeprefix("capture.") for key in table}
+        self.assertEqual(suffixes, {
+            "intent.title", "control.name", "la.recording", "la.tapToSend", "la.tapToSendUnlock",
+            "la.stopSend", "la.saving", "la.sent", "la.sentDetail", "la.savedOnPhone",
+            "la.savedOnPhoneDetail", "la.tooShort", "la.micBusy", "la.failed",
+        })
+        for entry in table.values():
+            self.assertTrue({"en", "vi"} <= entry["localizations"].keys())
+            self.assertNotIn("zh", entry["localizations"])
+
+    def test_import_replaces_stub_and_requires_every_locale(self):
+        prefix = GENERATOR["PREFIX"]
+        values = dict.fromkeys(("en", "vi", "ja", "zh", "zh-Hant"), "Fixture")
+        keys = {prefix + suffix: None for suffix in GENERATOR["PLACEHOLDERS"]}
+        strings = {key: translations(values) for key in keys}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            write_export(path, strings, keys)
+            table = json.loads(GENERATOR["generate"](path))["strings"]
+            self.assertEqual(set(table["capture.la.stopSend"]["localizations"]),
+                             {"en", "vi", "ja", "zh-Hans", "zh-Hant"})
+            del strings[prefix + "intent.title"]["localizations"]["zh-Hant"]
+            write_export(path, strings, keys)
+            with self.assertRaises(KeyError):
+                GENERATOR["generate"](path)
+
+    def test_tampered_export_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            write_export(path, {}, {})
+            with (path / "Localizable.xcstrings").open("a") as handle:
+                handle.write(" ")
+            with self.assertRaisesRegex(ValueError, "digest differs"):
+                GENERATOR["generate"](path)

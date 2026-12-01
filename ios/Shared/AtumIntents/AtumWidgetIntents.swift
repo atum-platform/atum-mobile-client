@@ -29,6 +29,10 @@ struct AskAtumIntent: OpenIntent {
     @Dependency private var navigation: any AtumWidgetNavigating
     #endif
 
+    init() {
+        target = .askAtum
+    }
+
     @MainActor func perform() async throws -> some IntentResult {
         #if !ATUM_WIDGET_EXTENSION
         await navigation.open(target)

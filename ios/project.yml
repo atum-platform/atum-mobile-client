@@ -20,7 +20,7 @@ settings:
   base:
     SWIFT_VERSION: '6.0'
     DEVELOPMENT_TEAM: 7D5FC62RXD
-    MARKETING_VERSION: 1.0.0
+    MARKETING_VERSION: 1.0.1
     CURRENT_PROJECT_VERSION: 1
 targets:
   AtumMobile:
@@ -54,6 +54,14 @@ targets:
         # the extension donates INSendMessageIntent; Apple requires the app to
         # declare it. The entitlement is in App/AtumMobile.entitlements.
         NSUserActivityTypes: [INSendMessageIntent]
+        NSSupportsLiveActivities: true
+        UIBackgroundModes: [audio, processing]
+        BGTaskSchedulerPermittedIdentifiers: [com.atum.mobile.capture.deliver]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.atum.mobile.widget
+            CFBundleURLSchemes: [atum-widget]
+          - CFBundleURLName: com.atum.mobile.capture
+            CFBundleURLSchemes: [atum-capture]
         # The app and its extension must report the same versions to App
         # Store Connect; scripts/testflight.sh sets the build number.
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -68,6 +76,9 @@ targets:
       - path: Notifications/CommunicationNotification.swift
       - path: Notifications/ScriptedNotificationFixtures.swift
       - path: Shared/ShareSuggestions.swift
+      - path: Shared/AtumIntents
+      - path: Widgets/WidgetLocalizable.xcstrings
+        buildPhase: resources
       - path: ../LICENSE
         buildPhase: resources
       - path: ../LICENSES/Hermes-Agent-MIT.txt
@@ -76,6 +87,8 @@ targets:
       - target: AtumNotifications
         embed: true
       - target: AtumShare
+        embed: true
+      - target: AtumWidgets
         embed: true
       - package: AtumDesign
       - package: AtumDesign
@@ -205,6 +218,67 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: '1'
+  AtumWidgets:
+    type: app-extension
+    platform: iOS
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Atum
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    sources:
+      - path: Widgets
+        excludes: [Info.plist, AtumWidgets.entitlements]
+      - path: Shared/AtumIntents
+    dependencies:
+      - package: AtumDesign
+        product: AtumNativeAPI
+      - package: AtumDesign
+        product: AtumChat
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.atum.mobile.widgets
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: Apple Development
+        CODE_SIGN_ENTITLEMENTS: Widgets/AtumWidgets.entitlements
+        PROVISIONING_PROFILE_SPECIFIER: Atum Mobile Widgets Development
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: '1'
+        ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME: WidgetCell
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) ATUM_WIDGET_EXTENSION'
+      configs:
+        Release:
+          CODE_SIGN_IDENTITY: Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER: Atum Mobile Widgets App Store
+  AtumWidgetsTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Widgets
+        excludes: [AtumWidgetsBundle.swift, Info.plist, AtumWidgets.entitlements, PrivacyInfo.xcprivacy]
+      - path: Shared/AtumIntents
+      - path: WidgetsTests
+      - path: App/DesignSystem/AtumKit.swift
+      - path: Vendor/AtumDesign/atum-kit-tokens.json
+        buildPhase: resources
+      - path: Vendor/AtumDesign/phone-design.json
+        buildPhase: resources
+    dependencies:
+      - package: AtumDesign
+        product: AtumNativeAPI
+      - package: AtumDesign
+        product: AtumChat
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.atum.mobile.widgets.tests
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: '1'
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) ATUM_WIDGET_EXTENSION'
   AtumShareTests:
     type: bundle.unit-test
     platform: iOS
@@ -287,6 +361,15 @@ targets:
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: '1'
 schemes:
+  AtumWidgets:
+    build:
+      targets:
+        AtumWidgets: all
+        AtumWidgetsTests: [test]
+    test:
+      config: Debug
+      targets:
+        - AtumWidgetsTests
   AtumShare:
     build:
       targets:

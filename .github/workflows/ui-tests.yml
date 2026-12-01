@@ -62,6 +62,9 @@ jobs:
           only = os.environ.get("ONLY", "").split()
           names = sorted(p.stem for p in pathlib.Path("ios/UITests").glob("*UITests.swift"))
           selectors = [name for name in names if name not in local] + os.environ["HOSTED_TESTS"].split()
+          unavailable = sorted(set(only) - {selector.split("/", 1)[0] for selector in selectors})
+          if unavailable:
+              raise SystemExit("Unknown or local-only UITest classes: " + ", ".join(unavailable))
           names = sorted(name for name in selectors if not only or name.split("/", 1)[0] in only)
           n = max(1, min(int(os.environ["SHARDS"]), len(names)))
           shards = [{"index": i, "classes": " ".join(names[i::n])} for i in range(n) if names[i::n]]
@@ -135,13 +138,42 @@ jobs:
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             -resultBundlePath "$RUNNER_TEMP/ui-${{ matrix.shard.index }}.xcresult" \
             "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Report executed test counts
+        if: always()
+        env:
+          SHARD_INDEX: ${{ matrix.shard.index }}
+          CLASSES: ${{ matrix.shard.classes }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/ui-$SHARD_INDEX.xcresult"
+          if [ ! -d "$bundle" ]; then
+            echo "::error::The UI shard has no test result bundle"
+            exit 1
+          fi
+          result=$(xcrun xcresulttool get test-results summary --path "$bundle" --compact)
+          python3 -c '
+          import json, os, sys
+          result = json.loads(sys.argv[1])
+          total = result["totalTestCount"]
+          passed = result["passedTests"]
+          failures = result["failedTests"]
+          executed = total - result["skippedTests"]
+          classes = os.environ["CLASSES"]
+          report = f"AtumMobileUITests ({classes}): {executed} executed, {total} total, {passed} passed, {failures} failed"
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"- {report}", file=summary)
+          if executed <= 0:
+              raise SystemExit("::error::The UI shard executed zero tests")
+          ' "$result"
       - name: Upload result bundle
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-${{ matrix.shard.index }}-xcresult
           path: ${{ runner.temp }}/ui-${{ matrix.shard.index }}.xcresult
-          retention-days: 7
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Shut down simulator
         if: always()
         run: xcrun simctl shutdown all || true

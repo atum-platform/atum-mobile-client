@@ -16,6 +16,53 @@ Center. The app shortcut supplies `.shortcut`. The Stop intent accepts a UUID
 string and distinguishes the Lock Screen card from the expanded Dynamic Island.
 The real chat picker query follows the generation-consistent snapshot store.
 
-Verification at this checkpoint: all three shared Swift files passed
+At this checkpoint, all three shared Swift files passed
 `swiftc -typecheck -swift-version 6 -target arm64-apple-ios26.0` against the
 iPhoneOS 27.0 SDK.
+
+## Extension and signing
+
+`AtumWidgets` is embedded in the app and uses the shared App Group. Its bundle
+contains two placeholder widgets, two controls, and a voice capture Live
+Activity. The extension links AtumNativeAPI and AtumChat. The test scheme runs a
+hostless smoke test, and carries the token fixtures and Atum Kit resolver for
+the UI lane's palette comparison. The app declares the widget and capture URL
+schemes, Live Activity support, and the audio and processing background modes.
+The capture intent logs mark app-process entry for the device gate.
+
+The generated project uses XcodeGen 2.46.0. The Debug configuration expects
+`Atum Mobile Widgets Development`. Release and the export plist expect
+`Atum Mobile Widgets App Store`. The signing lane owns profile installation.
+
+## Copy, privacy, and remaining verification
+
+The asset generator maps light and dark roles through the same Atum Kit token
+names as the app and copies five Phosphor symbolsets verbatim. The copy
+generators project the pinned design export into target-local string catalogs.
+The six reused widget strings already come from the export in all five
+locales. The new strings use English and Vietnamese placeholders tied to the
+current export manifest. After the wave 5a import, regenerate both tables and
+require five translated locales, with Simplified Chinese mapped to
+`zh-Hans`. An incomplete import fails generation.
+The capture table generator is `scripts/generate-voice-localization.py`.
+The public guard reserves script paths containing `capture`.
+
+The widget placeholders contain no chat identity. The UI lane owns the real
+widget layouts and the generation-aware picker. Complete file protection
+covers future identity reads. The accepted Today View exception is that
+WidgetKit may retain an unlocked render through lock, depending on the user's
+settings. The device gate checks that case visually and in accessibility
+output. Lock Screen accessory families and StandBy require layouts without
+identity data.
+
+Local verification covered 11 generator tests, the three generator drift
+checks, six existing iOS project regression tests, workflow lint, plist lint,
+and the generated scheme and target membership. The Swift sources were
+type-checked against the iPhoneOS SDK. The smoke test is in the Xcode test
+bundle. The Swift package has no F0 sources or tests.
+
+The first shared-types commit is `1dc72220`. The lane branched from `cf8f9489`.
+The coordinator should apply the lane to the assembly base and regenerate the
+project there. The hosted `AtumWidgets:AtumWidgetsTests` run must execute at
+least one test. The coordinator also owns the gallery screenshots and the
+signed device check of capture execution and stop gestures.
