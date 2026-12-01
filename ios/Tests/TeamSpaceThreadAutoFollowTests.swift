@@ -44,4 +44,13 @@ final class TeamSpaceThreadAutoFollowTests: XCTestCase {
         XCTAssertEqual(CompanyThreads.automaticFollowsToKeep(threads, attention: CompanyThreadAttention()).count,
                        CompanyThreads.autoFollowWritesPerRead)
     }
+
+    func testAQueuedAutomaticFollowNeverOverridesALaterExplicitUnfollow() {
+        // Scheduled from an older record; the person unfollowed "$b" before the write ran.
+        let latest = CompanyThreadAttention.parse(#"{"v":1,"followed":[],"unfollowed":["$b"]}"#)
+        let next = latest.addingAutomaticFollows(["$a", "$b"])
+        XCTAssertEqual(next?.followed, ["$a"])
+        XCTAssertEqual(next?.unfollowed, ["$b"])
+        XCTAssertNil(next?.addingAutomaticFollows(["$a", "$b"]), "nothing new: no write")
+    }
 }

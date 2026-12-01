@@ -196,15 +196,23 @@ public struct CompanyInvitationCreateRequest: Encodable, Equatable, Sendable {
 
 /// The 1.3 create answer. Only what the sheet needs is kept; the shape is closed.
 public struct CompanyInvitationCreateAnswer: Decodable, Equatable, Sendable {
+    /// 1.3 (schema 4, a handle always) or 1.10 (schema 11, a nullable handle).
+    public enum Schema: Equatable, Sendable { case handle, directory }
+
     public let invitationId: NativeID
     public let companyId: NativeID
-    public let targetHandle: String
+    public let targetHandle: String?
     public let replayed: Bool
+    public let schema: Schema
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
         try c.closed(["schemaVersion", "invitation", "authorityGeneration", "replayed"])
-        guard try c.integer("schemaVersion", minimum: 1) == 4 else { throw ContractViolation.invalidValue }
+        switch try c.integer("schemaVersion", minimum: 1) {
+        case 4: schema = .handle
+        case 11: schema = .directory
+        default: throw ContractViolation.invalidValue
+        }
         _ = try c.integer("authorityGeneration", minimum: 1)
         replayed = try c.value("replayed")
         let invitation = try c.nestedContainer(keyedBy: Field.self, forKey: Field("invitation"))
@@ -212,13 +220,50 @@ public struct CompanyInvitationCreateAnswer: Decodable, Equatable, Sendable {
                                "inviter", "supersededByInvitationId"])
         invitationId = try invitation.value("id")
         companyId = try invitation.value("companyId")
-        targetHandle = try CompanyHandle.checked(try invitation.value("targetHandle", as: String.self))
+        if schema == .handle {
+            targetHandle = try CompanyHandle.checked(try invitation.value("targetHandle", as: String.self))
+        } else {
+            // 1.10: present and nullable (the person may have no public handle).
+            targetHandle = try invitation.nullable("targetHandle", as: String.self).map { try CompanyHandle.checked($0) }
+        }
         guard ["admin", "member"].contains(try invitation.value("role", as: String.self)),
               ["pending", "accepted", "declined", "cancelled", "expired", "superseded"]
                 .contains(try invitation.value("state", as: String.self)),
               try invitation.integer("createdAt") < invitation.integer("expiresAt")
         else { throw ContractViolation.invalidValue }
         _ = try invitation.value("inviter", as: CompanyInviter.self)
+    }
+}
+
+/// `POST /companies/{id}/invitations` under wire 1.10: an existing account
+/// picked from the people directory, always as a member.
+public struct CompanyDirectoryInvitationRequest: Encodable, Equatable, Sendable {
+    public let requestId: NativeID
+    public let memberMatrixUser: String
+    public let role: String
+
+    public init(requestId: NativeID, memberMatrixUser: NativeMatrixUser) {
+        self.requestId = requestId
+        self.memberMatrixUser = memberMatrixUser.rawValue
+        role = "member"
+    }
+}
+
+/// `GET /company-capabilities` under 1.10. Anything but the exact 1.10 message
+/// (a 1.3 message from an older install included) is refused: not available.
+public struct CompanyDirectoryInvitationCapability: Decodable, Equatable, Sendable {
+    public let available: Bool
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try c.closed(["schemaVersion", "wireVersion", "supportedWireVersions", "features"])
+        guard try c.integer("schemaVersion", minimum: 1) == 11,
+              try c.value("wireVersion", as: String.self) == "1.10" else { throw ContractViolation.invalidValue }
+        let supported = try c.value("supportedWireVersions", as: [String].self)
+        let features = try c.nestedContainer(keyedBy: Field.self, forKey: Field("features"))
+        try features.closed(["directoryInvitations"])
+        let directory = try features.value("directoryInvitations", as: Bool.self)
+        available = supported.contains("1.10") && directory
     }
 }
 
@@ -638,4 +683,15 @@ public protocol CompanyInvitesAPI: AnyObject, Sendable {
         -> CompanyInviteLinkRedeemed
     func createCompanyChannel(companyID: NativeID, requestID: NativeID,
                               displayName: String) async throws -> CompanyChannelEntry
+    /// Wire 1.10 discovery and create (an existing account from the people directory).
+    func companyDirectoryInvitations() async throws -> Bool
+    func inviteToCompany(companyID: NativeID, requestID: NativeID, memberMatrixUser: NativeMatrixUser) async throws
+}
+
+public extension CompanyInvitesAPI {
+    /// A client without wire 1.10 never offers directory invitations.
+    func companyDirectoryInvitations() async throws -> Bool { false }
+    func inviteToCompany(companyID: NativeID, requestID: NativeID, memberMatrixUser: NativeMatrixUser) async throws {
+        throw CompanyAPIError.refused(.missing, reason: nil, retryAfter: nil)
+    }
 }

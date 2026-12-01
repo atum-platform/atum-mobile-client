@@ -29,6 +29,8 @@ public protocol CompanyChannelAdmissionAPI: AnyObject, Sendable {
     /// (plus `Atum-Company-Channel-Command: 1.1` for a create with people and a direct add).
     func companyChannelCommand(companyID: NativeID, channelID: NativeID?, requestID: NativeID,
                                command: CompanyChannelCommand) async throws -> CompanyChannelCommandAnswer
+    /// `POST /companies/{id}/channels/{channelId}/set-visibility`, wire 1.4, is a
+    /// `companyChannelCommand(.setVisibility)`.
     /// `POST /companies/{id}/email-invitations`, wire 1.9.
     func createCompanyEmailInvitation(companyID: NativeID,
                                       request: CompanyEmailInvitationCreateRequest) async throws
@@ -45,9 +47,14 @@ public struct CompanyChannelAbilities: Equatable, Sendable {
     public var edit = false
     public var addPeople = false
     public var removeMembers = false
-    /// The member list is read by the channel's creator and the company's admins
-    /// (platform `company_channel_read_v14` `members`); others see the count.
+    /// Every active member reads the member list (platform `company_channel_read_v14`
+    /// `members` checks `company_channel_audience`; Mattermost lets members read it too).
     public var seeMembers = false
+    /// Convert to private: the channel's creator or a company owner/admin
+    /// (team-space-authority v1 "Visibility conversion").
+    public var convertToPrivate = false
+    /// Convert to public: a company owner/admin only, after the history warning.
+    public var convertToPublic = false
 
     public init() {}
 
@@ -57,8 +64,11 @@ public struct CompanyChannelAbilities: Equatable, Sendable {
     ///   - viewerIsAdmin: the company snapshot's own row is an admin (the
     ///     owner of a C1 company is an admin on the 1.1 projection).
     ///   - viewerRef: the viewer's own member ref, from the company snapshot.
+    ///   - visibilityConversion: the install advertised `set-visibility` (the
+    ///     `Atum-Channel-Publish-Exposes-Prior-History` header on `GET H`).
     public static func resolve(profile: CompanyTeamSpaceProfile, viewerIsAdmin: Bool, viewerRef: String?,
-                               snapshot: CompanyAdmittedChannelSnapshot) -> CompanyChannelAbilities {
+                               snapshot: CompanyAdmittedChannelSnapshot,
+                               visibilityConversion: Bool = false) -> CompanyChannelAbilities {
         guard profile.channels, snapshot.selfAdmission.state == .active else { return .none }
         let can = { (action: CompanyChannelAction) in snapshot.actions.contains(action) }
         let archived = snapshot.channel.state == .archived
@@ -74,17 +84,24 @@ public struct CompanyChannelAbilities: Equatable, Sendable {
         // action is the permission either way.
         abilities.addPeople = can(.invite) && !archived && profile.rooms
         abilities.removeMembers = can(.remove) && !protectedDefault && !archived
-        abilities.seeMembers = ownsChannel || viewerIsAdmin
+        abilities.seeMembers = true
+        // `#general` (and the onboarding channel, refused by the platform) stay public.
+        let converts = visibilityConversion && !protectedDefault && !archived && profile.rooms
+        abilities.convertToPrivate = converts && snapshot.channel.visibility == .public && (ownsChannel || viewerIsAdmin)
+        abilities.convertToPublic = converts && snapshot.channel.visibility == .private && viewerIsAdmin
         return abilities
     }
 
-    /// Whether one row of the member list offers Remove: never yourself (that
-    /// is Leave), never the channel's creator, never someone already leaving.
+    /// Whether one row of the member list offers Remove: an active member who is
+    /// not yourself (that is Leave) and not the channel's creator. A pending
+    /// invitation is not removed by member ref: withdrawing it is `cancel` by its
+    /// exact invitation ID, which the roster does not carry, so the row only
+    /// says "Invited" (the inviter's client withdraws it).
     public func mayRemove(_ admission: CompanyChannelAdmission, viewerRef: String?,
                           snapshot: CompanyAdmittedChannelSnapshot) -> Bool {
         removeMembers && admission.memberRef != viewerRef
             && admission.memberRef != snapshot.channel.ownerMemberRef
-            && (admission.state == .active || admission.state == .invited)
+            && admission.state == .active
     }
 }
 

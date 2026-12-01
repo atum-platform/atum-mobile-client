@@ -62,6 +62,20 @@ public struct CompanyThreadAttention: Equatable, Sendable {
         return CompanyThreadAttention(followed: yes, unfollowed: no)
     }
 
+    /// The record with automatic follows added, decided against this (the
+    /// latest) record: a root the person explicitly unfollowed, or already
+    /// follows, is left alone, so a queued automatic write never overrides a
+    /// deliberate choice made after it was scheduled. Nil when nothing changes
+    /// or the limit would pass.
+    public func addingAutomaticFollows(_ rootIDs: [String]) -> CompanyThreadAttention? {
+        var yes = followed
+        for rootID in rootIDs where Self.isRootID(rootID) && !unfollowed.contains(rootID) {
+            yes.insert(rootID)
+        }
+        guard yes != followed, yes.count <= Self.maximum else { return nil }
+        return CompanyThreadAttention(followed: yes, unfollowed: unfollowed)
+    }
+
     /// The account-data content, keys and lists sorted (`{"followed":…,"unfollowed":…,"v":1}`).
     public var contentJSON: String {
         let body: [String: Any] = ["v": 1, "followed": followed.sorted(), "unfollowed": unfollowed.sorted()]
@@ -243,7 +257,8 @@ public enum CompanyThreads {
         switch filter {
         case .recent: threads
         case .following: threads.filter(\.followed)
-        case .unread: threads.filter(\.unread)
+        // Desktop `company-threads.tsx` and Mattermost CRT: Unread lists followed threads only.
+        case .unread: threads.filter { $0.followed && $0.unread }
         }
     }
 

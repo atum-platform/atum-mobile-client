@@ -34,12 +34,13 @@ public enum CompanyConversationBinding {
 
 // MARK: Picker
 
-/// The people picker: one other person is a DM, several a group, at most eight
-/// others (nine in all). Only active company members are offered, never the
-/// caller, and an expansion keeps the people already in the conversation.
+/// The people picker: one other person is a DM, several a group, at most seven
+/// others (eight in all, team-space-authority v1). Only active company members
+/// are offered, never the caller, and an expansion keeps the people already in
+/// the conversation. Existing larger rooms still decode (`CompanyConversation`).
 public enum ConversationPeople {
-    public static let maximumOthers = 8
-    public static let maximumParticipants = CompanyConversation.maximumParticipants
+    public static let maximumOthers = CompanyConversation.newGroupMaximumParticipants - 1
+    public static let maximumParticipants = CompanyConversation.newGroupMaximumParticipants
 
     /// Members that can be picked, in the roster's order. The caller's own
     /// ref must be known: without it nothing is offered, because the request
@@ -62,7 +63,7 @@ public enum ConversationPeople {
     }
 
     /// `participantMemberRefs` for a request: the caller, then the picked
-    /// people. Nil when the set breaks the contract (2…9, no duplicates, the
+    /// people. Nil when the set breaks the contract (2…8, no duplicates, the
     /// caller in it, every ref well formed). Order is irrelevant to the
     /// platform; the refs are sorted so a retry sends the same bytes.
     public static func refs(selfRef: String, others: [String]) -> [String]? {
@@ -71,7 +72,7 @@ public enum ConversationPeople {
         return all.sorted { CompanyConversationDigest.precedes($0, $1) }
     }
 
-    /// 2…9 refs, no duplicates, each an opaque member ref (never a handle, an
+    /// 2…8 refs, no duplicates, each an opaque member ref (never a handle, an
     /// address or a Matrix id).
     public static func isWellFormed(_ refs: [String]) -> Bool {
         (2...maximumParticipants).contains(refs.count)
@@ -352,6 +353,17 @@ public enum ConversationRoomType {
     public static func isClaimed(_ roomType: String?) -> Bool { roomType == value }
 }
 
+/// Any Team Space room type: a company channel or a company conversation. A room
+/// that claims one is a Team Space room or nothing: without a directory record
+/// it is quarantined (never Personal, never opened, never notified).
+public enum TeamSpaceRoomType {
+    public static let channel = "io.atum.company_channel.v1"
+
+    public static func isClaimed(_ roomType: String?) -> Bool {
+        roomType == channel || ConversationRoomType.isClaimed(roomType)
+    }
+}
+
 /// The one rule in front of everything that could treat a conversation-type room as something else:
 /// the bot and agent choosers, the generic invite handling and every join. A room that claims the
 /// type is a company conversation or nothing; only the directory-confirmed conversation
@@ -427,4 +439,42 @@ public protocol CompanyConversationsAPI: AnyObject, Sendable {
                                    participantMemberRefs: [String]) async throws -> CompanyConversationAnswer
     func setCompanyConversationHidden(companyID: NativeID, conversationID: NativeID, requestID: NativeID,
                                       hidden: Bool) async throws -> CompanyConversationHiddenAnswer
+    /// `POST …/conversations/{id}/convert` (group DM addendum), wire 1.5.
+    func convertCompanyConversation(companyID: NativeID, conversationID: NativeID,
+                                    request: CompanyConversationConvertRequest) async throws
+        -> CompanyConversationConvertAnswer
+}
+
+public extension CompanyConversationsAPI {
+    /// A client without the addendum never converts.
+    func convertCompanyConversation(companyID: NativeID, conversationID: NativeID,
+                                    request: CompanyConversationConvertRequest) async throws
+        -> CompanyConversationConvertAnswer {
+        throw CompanyAPIError.refused(.missing, reason: nil, retryAfter: nil)
+    }
+}
+
+/// Add people on a company conversation, per Mattermost: a DM grows into a new
+/// group (a separate set, as Mattermost makes a new group message); a group
+/// converts in place to a private channel, one person at a time, only where
+/// the platform advertises conversion. A group never falls back to a fresh room.
+public enum ConversationAddPeople: Equatable, Sendable {
+    case none
+    /// DM → a new group with the larger set (`…/expand`).
+    case newGroup
+    /// Group → private channel with one more person (`…/convert`).
+    case convert
+
+    public static func resolve(kind: CompanyConversationKind, state: CompanyConversationState,
+                               participants: Int, roomReady: Bool, conversionAdvertised: Bool)
+        -> ConversationAddPeople {
+        guard state == .active, roomReady else { return .none }
+        switch kind {
+        case .dm:
+            return participants < CompanyConversation.newGroupMaximumParticipants ? .newGroup : .none
+        case .groupDM:
+            return conversionAdvertised
+                && (3...CompanyConversation.newGroupMaximumParticipants).contains(participants) ? .convert : .none
+        }
+    }
 }

@@ -1292,7 +1292,10 @@ struct AppRoot: View {
             preview: { await company.previewInviteLink($0) },
             redeem: { await company.redeemInviteLink($0, requestID: $1, preview: $2) },
             createChannel: { await company.createChannel(companyID: $0, named: $1) },
-            inviteEmail: { await company.inviteByEmail(companyID: $0, email: $1) })
+            inviteEmail: { await company.inviteByEmail(companyID: $0, email: $1) },
+            offersDirectory: { company.offersDirectoryInvitations(companyID: $0) },
+            searchPeople: { await model.searchPeople($0) },
+            inviteMatrixUser: { await company.invite(companyID: $0, matrixUserID: $1) })
     }
 
     /// Direct messages on the Workplace list. Every call goes to the company
@@ -1345,6 +1348,10 @@ struct AppRoot: View {
             addPeople: { companyID, sourceID, others in
                 await model.companyWorkspace.addConversationPeople(
                     companyID: companyID, sourceConversationID: sourceID, others: others)
+            },
+            convert: { companyID, conversationID, memberRef, name in
+                await model.companyWorkspace.convertGroupConversation(
+                    companyID: companyID, conversationID: conversationID, memberRef: memberRef, name: name)
             },
             hide: { companyID, conversationID in
                 if await store.setHidden(companyID: companyID, conversationID: conversationID, hidden: true),

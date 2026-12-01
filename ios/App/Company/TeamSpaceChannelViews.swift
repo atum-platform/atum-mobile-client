@@ -8,10 +8,12 @@ import SwiftUI
 // - Create a channel (`create_or_edit_channel`): name, purpose, header, and
 //   public or private (chosen once); a private channel can start with people.
 // - Members (`manage_channel_members`): who is in the channel, owner tag,
-//   pending invitations, Remove for those who may; Add people.
-// - Edit (`edit_channel`): rename, purpose, header; visibility is fixed.
-// - Channel info (`channel_info`): Members, Add people, Edit, then Leave,
-//   Archive (read-only, history kept) and Restore at the bottom.
+//   pending invitations (labelled only), Remove for those who may; Add people.
+// - Edit (`edit_channel`): rename, purpose, header; visibility changes only
+//   through Channel info's Convert rows.
+// - Channel info (`channel_info`): Members, Add people, Edit, Convert to
+//   private / public (where the platform advertises it), then Leave, Archive
+//   (read-only, history kept) and Restore at the bottom.
 // The look follows the app's Kit (airy grouped rows, one action per row);
 // faces are the app squircle inside Team Space (owner, 2026-12-01).
 // Every command goes through `TeamSpaceChannelStore`, which decides it on a
@@ -46,6 +48,7 @@ enum TeamSpaceChannelText {
     static func failure(_ result: TeamSpaceChannelResult, team: TeamSpaceCopy, copy: CompanyCopy) -> String? {
         switch result {
         case .done: nil
+        case .preparing: team.settingUpChannel
         case let .refused(error): CompanyInviteText.error(error, team: team, copy: copy)
         case .unavailable: copy.text(CompanyCopyKey("unavailable"))
         }
@@ -430,9 +433,13 @@ struct TeamSpaceCreateChannelView: View {
             let result = await hooks.store.create(companyID: companyID, name: name, visibility: visibility,
                                                   purpose: purpose, header: header, people: people)
             isCreating = false
-            if case let .done(roomID) = result {
+            switch result {
+            case let .done(roomID):
                 onCreated(roomID)
-            } else {
+            case .preparing:
+                // Created and admitted; the room is still being set up. Never offer a second create.
+                onCreated(nil)
+            default:
                 failure = TeamSpaceChannelText.failure(result, team: team, copy: copy)
             }
         }
@@ -563,8 +570,7 @@ struct TeamSpaceChannelMembersView: View {
                             isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
                             titleVisibility: .hidden) {
             if let admission = confirmRemove {
-                Button(admission.state == .invited ? team.cancelChannelInvite : team.removeFromChannel,
-                       role: .destructive) { remove(admission, roster: roster) }
+                Button(team.removeFromChannel, role: .destructive) { remove(admission, roster: roster) }
                     .accessibilityIdentifier("company.channel.members.confirm.remove")
             }
             Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
@@ -600,7 +606,7 @@ struct TeamSpaceChannelMembersView: View {
                 Menu {
                     Button(role: .destructive) { confirmRemove = admission } label: {
                         Label {
-                            Text(verbatim: admission.state == .invited ? team.cancelChannelInvite : team.removeFromChannel)
+                            Text(verbatim: team.removeFromChannel)
                         } icon: { Image(atum.symbol(.close)) }
                     }
                 } label: {
@@ -616,7 +622,7 @@ struct TeamSpaceChannelMembersView: View {
         .swipeActions(edge: .trailing) {
             if removable {
                 Button(role: .destructive) { confirmRemove = admission } label: {
-                    Text(verbatim: admission.state == .invited ? team.cancelChannelInvite : team.removeFromChannel)
+                    Text(verbatim: team.removeFromChannel)
                 }
             }
         }
@@ -639,10 +645,12 @@ struct TeamSpaceChannelMembersView: View {
             working = nil
             if case .done = result {
                 status = (team.personRemoved(name), false)
-                await load()
             } else {
                 status = (TeamSpaceChannelText.failure(result, team: team, copy: copy) ?? "", true)
             }
+            // Always read the roster again: after a stale generation the next Remove
+            // must capture the person's current admission, never the old one.
+            await load()
         }
     }
 }
@@ -813,10 +821,13 @@ struct TeamSpaceChannelSettingsView: View {
                         VStack(alignment: .leading, spacing: atum.kit.space(.s1)) {
                             Text(verbatim: visibility == .private ? team.detailsPrivateLine : team.detailsPublicLine)
                                 .font(.body)
-                            Text(verbatim: team.detailsVisibilityFixed)
-                                .font(.footnote)
-                                .foregroundStyle(atum.color(.soft, scheme: scheme))
-                                .fixedSize(horizontal: false, vertical: true)
+                            // Where the platform converts visibility, Channel info offers it instead.
+                            if !hooks.store.visibilityConversion.contains(hooks.companyID) {
+                                Text(verbatim: team.detailsVisibilityFixed)
+                                    .font(.footnote)
+                                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -874,7 +885,7 @@ struct TeamSpaceChannelAdmissionSection: View {
     var loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
 
     private enum Confirm: Identifiable {
-        case leave, archive
+        case leave, archive, makePrivate, makePublic
         var id: Self { self }
     }
 
@@ -924,6 +935,20 @@ struct TeamSpaceChannelAdmissionSection: View {
                                       destination: AnyView(TeamSpaceChannelSettingsView(design: design, hooks: hooks)))
                     }
                 }
+                if abilities.convertToPrivate || abilities.convertToPublic {
+                    // Mattermost `channel_info` "Convert to private channel"; publishing
+                    // warns first that later joiners read earlier messages.
+                    card {
+                        if abilities.convertToPrivate {
+                            actionRow(glyph: .lock, title: team.convertToPrivate, destructive: false,
+                                      id: "info.company.channel.convert.private") { confirm = .makePrivate }
+                        }
+                        if abilities.convertToPublic {
+                            actionRow(glyph: .hash, title: team.convertToPublic, destructive: false,
+                                      id: "info.company.channel.convert.public") { confirm = .makePublic }
+                        }
+                    }
+                }
                 if abilities.leave || abilities.archive || abilities.restore {
                     card {
                         if abilities.restore {
@@ -961,6 +986,18 @@ struct TeamSpaceChannelAdmissionSection: View {
                     Button(team.archiveChannelConfirm, role: .destructive) {
                         run { await $0.archive(companyID: hooks.companyID, channelID: hooks.channelID) }
                     }
+                case .makePrivate:
+                    Button(team.convertToPrivateConfirm) {
+                        run { await $0.setVisibility(companyID: hooks.companyID, channelID: hooks.channelID,
+                                                     visibility: .private) }
+                    }
+                    .accessibilityIdentifier("info.company.channel.convert.private.confirm")
+                case .makePublic:
+                    Button(team.convertToPublicConfirm, role: .destructive) {
+                        run { await $0.setVisibility(companyID: hooks.companyID, channelID: hooks.channelID,
+                                                     visibility: .public) }
+                    }
+                    .accessibilityIdentifier("info.company.channel.convert.public.confirm")
                 case nil:
                     EmptyView()
                 }
@@ -972,11 +1009,19 @@ struct TeamSpaceChannelAdmissionSection: View {
                          ? team.leaveChannelPrivate : team.leaveChannelPublic)
                 case .archive:
                     Text(verbatim: team.archiveChannelBody)
+                case .makePrivate:
+                    Text(verbatim: team.convertToPrivateBody)
+                case .makePublic:
+                    Text(verbatim: team.convertToPublicBody)
                 case nil:
                     EmptyView()
                 }
             }
             .disabled(working)
+            // A fresh `GET H`: whether this install converts visibility (its header).
+            .task(id: hooks.channelID) {
+                await hooks.store.loadChannel(companyID: hooks.companyID, channelID: hooks.channelID)
+            }
         }
     }
 
@@ -984,6 +1029,8 @@ struct TeamSpaceChannelAdmissionSection: View {
         switch confirm {
         case .leave: team.leaveChannelTitle(snapshot.channel.displayName)
         case .archive: team.archiveChannelTitle(snapshot.channel.displayName)
+        case .makePrivate: team.convertToPrivateTitle(snapshot.channel.displayName)
+        case .makePublic: team.convertToPublicTitle(snapshot.channel.displayName)
         case nil: ""
         }
     }

@@ -364,7 +364,19 @@ struct ChatScreen: View {
                                       presented: $agentScreenPresented))
             .messageActionSheets(presenter, design: design, actions: actions)
             .sheet(isPresented: $addPeoplePresented) {
-                if let conversation = conversationChat {
+                if let conversation = conversationChat, conversation.addPeopleMode == .convert {
+                    // Group DM addendum (Mattermost "Convert to private channel"): one person,
+                    // a channel name, and the history disclosure; the same room stays.
+                    ConversationConvertSheet(
+                        design: design, kept: conversation.kept,
+                        people: conversationActions.people(conversation.companyID, Set(conversation.kept.refs)),
+                        convert: { memberRef, name in
+                            await conversationActions.convert(conversation.companyID, conversation.conversationID,
+                                                              memberRef, name)
+                        },
+                        routeToRoom: { conversationActions.routeToRoom(conversation.companyID, $0) })
+                        .atumDesign(design)
+                } else if let conversation = conversationChat {
                     let kept = conversation.kept
                     ConversationPickerSheet(
                         design: design, mode: .add(kept, sourceID: conversation.conversationID),

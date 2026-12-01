@@ -68,9 +68,16 @@ actor MatrixNotificationFetcher {
                     decryptionDeadline: 5, encryptionSyncPollTimeout: 1, encryptionSyncNetworkTimeout: 3))
             let status = try await notifications.getNotification(roomId: roomID, eventId: eventID)
             try Task.checkCancellation()
+            let roomType = await Self.roomType(client: client, notifications: notifications, roomID: roomID)
+            // Shell revocation runs ahead of the Matrix ban: a Team Space room's name and
+            // text need current authority the app wrote, else the alert stays generic.
+            guard TeamSpacePushAuthority.allowsRichContent(
+                roomID: roomID, claimsTeamSpaceType: TeamNotificationPolicy.applies(toRoomType: roomType),
+                directory: (try? NotificationSharedStore())?.readDirectory(), ownUserID: session.userId, now: .now
+            ) else { throw NotificationFallbackReason.teamSpaceUnverified }
             let result: RichPushPresentation.Result
             if await Self.suppressesTeamNotification(
-                status, client: client, notifications: notifications,
+                status, client: client, notifications: notifications, roomType: roomType,
                 roomID: roomID, eventID: eventID, ownUserID: session.userId
             ) {
                 result = .suppress
@@ -95,20 +102,25 @@ actor MatrixNotificationFetcher {
 
     /// Apply presentation preferences only to events the SDK notification
     /// client admitted. All account data and event facts come from Matrix.
+    /// The room's `m.room.create` type, from the notification client's room or the cached one.
+    private static func roomType(client: Client, notifications: NotificationClient, roomID: String) async -> String? {
+        let cachedRoom = try? client.getRoom(roomId: roomID)
+        guard let room = (try? notifications.getRoom(roomId: roomID)) ?? cachedRoom else { return nil }
+        var create = (try? await room.stateEvents(eventType: .roomCreate))?.first { $0.stateKey.isEmpty }
+        if create == nil, let cachedRoom {
+            create = (try? await cachedRoom.stateEvents(eventType: .roomCreate))?.first { $0.stateKey.isEmpty }
+        }
+        return MobileRoomTypePolicy.roomType(createContentJSON: create?.contentJson)
+    }
+
     private static func suppressesTeamNotification(_ status: NotificationStatus, client: Client,
-                                                   notifications: NotificationClient,
+                                                   notifications: NotificationClient, roomType: String?,
                                                    roomID: String, eventID: String, ownUserID: String) async -> Bool {
         guard case let .event(item) = status, case let .timeline(event) = item.event,
               event.eventId() == eventID else { return false }
         let cachedRoom = try? client.getRoom(roomId: roomID)
         guard let room = (try? notifications.getRoom(roomId: roomID)) ?? cachedRoom else { return false }
-        var create = (try? await room.stateEvents(eventType: .roomCreate))?.first { $0.stateKey.isEmpty }
-        if create == nil, let cachedRoom {
-            create = (try? await cachedRoom.stateEvents(eventType: .roomCreate))?.first { $0.stateKey.isEmpty }
-        }
-        guard TeamNotificationPolicy.applies(
-            toRoomType: MobileRoomTypePolicy.roomType(createContentJSON: create?.contentJson)
-        ) else { return false }
+        guard TeamNotificationPolicy.applies(toRoomType: roomType) else { return false }
 
         let raw: String?
         do { raw = try await client.accountData(eventType: TeamNotificationPolicy.legacyType) }
@@ -263,6 +275,7 @@ enum NotificationFallbackReason: String, Error {
     case sdkBuildFailed = "sdk_build_failed", sdkRestoreFailed = "sdk_restore_failed"
     case eventNotFound = "event_not_found", eventMismatch = "event_mismatch"
     case presentationUnavailable = "presentation_unavailable"
+    case teamSpaceUnverified = "team_space_unverified"
     case systemExpiry = "system_expiry"
 
     static func classify(_ error: any Error) -> Self {

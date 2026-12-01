@@ -47,6 +47,8 @@ public enum CompanyWire: String, Sendable, Equatable {
     case v1_6 = "1.6"
     /// Email invitations.
     case v1_9 = "1.9"
+    /// Inviting an existing account picked from the people directory by Matrix user ID.
+    case v1_10 = "1.10"
 
     public static let headerName = "Atum-Company-Wire"
 }

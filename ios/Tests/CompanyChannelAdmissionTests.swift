@@ -203,7 +203,7 @@ final class CompanyChannelAdmissionTests: XCTestCase {
         let abilities = CompanyChannelAbilities.resolve(profile: channels, viewerIsAdmin: false, viewerRef: F.me,
                                                         snapshot: mine)
         XCTAssertTrue(abilities.leave && abilities.archive && abilities.edit && abilities.addPeople)
-        XCTAssertTrue(abilities.seeMembers, "the channel's creator reads its members")
+        XCTAssertTrue(abilities.seeMembers, "an active member reads the members")
 
         let general = try decodeSnapshot(F.snapshot(channel: F.channel(id: F.general, name: "general",
                                                                        visibility: "public", owner: F.bao,
@@ -211,7 +211,7 @@ final class CompanyChannelAdmissionTests: XCTestCase {
         let protected = CompanyChannelAbilities.resolve(profile: channels, viewerIsAdmin: false, viewerRef: F.me,
                                                         snapshot: general)
         XCTAssertFalse(protected.leave || protected.archive || protected.removeMembers)
-        XCTAssertFalse(protected.seeMembers, "a member who did not create it sees the count only")
+        XCTAssertTrue(protected.seeMembers, "every active member reads the list (platform audience rule)")
     }
 
     func testAnArchivedChannelChangesNothingButRestore() throws {
@@ -242,8 +242,8 @@ final class CompanyChannelAdmissionTests: XCTestCase {
             CompanyChannelAdmission(memberRef: ref, state: state, admissionEpoch: 1, admissionGeneration: 1)
         }
         XCTAssertTrue(abilities.mayRemove(row(F.bao), viewerRef: F.me, snapshot: snapshot))
-        XCTAssertTrue(abilities.mayRemove(row(F.bao, .invited), viewerRef: F.me, snapshot: snapshot),
-                      "a pending invitation can be withdrawn")
+        XCTAssertFalse(abilities.mayRemove(row(F.bao, .invited), viewerRef: F.me, snapshot: snapshot),
+                       "a pending invitation is withdrawn by its invitation id (cancel), never by Remove")
         XCTAssertFalse(abilities.mayRemove(row(F.me), viewerRef: F.me, snapshot: snapshot))
         XCTAssertFalse(abilities.mayRemove(row(F.chi), viewerRef: F.me, snapshot: snapshot))
         XCTAssertFalse(abilities.mayRemove(row(F.bao, .revoking), viewerRef: F.me, snapshot: snapshot))
@@ -419,5 +419,126 @@ final class CompanyChannelCommandRunnerTests: XCTestCase {
             replay: (requestID, .archive(channelGeneration: 4)), newRequestID: { XCTFail("no new id"); return requestID }
         ) { _ in nil }
         XCTAssertEqual(api.sent.map(\.0), [requestID, requestID], "the replay never reads again or mints a new id")
+    }
+}
+
+// MARK: Review round 2 (team-space-authority v1, group DM addendum, wire 1.10)
+
+final class TeamSpaceRound2ContractTests: XCTestCase {
+    typealias F = ChannelAdmissionFixture
+    private let channels = CompanyTeamSpaceProfile(admin: true, channels: true, rooms: true)
+
+    private func snapshot(_ json: String) throws -> CompanyAdmittedChannelSnapshot {
+        try NativeAPI.decode(CompanyAdmittedChannelSnapshot.self, from: Data(json.utf8))
+    }
+
+    func testSetVisibilitySendsExactlyItsThreeKeysWithoutTheProfile() throws {
+        let command = CompanyChannelCommand.setVisibility(visibility: .private, channelGeneration: 8)
+        let body = try XCTUnwrap(command.body(requestID: try NativeID("00000000-0000-4000-8000-00000000beef")))
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["requestId", "visibility", "expectedChannelGeneration"])
+        XCTAssertEqual(object["visibility"] as? String, "private")
+        XCTAssertEqual(command.pathSegment, "set-visibility")
+        XCTAssertFalse(command.usesCommandProfile)
+        XCTAssertNil(CompanyChannelCommand.setVisibility(visibility: .public, channelGeneration: 0)
+            .body(requestID: try NativeID("00000000-0000-4000-8000-00000000beef")))
+    }
+
+    func testTheVisibilityReceiptIsBoundToTheChannelAndVisibilityAsked() throws {
+        let json = #"{"schemaVersion":1,"channelId":"\#(F.secret)","visibility":"private","channelGeneration":8,"metadataRevision":3,"replayed":false}"#
+        let channel = try NativeID(F.secret)
+        let command = CompanyChannelCommand.setVisibility(visibility: .private, channelGeneration: 7)
+        let answer = try CompanyChannelAdmissionWire.decodeAnswer(Data(json.utf8), command: command, channelID: channel)
+        guard case let .visibility(receipt) = answer else { return XCTFail("a visibility receipt") }
+        XCTAssertEqual(receipt.channelGeneration, 8)
+        XCTAssertThrowsError(try CompanyChannelAdmissionWire.decodeAnswer(
+            Data(json.utf8), command: .setVisibility(visibility: .public, channelGeneration: 7), channelID: channel))
+        XCTAssertThrowsError(try CompanyChannelAdmissionWire.decodeAnswer(
+            Data(json.replacingOccurrences(of: "\"replayed\"", with: "\"extra\":1,\"replayed\"").utf8),
+            command: command, channelID: channel), "the receipt is closed")
+    }
+
+    func testConversionFollowsTheRoleRulesAndTheAdvertisedCapability() throws {
+        let publicMine = try snapshot(F.snapshot(channel: F.channel(visibility: "public")))
+        let privateTheirs = try snapshot(F.snapshot(channel: F.channel(visibility: "private", owner: F.bao)))
+        let general = try snapshot(F.snapshot(channel: F.channel(id: F.general, name: "general", visibility: "public",
+                                                                 systemKey: "default")))
+        func resolve(_ snapshot: CompanyAdmittedChannelSnapshot, admin: Bool, advertised: Bool = true)
+            -> CompanyChannelAbilities {
+            .resolve(profile: channels, viewerIsAdmin: admin, viewerRef: F.me, snapshot: snapshot,
+                     visibilityConversion: advertised)
+        }
+        XCTAssertTrue(resolve(publicMine, admin: false).convertToPrivate, "the creator may make it private")
+        XCTAssertFalse(resolve(publicMine, admin: false, advertised: false).convertToPrivate,
+                       "never without the platform's header")
+        XCTAssertFalse(resolve(privateTheirs, admin: false).convertToPublic, "publishing needs an admin")
+        XCTAssertTrue(resolve(privateTheirs, admin: true).convertToPublic)
+        XCTAssertFalse(resolve(general, admin: true).convertToPrivate, "#general stays public")
+    }
+
+    func testAdmittedSearchTargetsAreOnlyActiveReadyAdmissions() throws {
+        let active = F.snapshot()
+        let provisioning = F.snapshot(channel: F.channel(id: F.general, name: "general", visibility: "public"),
+                                      room: #"{"state":"provisioning","roomId":null}"#)
+        let directory = try NativeAPI.decode(CompanyAdmittedChannelDirectory.self, from: F.directory([active, provisioning]))
+        let targets = CompanySearchTarget.targets(admitted: directory, conversations: nil)
+        XCTAssertEqual(targets.map(\.roomID), ["!design:example.test"], "a private channel is a target for its member")
+        XCTAssertTrue(CompanySearchTarget.targets(admitted: .empty, conversations: nil).isEmpty)
+        XCTAssertTrue(CompanySearchTarget.targets(admitted: nil, conversations: nil).isEmpty,
+                      "an uncertain directory withholds every channel target")
+    }
+
+    func testGroupConversionRequestAndReceipt() throws {
+        let id = try NativeID("00000000-0000-4000-8000-00000000beef")
+        XCTAssertNil(CompanyConversationConvertRequest(requestId: id, expectedConversationGeneration: 3,
+                                                       displayName: "   ", memberRef: F.bao))
+        XCTAssertNil(CompanyConversationConvertRequest(requestId: id, expectedConversationGeneration: 3,
+                                                       displayName: String(repeating: "a", count: 81), memberRef: F.bao))
+        XCTAssertNil(CompanyConversationConvertRequest(requestId: id, expectedConversationGeneration: 0,
+                                                       displayName: "Launch", memberRef: F.bao))
+        let request = try XCTUnwrap(CompanyConversationConvertRequest(
+            requestId: id, expectedConversationGeneration: 3, displayName: " Launch ", memberRef: F.bao))
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["requestId", "expectedConversationGeneration", "displayName", "memberRef"])
+        XCTAssertEqual(object["displayName"] as? String, "Launch")
+
+        let conversation = try NativeID("18000000-0000-4000-8000-000000000009")
+        let receipt = try NativeAPI.decode(CompanyConversationConvertAnswer.self, from: Data("""
+        {"schemaVersion":1,"channelId":"18000000-0000-4000-8000-000000000009","roomId":"!original:example",
+         "channelGeneration":2,"replayed":false}
+        """.utf8))
+        XCTAssertTrue(receipt.holds(conversationID: conversation, roomID: "!original:example"))
+        XCTAssertFalse(receipt.holds(conversationID: conversation, roomID: "!fresh:example"),
+                       "a different room is never the converted group")
+    }
+
+    func testAddPeopleOnAGroupConvertsOnlyWhereAdvertisedAndNeverFallsBack() {
+        XCTAssertEqual(ConversationAddPeople.resolve(kind: .dm, state: .active, participants: 2, roomReady: true,
+                                                     conversionAdvertised: false), .newGroup)
+        XCTAssertEqual(ConversationAddPeople.resolve(kind: .groupDM, state: .active, participants: 4, roomReady: true,
+                                                     conversionAdvertised: true), .convert)
+        XCTAssertEqual(ConversationAddPeople.resolve(kind: .groupDM, state: .active, participants: 4, roomReady: true,
+                                                     conversionAdvertised: false), .none,
+                       "no fresh room in place of a conversion")
+        XCTAssertEqual(ConversationAddPeople.resolve(kind: .groupDM, state: .active, participants: 9, roomReady: true,
+                                                     conversionAdvertised: true), .none, "an oversized source")
+        XCTAssertEqual(ConversationAddPeople.resolve(kind: .groupDM, state: .readOnly, participants: 4,
+                                                     roomReady: true, conversionAdvertised: true), .none)
+    }
+
+    func testDirectoryInvitationCapabilityAndAnswer() throws {
+        let capability = try NativeAPI.decode(CompanyDirectoryInvitationCapability.self, from: Data("""
+        {"schemaVersion":11,"wireVersion":"1.10","supportedWireVersions":["1.3","1.10"],
+         "features":{"directoryInvitations":true}}
+        """.utf8))
+        XCTAssertTrue(capability.available)
+        XCTAssertThrowsError(try NativeAPI.decode(CompanyDirectoryInvitationCapability.self, from: Data("""
+        {"schemaVersion":4,"wireVersion":"1.3","supportedWireVersions":["1.3"],"features":{"directoryInvitations":true}}
+        """.utf8)), "an older install's message is 'not available'")
+        let request = CompanyDirectoryInvitationRequest(requestId: try NativeID("00000000-0000-4000-8000-00000000beef"),
+                                                        memberMatrixUser: try NativeMatrixUser("@bao:example.test"))
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["requestId", "memberMatrixUser", "role"])
+        XCTAssertEqual(object["role"] as? String, "member")
     }
 }

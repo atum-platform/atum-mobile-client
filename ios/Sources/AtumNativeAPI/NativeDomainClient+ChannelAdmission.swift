@@ -13,12 +13,12 @@ import Foundation
 //   GET  /companies/{id}/channels/{channelId}/members     wire 1.4  channel members
 //   POST /companies/{id}/channels                         wire 1.4  create (+ profile 1.1 with people)
 //   POST /companies/{id}/channels/{channelId}/{join|leave|invite|accept|decline|cancel|remove|
-//        update-metadata|archive|restore}                 wire 1.4
+//        update-metadata|archive|restore|set-visibility}  wire 1.4 (set-visibility: team-space-authority v1)
 //   POST /companies/{id}/channels/{channelId}/members     wire 1.4 + `Atum-Company-Channel-Command: 1.1` (direct add)
 //   POST /companies/{id}/email-invitations                wire 1.9  email invitation
 //
-// Not yet served and therefore not called (see the session log): platform
-// `set-visibility` (convert to private) is in progress on the authority branch.
+// `set-visibility` is offered only where `GET H` advertises
+// `Atum-Channel-Publish-Exposes-Prior-History: true` (PR #981).
 
 extension NativeDomainClient: CompanyChannelAdmissionAPI {
     public func companyAdmittedChannels(companyID: NativeID) async throws -> CompanyAdmittedChannelDirectory {
@@ -34,13 +34,16 @@ extension NativeDomainClient: CompanyChannelAdmissionAPI {
 
     public func companyAdmittedChannel(companyID: NativeID, channelID: NativeID) async throws
         -> CompanyAdmittedChannelSnapshot {
-        let snapshot = try decodeConversationAnswer(
-            try await companyData(url: try companyURL(companyID, suffix: "channels/" + channelID.rawValue),
-                                  method: "GET", body: nil, wire: .v1_4)
-        ) { try NativeAPI.decode(CompanyAdmittedChannelSnapshot.self, from: $0) }
+        let answer = try await companyAnswer(url: try companyURL(companyID, suffix: "channels/" + channelID.rawValue),
+                                             method: "GET", body: nil, wire: .v1_4)
+        var snapshot = try decodeConversationAnswer(answer.body) {
+            try NativeAPI.decode(CompanyAdmittedChannelSnapshot.self, from: $0)
+        }
         guard snapshot.channel.companyId == companyID, snapshot.channel.id == channelID else {
             throw CompanyAPIError.invalid
         }
+        snapshot.publishExposesPriorHistory =
+            answer.headers[CompanyAdmittedChannelSnapshot.publishWarningHeader.lowercased()] == "true"
         return snapshot
     }
 

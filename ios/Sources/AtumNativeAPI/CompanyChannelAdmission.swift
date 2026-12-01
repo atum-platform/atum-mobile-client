@@ -139,6 +139,13 @@ public struct CompanyAdmittedChannelSnapshot: Decodable, Equatable, Sendable {
     public let memberCount: Int
     public let room: CompanyChannelRoom
     public let actions: Set<CompanyChannelAction>
+    /// `GET H` carried `Atum-Channel-Publish-Exposes-Prior-History: true`: this
+    /// install converts visibility (`set-visibility`), and making a private
+    /// channel public needs the history warning first. Set by the transport from
+    /// the single-channel read's header; the directory never sets it.
+    public internal(set) var publishExposesPriorHistory = false
+
+    public static let publishWarningHeader = "Atum-Channel-Publish-Exposes-Prior-History"
 
     public var readyRoomID: String? { room.state == "ready" ? room.roomId : nil }
 
@@ -167,6 +174,11 @@ public struct CompanyAdmittedChannelSnapshot: Decodable, Equatable, Sendable {
 /// active member of, private ones included. Nothing else.
 public struct CompanyAdmittedChannelDirectory: Decodable, Equatable, Sendable {
     public let channels: [CompanyAdmittedChannelSnapshot]
+
+    private init(channels: [CompanyAdmittedChannelSnapshot]) { self.channels = channels }
+
+    /// What a definitive refusal of the directory means: no channel is admitted.
+    public static let empty = CompanyAdmittedChannelDirectory(channels: [])
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
@@ -291,6 +303,10 @@ public enum CompanyChannelCommand: Equatable, Sendable {
     case updateMetadata(channelGeneration: Int64, displayName: String?, topic: String?, purpose: String?)
     case archive(channelGeneration: Int64)
     case restore(channelGeneration: Int64)
+    /// Convert to private or public (team-space-authority v1): exactly
+    /// `{requestId, visibility, expectedChannelGeneration}`, no operation key,
+    /// never the direct-add profile header.
+    case setVisibility(visibility: CompanyChannelVisibility, channelGeneration: Int64)
 
     public static let profileHeader = "Atum-Company-Channel-Command"
     public static let profile = "1.1"
@@ -309,6 +325,7 @@ public enum CompanyChannelCommand: Equatable, Sendable {
         case .updateMetadata: "update_metadata"
         case .archive: "archive"
         case .restore: "restore"
+        case .setVisibility: "set_visibility"
         }
     }
 
@@ -328,6 +345,7 @@ public enum CompanyChannelCommand: Equatable, Sendable {
         case .updateMetadata: "update-metadata"
         case .archive: "archive"
         case .restore: "restore"
+        case .setVisibility: "set-visibility"
         }
     }
 
@@ -344,6 +362,10 @@ public enum CompanyChannelCommand: Equatable, Sendable {
     /// empty update, a bad name, a malformed member ref): nothing is sent.
     public func body(requestID: NativeID) -> Data? {
         var object: [String: Any] = ["requestId": requestID.rawValue, "operation": operation]
+        if case let .setVisibility(visibility, channel) = self {
+            object = ["requestId": requestID.rawValue, "visibility": visibility.rawValue,
+                      "expectedChannelGeneration": channel]
+        }
         func ref(_ value: String) -> String? { try? CompanyMemberRef.checked(value) }
         switch self {
         case let .create(displayName, visibility, topic, purpose, refs):
@@ -366,6 +388,8 @@ public enum CompanyChannelCommand: Equatable, Sendable {
             }
         case let .join(channel), let .archive(channel), let .restore(channel):
             object["expectedChannelGeneration"] = channel
+        case .setVisibility:
+            break
         case let .leave(channel, admission), let .accept(channel, admission):
             object["expectedChannelGeneration"] = channel
             object["expectedAdmissionGeneration"] = admission
@@ -490,11 +514,33 @@ public struct CompanyChannelInvitationAnswer: Decodable, Equatable, Sendable {
     }
 }
 
+/// The `set-visibility` receipt (team-space-authority v1, schema 1).
+public struct CompanyChannelVisibilityReceipt: Decodable, Equatable, Sendable {
+    public let channelId: NativeID
+    public let visibility: CompanyChannelVisibility
+    public let channelGeneration: Int64
+    public let metadataRevision: Int64
+    public let replayed: Bool
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try c.closed(["schemaVersion", "channelId", "visibility", "channelGeneration", "metadataRevision",
+                      "replayed"])
+        guard try c.integer("schemaVersion", minimum: 1) == 1 else { throw ContractViolation.invalidValue }
+        channelId = try c.value("channelId")
+        visibility = try c.value("visibility")
+        channelGeneration = try c.integer("channelGeneration", minimum: 1)
+        metadataRevision = try c.integer("metadataRevision", minimum: 1)
+        replayed = try c.value("replayed")
+    }
+}
+
 /// What a command answered, already bound to the request that asked.
 public enum CompanyChannelCommandAnswer: Equatable, Sendable {
     case receipt(CompanyChannelReceipt)
     case admissions(CompanyChannelAdmissionsReceipt)
     case invitation(CompanyChannelInvitationAnswer)
+    case visibility(CompanyChannelVisibilityReceipt)
 
     /// The channel this answer is about (a create's new channel).
     public var channelID: NativeID {
@@ -502,6 +548,7 @@ public enum CompanyChannelCommandAnswer: Equatable, Sendable {
         case let .receipt(value): value.channelId
         case let .admissions(value): value.channelId
         case let .invitation(value): value.channelId
+        case let .visibility(value): value.channelId
         }
     }
 
@@ -510,6 +557,7 @@ public enum CompanyChannelCommandAnswer: Equatable, Sendable {
         case let .receipt(value): value.replayed
         case let .admissions(value): value.replayed
         case let .invitation(value): value.replayed
+        case let .visibility(value): value.replayed
         }
     }
 }
@@ -530,6 +578,12 @@ public enum CompanyChannelAdmissionWire {
                 throw ContractViolation.invariant
             }
             return .invitation(answer)
+        case let .setVisibility(visibility, _):
+            let answer = try NativeAPI.decode(CompanyChannelVisibilityReceipt.self, from: data)
+            guard answer.channelId == channelID, answer.visibility == visibility else {
+                throw ContractViolation.invariant
+            }
+            return .visibility(answer)
         case let .add(memberRef, _):
             let answer = try NativeAPI.decode(CompanyChannelAdmissionsReceipt.self, from: data)
             guard answer.operation == "add", answer.channelId == channelID, answer.admissions.count == 1,

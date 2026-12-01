@@ -130,17 +130,93 @@ import XCTest
 }
 
 
+// MARK: Review round 2: set-visibility, the history header, group conversion, wire 1.10
+
+extension CompanyChannelAdmissionRouteTests {
+    func testSetVisibilityPostsItsOwnRouteUnder14WithoutTheProfile() async throws {
+        ChannelRouteProtocol.reply = { _ in
+            Data(#"{"schemaVersion":1,"channelId":"\#(Admission.secret)","visibility":"private","channelGeneration":8,"metadataRevision":3,"replayed":false}"#.utf8)
+        }
+        _ = try await client().companyChannelCommand(
+            companyID: try NativeID(Admission.company), channelID: try NativeID(Admission.secret),
+            requestID: try NativeID("00000000-0000-4000-8000-00000000beef"),
+            command: .setVisibility(visibility: .private, channelGeneration: 7))
+        let request = try XCTUnwrap(ChannelRouteProtocol.requests.last)
+        XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/" + Admission.company + "/channels/"
+                       + Admission.secret + "/set-visibility")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.4")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Atum-Company-Channel-Command"))
+    }
+
+    func testTheSingleChannelReadCarriesTheHistoryWarningCapability() async throws {
+        ChannelRouteProtocol.reply = { _ in Data(Admission.snapshot().utf8) }
+        let plain = try await client().companyAdmittedChannel(companyID: try NativeID(Admission.company),
+                                                              channelID: try NativeID(Admission.secret))
+        XCTAssertFalse(plain.publishExposesPriorHistory)
+        ChannelRouteProtocol.headers = ["Atum-Channel-Publish-Exposes-Prior-History": "true"]
+        let advertised = try await client().companyAdmittedChannel(companyID: try NativeID(Admission.company),
+                                                                   channelID: try NativeID(Admission.secret))
+        XCTAssertTrue(advertised.publishExposesPriorHistory)
+    }
+
+    func testGroupConversionPostsConvertAndTheListCarriesItsCapability() async throws {
+        let conversation = "18000000-0000-4000-8000-000000000009"
+        ChannelRouteProtocol.reply = { request in
+            if request.httpMethod == "GET" { return Data(#"{"schemaVersion":6,"conversations":[]}"#.utf8) }
+            return Data(#"{"schemaVersion":1,"channelId":"\#(conversation)","roomId":"!original:example","channelGeneration":2,"replayed":false}"#.utf8)
+        }
+        ChannelRouteProtocol.headers = ["Atum-Group-DM-Conversion": "true"]
+        let directory = try await client().companyConversations(companyID: try NativeID(Admission.company))
+        XCTAssertTrue(directory.groupConversion)
+        let request = try XCTUnwrap(CompanyConversationConvertRequest(
+            requestId: try NativeID("00000000-0000-4000-8000-00000000beef"), expectedConversationGeneration: 3,
+            displayName: "Launch", memberRef: Admission.bao))
+        let answer = try await client().convertCompanyConversation(
+            companyID: try NativeID(Admission.company), conversationID: try NativeID(conversation), request: request)
+        XCTAssertEqual(answer.roomId, "!original:example")
+        let post = try XCTUnwrap(ChannelRouteProtocol.requests.last)
+        XCTAssertEqual(post.url?.path, "/api/matrix/v1/companies/" + Admission.company + "/conversations/"
+                       + conversation + "/convert")
+        XCTAssertEqual(post.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.5")
+    }
+
+    func testADirectoryInvitationPostsUnder110() async throws {
+        ChannelRouteProtocol.reply = { _ in
+            Data("""
+            {"schemaVersion":11,"authorityGeneration":3,"replayed":false,"invitation":{
+             "id":"00000000-0000-4000-8000-00000000a11a","companyId":"\(Admission.company)","targetHandle":null,
+             "role":"member","state":"pending","createdAt":1,"expiresAt":2,
+             "inviter":{"handle":null,"displayName":null},
+             "supersededByInvitationId":null}}
+            """.utf8)
+        }
+        try await client().inviteToCompany(companyID: try NativeID(Admission.company),
+                                           requestID: try NativeID("00000000-0000-4000-8000-00000000beef"),
+                                           memberMatrixUser: try NativeMatrixUser("@bao:example.test"))
+        let post = try XCTUnwrap(ChannelRouteProtocol.requests.last)
+        XCTAssertEqual(post.url?.path, "/api/matrix/v1/companies/" + Admission.company + "/invitations")
+        XCTAssertEqual(post.value(forHTTPHeaderField: "Atum-Company-Wire"), "1.10")
+    }
+}
+
 private final class ChannelRouteProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var handler: ((URLRequest) -> Data)?
     nonisolated(unsafe) private static var observed: [URLRequest] = []
+    nonisolated(unsafe) private static var extraHeaders: [String: String] = [:]
+
+    /// Response headers added to every answer (a capability flag under test).
+    static var headers: [String: String] {
+        get { lock.withLock { extraHeaders } }
+        set { lock.withLock { extraHeaders = newValue } }
+    }
 
     static var reply: ((URLRequest) -> Data)? {
         get { lock.withLock { handler } }
         set { lock.withLock { handler = newValue } }
     }
     static var requests: [URLRequest] { lock.withLock { observed } }
-    static func reset() { lock.withLock { handler = nil; observed = [] } }
+    static func reset() { lock.withLock { handler = nil; observed = []; extraHeaders = [:] } }
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "api.atumplatform.com" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -154,8 +230,9 @@ private final class ChannelRouteProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let data = action(request)
+        let fields = ["Content-Type": "application/json"].merging(Self.headers) { first, _ in first }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
-                                       headerFields: ["Content-Type": "application/json"])!
+                                       headerFields: fields)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)

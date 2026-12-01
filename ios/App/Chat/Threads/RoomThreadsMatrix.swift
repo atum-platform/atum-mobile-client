@@ -207,6 +207,24 @@ extension LiveMatrixSession {
         }
     }
 
+    /// Mattermost auto-follow, persisted: adds every eligible root of one room in
+    /// a single write, decided inside the room's write queue against the latest
+    /// record, so an explicit unfollow made after the read wins. `isEligible` is
+    /// asked again right before the write (the same account and session, the
+    /// room still a current Team Space room).
+    func companyAddAutomaticThreadFollows(roomID: String, rootIDs: [String],
+                                          isEligible: @escaping @MainActor @Sendable () -> Bool) async throws {
+        try runtime.requireCurrent()
+        guard let key = companyThreadAttentionKey(roomID: roomID) else { throw CompanyThreadsMatrixFailure.invalid }
+        try await CompanyThreadAttentionWrites.shared.serialized(key) { @MainActor in
+            let current = await self.companyThreadAttention(roomID: roomID)
+            guard isEligible() else { throw RoomThreadsFailure.unavailable }
+            guard let next = current.addingAutomaticFollows(rootIDs) else { return }
+            try await self.companyPutThreadAttention(next, roomID: roomID)
+            await CompanyThreadAttentionWrites.shared.remember(key, next)
+        }
+    }
+
     private func companyPutThreadAttention(_ next: CompanyThreadAttention, roomID: String) async throws {
         try runtime.requireCurrent()
         let session = try runtime.client.session()

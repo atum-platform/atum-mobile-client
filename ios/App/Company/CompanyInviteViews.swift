@@ -24,6 +24,11 @@ struct CompanyInviteActions {
     let createChannel: (_ companyID: String, _ name: String) async -> CompanyChannelCreateResult
     /// Wave 1: one email invitation (wire 1.9); nil keeps email invitations off.
     var inviteEmail: ((_ companyID: String, _ email: String) async -> CompanyInviteOutcome)? = nil
+    /// Wave 1 round 2: people from the directory (wire 1.10). Nil, or a company
+    /// where `offersDirectory` says no, keeps the People section off.
+    var offersDirectory: (_ companyID: String) -> Bool = { _ in false }
+    var searchPeople: ((_ query: String) async -> [HomeGroupCandidate]?)? = nil
+    var inviteMatrixUser: ((_ companyID: String, _ matrixUserID: String) async -> CompanyInviteOutcome)? = nil
 }
 
 /// The words for a refused company call, shared by the sheets below.
@@ -75,6 +80,7 @@ struct CompanyInviteSheet: View {
 
     @State private var query = ""
     @State private var rows = [String: RowState]()
+    @State private var directory = [HomeGroupCandidate]()
     @State private var status: (text: String, isError: Bool)?
     @FocusState private var searchFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -128,6 +134,13 @@ struct CompanyInviteSheet: View {
                     Section { candidate(handle) }
                 } else if let email {
                     Section { emailCandidate(email) }
+                } else if directoryOn, !directory.isEmpty {
+                    // Mattermost's add-members picker: existing accounts from the directory.
+                    Section {
+                        ForEach(directory) { person in directoryCandidate(person) }
+                    } header: {
+                        Text(verbatim: team.directoryPeople)
+                    }
                 } else if let emptyLine {
                     Section {
                         Text(verbatim: emptyLine)
@@ -167,7 +180,82 @@ struct CompanyInviteSheet: View {
             }
         }
         .task { searchFocused = true }
+        .task(id: query) { await searchDirectory() }
         .accessibilityIdentifier("company.invite.sheet")
+    }
+
+    private var directoryOn: Bool {
+        actions.offersDirectory(companyID) && actions.searchPeople != nil && actions.inviteMatrixUser != nil
+    }
+
+    /// The people directory for a name or partial handle (not an exact handle or
+    /// an address, which keep their own rows), after a short pause in typing.
+    private func searchDirectory() async {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard directoryOn, handle == nil, email == nil, text.count >= 2, let search = actions.searchPeople else {
+            directory = []
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        let found = await search(text) ?? []
+        guard !Task.isCancelled else { return }
+        directory = Array(found.filter { $0.kind == .person }.prefix(20))
+    }
+
+    private func directoryCandidate(_ person: HomeGroupCandidate) -> some View {
+        let state = rows[person.id]
+        return HStack(spacing: atum.kit.space(.s3)) {
+            AtumAvatar(kind: .person, name: person.name, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: person.name)
+                    .font(.body)
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                if let handle = person.handle {
+                    Text(verbatim: "@" + handle)
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            switch state {
+            case .sending:
+                ProgressView().accessibilityLabel(Text(verbatim: team.working))
+            case .invited:
+                Image(atum.symbol(.check)).foregroundStyle(atum.color(.soft, scheme: scheme))
+            default:
+                Button { invite(person) } label: {
+                    Text(verbatim: team.directoryInvite)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(atum.color(.onInk, scheme: scheme))
+                        .padding(.horizontal, atum.kit.space(.s2))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(atum.color(.actionStrong, scheme: scheme))
+                .accessibilityIdentifier("company.invite.directory.send." + person.id)
+            }
+        }
+        .frame(minHeight: 52)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("company.invite.directory." + person.id)
+    }
+
+    private func invite(_ person: HomeGroupCandidate) {
+        guard rows[person.id] != .sending, let send = actions.inviteMatrixUser else { return }
+        rows[person.id] = .sending
+        status = nil
+        Task { @MainActor in
+            let outcome = await send(companyID, person.id)
+            switch outcome {
+            case .invited:
+                rows[person.id] = .invited
+                status = (team.inviteInvited(person.name), false)
+            default:
+                rows[person.id] = .failed
+                status = (CompanyInviteText.failure(outcome, method: abilities.method, team: team, copy: copy), true)
+            }
+        }
     }
 
     private func candidate(_ handle: String) -> some View {

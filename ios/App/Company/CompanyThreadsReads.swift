@@ -207,12 +207,18 @@ extension LiveAppModel {
                 .map { (roomID: roomID, rootID: $0) }
         }
         // Wave 1: a thread you took part in or were mentioned in stays followed on
-        // every device (Mattermost auto-follow). Written after the read, never in its way.
+        // every device (Mattermost auto-follow). Written after the read, never in its
+        // way: one write per room, through the session that read it, decided against
+        // the latest record (an explicit unfollow in between wins).
         if !keep.isEmpty {
+            let byRoom = Dictionary(grouping: keep, by: { $0.roomID }).mapValues { $0.map { $0.rootID } }
             Task { @MainActor [weak self] in
-                for entry in keep {
-                    guard let self, self.offersCompanyThreads(roomID: entry.roomID) else { continue }
-                    _ = await self.setCompanyThreadFollow(roomID: entry.roomID, rootID: entry.rootID, followed: true)
+                for (roomID, roots) in byRoom.sorted(by: { $0.key < $1.key }) {
+                    guard let self, self.liveMatrix === session else { return }
+                    try? await session.companyAddAutomaticThreadFollows(roomID: roomID, rootIDs: roots) { [weak self] in
+                        guard let self else { return false }
+                        return self.liveMatrix === session && self.offersCompanyThreads(roomID: roomID)
+                    }
                 }
             }
         }

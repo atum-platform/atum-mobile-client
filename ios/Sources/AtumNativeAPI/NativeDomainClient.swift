@@ -826,6 +826,28 @@ public struct AgentsRead: Sendable {
         ) { try NativeAPI.decode(CompanyInviteReadiness.self, from: $0) }
     }
 
+    /// Whether this install invites an existing account picked from the people
+    /// directory (wire 1.10). A refused probe, or the 1.3 capability message,
+    /// is "not available".
+    public func companyDirectoryInvitations() async throws -> Bool {
+        try decodeConversationAnswer(
+            try await companyData(url: Self.companyCapabilitiesURL, method: "GET", body: nil, wire: .v1_10)
+        ) { try NativeAPI.decode(CompanyDirectoryInvitationCapability.self, from: $0).available }
+    }
+
+    /// Invite an existing account picked from the people directory (wire 1.10):
+    /// the platform resolves the Matrix user ID itself; the answer names no ID.
+    public func inviteToCompany(companyID: NativeID, requestID: NativeID,
+                                memberMatrixUser: NativeMatrixUser) async throws {
+        let body = try conversationBody(CompanyDirectoryInvitationRequest(requestId: requestID,
+                                                                         memberMatrixUser: memberMatrixUser))
+        let answer = try decodeConversationAnswer(
+            try await companyData(url: try companyURL(companyID, suffix: "invitations"),
+                                  method: "POST", body: body, wire: .v1_10)
+        ) { try NativeAPI.decode(CompanyInvitationCreateAnswer.self, from: $0) }
+        guard answer.companyId == companyID, answer.schema == .directory else { throw CompanyAPIError.invalid }
+    }
+
     /// One invitation by handle: the 1.1 `invite` (answered with the company's
     /// snapshot) or, on C1, the 1.3 durable invitation.
     public func inviteToCompany(companyID: NativeID, requestID: NativeID, handle: String,
@@ -845,7 +867,7 @@ public struct AgentsRead: Sendable {
                 try await companyData(url: try companyURL(companyID, suffix: "invitations"),
                                       method: "POST", body: body, wire: .v1_3)
             ) { try NativeAPI.decode(CompanyInvitationCreateAnswer.self, from: $0) }
-            guard answer.companyId == companyID, answer.targetHandle == checked else {
+            guard answer.companyId == companyID, answer.schema == .handle, answer.targetHandle == checked else {
                 throw CompanyAPIError.invalid
             }
         }
@@ -918,14 +940,28 @@ public struct AgentsRead: Sendable {
     }
 
     public func companyConversations(companyID: NativeID) async throws -> CompanyConversationDirectory {
-        let directory = try decodeConversationAnswer(
-            try await companyData(url: try companyURL(companyID, suffix: "conversations"),
-                                  method: "GET", body: nil, wire: .v1_5)
-        ) { try CompanyConversationWire.decodeDirectory($0) }
+        let answer = try await companyAnswer(url: try companyURL(companyID, suffix: "conversations"),
+                                             method: "GET", body: nil, wire: .v1_5)
+        var directory = try decodeConversationAnswer(answer.body) { try CompanyConversationWire.decodeDirectory($0) }
         guard directory.conversations.allSatisfy({ $0.companyId == companyID }) else {
             throw CompanyAPIError.invalid
         }
+        directory.groupConversion = answer.headers[CompanyConversationConvertRequest.header.lowercased()] == "true"
         return directory
+    }
+
+    /// Group DM addendum: the group keeps its room and becomes a private channel
+    /// with one more person. The receipt must name the same ID and room.
+    public func convertCompanyConversation(companyID: NativeID, conversationID: NativeID,
+                                           request: CompanyConversationConvertRequest) async throws
+        -> CompanyConversationConvertAnswer {
+        let body = try conversationBody(request)
+        let url = try companyURL(companyID, suffix: "conversations/" + conversationID.rawValue + "/convert")
+        let answer = try decodeConversationAnswer(
+            try await companyData(url: url, method: "POST", body: body, wire: .v1_5)
+        ) { try NativeAPI.decode(CompanyConversationConvertAnswer.self, from: $0) }
+        guard answer.channelId == conversationID else { throw CompanyAPIError.invalid }
+        return answer
     }
 
     public func openCompanyConversation(companyID: NativeID, requestID: NativeID,
@@ -1024,13 +1060,25 @@ public struct AgentsRead: Sendable {
                              wire: CompanyWire = .v1_1,
                              acceptedStatuses: Set<Int> = [200],
                              extraHeaders: [String: String] = [:]) async throws -> Data {
+        try await companyAnswer(url: url, method: method, body: body, wire: wire,
+                                acceptedStatuses: acceptedStatuses, extraHeaders: extraHeaders).body
+    }
+
+    /// `companyData` plus the answer's response headers, for the Team Space
+    /// capability flags a read carries in a header (`Atum-Group-DM-Conversion`,
+    /// `Atum-Channel-Publish-Exposes-Prior-History`). Header names are lowercased.
+    func companyAnswer(url: URL, method: String, body: Data?, wire: CompanyWire = .v1_1,
+                       acceptedStatuses: Set<Int> = [200],
+                       extraHeaders: [String: String] = [:]) async throws -> (body: Data, headers: [String: String]) {
         do {
-            return try await response(url: url, method: method, body: body,
-                                      acceptsAssistantNameRefusal: false, companyWire: wire,
-                                      maximumRequestBodyBytes: 4_096,
-                                      maximumResponseBodyBytes: CompanyWorkspaceWire.maximumBytes,
-                                      extraHeaders: extraHeaders,
-                                      acceptedStatuses: acceptedStatuses).body
+            let answer = try await response(url: url, method: method, body: body,
+                                            acceptsAssistantNameRefusal: false, companyWire: wire,
+                                            maximumRequestBodyBytes: 4_096,
+                                            maximumResponseBodyBytes: CompanyWorkspaceWire.maximumBytes,
+                                            extraHeaders: extraHeaders,
+                                            acceptedStatuses: acceptedStatuses)
+            let headers = answer.headers.reduce(into: [String: String]()) { $0[$1.key.lowercased()] = $1.value }
+            return (answer.body, headers)
         } catch let failure as NativeDomainClientFailure {
             throw CompanyAPIError(failure)
         } catch let refusal as CompanyWireRefusal {
@@ -2135,21 +2183,22 @@ public struct AgentsRead: Sendable {
                     "invite-links", "ai", "email-invitations"].contains(parts[1])
         }
         // Team Space wave 1 (wire 1.4/1.6): channels/browse, channels/{id} and
-        // channels/{id}/{members|join|leave|invite|accept|decline|cancel|remove|update-metadata|archive|restore}.
+        // channels/{id}/{members|join|leave|invite|accept|decline|cancel|remove|update-metadata|archive|restore|
+        // set-visibility}.
         if parts[1] == "channels" {
             if parts.count == 3 { return parts[2] == "browse" || (try? NativeID(parts[2])) != nil }
             return parts.count == 4 && (try? NativeID(parts[2])) != nil
                 && ["members", "join", "leave", "invite", "accept", "decline", "cancel", "remove",
-                    "update-metadata", "archive", "restore"].contains(parts[3])
+                    "update-metadata", "archive", "restore", "set-visibility"].contains(parts[3])
         }
         // invite-links/{id}/revoke (wire 1.2)
         if parts[1] == "invite-links" {
             return parts.count == 4 && (try? NativeID(parts[2])) != nil && parts[3] == "revoke"
         }
-        // conversations/{id} and conversations/{id}/expand|hidden
+        // conversations/{id} and conversations/{id}/expand|hidden|convert (convert: group DM addendum)
         guard parts[1] == "conversations", (try? NativeID(parts[2])) != nil else { return false }
         if parts.count == 3 { return true }
-        return parts.count == 4 && ["expand", "hidden"].contains(parts[3])
+        return parts.count == 4 && ["expand", "hidden", "convert"].contains(parts[3])
     }
 
     private func isAgentPath(_ path: String) -> Bool {

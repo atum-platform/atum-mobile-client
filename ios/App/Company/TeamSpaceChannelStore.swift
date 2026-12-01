@@ -18,22 +18,43 @@ import Observation
 
 /// What one channel action came to, for the screen's one status line.
 enum TeamSpaceChannelResult: Equatable {
-    /// Done. `roomID` is the channel's room once this phone has joined it
-    /// (open it); nil when there is nothing to open (left, archived, edited).
+    /// Done. `roomID` is the channel's room once this phone has joined it and the
+    /// current admitted directory carries it (open it); nil when there is nothing
+    /// to open (left, archived, edited).
     case done(roomID: String?)
+    /// Admitted, but the room is still being prepared or joined after the bounded
+    /// wait: nothing opens; the channel list shows it once the directory has it.
+    case preparing
     /// The platform refused (its typed reason, when it named one).
     case refused(CompanyAPIError)
     /// Nothing was sent, or the answer was lost: the same press may be tried
-    /// again (a lost answer replays the same request).
+    /// again (a lost answer replays the same request with the same input).
     case unavailable
+
+    var isStale: Bool {
+        if case let .refused(.refused(.conflict, reason, _)) = self { return reason == "admission_generation_conflict" }
+        return false
+    }
 }
 
 /// The channel's member list as this viewer may read it.
 enum TeamSpaceChannelMembersRead: Equatable {
     case loaded(CompanyChannelMembers)
-    /// Only the channel's creator and company admins read the list; others see the count.
+    /// The platform refused the list (the viewer is no longer in the channel).
     case hidden
     case failed
+}
+
+/// How current this phone's admitted directory for one company is.
+enum TeamSpaceChannelAuthority: Equatable {
+    /// The last read succeeded and was the newest answer.
+    case current
+    /// The last read failed for a reason that may pass (offline, 503, a lost
+    /// answer): the committed directory stays, and sensitive content is withheld
+    /// (search targets, rich push) until a read succeeds.
+    case uncertain
+    /// The platform definitively refused the directory: no channel is admitted.
+    case denied
 }
 
 @MainActor
@@ -41,8 +62,13 @@ enum TeamSpaceChannelMembersRead: Equatable {
 final class TeamSpaceChannelStore {
     /// Each company's admitted directory (wire 1.4): the only channels shown while channel admission is on.
     private(set) var directories = [String: CompanyAdmittedChannelDirectory]()
+    private(set) var authority = [String: TeamSpaceChannelAuthority]()
+    /// When each company's directory was last read successfully (the push authority stamp).
+    private(set) var verifiedAt = [String: Date]()
     private(set) var browses = [String: CompanyPublicChannelBrowse]()
     private(set) var browseFailed = Set<String>()
+    /// Companies whose install advertised visibility conversion on a `GET H`.
+    private(set) var visibilityConversion = Set<String>()
     private(set) var revision: UInt64 = 0
 
     /// Set by the company model.
@@ -68,14 +94,22 @@ final class TeamSpaceChannelStore {
     @ObservationIgnored var sleep: (Int) async throws -> Void = { milliseconds in
         try await Task.sleep(for: .milliseconds(milliseconds))
     }
+    @ObservationIgnored var now: () -> Date = { Date() }
 
     /// Commands whose answer was lost, by company, channel and operation, so
     /// the same press replays the same request instead of a second command.
     @ObservationIgnored private var replays = [String: (requestID: NativeID, command: CompanyChannelCommand)]()
+    /// A create whose answer was lost, by company: replayed under its request id
+    /// only with exactly the same input (route, headers and body); any change is a
+    /// new request id.
+    @ObservationIgnored private var pendingCreates = [String: (requestID: NativeID, command: CompanyChannelCommand)]()
     /// Email invitations whose answer was lost, by company and address.
     @ObservationIgnored private var emailRequests = [String: NativeID]()
     /// Bumped on every account scope; an answer from an older scope is dropped.
     @ObservationIgnored private var epoch: UInt64 = 0
+    /// Directory reads in issue order: an older answer never replaces a newer one.
+    @ObservationIgnored private var readCounter: UInt64 = 0
+    @ObservationIgnored private var appliedRead = [String: UInt64]()
 
     var isOn: Bool { profile().channels }
 
@@ -85,11 +119,16 @@ final class TeamSpaceChannelStore {
         isOn ? directories[companyID] : nil
     }
 
+    /// Whether the company's directory is the current truth (not withheld).
+    func isVerified(companyID: String) -> Bool { isOn && authority[companyID] == .current }
+
     /// The admitted channel a Matrix room belongs to, with its company.
     func snapshot(roomID: String) -> (companyID: String, snapshot: CompanyAdmittedChannelSnapshot)? {
         guard isOn else { return nil }
         for (companyID, directory) in directories {
-            if let snapshot = directory.channels.first(where: { $0.readyRoomID == roomID }) {
+            if let snapshot = directory.channels.first(where: {
+                $0.readyRoomID == roomID && $0.selfAdmission.state == .active
+            }) {
                 return (companyID, snapshot)
             }
         }
@@ -103,23 +142,62 @@ final class TeamSpaceChannelStore {
     func abilities(companyID: String, snapshot: CompanyAdmittedChannelSnapshot) -> CompanyChannelAbilities {
         let viewer = viewer(companyID)
         return .resolve(profile: profile(), viewerIsAdmin: viewer.isAdmin, viewerRef: viewer.ref,
-                        snapshot: snapshot)
+                        snapshot: snapshot, visibilityConversion: visibilityConversion.contains(companyID))
     }
 
     func viewerRef(companyID: String) -> String? { viewer(companyID).ref }
 
     /// Reads the company's admitted directory. On a reconnect this is what takes
-    /// a removed device out of a channel. False when it could not be read.
+    /// a removed device out of a channel. Reads are applied in issue order, so a
+    /// slow older success never restores what a newer answer removed. A
+    /// definitive refusal admits nothing; a transient failure keeps the committed
+    /// directory and marks it uncertain. True only when this read became current.
     @discardableResult
     func refresh(companyID: String) async -> Bool {
         guard isOn, let client = clientProvider(), let id = nativeID(companyID) else { return false }
         let epoch = epoch
-        guard let directory = try? await client.companyAdmittedChannels(companyID: id),
-              epoch == self.epoch, clientProvider() === client else { return false }
+        readCounter &+= 1
+        let ticket = readCounter
+        do {
+            let directory = try await client.companyAdmittedChannels(companyID: id)
+            guard epoch == self.epoch, clientProvider() === client,
+                  ticket > appliedRead[companyID, default: 0] else { return false }
+            appliedRead[companyID] = ticket
+            commit(directory, companyID: companyID, authority: .current)
+            verifiedAt[companyID] = now()
+            return true
+        } catch {
+            guard epoch == self.epoch, clientProvider() === client,
+                  ticket > appliedRead[companyID, default: 0] else { return false }
+            if Self.endsAuthority(error) {
+                appliedRead[companyID] = ticket
+                verifiedAt.removeValue(forKey: companyID)
+                commit(.empty, companyID: companyID, authority: .denied)
+            } else if authority[companyID] != .denied {
+                authority[companyID] = .uncertain
+                revision &+= 1
+            }
+            return false
+        }
+    }
+
+    /// A refusal that ends channel authority: denied, missing, a sign-in refusal
+    /// that survived the refresh, or an answer that is not the closed shape.
+    static func endsAuthority(_ error: Error) -> Bool {
+        guard let error = error as? CompanyAPIError else { return false }
+        switch error {
+        case .invalid: return true
+        case let .refused(refusal, _, _): return [.denied, .missing, .authentication].contains(refusal)
+        case .unavailable, .transport: return false
+        }
+    }
+
+    private func commit(_ directory: CompanyAdmittedChannelDirectory, companyID: String,
+                        authority state: TeamSpaceChannelAuthority) {
         directories[companyID] = directory
+        authority[companyID] = state
         revision &+= 1
         applyDirectory(companyID, directory)
-        return true
     }
 
     func loadBrowse(companyID: String) async {
@@ -133,6 +211,27 @@ final class TeamSpaceChannelStore {
         } catch {
             guard epoch == self.epoch else { return }
             browseFailed.insert(companyID)
+        }
+    }
+
+    /// One channel's current snapshot (`GET H`), which also says whether the
+    /// install converts visibility. Channel info reads it when it opens.
+    @discardableResult
+    func loadChannel(companyID: String, channelID: String) async -> CompanyAdmittedChannelSnapshot? {
+        guard isOn, let client = clientProvider(), let company = nativeID(companyID),
+              let channel = try? NativeID(channelID) else { return nil }
+        let epoch = epoch
+        guard let fresh = try? await client.companyAdmittedChannel(companyID: company, channelID: channel),
+              epoch == self.epoch else { return nil }
+        note(fresh, companyID: companyID)
+        return fresh
+    }
+
+    private func note(_ fresh: CompanyAdmittedChannelSnapshot, companyID: String) {
+        let advertised = fresh.publishExposesPriorHistory
+        if advertised != visibilityConversion.contains(companyID) {
+            if advertised { visibilityConversion.insert(companyID) } else { visibilityConversion.remove(companyID) }
+            revision &+= 1
         }
     }
 
@@ -154,10 +253,12 @@ final class TeamSpaceChannelStore {
     // MARK: Commands
 
     /// Join a public channel from Browse, then land in it (Mattermost: tapping a
-    /// channel in Browse joins and switches to it). An already-joined channel just opens.
+    /// channel in Browse joins and switches to it). An already-joined channel just
+    /// opens, after the platform confirms the admission and room again. A stale
+    /// generation reloads Browse, so the next tap decides on the new one.
     func join(companyID: String, channel: CompanyPublicChannel) async -> TeamSpaceChannelResult {
-        if channel.joined, let room = snapshot(companyID: companyID, channelID: channel.id.rawValue)?.readyRoomID {
-            return await land(companyID: companyID, channelID: channel.id.rawValue, knownRoomID: room)
+        if channel.joined, snapshot(companyID: companyID, channelID: channel.id.rawValue) != nil {
+            return await land(companyID: companyID, channelID: channel.id.rawValue)
         }
         let outcome = await command(companyID: companyID, channelID: channel.id.rawValue, operation: "join") { fresh in
             fresh.selfAdmission.state == .active ? nil : .join(channelGeneration: fresh.channel.channelGeneration)
@@ -168,10 +269,11 @@ final class TeamSpaceChannelStore {
         switch outcome {
         case .done:
             await afterChange(companyID)
-            return await land(companyID: companyID, channelID: channel.id.rawValue, knownRoomID: nil)
+            return await land(companyID: companyID, channelID: channel.id.rawValue)
         case .notStartedButAdmitted:
-            return await land(companyID: companyID, channelID: channel.id.rawValue, knownRoomID: nil)
+            return await land(companyID: companyID, channelID: channel.id.rawValue)
         case let .failed(result):
+            if result.isStale { await loadBrowse(companyID: companyID) }
             return result
         }
     }
@@ -195,6 +297,18 @@ final class TeamSpaceChannelStore {
         }
     }
 
+    /// Convert to private or public (team-space-authority v1). Decided on a fresh
+    /// read like every command; already that visibility sends nothing. The room,
+    /// its history, files and admissions stay.
+    func setVisibility(companyID: String, channelID: String,
+                       visibility: CompanyChannelVisibility) async -> TeamSpaceChannelResult {
+        await simple(companyID: companyID, channelID: channelID, operation: "set_visibility:" + visibility.rawValue) {
+            fresh in
+            fresh.channel.visibility == visibility
+                ? nil : .setVisibility(visibility: visibility, channelGeneration: fresh.channel.channelGeneration)
+        }
+    }
+
     /// Rename, purpose and header (Mattermost `edit_channel`). Only the fields
     /// that differ from the fresh read are sent; nothing changed sends nothing.
     func update(companyID: String, channelID: String, name: String, purpose: String,
@@ -213,35 +327,34 @@ final class TeamSpaceChannelStore {
         }
     }
 
-    /// Remove someone (or withdraw a pending invitation) on the channel's
-    /// generation now and the person's admission generation from the list.
+    /// Remove an active member on the channel's generation now and the person's
+    /// admission generation from the list. After a stale refusal the caller reads
+    /// the roster again before anything else is sent.
     func remove(companyID: String, channelID: String, admission: CompanyChannelAdmission) async
         -> TeamSpaceChannelResult {
-        await simple(companyID: companyID, channelID: channelID, operation: "remove:" + admission.memberRef) { fresh in
+        guard admission.state == .active else { return .refused(.refused(.invalid, reason: nil, retryAfter: nil)) }
+        return await simple(companyID: companyID, channelID: channelID,
+                            operation: "remove:" + admission.memberRef) { fresh in
             .remove(memberRef: admission.memberRef, channelGeneration: fresh.channel.channelGeneration,
                     admissionGeneration: admission.admissionGeneration)
         }
     }
 
-    /// Add a company member (Mattermost adds at once): company channel command
-    /// 1.1 `add`. An install without the profile refuses it as a bad request; a
-    /// private channel then sends the 1.4 invitation instead (the person accepts).
+    /// Add a company member now (Mattermost `channel_add_members`): company
+    /// channel command 1.1 `add`, public and private alike. An install without the
+    /// profile refuses it, and the refusal is shown: the pinned profile forbids
+    /// turning an add into an invitation the person would have to accept.
     func add(companyID: String, channelID: String, memberRef: String) async -> TeamSpaceChannelResult {
-        let result = await simple(companyID: companyID, channelID: channelID, operation: "add:" + memberRef) { fresh in
+        await simple(companyID: companyID, channelID: channelID, operation: "add:" + memberRef) { fresh in
             .add(memberRef: memberRef, channelGeneration: fresh.channel.channelGeneration)
-        }
-        guard case let .refused(error) = result, case let .refused(refusal, reason, _) = error,
-              refusal == .invalid || (refusal == .missing && reason == nil),
-              snapshot(companyID: companyID, channelID: channelID)?.channel.visibility == .private else {
-            return result
-        }
-        return await simple(companyID: companyID, channelID: channelID, operation: "invite:" + memberRef) { fresh in
-            .invite(memberRef: memberRef, channelGeneration: fresh.channel.channelGeneration)
         }
     }
 
-    /// Create a public or private channel with its first people, then land in it.
-    /// The same name, kind and people replay the same request after a lost answer.
+    /// Create a public or private channel, with its first people in one atomic
+    /// command (profile 1.1), then land in it. A lost answer keeps the exact
+    /// command: Retry with the same input replays the same request id; any change
+    /// to name, kind, purpose, header or people is a new request. Nothing falls
+    /// back to a create without people.
     func create(companyID: String, name typed: String, visibility: CompanyChannelVisibility, purpose: String,
                 header: String, people: [String]) async -> TeamSpaceChannelResult {
         guard isOn, let client = clientProvider(), let company = nativeID(companyID),
@@ -254,40 +367,37 @@ final class TeamSpaceChannelStore {
                                                    topic: header.isEmpty ? nil : header,
                                                    purpose: purpose.isEmpty ? nil : purpose,
                                                    initialMemberRefs: refs.isEmpty ? nil : refs)
-        let key = [companyID, "create", visibility.rawValue, name, refs.joined(separator: ",")].joined(separator: "\n")
-        let requestID = replays[key]?.requestID ?? newRequestID()
-        replays[key] = (requestID, command)
+        let requestID = Self.createRequestID(pending: pendingCreates[companyID], command: command,
+                                             newRequestID: newRequestID)
+        pendingCreates[companyID] = (requestID, command)
         let epoch = epoch
-        var outcome = await CompanyChannelCommandRunner.create(api: client, companyID: company, requestID: requestID,
+        let outcome = await CompanyChannelCommandRunner.create(api: client, companyID: company, requestID: requestID,
                                                                command: command)
         guard epoch == self.epoch else { return .unavailable }
-        // An install without company channel command 1.1 refuses the people as a bad
-        // request: create the channel alone (a new request), then add them one by one.
-        var addAfter = [String]()
-        if case let .refused(.invalid, reason) = outcome, reason == nil, !refs.isEmpty {
-            replays.removeValue(forKey: key)
-            let plain = CompanyChannelCommand.create(displayName: name, visibility: visibility,
-                                                     topic: header.isEmpty ? nil : header,
-                                                     purpose: purpose.isEmpty ? nil : purpose, initialMemberRefs: nil)
-            outcome = await CompanyChannelCommandRunner.create(api: client, companyID: company,
-                                                               requestID: newRequestID(), command: plain)
-            guard epoch == self.epoch else { return .unavailable }
-            addAfter = refs
-        }
         switch outcome {
         case let .done(answer):
-            replays.removeValue(forKey: key)
+            pendingCreates.removeValue(forKey: companyID)
             let channelID = answer.channelID.rawValue
             await refresh(companyID: companyID)
-            for ref in addAfter { _ = await add(companyID: companyID, channelID: channelID, memberRef: ref) }
             await afterChange(companyID)
-            return await land(companyID: companyID, channelID: channelID, knownRoomID: nil)
+            return await land(companyID: companyID, channelID: channelID)
         case let .refused(refusal, reason):
-            replays.removeValue(forKey: key)
+            pendingCreates.removeValue(forKey: companyID)
             return .refused(.refused(refusal, reason: reason, retryAfter: nil))
-        case .notStarted, .uncertain:
+        case .notStarted:
+            pendingCreates.removeValue(forKey: companyID)
+            return .unavailable
+        case .uncertain:
             return .unavailable
         }
+    }
+
+    /// The request id for a create: the pending one only for an identical command.
+    nonisolated static func createRequestID(pending: (requestID: NativeID, command: CompanyChannelCommand)?,
+                                            command: CompanyChannelCommand,
+                                            newRequestID: () -> NativeID) -> NativeID {
+        if let pending, pending.command == command { return pending.requestID }
+        return newRequestID()
     }
 
     /// Invite one email address to the company (wire 1.9). The answer is the same
@@ -325,17 +435,25 @@ final class TeamSpaceChannelStore {
     func reset() {
         epoch &+= 1
         directories.removeAll()
+        authority.removeAll()
+        verifiedAt.removeAll()
+        appliedRead.removeAll()
         browses.removeAll()
         browseFailed.removeAll()
+        visibilityConversion.removeAll()
         replays.removeAll()
+        pendingCreates.removeAll()
         emailRequests.removeAll()
         revision &+= 1
     }
 
     func retain(companies: Set<String>) {
         directories = directories.filter { companies.contains($0.key) }
+        authority = authority.filter { companies.contains($0.key) }
+        verifiedAt = verifiedAt.filter { companies.contains($0.key) }
         browses = browses.filter { companies.contains($0.key) }
         browseFailed.formIntersection(companies)
+        visibilityConversion.formIntersection(companies)
     }
 
     // MARK: Plumbing
@@ -357,6 +475,8 @@ final class TeamSpaceChannelStore {
             await afterChange(companyID)
             return .done(roomID: nil)
         case let .failed(result):
+            // Someone changed the channel first: read the directory again before anything else.
+            if result.isStale { await refresh(companyID: companyID) }
             return result
         }
     }
@@ -380,6 +500,7 @@ final class TeamSpaceChannelStore {
             if built == nil, let snapshot = try? await client.companyAdmittedChannel(companyID: company,
                                                                                      channelID: channel),
                snapshot.selfAdmission.state == .active {
+                note(snapshot, companyID: companyID)
                 return .notStartedButAdmitted
             }
             // A public channel the viewer is not in yet cannot be read as admitted: join on the browse's generation.
@@ -408,32 +529,48 @@ final class TeamSpaceChannelStore {
         }
     }
 
-    /// Waits, bounded, for the channel's room to be ready and this phone to be in
-    /// it (the platform's room controller invites; the phone accepts), as the
-    /// accepted-invitation convergence does. The room id to open, else nil.
-    private func land(companyID: String, channelID: String, knownRoomID: String?) async -> TeamSpaceChannelResult {
+    /// Waits, bounded, until the platform still admits this person, the
+    /// channel's room is ready, the current admitted directory carries that room
+    /// (so it classifies as this company's channel) and this phone is in it (the
+    /// platform's room controller invites; the phone accepts), as the
+    /// accepted-invitation convergence does. Every attempt reads the channel
+    /// again: a room id from an earlier read is never trusted across a removal.
+    private func land(companyID: String, channelID: String) async -> TeamSpaceChannelResult {
         guard let client = clientProvider(), let company = nativeID(companyID),
-              let channel = try? NativeID(channelID) else { return .done(roomID: nil) }
-        var roomID = knownRoomID
+              let channel = try? NativeID(channelID) else { return .preparing }
+        let epoch = epoch
         for attempt in 0..<CompanyConvergence.attempts {
-            if Task.isCancelled { return .done(roomID: nil) }
-            if roomID == nil,
-               let fresh = try? await client.companyAdmittedChannel(companyID: company, channelID: channel) {
-                roomID = fresh.readyRoomID
-            }
-            if let room = roomID {
-                switch presence(room) {
-                case .joined: return .done(roomID: room)
-                case .invited: if await join(room) { return .done(roomID: room) }
-                case .absent, .unknown: break
+            if Task.isCancelled || epoch != self.epoch { return .preparing }
+            do {
+                let fresh = try await client.companyAdmittedChannel(companyID: company, channelID: channel)
+                guard epoch == self.epoch else { return .preparing }
+                note(fresh, companyID: companyID)
+                guard fresh.selfAdmission.state == .active else {
+                    await refresh(companyID: companyID)
+                    return .refused(.refused(.missing, reason: "channel_unavailable", retryAfter: nil))
+                }
+                if let room = fresh.readyRoomID {
+                    if snapshot(roomID: room)?.companyID != companyID { await refresh(companyID: companyID) }
+                    if snapshot(roomID: room)?.companyID == companyID {
+                        switch presence(room) {
+                        case .joined: return .done(roomID: room)
+                        case .invited: if await join(room), epoch == self.epoch { return .done(roomID: room) }
+                        case .absent, .unknown: break
+                        }
+                    }
+                }
+            } catch {
+                guard epoch == self.epoch else { return .preparing }
+                if Self.endsAuthority(error) {
+                    await refresh(companyID: companyID)
+                    return .refused(error as? CompanyAPIError ?? .invalid)
                 }
             }
             if attempt + 1 < CompanyConvergence.attempts {
-                do { try await sleep(CompanyConvergence.delayMilliseconds) } catch { return .done(roomID: nil) }
+                do { try await sleep(CompanyConvergence.delayMilliseconds) } catch { return .preparing }
             }
         }
-        // Admitted, but the room is still being prepared: the list shows it when it is.
         await refresh(companyID: companyID)
-        return .done(roomID: nil)
+        return .preparing
     }
 }

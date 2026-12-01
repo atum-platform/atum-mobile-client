@@ -464,8 +464,9 @@ final class ConversationTests: XCTestCase {
         await subject.refresh()
         let none = await subject.conversations.start(companyID: company, others: [])
         XCTAssertEqual(none, .failed(.plain(.invalid)))
-        let nine = (0..<9).map { String(repeating: String(UnicodeScalar(UInt8(65 + $0))), count: 43) }
-        let over = await subject.conversations.start(companyID: company, others: nine)
+        // Eight others is nine in all: over the new-group limit of eight.
+        let eight = (0..<8).map { String(repeating: String(UnicodeScalar(UInt8(65 + $0))), count: 43) }
+        let over = await subject.conversations.start(companyID: company, others: eight)
         XCTAssertEqual(over, .failed(.plain(.invalid)))
         XCTAssertTrue(stub.opens.isEmpty)
     }

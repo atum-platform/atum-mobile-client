@@ -125,7 +125,7 @@ extension LiveAppModel {
     func homeSearchChannels() -> [HomeSearchChannel] {
         guard let liveMatrix else { return [] }
         return liveMatrix.rooms.compactMap { row in
-            guard companyWorkspace.isCompanyChannel(row.roomID)
+            guard companyWorkspace.channelContentAllowed(row.roomID)
                 || companyWorkspace.conversations.claim(roomID: row.roomID) != nil else { return nil }
             return HomeSearchChannel(roomID: row.roomID, name: row.displayName)
         }
@@ -135,13 +135,21 @@ extension LiveAppModel {
     /// eligible room using current SDK membership and encryption.
     func homeSearchTargets() -> [String: [CompanySearchTarget]] {
         guard liveMatrix != nil else { return [:] }
-        let companies = Set(companyWorkspace.channelsByCompany.keys)
-            .union(companyWorkspace.conversations.directories.keys)
+        // Channel admission on: channel targets come only from the admitted directory
+        // (private channels included, revoked ones gone), and only while it is current.
+        let admission = companyWorkspace.channelAdmission
+        let channelCompanies = admission.isOn ? Set(admission.directories.keys)
+            : Set(companyWorkspace.channelsByCompany.keys)
+        let companies = channelCompanies.union(companyWorkspace.conversations.directories.keys)
         var result = [String: [CompanySearchTarget]]()
         for company in companies {
-            let targets = CompanySearchTarget.targets(
-                channels: companyWorkspace.channelsByCompany[company],
-                conversations: companyWorkspace.conversations.directories[company])
+            let targets = admission.isOn
+                ? CompanySearchTarget.targets(
+                    admitted: admission.isVerified(companyID: company) ? admission.directory(companyID: company) : nil,
+                    conversations: companyWorkspace.conversations.directories[company])
+                : CompanySearchTarget.targets(
+                    channels: companyWorkspace.channelsByCompany[company],
+                    conversations: companyWorkspace.conversations.directories[company])
             if !targets.isEmpty { result[company] = targets }
         }
         return result

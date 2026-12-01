@@ -439,7 +439,8 @@ struct TeamSpaceThreadsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @State private var filter = CompanyThreadFilter.recent
+    // Desktop and Mattermost open the company inbox on the threads you follow.
+    @State private var filter = CompanyThreadFilter.following
     @State private var visible = CompanyThreads.pageSize
     @State private var pending = Set<String>()
     @State private var failed = false

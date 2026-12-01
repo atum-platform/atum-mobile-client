@@ -99,22 +99,20 @@ The platform stream owns that proof.
    reads again and never mints a new id.
 3. **Add people means add now (Mattermost).** The phone sends company channel
    command 1.1 `add` for public and private channels. The desktop only offers
-   invitations, on private channels. On an install without the profile (400),
-   a private channel falls back to the 1.4 invitation. The platform's `invite`
-   action is the permission either way.
+   invitations, on private channels. *Round 2: the invitation fallback is gone
+   (see "Review round 2").* The platform's `invite` action is the permission.
 4. **Create with people.** A private channel can start with people (profile
-   1.1 `initialMemberRefs`). An install without the profile refuses with 400,
-   so the phone creates the channel alone under a new request and then adds the
-   people one at a time.
+   1.1 `initialMemberRefs`), in one atomic command. *Round 2: the
+   create-then-add fallback is gone.*
 5. **Join from Browse.** A channel the person is not in cannot be read as
    admitted, so the join uses the browse answer's own generation (wire 1.6
    carries it). It then waits, bounded by `CompanyConvergence`, for the room and
    the Matrix invite before opening the channel.
-6. **Who sees members.** The platform lets only the channel's creator and
-   company admins read the list (`company_channel_read_v14` `members`).
-   Mattermost lets every member read it. The phone follows the platform and
-   shows the count and its line to everyone else. Recorded as a parity
-   question for the platform stream.
+6. **Who sees members.** *Corrected in round 2:* the platform's
+   `company_channel_read_v14` `members` checks `company_channel_audience`, so
+   every active member reads the list, as in Mattermost. The phone now asks
+   for it for every active member and shows the count only when the platform
+   refuses.
 7. **Reply opens the thread.** In a Team Space channel or conversation, the
    long-press menu has one "Reply" (`MessageMenuItem.replyThread`) that opens
    the thread, as in Mattermost mobile with collapsed reply threads. Inside a
@@ -204,3 +202,105 @@ the thread need a test tenant or the existing chat fixtures.
   route.
 - Per-channel notification preferences, return-to-unread and full-history
   search are later waves.
+
+## Review round 2 (1 December 2026)
+
+Independent review: `_research/team-space-mattermost-1201/REVIEW-W1-CLIENTS.md`
+(iPhone verdict "Don't ship"). Contracts: the wave 1 authority README on
+`feat/team-space-w1-authority` and the group DM addendum on
+`feat/team-space-w1-groupdm` (`spec/team-space-authority/v1/README.md`).
+
+### iPhone P1 findings
+
+| # | Finding | Resolution | State |
+|---|---|---|---|
+| 1 | Reconnect keeps stale authority; the directory does not protect every surface | `TeamSpaceChannelStore.refresh` applies reads in issue order (a slow older success is dropped). A definitive refusal (denied, missing, authentication, an unreadable answer) commits an empty directory, so every channel room closes. A transient failure keeps the committed directory, marks it `uncertain`, and withholds content. A failed admitted read leaves classification incomplete. `roomClassification` returns `.quarantined` for a room whose admission or company ended. A room whose create type claims a company **channel** (`TeamSpaceRoomType`, new) is quarantined like a conversation-typed one until a directory confirms it. Push open, foreground notification and `openRoom` gates use `isWithheldTeamSpaceRoom`. Search targets come from the admitted directory only, only while it is current (`CompanySearchTarget.targets(admitted:)`), and results are rechecked against those targets when shown and opened | Built, unit-tested |
+| 2 | Rich push ignores Shell revocation during Matrix lag | The extension cannot ask the Shell, so the app writes positive authority into the shared directory: withheld rooms, each company's last successful admitted read, and per-room company and privacy. `TeamSpacePushAuthority` (AtumChat) keeps the alert generic for a withheld room, a Team Space-typed room with no entry, and a private channel whose company read is older than 15 minutes (`privateChannelFreshness`), or whose last read failed. New fallback reason `team_space_unverified` | Built, unit-tested |
+| 3 | Private invites have no recipient flow; Cancel sends Remove | PR #981 has no viewer-scoped read of pending *channel* invitations, and the roster carries no invitation ID, so the phone can neither accept nor cancel by exact identity. Following Mattermost, which adds people to private channels directly: Add people is the profile 1.1 direct add only, never an invitation fallback. A pending row says "Invited" and offers no action, so the mislabelled Cancel is gone. For company invitations the invite sheet now lists people from the directory and invites them under wire 1.10 (`{requestId, memberMatrixUser, role}`), gated on the 1.10 capability probe and the owner/admin invitation family | Built, unit-tested. Recipient acceptance of a desktop-made private invitation needs a platform read (follow-up) |
+| 4 | Create retry changes its idempotent input | The pending create keeps its exact command (route, profile header and body, topic and purpose included). The same request ID is reused only for identical input; any change mints a new one (`createRequestID`). The plain-create and invitation fallbacks are removed. A lost answer stays replayable; a refusal clears it | Built, unit-tested |
+| 5 | Deferred auto-follow can overwrite an explicit unfollow | `companyAddAutomaticThreadFollows` decides inside the room's write queue against the latest record (`CompanyThreadAttention.addingAutomaticFollows` never adds an unfollowed root), writes once per room, and runs on the session that read the list, rechecking eligibility before the write. Whole-room account data stays last-write-wins across devices, as on the desktop | Built, unit-tested |
+
+### iPhone P2 findings
+
+| # | Finding | Resolution | State |
+|---|---|---|---|
+| 6 | Join or create can succeed without opening; stale generations reused | `land` rereads `GET H` on every attempt and opens only an active admission whose ready room the current admitted directory claims and this phone has joined. A bounded wait ends in the new `.preparing` result (Browse shows "You're in…"; Create closes, never offering a second create). A stale join reloads Browse; a stale command refreshes the directory; the Members screen rereads the roster after every Remove | Built, unit-tested |
+| 7 | Threads inbox and pager diverge from desktop | The company inbox opens on Following, and Unread lists followed threads only (desktop `company-threads.tsx`). Not changed: participation is still inferred from the root and latest reply, and the per-room catch-up stays at four pages | Partly built: filters done; SDK participation signal and paging continuation not started |
+| 8 | Unread return point, level picker, muted mention counts, `@here`/`@all`, older mentions | Not in this wave's scope; these are later-wave rows (record "Known follow-ups"). Reply opening the thread still needs the mini and a tenant | Not started (later waves) |
+
+### Contract alignment
+
+- **Visibility conversion (PR #981).** `CompanyChannelCommand.setVisibility`
+  posts `H/set-visibility` on wire 1.4 with exactly `{requestId, visibility,
+  expectedChannelGeneration}` and no profile header; `CompanyChannelVisibilityReceipt`
+  is closed and bound to the channel and visibility asked. `GET H` now reads
+  response headers: `Atum-Channel-Publish-Exposes-Prior-History: true` is the
+  capability. Channel info offers Convert to private channel (creator or
+  company owner/admin) and Convert to public channel (owner/admin only, after
+  the warning that later joiners read earlier messages). `#general` never
+  shows them; the onboarding channel's `default_channel_protected` refusal is
+  shown as the platform's line. Edit no longer says visibility is fixed where
+  conversion exists.
+- **Members list.** Every active member reads it (see decision 6).
+- **Group DM addendum.** New groups have at most eight people including the
+  initiator (`CompanyConversation.newGroupMaximumParticipants`; the picker is
+  seven others); larger existing rooms still decode. The conversation list
+  reads `Atum-Group-DM-Conversion: true`. Add people on a **group** converts it
+  in place (`ConversationConvertSheet`: one person, a channel name, the
+  disclosure) through `POST …/conversations/{id}/convert` on wire 1.5; the
+  receipt must name the same ID and room; the model refreshes both directories
+  until the same room is this company's admitted channel. Without the header a
+  group offers no Add people (no fresh-room fallback). A **DM** still grows into
+  a new group through `…/expand`, as Mattermost makes a new group message. A
+  converted room keeps its conversation create type, so the channel store's
+  join of a directory-claimed room is directory-confirmed.
+- **Not done here (follow-ups):** wire 1.8 paged reads (single-shot 1.4/1.6
+  stay complete under the 100-channel and 100-membership caps, current rows
+  first); the modern company invitation family for the recipient (1.6
+  `GET /company-invitations`, 1.10 accept/decline/cancel/resend, 1.11 leave);
+  the 1.9 email status and claim routes. The phone keeps the 1.1 accept, which
+  admits a handle-less 1.10 invitee per the 1.10 contract.
+
+### Copy
+
+Words the desktop table does not have yet (conversion, group conversion,
+directory invite, "You're in…") are phone-proposed PENDING-COPY in
+`TeamSpaceChannelCopy.swift` (`TeamSpaceWave1Round2Copy`, prefix
+`ios.team-space-w1r2.copy.`), in en, vi, ja, zh and zh-Hant. "Setting up…"
+is the desktop's `conversationSettingUp`, copied verbatim. They need the next
+design-export repin and a copy review.
+
+### Verification (this Mac, no xcodebuild, disk about 4 GiB free)
+
+See the final table in the round 2 handoff; summary: the package modules
+type-check, the package suites run in a scratch XCTest bundle, and the App
+target was type-checked against the iOS 26 simulator SDK with empty stand-in
+modules for MatrixRustSDK, Sentry, Textual and AtumVoiceNote (their noise is
+filtered to the files this round changed). App-hosted tests
+(`TeamSpaceChannelStoreTests`) need the mini.
+
+### For the coordinator on the mini (round 2)
+
+```bash
+cd ios
+swift test --filter 'CompanyChannelAdmission|TeamSpaceRound2Contract|CompanyChannelCommandRunner|TeamSpaceThreadAutoFollow|TeamSpaceReplyThread|TeamSpacePushAuthority|CommunicationNotificationPolicy|ThreadMenu|ComposerAndMenu|BubbleGrouping|CompanyThreadsPolicy|CompanyInvites|CompanyWorkspacePolicy|CompanyConversations|CompanyMessageSearch'
+xcodebuild -project AtumMobile.xcodeproj -scheme AtumMobile \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -derivedDataPath /tmp/ts-w1-dd test \
+  -only-testing:AtumMobileTests/TeamSpaceChannelStoreTests \
+  -only-testing:AtumMobileTests/ConversationTests \
+  -only-testing:AtumMobileTests/TeamSpaceInviteTests \
+  -only-testing:AtumMobileTests/TeamSpaceStructureTests
+# Screenshots (scripted host, no server): Browse, Create, the invite sheet.
+xcrun simctl boot 'iPhone 17' || true
+xcrun simctl install booted /tmp/ts-w1-dd/Build/Products/Debug-iphonesimulator/AtumMobile.app
+xcrun simctl launch booted com.atum.mobile -AtumScripted home.roster -AtumScriptedChannelAdmission
+xcrun simctl io booted screenshot /tmp/ts-w1-r2-teamspace.png
+# Afterwards: delete /tmp/ts-w1-dd (DerivedData) to give the disk back.
+```
+
+Channel info's Convert rows, the group conversion sheet and the directory
+invite need a test tenant with the PR #981 and group DM addendum builds (the
+scripted host has no channel chat). Live proof still owed: a stale phone
+removed while offline, then reconnected; a queued push after removal; the
+private channel push window; conversion on two devices.

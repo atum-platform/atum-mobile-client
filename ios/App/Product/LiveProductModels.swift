@@ -134,8 +134,9 @@ struct LiveProductRoom: Identifiable, Equatable {
     /// The platform-named Founder's ordinary human chat. Its room is the one
     /// account marker, and only that room may carry this row's official mark.
     let isFounder: Bool
-    /// The room's create event carries the company conversation type. A hint
-    /// only: such a room shows nowhere unless the platform lists it.
+    /// The room's create event carries a Team Space type (company conversation
+    /// or company channel, `TeamSpaceRoomType`). A hint only: such a room shows
+    /// nowhere unless the platform lists it.
     let claimsConversationType: Bool
     /// The room's own `m.room.avatar`, never a member's (hero) photo: a
     /// company channel's is the company's logo.
