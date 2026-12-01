@@ -212,7 +212,7 @@ struct PhoneModelPickerList: View {
         .listSectionSpacing(.compact)
         .scrollContentBackground(.hidden)
         .background(atum.color(.ground, scheme: scheme))
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         // T3 refreshes the catalog on pull (`ThreadSettingsSheet.tsx:1199-1203`).
         .refreshable { retry(.destination) }
         // The foot is a bar, not an overlay: the list scrolls to its edge and
