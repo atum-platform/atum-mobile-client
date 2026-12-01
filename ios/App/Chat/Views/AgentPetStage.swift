@@ -141,15 +141,21 @@ enum AgentPetArt {
             var height: CGFloat
             var lane: CGFloat
             var belowFeet: CGFloat
+
+            /// Her feet below the cell's top.
+            var footY: CGFloat { height - belowFeet }
         }
 
-        func layout(scale: Double, tuning: PetStageTuning) -> Layout {
+        /// PET-SEAT: a sheet draws at the phone's whole-pixel size
+        /// (`PetPhoneSize`), not desktop's window size.
+        func layout(scale: Double, tuning: PetStageTuning, displayScale: CGFloat = 3) -> Layout {
             switch kind {
             case let .still(_, aspect):
                 let height = AgentPetStage.height(scale: scale)
                 return Layout(width: height * aspect, height: height, lane: height, belowFeet: 0)
             case let .sheet(sprite, _):
-                let size = sprite.stageSize(scale: scale, tuning: tuning)
+                let size = PetPhoneSize.cell(frameWidth: sprite.frameWidth, frameHeight: sprite.frameHeight,
+                                             scale: scale, displayScale: Double(displayScale), tuning: tuning)
                 let foot = sprite.footY(height: size.height)
                 return Layout(width: CGFloat(size.width), height: CGFloat(size.height),
                               lane: CGFloat(sprite.standingHeight(height: size.height)),
@@ -232,11 +238,15 @@ final class AgentPetSheet {
 /// along a lane the width of the chat column, standing on the composer, by
 /// desktop's engine (`PetStageEngine`). The lane is part of the composer's
 /// bar, so the transcript keeps the newest message above her and she never
-/// covers the composer's controls. Only her body takes touches: a tap opens
-/// her actions, a long press offers the same actions as desktop's right-click
-/// menu. Loading, none, off (Hidden) and unavailable draw nothing and take
-/// no room; nothing draws before the first read resolves. Reduce Motion
-/// holds her still (desktop `still`), as does anything covering the chat.
+/// covers the composer's controls. Her feet stand on the composer's glass
+/// (PET-SEAT): `floorDrop` is the measured drop from the composer's top to
+/// its glass surface, so she stays on it whatever the composer draws above
+/// the glass. Only her body takes touches: a tap opens her actions, and a
+/// hold picks her up to carry her along the column (desktop's pick-up,
+/// `PetCarry`); a hold released in place is desktop's click and opens the
+/// same actions. Loading, none, off (Hidden) and unavailable draw nothing
+/// and take no room; nothing draws before the first read resolves. Reduce
+/// Motion holds her still (desktop `still`), as does anything covering the chat.
 struct AgentPetStage: View {
     let roomID: String
     let design: LiveDesign
@@ -246,6 +256,8 @@ struct AgentPetStage: View {
     var working = false
     /// Changes whenever the person does something in the chat; it keeps her awake.
     var activity = 0
+    /// PET-SEAT: the composer's measured drop from its top to its glass.
+    var floorDrop: CGFloat = 0
 
     /// Desktop sizes by `scale ** 0.4` around its nominal standing height
     /// (`pet-engine/profile.ts:86`); the phone's nominal height is smaller.
@@ -269,7 +281,8 @@ struct AgentPetStage: View {
             if let reader, let companion, let art, let tuning {
                 AgentPetLane(roomID: roomID, reader: reader, companion: companion, art: art, tuning: tuning,
                              design: design,
-                             away: away, working: working, activity: activity, openStore: companions.openStore)
+                             away: away, working: working, activity: activity, floorDrop: floorDrop,
+                             openStore: companions.openStore)
                     .id(companion.id)
                     .chatMotionTransition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -314,6 +327,8 @@ final class AgentPetStageDriver {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var lastActive = 0.0
     @ObservationIgnored private var commandID = 0
+    /// She is being carried: no beat moves her.
+    @ObservationIgnored private var held = false
     private let restKey: String
     private let tuning: PetStageTuning
     private let origin = ContinuousClock.now
@@ -365,6 +380,33 @@ final class AgentPetStageDriver {
         timer = nil
     }
 
+    /// PET-SEAT: the person picked her up (desktop `pointerDown`): the
+    /// engine waits while she is carried. Returns where she is now: during a
+    /// walk `x` already holds the walk's end (it animates there).
+    func pickUp() -> Double? {
+        let now = self.now
+        held = true
+        lastActive = now
+        timer?.cancel()
+        timer = nil
+        return model?.position(at: now) ?? x.map { Double($0) }
+    }
+
+    /// The person let go (desktop `pointerUp`): she stands at `x` on the
+    /// floor and roams again a second later.
+    func drop(at x: Double, facingRight: Bool) {
+        held = false
+        guard var model, let input else { return }
+        let now = self.now
+        lastActive = now
+        guard let state = model.land(at: x, now: now, world: world(input), facingRight: facingRight) else { return }
+        self.model = model
+        draw(state, now: now)
+        paused = true
+        if state.visible { Self.rests[restKey] = PetStageModel.restFraction(state.x, world: world(input)) }
+        schedule(at: state.wakeAt, now: now)
+    }
+
     private func world(_ input: Input) -> PetStageEngine.World {
         PetStageModel.world(width: input.width, petWidth: input.petWidth, inset: ChatLayout.sideMargin)
     }
@@ -378,7 +420,7 @@ final class AgentPetStageDriver {
     private func beat(commands: PetStageEngine.Commands? = nil) {
         timer?.cancel()
         timer = nil
-        guard var model, let input else { return }
+        guard !held, var model, let input else { return }
         let now = self.now
         if input.work != .idle { lastActive = now }
         let idle = max(0, now - lastActive)
@@ -401,6 +443,10 @@ final class AgentPetStageDriver {
         } else {
             nil
         }
+        schedule(at: next, now: now)
+    }
+
+    private func schedule(at next: Double?, now: Double) {
         guard let next else { return }
         let delay = Int(max(1, next - now).rounded(.up))
         timer = Task { [weak self] in
@@ -430,8 +476,11 @@ final class AgentPetStageDriver {
 
 /// The lane: her width of the column, her standing height above the walk
 /// line, and her body on it. A sheet's cell is taller than she stands (its
-/// transparent margin and a jump draw above the lane); her feet stay on the
-/// line, the composer's top edge.
+/// transparent margin and a jump draw above the lane). PET-SEAT: her feet
+/// stand on the floor, the composer's glass, `floorDrop` below the lane's
+/// bottom; the cell is placed from the lane's top by `PetSeat.cellTop`, never
+/// by a flexible frame (whose height grows to the cell and sank her by
+/// `cell − lane` in r17).
 private struct AgentPetLane: View {
     let reader: AgentPetReader
     let companion: AgentPetProjection.Companion
@@ -441,17 +490,22 @@ private struct AgentPetLane: View {
     let away: Bool
     let working: Bool
     let activity: Int
+    let floorDrop: CGFloat
     let openStore: (@MainActor @Sendable (StoreSectionKind) -> Void)?
 
     @Environment(\.chatReducesMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.displayScale) private var displayScale
     @State private var driver: AgentPetStageDriver
     @State private var actionsPresented = false
+    /// PET-SEAT: she is in the person's hand.
+    @State private var carry: PetCarry?
+    @State private var pickups = 0
 
     init(roomID: String, reader: AgentPetReader, companion: AgentPetProjection.Companion, art: AgentPetArt.Art,
          tuning: PetStageTuning, design: LiveDesign, away: Bool, working: Bool, activity: Int,
-         openStore: (@MainActor @Sendable (StoreSectionKind) -> Void)?) {
+         floorDrop: CGFloat, openStore: (@MainActor @Sendable (StoreSectionKind) -> Void)?) {
         self.reader = reader
         self.companion = companion
         self.art = art
@@ -460,13 +514,14 @@ private struct AgentPetLane: View {
         self.away = away
         self.working = working
         self.activity = activity
+        self.floorDrop = floorDrop
         self.openStore = openStore
         _driver = State(initialValue: AgentPetStageDriver(restKey: roomID, tuning: tuning))
     }
 
     var body: some View {
-        // The account's binding scale sizes her as desktop's stage does (`profile.ts:58`).
-        let layout = art.layout(scale: companion.scale, tuning: tuning)
+        // The account's binding scale sizes her (`profile.ts:58`), at the phone's whole-pixel steps.
+        let layout = art.layout(scale: companion.scale, tuning: tuning, displayScale: displayScale)
         GeometryReader { proxy in
             let input = AgentPetStageDriver.Input(
                 width: proxy.size.width, petWidth: layout.width, rows: art.stateRows,
@@ -475,58 +530,134 @@ private struct AgentPetLane: View {
                 still: reduceMotion || actionsPresented,
                 away: away || scenePhase != .active,
                 work: working ? .working : .idle)
-            petButton(width: layout.width, height: layout.height)
+            let resting = PetSeat.cellTop(laneHeight: Double(proxy.size.height), floorDrop: Double(floorDrop),
+                                          footY: Double(layout.footY))
+            let top = resting - (carry?.lift ?? 0)
+            let span = PetStageModel.world(width: proxy.size.width, petWidth: layout.width,
+                                           inset: ChatLayout.sideMargin).free.first
+                ?? PetStageEngine.Span(left: 0, right: 0)
+            let maxLift = PetCarry.maxLift(laneTop: Double(proxy.frame(in: .global).minY), restingCellTop: resting,
+                                           ceiling: Self.ceiling)
+            petFigure(width: layout.width, height: layout.height, span: span, maxLift: maxLift)
                 // Leading, so right-to-left languages walk her from the other side.
-                .padding(.leading, driver.x ?? 0)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                // Her feet on the line: the cell hangs below it by the margin under her feet.
-                .offset(y: layout.belowFeet)
+                .padding(.leading, carry.map { CGFloat($0.x) } ?? driver.x ?? 0)
+                // A fixed frame the lane's size, her cell hung from its top-leading corner.
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                .offset(y: pixelAligned(top))
                 .opacity(driver.x != nil && driver.visible ? 1 : 0)
                 .onAppear { driver.update(input) }
                 .onChange(of: input) { _, next in driver.update(next) }
                 .onChange(of: activity) { _, _ in driver.active() }
-                .onDisappear { driver.stop() }
+                .onChange(of: away) { _, covered in if covered { release(openingActions: false) } }
+                .onChange(of: scenePhase) { _, phase in if phase != .active { release(openingActions: false) } }
+                .onDisappear {
+                    release(openingActions: false)
+                    driver.stop()
+                }
         }
         .frame(height: layout.lane)
     }
 
+    /// Below the status bar and the chat's title bar: a carried pet never
+    /// rises under them.
+    private static var ceiling: Double {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let safeTop = scene?.keyWindow?.safeAreaInsets.top ?? 59
+        return Double(safeTop) + 52
+    }
+
+    private func pixelAligned(_ y: Double) -> CGFloat {
+        let scale = max(1, displayScale)
+        return (CGFloat(y) * scale).rounded() / scale
+    }
+
     @ViewBuilder private func petBody(width: CGFloat, height: CGFloat) -> some View {
         let rightToLeft = layoutDirection == .rightToLeft
+        // Carried, she takes desktop's `carried` row (`stage.tsx:510`) and faces the way she moves.
+        let pose = carry == nil ? driver.pose : .carried
+        let direction = carry == nil ? driver.direction : 0
+        let mirror = carry?.facingRight ?? driver.mirror
         switch art.kind {
         case let .still(image, _):
             // Desktop's sprites face left; walking toward the trailing side mirrors her.
-            AgentPetBody(image: image, width: width, height: height, pose: driver.pose,
-                         mirrored: driver.mirror != rightToLeft)
+            AgentPetBody(image: image, width: width, height: height, pose: pose,
+                         mirrored: mirror != rightToLeft)
                 .contentShape(Rectangle())
         case let .sheet(sprite, sheet):
             // On screen, a right-to-left line runs the other way.
-            let paint = sprite.paint(pose: driver.pose, direction: rightToLeft ? -driver.direction : driver.direction,
-                                     mirror: driver.mirror != rightToLeft, tuning: tuning)
-            let box = sprite.hitBox(pose: driver.pose, mirrored: paint.mirrored)
+            let paint = sprite.paint(pose: pose, direction: rightToLeft ? -direction : direction,
+                                     mirror: mirror != rightToLeft, tuning: tuning)
+            let box = sprite.hitBox(pose: pose, mirrored: paint.mirrored)
             let k = height / CGFloat(sprite.frameHeight)
             AgentPetSheetBody(sheet: sheet, paint: paint, stepMs: sprite.stepMs(frames: paint.frames),
-                              paused: driver.paused, width: width, height: height)
+                              paused: carry == nil ? driver.paused : reduceMotion, width: width, height: height)
                 // Only her painted body takes a touch (`hit-box.ts`).
                 .contentShape(Rectangle().path(in: CGRect(x: box.x * k, y: box.y * k,
                                                           width: box.width * k, height: box.height * k)))
         }
     }
 
-    private func petButton(width: CGFloat, height: CGFloat) -> some View {
-        Button {
-            driver.active()
-            actionsPresented = true
-        } label: {
-            petBody(width: width, height: height)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(design.text(AssistantCardCopyKey.pet.rawValue))
-        .accessibilityValue(companion.name)
-        .accessibilityIdentifier("chat.pet")
-        .contextMenu { actionButtons }
-        .popover(isPresented: $actionsPresented, arrowEdge: .bottom) {
-            AgentPetActionsPanel(design: design) { actionButtons }
-                .presentationCompactAdaptation(.popover)
+    /// Her body and its touches. A tap opens her actions. A hold (a still
+    /// finger for `PetCarry.holdSeconds`) picks her up with a light tick,
+    /// and the drag that follows carries her; released in place it is
+    /// desktop's click and opens the same actions, released elsewhere she
+    /// falls back onto the composer. A finger that moves before the hold is
+    /// a swipe: neither gesture takes it (TOUCH1). VoiceOver's activate
+    /// opens the actions.
+    private func petFigure(width: CGFloat, height: CGFloat, span: PetStageEngine.Span, maxLift: Double) -> some View {
+        petBody(width: width, height: height)
+            .gesture(
+                LongPressGesture(minimumDuration: PetCarry.holdSeconds, maximumDistance: PetCarry.holdSlop)
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+                    .onChanged { value in
+                        guard case let .second(true, drag) = value else { return }
+                        if carry == nil {
+                            let facingRight = driver.mirror
+                            let x = driver.pickUp() ?? 0
+                            carry = PetCarry(x: x, span: span, maxLift: maxLift, facingRight: facingRight)
+                            pickups += 1
+                        }
+                        if let drag {
+                            let dx = layoutDirection == .rightToLeft ? -drag.translation.width : drag.translation.width
+                            carry?.move(dx: Double(dx), dy: Double(drag.translation.height))
+                        }
+                    }
+                    .onEnded { _ in release(openingActions: true) }
+                    .exclusively(before: TapGesture().onEnded { openActions() })
+            )
+            .sensoryFeedback(.impact(weight: .light), trigger: pickups)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(design.text(AssistantCardCopyKey.pet.rawValue))
+            .accessibilityValue(companion.name)
+            .accessibilityIdentifier("chat.pet")
+            .accessibilityAction { openActions() }
+            .popover(isPresented: $actionsPresented, arrowEdge: .bottom) {
+                AgentPetActionsPanel(design: design) { actionButtons }
+                    .presentationCompactAdaptation(.popover)
+            }
+    }
+
+    private func openActions() {
+        driver.active()
+        actionsPresented = true
+    }
+
+    /// The carry ends: she lands on the floor (falling, unless Reduce Motion)
+    /// and a release in place opens her actions. Nothing when she is not held.
+    private func release(openingActions: Bool) {
+        guard let held = carry else { return }
+        switch held.drop {
+        case let .click(x):
+            driver.drop(at: x, facingRight: held.facingRight)
+            carry = nil
+            if openingActions { openActions() }
+        case let .settle(x):
+            driver.drop(at: x, facingRight: held.facingRight)
+            withAnimation(reduceMotion ? nil : .easeIn(duration: PetCarry.fallSeconds(lift: held.lift))) {
+                carry = nil
+            }
         }
     }
 

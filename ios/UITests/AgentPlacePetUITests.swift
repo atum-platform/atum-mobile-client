@@ -154,6 +154,47 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
         XCTAssertTrue(pet.waitForExistence(timeout: 5), "Show companion did not bring her back")
     }
 
+    /// Gigi's feet: 195 of her cell's 208 rows down (`pet-sprites.json` anchor).
+    @MainActor private func feet(_ pet: XCUIElement) -> CGFloat {
+        pet.frame.minY + pet.frame.height * 195 / 208
+    }
+
+    /// PET-SEAT (owner 1 Dec, r17): her feet stand on the
+    /// composer's glass, not sunk into it, at the phone's small whole-pixel
+    /// size. A hold released in place opens her actions (desktop's click);
+    /// a hold and drag carries her, and let go she lands back on the glass.
+    @MainActor
+    func testCompanionStandsOnTheGlassAndAHoldCarriesHerBackOntoIt() {
+        let app = launchChat(ScriptedScenario.chatBubbles.rawValue, extra: [Self.petFlag, "gigi"])
+        let pet = element(app, "chat.pet")
+        XCTAssertTrue(pet.waitForExistence(timeout: 5), boundedHierarchy(app))
+        let pill = element(app, "composer.pill")
+        XCTAssertTrue(pill.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(waitFor(3) { abs(self.feet(pet) - pill.frame.minY) <= 2 },
+                      "feet at \(feet(pet)), glass at \(pill.frame.minY)")
+        XCTAssertLessThanOrEqual(pet.frame.height, 72, "the phone draws her small")
+        keepScreenshot("pet-seat-gigi", of: app)
+
+        // Her painted idle box is the middle of the cell's lower two thirds.
+        let body = pet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        body.press(forDuration: 0.8)
+        let actions = element(app, "chat.pet.actions")
+        XCTAssertTrue(actions.waitForExistence(timeout: 3), "a hold in place is desktop's click: \(boundedHierarchy(app))")
+        // A tap outside the popover closes it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(actions.waitForNonExistence(timeout: 3))
+
+        let start = pet.frame
+        let across: CGFloat = start.midX > app.frame.midX ? -120 : 120
+        let grab = pet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        grab.press(forDuration: 0.8, thenDragTo: grab.withOffset(CGVector(dx: across, dy: -150)))
+        XCTAssertFalse(actions.waitForExistence(timeout: 1), "a carry is not a click")
+        XCTAssertTrue(waitFor(3) {
+            abs(pet.frame.midX - start.midX) > 60 && abs(self.feet(pet) - pill.frame.minY) <= 2
+        }, "dropped at \(pet.frame), glass at \(pill.frame.minY)")
+        keepScreenshot("pet-seat-dropped", of: app)
+    }
+
     @MainActor
     func testCompanionKeepsTheNewestMessageAndSendReachableAboveTheKeyboard() {
         let app = launchChat(ScriptedScenario.chatKeyboard.rawValue, extra: [
@@ -177,7 +218,8 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
             guard newest.exists, pet.exists, send.exists, keyboard.exists else { return false }
             return newest.label == original && newest.isHittable && !newest.frame.isEmpty
                 && newest.frame.minY >= self.visibleTop(app) - Self.framePoints
-                && newest.frame.maxY <= pet.frame.minY + Self.framePoints
+                // Her tallest standing row (cookie: 85 of 208), not the cell's transparent margin above it.
+                && newest.frame.maxY <= pet.frame.minY + pet.frame.height * 85 / 208 + Self.framePoints
                 && send.isHittable && send.isEnabled && !send.frame.isEmpty
                 && send.frame.maxY <= keyboard.frame.minY + Self.framePoints
         }, boundedHierarchy(app))
