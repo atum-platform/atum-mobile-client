@@ -366,11 +366,17 @@ final class HomeShellUITests: TranscriptUITestCase {
                       "the search field did not take focus")
         field.typeText("lan")
 
-        let lan = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch
-        XCTAssertTrue(lan.waitForExistence(timeout: 15), "Search did not show Lan")
-        // The roster's Atum row sits under the full-screen search; it must be
-        // neither drawn nor reachable by accessibility there.
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch.exists,
+        // SRCH1: the search layer's own rows. The roster's rows under it
+        // carry the same labels, so a label query can land on the roster
+        // (r18 shard 3, run 46586548709).
+        let lan = element(app, "home.search.row.!lan:atum.test")
+        XCTAssertTrue(lan.waitForExistence(timeout: 15), "Search did not show Lan: \(boundedHierarchy(app))")
+        XCTAssertFalse(element(app, "home.search.row.!atum-plain:atum.test").exists,
+                       "the search for lan listed Atum")
+        // The roster's Atum row sits under the full-screen search: covered,
+        // so it cannot be reached by touch there.
+        let rosterAtum = element(app, "home.roster.row.!atum-plain:atum.test")
+        XCTAssertFalse(rosterAtum.exists && rosterAtum.isHittable,
                        "Atum is reachable under the search: \(boundedHierarchy(app))")
 
         let clear = app.buttons.matching(identifier: "home.search.clear").firstMatch
@@ -392,8 +398,9 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "home.create").firstMatch.waitForExistence(timeout: 15),
                       "Close did not restore the header controls")
         XCTAssertTrue(open.exists, "the search capsule stays at the top")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch
-            .waitForExistence(timeout: 15), "Close did not restore the roster")
+        XCTAssertTrue(rosterAtum.waitForExistence(timeout: 15), "Close did not restore the roster")
+        XCTAssertTrue(waitFor(5) { rosterAtum.isHittable }, "the roster's Atum row is not reachable after Close")
+        XCTAssertFalse(element(app, "home.search.screen").exists, "Close left the search layer up")
     }
 
     /// atum-desktop#48 on the phone: the search reads just "Search" /
@@ -941,11 +948,12 @@ final class HomeShellUITests: TranscriptUITestCase {
         element(app, "home.search").typeText("lan")
         XCTAssertTrue(waitFor(15) { self.peopleSearches().contains("peopleSearch lan") },
                       "the directory was not asked")
-        // The answer has landed (Lan, already a chat); only the roster's own row shows.
+        // The answer has landed (Lan, already a chat); only the chat's own row shows,
+        // in the search layer (by identifier: the covered roster has a "Lan" row too).
         XCTAssertTrue(waitFor(15) { !self.element(app, "home.people.searching").exists })
         XCTAssertFalse(element(app, "home.people.@lan:atum.test").exists, "Lan is listed twice")
         XCTAssertFalse(element(app, "home.section.people").exists)
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch.exists)
+        XCTAssertTrue(element(app, "home.search.row.!lan:atum.test").exists, "the search lost Lan's chat row")
     }
 
     /// Evidence of the People section: light and dark, English and
@@ -1193,10 +1201,10 @@ final class HomeShellUITests: TranscriptUITestCase {
     func testHomeSearchFindsAChatByItsPartnersHandle() {
         let app = launchPeopleSearch()
         element(app, "home.search").typeText("lannguyen")
-        // SRCH1: the search layer's row. The roster under it is hidden from
-        // accessibility, so its "Lan" row (latest message, no handle) is not
-        // the match (r18 shard 3).
-        let lan = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch
+        // SRCH1: the search layer's row, by identifier. The roster's "Lan"
+        // row (latest message, no handle) stays in the tree under the search
+        // and matched a label query first (r18 shard 3, run 46586548709).
+        let lan = element(app, "home.search.row.!lan:atum.test")
         XCTAssertTrue(lan.waitForExistence(timeout: 5), boundedHierarchy(app))
         XCTAssertTrue(waitFor(5) { lan.label.contains("@lannguyen") }, lan.label)
         XCTAssertTrue(waitFor(5) { self.handleRequests().contains { $0.contains("@lan:atum.test") } },

@@ -113,3 +113,40 @@ screen recording), not only from the log.
   editing only through the focus binding. In Drive's or Discover's root header
   it may keep the keyboard the same way. It was not changed here because no
   failure showed it.
+
+## Coordinator round 4 (1 Dec, after UI shard 3 failed on `ff57d0b8`)
+
+Run 46586548709: shards 0–2 passed; shard 3 failed three tests. Diagnosed
+from the failure hierarchy and the `ui-3-xcresult` trace attachment.
+
+- **`HomeShellUITests.testHomeSearchFindsAChatByItsPartnersHandle` and
+  `testSearchFiltersNamesAndCancelRestoresRows`: tests addressed rows by
+  label.** Round 3's `.accessibilityHidden(searchPresented)` on the roster's
+  `ForEach` and headers did not take the List's cells out of the tree. The
+  hosted hierarchy, typed "lan", still lists the roster's `home.list`
+  (Assistants: Atum…; Chats: Lan… Mai gặp nhé.). A `label BEGINSWITH` query
+  meets the roster before the search layer. Fix: identifiers, nothing drawn
+  differently. `rowButton` now tags each row by layer:
+  `home.search.row.<roomID>` in the search, `home.roster.row.<roomID>` in the
+  roster. The tests now query the search row by identifier. For the covered
+  roster they assert its Atum row is not hittable under the search, and that it
+  is hittable again after Close (with `home.search.screen` gone).
+  `testHomeSearchDoesNotListAKnownChatAgainUnderPeople` passed only because of
+  the same roster row, so it now checks the search row too.
+- **`ChatOpenBlipUITests.testUnreadAssistantKeepsEventRowsThroughLateReceipt`:
+  timing flake, not r18.** `ff57d0b8` touches no chat code (HomeScreen
+  accessibility, `PhoneRootHeader.endEditing`). In the trace, the receipt
+  scripted at +30 s reached the UI at +32.078 s. Its own follow request
+  (`scroll sequence=8`, then `scroll-skipped reason=pinned`) fell inside the
+  test's fixed "≥ 31.5 s means duplicate typing" window. The duplicate typing
+  itself produced nothing. Fix: the window is anchored to the observed receipt
+  snapshot. Any `scroll` request more than 0.5 s after the receipt fails the
+  test, as before, and the watch extends to receipt + 6 s so the typing step
+  (receipt + 2 s) is always covered.
+- **Known gap (follow-up):** VoiceOver can still reach the covered roster
+  under the full-screen search. `accessibilityHidden` on List content doesn't
+  hide the cells. The next fix to try is the `.isModal` trait on
+  `home.search.screen`, verified on device. It was not shipped blind here.
+- **Checks:** `swiftc -parse` on the three changed Swift files: OK. Public
+  guard: see the commit. Hosted shard 3 on the new head is the UI evidence.
+- Round 4b (`a5a9ea13` CI): shard 0 `HomeChatsSearchUITests.testOpenSearchSwitchTabAndClose` checked `phone.tab.chats` with `.exists` immediately after launch, before the tab bar identifiers are pinned. It now waits up to 5 s. Test-only.

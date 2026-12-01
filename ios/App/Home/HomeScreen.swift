@@ -1057,10 +1057,11 @@ struct HomeScreen: View {
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .accessibilityHidden(searchPresented)
-            // The full-screen search covers the roster. `accessibilityHidden`
-            // outside the List does not reach its cells, so each row leaves
-            // the accessibility tree here; VoiceOver (and UI tests) then
-            // meet only the search's own rows (r18 shard 3).
+            // The full-screen search covers the roster. Meant to take each
+            // row out of the accessibility tree there, but the hosted run on
+            // ff57d0b8 (46586548709) still listed the roster's cells under
+            // the search, so tests tell the layers apart by identifier
+            // (`home.roster.row.*` / `home.search.row.*`), not by label.
             ForEach(rows) { row in
                 rowButton(row, now: now)
             }
@@ -1091,7 +1092,10 @@ struct HomeScreen: View {
         } label: {
             rowView(row, now: now, searching: fromSearch)
         }
-        .disabled(!row.canOpen || (row.isInvitation && joiningRoomID != nil)), row: row)
+        .disabled(!row.canOpen || (row.isInvitation && joiningRoomID != nil))
+        // Not drawn: the search layer's row and the roster's row under it
+        // share a label, so UI tests address each by its layer.
+        .accessibilityIdentifier((fromSearch ? "home.search.row." : "home.roster.row.") + row.roomID), row: row)
     }
 
     private func rowView(_ row: HomeRow, now: Date, searching: Bool) -> some View {

@@ -26,7 +26,8 @@ final class HomeChatsSearchUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, "home.filter").exists, "Chats keeps no Filter button")
         XCTAssertEqual(open.label, "Search everything")
         let chatsRootTab = app.buttons.matching(identifier: "phone.tab.chats").firstMatch
-        XCTAssertTrue(chatsRootTab.exists, "the root tab bar shows on Chats")
+        // The tab identifiers are pinned on the UIKit bar after launch; wait for them.
+        XCTAssertTrue(chatsRootTab.waitForExistence(timeout: 5), "the root tab bar shows on Chats")
 
         // Open: the field takes focus, the X and the result tabs appear, and
         // the root tab bar steps aside.
