@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -122,29 +123,45 @@ public struct AccountDeletionReceiptKeychainFailure: Error, Equatable {
     public let status: OSStatus
 }
 
-/// Keychain custody of a sent deletion request whose answer may be lost
+/// Keychain custody of sent deletion requests whose answer may be lost
 /// (fix round r19): the bearer and the exact bytes, which together are the
 /// only way to recover the receipt once the server has fenced the account.
 /// The same pattern as `AccountDeletionReceiptKeychain`: this device only,
 /// readable after first unlock, never synchronised, and not one of the
 /// services local sign-out purges (`LocalSignOut.swift`), so it outlives
-/// the sign-out that a fenced account forces. It is removed on any definite
-/// answer, and is unreadable past `AccountDeletionPendingRequest.maximumAge`.
+/// the sign-out that a fenced account forces. One item per account and
+/// request (`slot(for:)`), so a second request, or another account's, never
+/// overwrites one still waiting for its answer. An item is removed only on
+/// its own request's definite answer, and is dropped past
+/// `AccountDeletionPendingRequest.maximumAge`.
 public struct AccountDeletionPendingKeychain: AccountDeletionPendingCustody {
     public static let service = "com.atum.mobile.account-deletion.pending"
-    static let account = "request"
     static let maximumStoredBytes = 40_960
+    /// Bounds a read of the service; a phone holds one or two at most.
+    static let maximumRecords = 16
     public init() {}
 
-    private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: Self.service,
-         kSecAttrAccount as String: Self.account,
-         kSecAttrSynchronizable as String: false]
+    /// The item's account attribute: a digest of the Matrix user ID and the
+    /// exact bytes (which carry the request's idempotency key), so neither
+    /// is stored in the clear as an attribute.
+    static func slot(for request: AccountDeletionPendingRequest) -> String {
+        var input = Data(request.accountID.utf8)
+        input.append(0)
+        input.append(request.body)
+        return "request." + SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func query(slot: String?) -> [String: Any] {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: Self.service,
+                                    kSecAttrSynchronizable as String: false]
+        if let slot { query[kSecAttrAccount as String] = slot }
+        return query
     }
 
     public func save(_ request: AccountDeletionPendingRequest) throws {
         let data = try Self.encode(request)
+        let query = query(slot: Self.slot(for: request))
         let update = SecItemUpdate(query as CFDictionary,
                                    [kSecValueData as String: data] as CFDictionary)
         if update == errSecSuccess { return }
@@ -156,8 +173,30 @@ public struct AccountDeletionPendingKeychain: AccountDeletionPendingCustody {
         guard status == errSecSuccess else { throw AccountDeletionReceiptKeychainFailure(status: status) }
     }
 
-    public func load() -> AccountDeletionPendingRequest? {
-        var read = query
+    public func loadAll() -> [AccountDeletionPendingRequest] {
+        Self.newestFirst(slots().compactMap { read($0) })
+    }
+
+    /// Removes every item holding the same request, whatever its slot (an
+    /// item written by an earlier build used a single shared slot).
+    public func remove(_ request: AccountDeletionPendingRequest) {
+        for slot in slots() where read(slot)?.isSameRequest(as: request) == true {
+            SecItemDelete(query(slot: slot) as CFDictionary)
+        }
+    }
+
+    private func slots() -> [String] {
+        var list = query(slot: nil)
+        list[kSecMatchLimit as String] = kSecMatchLimitAll
+        list[kSecReturnAttributes as String] = true
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(list as CFDictionary, &value) == errSecSuccess,
+              let items = value as? [[String: Any]] else { return [] }
+        return Array(items.compactMap { $0[kSecAttrAccount as String] as? String }.prefix(Self.maximumRecords))
+    }
+
+    private func read(_ slot: String) -> AccountDeletionPendingRequest? {
+        var read = query(slot: slot)
         read[kSecMatchLimit as String] = kSecMatchLimitOne
         read[kSecReturnData as String] = true
         var value: CFTypeRef?
@@ -167,8 +206,8 @@ public struct AccountDeletionPendingKeychain: AccountDeletionPendingCustody {
         return Self.decode(data)
     }
 
-    public func remove() {
-        SecItemDelete(query as CFDictionary)
+    static func newestFirst(_ requests: [AccountDeletionPendingRequest]) -> [AccountDeletionPendingRequest] {
+        requests.sorted { $0.savedAt > $1.savedAt }
     }
 
     /// Re-validates on read: a tampered or oversized item is no request.

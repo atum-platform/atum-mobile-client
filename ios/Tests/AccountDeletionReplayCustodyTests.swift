@@ -142,6 +142,162 @@ final class AccountDeletionReplayCustodyTests: XCTestCase {
         XCTAssertEqual(receipts.count, 1)
     }
 
+    // MARK: Fix round r19 r2 (cross-family review of 479b8542)
+
+    /// Custody is required before the live POST: a Keychain that refuses
+    /// the save, or a channel with no bearer to keep, sends nothing and
+    /// lands on "not requested" (which offers a fresh confirm).
+    func testNothingIsSentWithoutDurableCustody() async throws {
+        let refusing = MemoryCustody()
+        refusing.failsSave = true
+        let service = try makeService(custody: refusing)
+        service.replies = [.success(try reply(202, "accepted.response.json"))]
+        let flow = AccountDeletionFlow(service: service, custody: refusing, accountID: Self.account)
+        await flow.load(); flow.proceed(); await flow.confirm()
+        XCTAssertEqual(flow.step, .refused(.failed))
+        XCTAssertEqual(service.sent, [], "no custody, no POST")
+        XCTAssertEqual(service.discards, 1, "the extra grant is still thrown away")
+        XCTAssertFalse(flow.canReplay)
+        XCTAssertTrue(refusing.records.isEmpty)
+
+        let custody = MemoryCustody()
+        let bearerless = try makeService(custody: custody)
+        bearerless.channelHasBearer = false
+        bearerless.replies = [.success(try reply(202, "accepted.response.json"))]
+        let second = AccountDeletionFlow(service: bearerless, custody: custody, accountID: Self.account)
+        await second.load(); second.proceed(); await second.confirm()
+        XCTAssertEqual(second.step, .refused(.failed))
+        XCTAssertEqual(bearerless.sent, [])
+    }
+
+    /// Two accounts' lost answers on one phone each keep their own record;
+    /// settling one leaves the other's untouched.
+    func testEachAccountKeepsItsOwnRecord() async throws {
+        let custody = MemoryCustody()
+        let other = "@bao:atumplatform.com"
+        for account in [Self.account, other] {
+            let service = try makeService()
+            service.replies = [.failure(URLError(.timedOut))]
+            let flow = AccountDeletionFlow(service: service, custody: custody, accountID: account)
+            await flow.load(); flow.proceed(); await flow.confirm()
+            XCTAssertEqual(flow.step, .unconfirmed)
+        }
+        XCTAssertEqual(Set(custody.records.map(\.accountID)), [Self.account, other])
+
+        var replayed: [AccountDeletionPendingRequest] = []
+        let refused = try reply(409, "error-already-requested.response.json")
+        let resumed = AccountDeletionFlow(service: try makeService(), custody: custody, accountID: Self.account,
+                                          replay: { replayed.append($0); return refused })
+        await resumed.load()
+        XCTAssertEqual(resumed.step, .unconfirmed)
+        await resumed.retry()
+        XCTAssertEqual(replayed.map(\.accountID), [Self.account], "only this account's request is replayed")
+        XCTAssertEqual(custody.records.map(\.accountID), [other], "the other account's record survives")
+    }
+
+    /// A second request never overwrites one still in custody.
+    func testRequestsForTheSameAccountAreSeparateRecords() throws {
+        let custody = MemoryCustody()
+        let first = try XCTUnwrap(AccountDeletionPendingRequest(bearer: Self.bearer, body: Data("{\"k\":1}".utf8),
+                                                                accountID: Self.account, savedAt: Date()))
+        let second = try XCTUnwrap(AccountDeletionPendingRequest(bearer: Self.bearer, body: Data("{\"k\":2}".utf8),
+                                                                 accountID: Self.account, savedAt: Date()))
+        try custody.save(first); try custody.save(second)
+        custody.remove(second)
+        XCTAssertEqual(custody.records, [first])
+    }
+
+    /// The Keychain item's slot is per account and per request, and the
+    /// account ID and bytes never appear in it.
+    func testKeychainSlotsArePerAccountAndRequest() throws {
+        func request(_ account: String, _ body: String) throws -> AccountDeletionPendingRequest {
+            try XCTUnwrap(AccountDeletionPendingRequest(bearer: Self.bearer, body: Data(body.utf8),
+                                                        accountID: account, savedAt: Date()))
+        }
+        let base = AccountDeletionPendingKeychain.slot(for: try request(Self.account, "{\"k\":1}"))
+        XCTAssertEqual(base, AccountDeletionPendingKeychain.slot(for: try request(Self.account, "{\"k\":1}")))
+        XCTAssertNotEqual(base, AccountDeletionPendingKeychain.slot(for: try request(Self.account, "{\"k\":2}")))
+        XCTAssertNotEqual(base, AccountDeletionPendingKeychain.slot(for: try request("@bao:atumplatform.com", "{\"k\":1}")))
+        XCTAssertFalse(base.contains("ana"))
+        XCTAssertTrue(base.hasPrefix("request."))
+        let older = try XCTUnwrap(AccountDeletionPendingRequest(bearer: Self.bearer, body: Data("{}".utf8),
+                                                                accountID: Self.account, savedAt: Date(timeIntervalSince1970: 1)))
+        let newer = try XCTUnwrap(AccountDeletionPendingRequest(bearer: Self.bearer, body: Data("{}".utf8),
+                                                                accountID: Self.account, savedAt: Date(timeIntervalSince1970: 2)))
+        XCTAssertEqual(AccountDeletionPendingKeychain.newestFirst([older, newer]), [newer, older])
+    }
+
+    /// A 202 whose receipt can't be kept still shows "accepted" (the request
+    /// stands), but the custody record stays so a later replay recovers the
+    /// receipt; it goes only once a receipt is durably kept.
+    func testFailedReceiptSaveKeepsTheReplay() async throws {
+        let custody = MemoryCustody()
+        let service = try makeService()
+        service.keepFails = true
+        service.replies = [.success(try reply(202, "accepted.response.json"))]
+        let flow = AccountDeletionFlow(service: service, custody: custody, accountID: Self.account)
+        await flow.load(); flow.proceed(); await flow.confirm()
+        guard case .accepted = flow.step else { return XCTFail("\(flow.step)") }
+        let held = try XCTUnwrap(custody.stored, "custody outlives a lost receipt")
+
+        let accepted = try reply(202, "accepted.response.json")
+        let failing = AccountDeletionPendingReplay(custody: custody, keepReceipt: { _ in throw URLError(.cannotWriteToFile) },
+                                                   send: { _ in accepted })
+        guard case .accepted = await failing.replay(held) else { return XCTFail("expected accepted") }
+        XCTAssertNotNil(custody.stored)
+        var kept: [AccountDeletionReceipt] = []
+        let working = AccountDeletionPendingReplay(custody: custody, keepReceipt: { kept.append($0) },
+                                                   send: { _ in accepted })
+        _ = await working.replay(held)
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertNil(custody.stored)
+    }
+
+    /// A sheet can hold a request past the load-time check: past its age it
+    /// is dropped at replay time, not sent, and lands on "not requested".
+    func testHeldRequestPastItsAgeIsDroppedAtReplayTime() async throws {
+        let custody = MemoryCustody()
+        let clock = TestClock(Date(timeIntervalSince1970: 1_791_000_000))
+        let service = try makeService()
+        service.replies = [.failure(URLError(.timedOut))]
+        let flow = AccountDeletionFlow(service: service, custody: custody, accountID: Self.account,
+                                       now: { clock.now })
+        await flow.load(); flow.proceed(); await flow.confirm()
+        XCTAssertEqual(flow.step, .unconfirmed)
+        clock.now = clock.now.addingTimeInterval(AccountDeletionPendingRequest.maximumAge + 1)
+        await flow.retry()
+        XCTAssertEqual(flow.step, .refused(.failed))
+        XCTAssertEqual(service.sent.count, 1, "no second send")
+        XCTAssertNil(custody.stored)
+
+        // A resumed request, and the welcome screen's replay, the same way.
+        let saved = Date(timeIntervalSince1970: 1_791_000_000)
+        let held = try XCTUnwrap(AccountDeletionPendingRequest(bearer: Self.bearer, body: Data("{}".utf8),
+                                                               accountID: Self.account, savedAt: saved))
+        custody.stored = held
+        let resumedClock = TestClock(saved)
+        var replays = 0
+        let resumed = AccountDeletionFlow(service: try makeService(), custody: custody, accountID: Self.account,
+                                          replay: { _ in replays += 1; throw URLError(.timedOut) },
+                                          now: { resumedClock.now })
+        await resumed.load()
+        XCTAssertEqual(resumed.step, .unconfirmed)
+        resumedClock.now = saved.addingTimeInterval(AccountDeletionPendingRequest.maximumAge + 1)
+        await resumed.retry()
+        XCTAssertEqual(resumed.step, .refused(.failed))
+        XCTAssertEqual(replays, 0)
+        XCTAssertNil(custody.stored)
+
+        custody.stored = held
+        let welcome = AccountDeletionPendingReplay(custody: custody, keepReceipt: { _ in },
+                                                   send: { _ in replays += 1; throw URLError(.timedOut) },
+                                                   now: { saved.addingTimeInterval(AccountDeletionPendingRequest.maximumAge + 1) })
+        let outcome = await welcome.replay(held)
+        XCTAssertEqual(outcome, .refused(.failed))
+        XCTAssertEqual(replays, 0)
+        XCTAssertNil(custody.stored)
+    }
+
     func testReplayClientSendsOnlyTheStoredBearerAndBytes() throws {
         let body = Data(#"{"confirmation":"delete_account"}"#.utf8)
         let request = try XCTUnwrap(AccountDeletionPendingRequest(bearer: Self.bearer, body: body,
@@ -172,10 +328,25 @@ final class AccountDeletionReplayCustodyTests: XCTestCase {
 }
 
 private final class MemoryCustody: AccountDeletionPendingCustody, @unchecked Sendable {
-    var stored: AccountDeletionPendingRequest?
-    func save(_ request: AccountDeletionPendingRequest) throws { stored = request }
-    func load() -> AccountDeletionPendingRequest? { stored }
-    func remove() { stored = nil }
+    var records: [AccountDeletionPendingRequest] = []
+    var failsSave = false
+    /// The single record, for tests that hold one.
+    var stored: AccountDeletionPendingRequest? {
+        get { records.first }
+        set { records = newValue.map { [$0] } ?? [] }
+    }
+    func save(_ request: AccountDeletionPendingRequest) throws {
+        if failsSave { throw URLError(.cannotWriteToFile) }
+        records.removeAll { $0.isSameRequest(as: request) }
+        records.append(request)
+    }
+    func loadAll() -> [AccountDeletionPendingRequest] { records.sorted { $0.savedAt > $1.savedAt } }
+    func remove(_ request: AccountDeletionPendingRequest) { records.removeAll { $0.isSameRequest(as: request) } }
+}
+
+private final class TestClock: @unchecked Sendable {
+    var now: Date
+    init(_ now: Date) { self.now = now }
 }
 
 @MainActor
@@ -189,23 +360,29 @@ private final class ReplayFakeService: AccountDeletionService {
     var kept: [AccountDeletionReceipt] = []
     var custody: MemoryCustody?
     var custodyHeldAtFirstSend: Bool?
+    var keepFails = false
+    var channelHasBearer = true
+    var discards = 0
 
     init(status: AccountDeletionHTTPReply, bearer: String) { statusReply = status; self.bearer = bearer }
 
     func status() async throws -> AccountDeletionHTTPReply { statusReads += 1; return statusReply }
     func reauthenticate(nonce: String) async throws -> AccountDeletionReauthProof {
-        AccountDeletionReauthProof(idToken: "header.payload.signature") {}
+        AccountDeletionReauthProof(idToken: "header.payload.signature") { [weak self] in self?.discards += 1 }
     }
     func openSubmission() async throws -> AccountDeletionSubmission {
         channelsOpened += 1
         return Channel(owner: self)
     }
-    func keep(_ receipt: AccountDeletionReceipt) throws { kept.append(receipt) }
+    func keep(_ receipt: AccountDeletionReceipt) throws {
+        if keepFails { throw URLError(.cannotWriteToFile) }
+        kept.append(receipt)
+    }
 
     @MainActor final class Channel: AccountDeletionSubmission {
         weak var owner: ReplayFakeService?
         init(owner: ReplayFakeService) { self.owner = owner }
-        var replayBearer: String? { owner?.bearer }
+        var replayBearer: String? { owner?.channelHasBearer == false ? nil : owner?.bearer }
         func send(_ body: Data) async throws -> AccountDeletionHTTPReply {
             guard let owner else { throw URLError(.cancelled) }
             if owner.sent.isEmpty { owner.custodyHeldAtFirstSend = owner.custody?.stored != nil }

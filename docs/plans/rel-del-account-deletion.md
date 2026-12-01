@@ -83,13 +83,34 @@ Branch `feat/rel-del-account-deletion`, from client `origin/main` `7fb0dab3`
   - Nothing here gates sign-in: the entry sits above the welcome screen,
     and Continue and sign-out work as before.
   - Another account's request is never resumed in the signed-in sheet.
+  - Round 2 (cross-family review of `479b8542`):
+    - Custody is required before the live POST. If the Keychain refuses
+      the save, or the channel has no bearer to keep, nothing is sent and
+      the sheet shows "Deletion wasn't requested" with the privacy contact.
+    - Records are per account and per request. Each item's account
+      attribute is `request.<sha256(accountID, 0, body)>`. A second request,
+      or another account's, never overwrites one that is still waiting.
+      The signed-in sheet resumes the newest record for its own account.
+      The welcome entry offers the newest of any account, then the next
+      one after it is closed.
+    - A `202` removes only the matching record, and only once the receipt
+      is durably kept. If the receipt can't be saved, the record stays, and
+      a later replay returns the same request with a new receipt.
+    - Age is checked again at replay time (`retry()` and
+      `AccountDeletionPendingReplay.replay`), because a sheet can hold a
+      request past the check made when it loaded. An expired request is
+      removed and not sent, and the screen shows "not requested" with the
+      privacy contact.
+    - Scripted hosts still pass `custody: nil`, so they keep the replay in
+      memory and send without custody. UI tests never write the real
+      Keychain.
 - **Grant hygiene.** The extra reauthentication grant is revoked through the
   durable `OIDCRevocationJournal` once the request has been sent, and also on
   any failure after the token was issued.
 - **Never bricks auth.** The decoders are tolerant (`AccountDeletionWire`):
   unknown fields, categories and blockers are accepted. Nothing runs on the
   sign-in or launch path. The welcome-screen entry reads the Keychain with
-  `load() -> nil` on any error. The strict contract-pack decoders
+  `load() -> nil` / `loadAll() -> []` on any error. The strict contract-pack decoders
   (`AccountDeletion.swift`) are unchanged and still pinned by their tests.
 
 ## Files
