@@ -180,16 +180,19 @@ final class TeamSpaceChannelStoreTests: XCTestCase {
         store.applyDirectory = { _, directory in applied.append(directory.channels.count) }
         _ = await store.refresh(companyID: F.company)
         XCTAssertTrue(store.isVerified(companyID: F.company))
+        XCTAssertTrue(store.isSettled(companyID: F.company))
 
         api.directory = nil  // the fake answers `.unavailable`: may pass
         _ = await store.refresh(companyID: F.company)
         XCTAssertEqual(store.authority[F.company], .uncertain)
         XCTAssertFalse(store.isVerified(companyID: F.company))
+        XCTAssertFalse(store.isSettled(companyID: F.company), "a transient failure keeps classification open")
         XCTAssertNotNil(store.snapshot(roomID: "!design:example.test"), "the committed directory stays")
 
         api.directoryFailure = CompanyAPIError.refused(.denied, reason: nil, retryAfter: nil)
         _ = await store.refresh(companyID: F.company)
         XCTAssertEqual(store.authority[F.company], .denied)
+        XCTAssertTrue(store.isSettled(companyID: F.company), "a definitive refusal settles: nothing admitted")
         XCTAssertNil(store.snapshot(roomID: "!design:example.test"))
         XCTAssertEqual(applied, [1, 0], "the model is told to close every channel room")
     }

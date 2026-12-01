@@ -122,6 +122,15 @@ final class TeamSpaceChannelStore {
     /// Whether the company's directory is the current truth (not withheld).
     func isVerified(companyID: String) -> Bool { isOn && authority[companyID] == .current }
 
+    /// Whether the platform has answered for the company's channels: a current
+    /// directory, or a definitive refusal (no channel admitted). Room
+    /// classification may settle on either; only a transient failure, or no
+    /// answer yet, keeps it incomplete.
+    func isSettled(companyID: String) -> Bool {
+        guard isOn, let state = authority[companyID] else { return false }
+        return state == .current || state == .denied
+    }
+
     /// The admitted channel a Matrix room belongs to, with its company.
     func snapshot(roomID: String) -> (companyID: String, snapshot: CompanyAdmittedChannelSnapshot)? {
         guard isOn else { return nil }

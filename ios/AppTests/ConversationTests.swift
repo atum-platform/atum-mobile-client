@@ -138,7 +138,9 @@ final class ConversationTests: XCTestCase {
             "schemaVersion": 4, "wireVersion": "1.3", "supportedWireVersions": wires,
             "features": ["ownership": true, "invitationLifecycle": true, "capabilityDiscovery": true,
                          "channelAdmission": true, "companyConversations": feature],
-            "activation": ["teamAdmin": "active", "channelAdmission": "active",
+            // Channel admission (wire 1.4) is off here: these models wire no admission client,
+            // and an advertised directory that is never read keeps classification open.
+            "activation": ["teamAdmin": "active", "channelAdmission": "inactive",
                            "companyConversations": active ? "active" : "inactive"],
             "controller": ["roomReconciliation": "ready"],
         ]))

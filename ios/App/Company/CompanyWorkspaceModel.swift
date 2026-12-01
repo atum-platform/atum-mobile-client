@@ -345,9 +345,14 @@ final class CompanyWorkspaceModel {
         let (directory, _) = await (channels, snapshot)
         guard scope == generation, self.client() === client else { return }
         // Wave 1: after the members (the viewer's own ref), the admitted directory takes
-        // over the company's channel rooms; a removed device loses them here. A failed
-        // admitted read leaves classification incomplete (never "settled" on old authority).
-        let admittedRead = teamSpaceProfile.channels ? await channelAdmission.refresh(companyID: companyID) : true
+        // over the company's channel rooms; a removed device loses them here. A transient
+        // failure leaves classification incomplete (never "settled" on old authority); a
+        // definitive refusal settles it with no channel admitted.
+        var admittedRead = true
+        if teamSpaceProfile.channels {
+            await channelAdmission.refresh(companyID: companyID)
+            admittedRead = channelAdmission.isSettled(companyID: companyID)
+        }
         guard scope == generation, self.client() === client else { return }
         // The members are read first: a conversation's title needs to know who "me" is.
         let conversationsRead = await conversations.read(companyID: companyID)
@@ -402,8 +407,9 @@ final class CompanyWorkspaceModel {
             if directory == nil { directoriesComplete = false }
             _ = await readSnapshot(id: company.id, companyID: company.id.rawValue,
                                    client: client, scope: scope)
-            if teamSpaceProfile.channels, !(await channelAdmission.refresh(companyID: company.id.rawValue)) {
-                directoriesComplete = false
+            if teamSpaceProfile.channels {
+                await channelAdmission.refresh(companyID: company.id.rawValue)
+                if !channelAdmission.isSettled(companyID: company.id.rawValue) { directoriesComplete = false }
             }
             // After the members: the picker and the titles need the caller's own ref.
             if !(await conversations.read(companyID: company.id.rawValue)) { directoriesComplete = false }

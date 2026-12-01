@@ -304,3 +304,38 @@ invite need a test tenant with the PR #981 and group DM addendum builds (the
 scripted host has no channel chat). Live proof still owed: a stale phone
 removed while offline, then reconnected; a queued push after removal; the
 private channel push window; conversion on two devices.
+
+## CI fix round (1 December 2026)
+
+Hosted CI on the round 2 head (`0d44ff9c`, run 46620820955, job "App target
+and AppTests") ran 686 tests with 6 failures in 3 tests. Each was traced to
+round 2.
+
+| Test | Root cause | Fix |
+| --- | --- | --- |
+| `ConversationTests.testAColdNotificationForACompanyTypedDMWaitsForTheDirectoryAndNeverOpensUnderChats` (4 assertions) | Round 2 made an unread admitted channel directory keep room classification incomplete. The ConversationTests fixture advertises channel admission (wire 1.4, active) but wires no admission client, so `classificationComplete` never became true. The "unlisted" model then still awaited the directory, held the push and never denied it. | Test fixture: channel admission is `inactive` in `ConversationTests`. Production wires the workspace and admission clients from the same `domainClient`, so this combination does not happen there. Round 2's rule stays: an advertised directory that was never read keeps classification open. |
+| `ConversationTests.testOnlyTheDirectoryMakesARoomAConversationAndAClaimedUnlistedOneShowsNowhere` | Same cause: classification incomplete, so the personal room read `.unknown`. | Same fixture change. |
+| `S2StateTests.testRemoteCompanyRemovalEvictsOnlyItsRooms` | Round 2 quarantines a removed company's rooms on purpose: never shown as Personal, never opened. The test still expected `.unknown`. | Test updated to `.quarantined`. It now also asserts that the room is withheld, that the other company's room is not withheld, and that a personal room stays `.personal` across the eviction. |
+
+Code fix found while tracing (not caught by CI): `channelAdmission.refresh`
+returns true only for a read that became current, and round 2 used that Bool
+as "the directory settled". A definitive refusal (denied, missing, a final
+sign-in refusal) therefore kept classification incomplete for as long as the
+server refused, which left unclaimed rooms `.unknown` rather than Personal. The
+intended rule is that only a transient failure keeps classification open. A
+definitive refusal closes every channel room and settles. The new
+`TeamSpaceChannelStore.isSettled(companyID:)` is true for a `.current` or
+`.denied` authority. `CompanyWorkspaceModel.refresh` and `refreshCompany` use
+it. `TeamSpaceChannelStoreTests.testADefinitiveRefusalAdmitsNothingAndATransientFailureWithholds`
+asserts it for all three outcomes.
+
+Over-quarantine check: eviction quarantines only the removed company's channel
+rooms, its conversation rooms and its private-CoS room (`applyList`). Personal
+rooms and other companies' rooms are untouched. The quarantine set is trimmed
+to the Matrix room list on every reconcile, so a room the person has left
+drops out.
+
+Verification (this Mac, about 2.4 GiB free, no xcodebuild): `swiftc -parse` is
+clean on the five edited files. `TeamSpaceChannelStore.swift` type-checks with
+no errors against freshly emitted AtumChat and AtumNativeAPI modules. Hosted CI
+will run the App target and AppTests on the next push.
