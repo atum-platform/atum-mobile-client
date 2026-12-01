@@ -71,22 +71,19 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(AppPanelGlyph.aliases.count, 24)
     }
 
-    /// Every exported key the card and the panel read is in the pinned design
-    /// export; every pending key is not (yet), and its desktop table covers the
-    /// export's five locales.
-    func testCopyKeysAreExportedOrPending() throws {
+    func testCopyKeysAreInThePinnedExport() throws {
         let design = try LiveDesign()
         for key in [AppCardCopy.done, AppCardCopy.appCaption, AppCardCopy.openApp, AppCardCopy.verified,
                     AppCardCopy.menuInfo, AppPanelCopy.connect,
-                    AppPanelCopy.unavailable, AppPanelCopy.retry, AppPanelCopy.loading] {
+                    AppPanelCopy.unavailable, AppPanelCopy.retry, AppPanelCopy.loading,
+                    AppPanelCopy.openIn, AppPanelCopy.noScreens, AppPanelCopy.failed] {
             XCTAssertTrue(design.copy.contains(key), key)
         }
-        for key in [AppPanelCopy.openIn, AppPanelCopy.noScreens, AppPanelCopy.failed] {
-            XCTAssertFalse(design.copy.contains(key), "\(key) is exported now: drop its pending table")
-            XCTAssertEqual(Set(AppPanelPendingCopy.tables[key]?.keys.map { $0 } ?? []),
-                           ["en", "vi", "ja", "zh", "zh-Hant"], key)
+        for locale in design.copy.locales {
+            let label = try design.copy.text(AppPanelCopy.openIn, locale: locale, arguments: [.text("Moon")])
+            XCTAssertTrue(label.contains("Moon"), locale)
         }
-        XCTAssertEqual(AppPanelPendingCopy.tables["src.matrix.app-bots.panel.panelCopy.openIn"]?["en"],
-                       "Open in {0}")
+        XCTAssertEqual(try design.copy.text(AppPanelCopy.openIn, locale: "en", arguments: [.text("Moon")]),
+                       "Open in Moon")
     }
 }
