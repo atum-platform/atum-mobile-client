@@ -24,14 +24,14 @@ struct SubscriptionFallbackLine: View {
                     .font(.caption)
                     .foregroundStyle(theme.quiet(scheme))
                     .multilineTextAlignment(.leading)
-                    .padding(.vertical, DeliveryLine.hitSlop.top)
+                    .padding(.vertical, ReaderAvatarMarks.hitSlop.top)
                     .padding(.horizontal, theme.design.kit.space(.s1))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             // The line keeps its quiet height; the hit area reaches into the
             // space around it (as the Seen faces do, `DeliveryLine`).
-            .padding(.vertical, -DeliveryLine.hitSlop.top)
+            .padding(.vertical, -ReaderAvatarMarks.hitSlop.top)
             .popover(isPresented: $showsWhy, arrowEdge: .top) {
                 Text(verbatim: words.why)
                     .font(.footnote)

@@ -148,3 +148,7 @@ Hosted lane check:
 - With a Work plan answering and a saved cloud plan fallback for another plan,
   desktop could still show `fellBack` for the cloud plan; the phone only warns
   about the plan the chip names.
+
+## Coordinator fix (lane check 46682026675)
+
+`SubscriptionFallbackLine.swift`: `hitSlop` lives on `ReaderAvatarMarks` (DeliveryLine.swift:183), not `DeliveryLine`. Renamed the reference; no behaviour change.
