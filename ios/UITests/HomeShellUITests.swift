@@ -200,6 +200,54 @@ final class HomeShellUITests: TranscriptUITestCase {
                       "the muted chat did not open")
     }
 
+    /// HDR2 (owner, 1 Dec 2026): no page has the header ledge. Each tab
+    /// root, Settings (a sheet) with a page pushed inside it, and a chat
+    /// pushed from the roster keep the system soft top scroll edge.
+    @MainActor
+    func testEveryTabSettingsAndAPushedChatKeepTheSoftTopEdge() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+            + Self.scrollEdgeProbeArguments(probeFolder)
+        app.launch()
+
+        XCTAssertTrue(element(app, "home.list").waitForExistence(timeout: 15), "Home list did not appear")
+        assertSoftTopEdges("chats", in: app, probe: probeFolder, requiresScrollView: true)
+
+        let homeTab = app.buttons.matching(identifier: "phone.tab.chats").firstMatch
+        let storeTab = app.buttons.matching(identifier: "phone.tab.store").firstMatch
+        let driveTab = app.buttons.matching(identifier: "phone.tab.drive").firstMatch
+        let teamSpaceTab = app.buttons.matching(identifier: "phone.tab.team_space").firstMatch
+        storeTab.tap()
+        XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 5))
+        assertSoftTopEdges("discover", in: app, probe: probeFolder, requiresScrollView: true)
+        driveTab.tap()
+        XCTAssertTrue(waitFor(3) { driveTab.isSelected })
+        assertSoftTopEdges("drive", in: app, probe: probeFolder)
+        teamSpaceTab.tap()
+        XCTAssertTrue(element(app, "teamSpace.screen").waitForExistence(timeout: 5))
+        assertSoftTopEdges("team-space", in: app, probe: probeFolder)
+
+        homeTab.tap()
+        XCTAssertTrue(waitFor(3) { homeTab.isSelected })
+        element(app, "home.account").tap()
+        XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 5))
+        assertSoftTopEdges("settings-sheet", in: app, probe: probeFolder, requiresScrollView: true)
+        openSettingsPage("chat", in: app)
+        XCTAssertTrue(element(app, "account.settings.chat.notifications").waitForExistence(timeout: 5))
+        assertSoftTopEdges("settings-pushed-chat", in: app, probe: probeFolder)
+        app.terminate()
+
+        // A chat pushed from the roster.
+        app.launch()
+        let luna = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Luna'")).firstMatch
+        XCTAssertTrue(luna.waitForExistence(timeout: 15), boundedHierarchy(app))
+        luna.tap()
+        XCTAssertTrue(element(app, "home.scripted.destination").waitForExistence(timeout: 15))
+        assertSoftTopEdges("pushed-chat", in: app, probe: probeFolder)
+    }
+
     /// A screen's entrance opens its own section directly, with Back to the
     /// index; Team Space's tab link closes Settings and opens the company
     /// sheet on that tab.

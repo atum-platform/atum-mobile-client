@@ -790,6 +790,29 @@ beneath them. See [the HDR1 plan](plans/hdr1-root-headers.md).
 - **Drive tests:** the root search is the Kit field (`drive.search`, a text
   field), and Cancel (`drive.search.cancel`) ends it, as on Home.
 
+## Top scroll edge in sheets and covers (HDR2, 2026-12-01)
+
+Owner report: "every page on mobile seems to have that weird ledge on the
+header." HDR1's soft edge did not reach sheets and covers that never
+reinstalled `atumDesign`. Fifteen of them still drew the hard edge: the
+assistant card's model picker, routines, the media viewer, Select Text and
+others. Every app sheet and cover now presents through `atumSheet` /
+`atumFullScreenCover`, which pins the soft edge on the presented root. UIKit
+scroll views (PDFKit, the media zoom view) set it themselves. See
+[the HDR2 inventory](plans/hdr2-ledge-inventory.md).
+
+- **Guard:** `tests/test_scroll_edge_seam.py` (public-client design-lint
+  step) fails on a bare `.sheet(`/`.fullScreenCover(` under `ios/App`, a
+  hard/automatic edge, an opaque bar appearance, or a UIKit scroll view
+  without `atumSoftScrollEdges`.
+- **Probe:** `-AtumUITestScrollEdgeProbe` with `-AtumUITestProbeDir` writes the
+  UIKit-resolved top edge of every vertical scroll view under a bar to
+  `scroll-edges.txt`. `assertSoftTopEdges` fails on `hard` or `automatic`, logs
+  `MEASURE hdr2.edge …` and keeps a `hdr2-edge-<surface>` screenshot. It is used
+  by `HomeShellUITests`, `ChatInfoUITests`,
+  `PhoneModelPickerCatalogUITests`, `StoreCommerceUITests` and
+  `DriveRevampUITests`.
+
 ## Session log (2026-11-30, PR #126 shard 2)
 
 Run 46387990159 on `b3e6d7f6` failed twice on the hosted iOS 26.2 simulator.

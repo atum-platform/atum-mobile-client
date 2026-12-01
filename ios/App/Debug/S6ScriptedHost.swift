@@ -49,7 +49,7 @@ private struct ScriptedConsentFirstRunHost: View {
                 Button { signedIn = false } label: { Text(verbatim: "Sign out") }
                     .accessibilityIdentifier("scripted.sign-out")
             }
-            .sheet(isPresented: Binding(get: { asks }, set: { presented in
+            .atumSheet(isPresented: Binding(get: { asks }, set: { presented in
                 if !presented, store.choice(accountID: account) == nil { dismissedThisSession = true }
             })) {
                 AIProviderConsentSheet(design: design) { answer in
@@ -126,7 +126,7 @@ struct S6ScriptedHost: View {
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
         .atumDesign(design)
-        .fullScreenCover(item: $legalLinks.presented) { page in
+        .atumFullScreenCover(item: $legalLinks.presented) { page in
             SafariView(url: page.url).ignoresSafeArea()
         }
     }

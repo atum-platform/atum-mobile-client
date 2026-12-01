@@ -80,7 +80,7 @@ struct StoreScreen: View {
                                     prompt: copy(StoreShelfCopyKey.search),
                                     rootHeader: { header }, barItems: { barItems }))
         .onReceive(StorePurchaseGate.checkoutUpdates(topUp)) { checkout = $0 }
-        .sheet(item: $selectedItem, onDismiss: {
+        .atumSheet(item: $selectedItem, onDismiss: {
             guard opensPurchasedAfterDetail else { return }
             opensPurchasedAfterDetail = false
             openPurchased()

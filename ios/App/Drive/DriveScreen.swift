@@ -31,7 +31,7 @@ struct DriveScreen: View {
             .sensoryFeedback(.success, trigger: model.connection) { old, new in
                 old == .connecting && new == .ready
             }
-            .sheet(item: $model.preview, onDismiss: {
+            .atumSheet(item: $model.preview, onDismiss: {
                 model.dismissPreview()
                 DriveShareFile.clear()
             }) { preview in
@@ -55,7 +55,7 @@ struct DriveScreen: View {
                 .ignoresSafeArea(edges: .bottom)
             }
             // Pictures and PDFs: desktop's gallery as a swipeable preview.
-            .sheet(item: $model.gallery, onDismiss: {
+            .atumSheet(item: $model.gallery, onDismiss: {
                 model.dismissGallery()
                 DriveShareFile.clear()
             }) { gallery in

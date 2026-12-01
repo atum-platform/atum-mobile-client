@@ -279,7 +279,7 @@ struct AppPanelPageView: View {
                 failed = true
             }
         }
-        .fullScreenCover(item: $presented, onDismiss: { dismiss() }) { page in
+        .atumFullScreenCover(item: $presented, onDismiss: { dismiss() }) { page in
             SafariView(url: page.url).ignoresSafeArea()
         }
     }

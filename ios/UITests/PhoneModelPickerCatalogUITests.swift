@@ -20,6 +20,17 @@ final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
         return (environment["ATUM_CAPTURE_TAG"] ?? "r17") + "-\(appearance)\(size)"
     }
 
+    /// HDR2: the model picker sheet keeps the soft top scroll edge.
+    @MainActor
+    func testThePickerKeepsTheSoftTopEdge() {
+        let app = launch(["-AtumScriptedSubscriptions", "many", "-AtumUITestScrollEdgeProbe"])
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        XCTAssertTrue(element(app, "phone.model.row.nguyet-thuc").waitForExistence(timeout: 10))
+        assertSoftTopEdges("model-picker", in: app, probe: probeFolder, requiresScrollView: true)
+    }
+
     @MainActor
     func testThePickerListsEveryModelUnderItsProviderAndStagesAPickUntilSave() {
         let app = launch(["-AtumScriptedSubscriptions", "many"])

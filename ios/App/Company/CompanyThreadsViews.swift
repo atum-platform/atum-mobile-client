@@ -64,7 +64,7 @@ struct CompanyThreadPanelHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: Binding(
+            .atumSheet(item: Binding(
                 get: { coordinator.panel?.roomID == roomID ? coordinator.panel : nil },
                 set: { coordinator.panel = $0 })) { route in
                 CompanyThreadPanel(model: model, design: design, coordinator: coordinator, route: route)

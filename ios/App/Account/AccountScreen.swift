@@ -254,7 +254,7 @@ struct AccountScreen: View {
                 }
             }
         }
-        .sheet(isPresented: $founderDraftPresented) {
+        .atumSheet(isPresented: $founderDraftPresented) {
             if let draft = founderDraft {
                 FounderDraftSheet(design: design, draft: draft) {
                     founderDraftPresented = false
@@ -263,7 +263,7 @@ struct AccountScreen: View {
                 Color.clear.onAppear { founderDraftPresented = false }
             }
         }
-        .sheet(item: $recoverySheet, onDismiss: continueSignOutAfterKeySave) { sheet in
+        .atumSheet(item: $recoverySheet, onDismiss: continueSignOutAfterKeySave) { sheet in
             switch sheet {
             case .show:
                 RecoveryKeySheet(design: design, mode: .show,
@@ -284,12 +284,12 @@ struct AccountScreen: View {
                                      onDone: { recoverySheet = nil })
             }
         }
-        .sheet(isPresented: $securityPresented) {
+        .atumSheet(isPresented: $securityPresented) {
             if let security = actions.security {
                 SecuritySheet(design: design, actions: security)
             }
         }
-        .sheet(item: $unsavedKeyBeforeSignOut, onDismiss: continueSignOutAfterKeySave) { pending in
+        .atumSheet(item: $unsavedKeyBeforeSignOut, onDismiss: continueSignOutAfterKeySave) { pending in
             if let security = actions.security {
                 NavigationStack {
                     RecoveryKeySaveView(

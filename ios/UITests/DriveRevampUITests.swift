@@ -19,7 +19,8 @@ final class DriveRevampUITests: AtumUITestCase {
 
     @MainActor
     private func launchDrive(language: String = "en", dark: Bool = false,
-                             keep: Bool = false, empty: Bool = false) -> XCUIApplication {
+                             keep: Bool = false, empty: Bool = false,
+                             extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = AtumLaunchArguments.arguments(scenario: .homeRoster)
             + ["-AtumDebugDrive", "-AtumScriptedDrive",
@@ -28,6 +29,7 @@ final class DriveRevampUITests: AtumUITestCase {
                "-atum.appearance", dark ? "dark" : "light"]
             + (keep ? ["-AtumScriptedDriveKeep"] : [])
             + (empty ? ["-AtumScriptedDriveEmpty"] : [])
+            + extra
         app.launch()
         XCTAssertTrue(element(app, "drive.viewOptions").waitForExistence(timeout: 15), "Drive has no \u{2026}")
         // The "…" is mounted from the start (review r1), so a listing test
@@ -218,6 +220,26 @@ final class DriveRevampUITests: AtumUITestCase {
         XCTAssertFalse(item(app, "Budget 2026.xlsx").exists)
         field.typeText("zzz")
         XCTAssertTrue(element(app, "drive.search.empty").waitForExistence(timeout: 3))
+    }
+
+    /// HDR2: Drive's root, a pushed folder and the gallery sheet (a picture,
+    /// then a PDF in PDFKit's own scroll view) keep the soft top edge.
+    @MainActor
+    func testFolderAndGalleryKeepTheSoftTopEdge() {
+        let probe = TranscriptUITestCase.liveEvidence
+            .appendingPathComponent("probe/\(UUID().uuidString)", isDirectory: true)
+        let app = launchDrive(extra: Self.scrollEdgeProbeArguments(probe))
+        assertSoftTopEdges("drive-root", in: app, probe: probe)
+        item(app, "Photos").tap()
+        let sunrise = item(app, "Sunrise.jpg")
+        XCTAssertTrue(sunrise.waitForExistence(timeout: 5))
+        assertSoftTopEdges("drive-folder", in: app, probe: probe)
+        sunrise.tap()
+        XCTAssertTrue(element(app, "drive.gallery.image").waitForExistence(timeout: 10), "the preview did not open")
+        assertSoftTopEdges("drive-gallery-image", in: app, probe: probe)
+        turnPage(app, until: element(app, "drive.gallery.pdf"))
+        XCTAssertTrue(element(app, "drive.gallery.pdf").waitForExistence(timeout: 10))
+        assertSoftTopEdges("drive-gallery-pdf", in: app, probe: probe)
     }
 
     /// A picture opens the preview over the folder's pictures and PDFs; a

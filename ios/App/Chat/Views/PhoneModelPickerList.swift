@@ -237,7 +237,7 @@ struct PhoneModelPickerList: View {
             if saving { commitStarted = committing } else { settleCommit() }
         }
         .onChange(of: failedStatuses, initial: true) { _, next in announceFailures(next) }
-        .sheet(item: $connecting) { request in
+        .atumSheet(item: $connecting) { request in
             AccountPlanConnectSheet(design: design, request: request,
                                     makePoll: request.handoff ? nil : makeConnectionsPoll) { poll, request, announce in
                 await poll.follow(request) { landing in

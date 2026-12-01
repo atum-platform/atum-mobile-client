@@ -177,6 +177,13 @@ On the PR, the UI shards that cover this lane are `HomeShellUITests`
   system `UISearchBar`. It is visible while the first load runs, so the row
   does not jump when the catalog lands.
 
+## Follow-up: HDR2
+
+Sheets and covers are separate presentation hierarchies. Fifteen that did not
+reinstall `atumDesign` kept the hard edge. HDR2 routes every presentation
+through `atumSheet`/`atumFullScreenCover` and sets UIKit scroll views
+directly. See [hdr2-ledge-inventory.md](hdr2-ledge-inventory.md).
+
 ## Status
 
 These are local commits on `feat/hdr1-root-headers` and have not been pushed.
