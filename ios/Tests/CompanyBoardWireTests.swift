@@ -74,9 +74,9 @@ final class CompanyBoardWireTests: XCTestCase {
         XCTAssertEqual(page.boardID, Fixture.board)
         XCTAssertEqual(page.nextCursor, "abc_1")
         let shuffled = Fixture.pageJSON([Fixture.Card()], columns: #"["to_do","suggested","in_progress","blocked","done"]"#)
-        XCTAssertThrowsError(try NativeAPI.decode(CompanyBoardPage.self, from: Data(shuffled.utf8)))
+        XCTAssertThrowsError(try NativeAPI.decode(CompanyBoardListPage.self, from: Data(shuffled.utf8)))
         let twice = Fixture.pageJSON([Fixture.Card(), Fixture.Card()])
-        XCTAssertThrowsError(try NativeAPI.decode(CompanyBoardPage.self, from: Data(twice.utf8)))
+        XCTAssertThrowsError(try NativeAPI.decode(CompanyBoardListPage.self, from: Data(twice.utf8)))
     }
 
     func testHistoryKeepsTheChangedFieldsAndRefusesAnotherCard() throws {

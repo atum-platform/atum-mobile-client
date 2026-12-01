@@ -124,7 +124,7 @@ enum BoardFixture {
         try NativeAPI.decode(CompanyBoardCard.self, from: Data(cardJSON(card).utf8))
     }
 
-    static func decodePage(_ cards: [Card], next: String? = nil) throws -> CompanyBoardPage {
-        try NativeAPI.decode(CompanyBoardPage.self, from: Data(pageJSON(cards, next: next).utf8))
+    static func decodePage(_ cards: [Card], next: String? = nil) throws -> CompanyBoardListPage {
+        try NativeAPI.decode(CompanyBoardListPage.self, from: Data(pageJSON(cards, next: next).utf8))
     }
 }

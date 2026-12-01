@@ -236,7 +236,7 @@ import XCTest
 
 @MainActor
 private final class FakeBoardAPI: CompanyBoardAPI {
-    var pages = [String?: CompanyBoardPage]()
+    var pages = [String?: CompanyBoardListPage]()
     var cards = [String: CompanyBoardCard]()
     var activity: CompanyBoardActivityPage?
     var outcome: CompanyBoardCommandOutcome?
@@ -252,7 +252,7 @@ private final class FakeBoardAPI: CompanyBoardAPI {
     private(set) var commands: [(command: CompanyBoardCommand, profile: CompanyBoardProfile)] = []
 
     func companyBoardPage(companyID: String, cursor: String?, ownerMemberRef: String?,
-                          profile: CompanyBoardProfile) async throws -> (CompanyBoardPage, CompanyBoardProfile) {
+                          profile: CompanyBoardProfile) async throws -> (CompanyBoardListPage, CompanyBoardProfile) {
         listCalls.append((cursor, ownerMemberRef))
         if let failure { throw failure }
         guard let page = pages[cursor] else { throw CompanyBoardFailure.unavailable }

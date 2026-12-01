@@ -272,7 +272,7 @@ public struct CompanyBoardCard: Equatable, Sendable, Decodable, Identifiable {
 }
 
 /// A board page: the board and every card on it that this viewer may see.
-public struct CompanyBoardPage: Equatable, Sendable, Decodable {
+public struct CompanyBoardListPage: Equatable, Sendable, Decodable {
     public let companyID: String
     public let boardID: String
     public let revision: Int64
@@ -627,7 +627,7 @@ public protocol CompanyBoardAPI: AnyObject {
     /// One page of the board in the profile the caller asks for. The client falls
     /// back to `1` when the Shell refuses `1.1` and says which one answered.
     func companyBoardPage(companyID: String, cursor: String?, ownerMemberRef: String?,
-                          profile: CompanyBoardProfile) async throws -> (CompanyBoardPage, CompanyBoardProfile)
+                          profile: CompanyBoardProfile) async throws -> (CompanyBoardListPage, CompanyBoardProfile)
     func companyBoardCard(companyID: String, cardID: String,
                           profile: CompanyBoardProfile) async throws -> CompanyBoardCard
     func companyBoardActivity(companyID: String, cardID: String) async throws -> CompanyBoardActivityPage

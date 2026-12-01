@@ -74,10 +74,10 @@ final class ScriptedCompanyBoard: CompanyBoardAPI {
     // MARK: CompanyBoardAPI
 
     func companyBoardPage(companyID: String, cursor: String?, ownerMemberRef: String?,
-                          profile: CompanyBoardProfile) async throws -> (CompanyBoardPage, CompanyBoardProfile) {
+                          profile: CompanyBoardProfile) async throws -> (CompanyBoardListPage, CompanyBoardProfile) {
         let visible = cards.filter { ownerMemberRef == nil || $0.owners.contains(ownerMemberRef!) }
         let json = #"{"schemaVersion":1,"board":{"schemaVersion":1,"companyId":"\#(Self.companyID)","boardId":"\#(Self.boardID)","revision":7,"columns":["suggested","to_do","in_progress","blocked","done"]},"cards":[\#(visible.map(Self.json).joined(separator: ","))],"nextCursor":null}"#
-        return (try NativeAPI.decode(CompanyBoardPage.self, from: Data(json.utf8)), .v1_1)
+        return (try NativeAPI.decode(CompanyBoardListPage.self, from: Data(json.utf8)), .v1_1)
     }
 
     func companyBoardCard(companyID: String, cardID: String,

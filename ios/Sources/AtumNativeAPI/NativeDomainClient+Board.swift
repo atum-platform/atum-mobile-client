@@ -25,12 +25,12 @@ extension NativeDomainClient: CompanyBoardAPI {
     private static let boardFallbackStatuses: Set<Int> = [400, 406, 426]
 
     public func companyBoardPage(companyID: String, cursor: String?, ownerMemberRef: String?,
-                                 profile: CompanyBoardProfile) async throws -> (CompanyBoardPage, CompanyBoardProfile) {
+                                 profile: CompanyBoardProfile) async throws -> (CompanyBoardListPage, CompanyBoardProfile) {
         let answer = try await boardCall(companyID: companyID,
                                          route: .list(cursor: cursor, ownerMemberRef: ownerMemberRef),
                                          profile: profile, body: nil)
         guard answer.status == 200 else { throw CompanyBoardFailure(status: answer.status) }
-        let page = try boardDecode(CompanyBoardPage.self, answer.body)
+        let page = try boardDecode(CompanyBoardListPage.self, answer.body)
         guard page.companyID == companyID,
               page.cards.allSatisfy({ $0.belongs(toCompany: companyID, board: page.boardID) }),
               answer.profile == .v1_1 || page.cards.allSatisfy({ $0.priority == nil }) else {
