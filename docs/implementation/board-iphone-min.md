@@ -1,16 +1,17 @@
 # Company board on iPhone, first slice
 
-**Status: built on `feat/board-iphone-min`, local commits only. Not compiled with
-Xcode, not on a device, not live.** The package layer passes its unit tests on this
-Mac; the App target was type-checked with stand-in modules. The coordinator builds,
-runs the app tests and takes screenshots on the Mac mini (commands at the end).
+**Status: built on `feat/board-iphone-min` (draft PR #132), review round 2 fixes
+committed. Not compiled with Xcode, not on a device, not live.** The package layer
+passes its unit tests on this Mac at the package's macOS 13 target; the App target was
+type-checked with stand-in modules. The coordinator builds, runs the app tests and
+takes screenshots on the Mac mini (commands at the end).
 
 Authorization: owner, 2026-12-01, "go with your recommendations". Scope of this
 slice: view the board and its cards, change status, comment, assign to yourself.
 Creating and editing cards, dragging between columns and assigning other people or
 agents are the next phone slice. Agent assignment waits for the execution-assignment
-contract a parallel lane is adding (audit step 2D,
-`_research/company-board-cos-1201/AUDIT.md` §1 "Card lifecycle and client reach").
+contract a parallel lane is adding (the board audit's step 2D, "Card lifecycle and
+client reach").
 
 ## What the phone does now
 
@@ -20,13 +21,13 @@ contract a parallel lane is adding (audit step 2D,
 | Board view | One column per status (Suggested only while it has cards, then To do, In progress, Blocked, Done), paged sideways at 86% of the width, each column scrolling on its own. An empty column keeps an outlined slot (desktop's lane slot). |
 | List view | The same cards grouped by status in a plain list. |
 | Card tile / row | Title, then due date (danger colour when overdue), checklist progress, priority when not normal, and up to three owners' faces (+N). Faces are the app squircle inside Team Space. |
-| Card details (sheet) | Title, status, owner(s), due, priority, description, checklist (read-only), attachments (name and size), Discussion → "Open thread", and Activity (latest first, "Show all" toggle, desktop's words). |
+| Card details (sheet) | Title, status, owner(s), due, priority, description, checklist (read-only), Discussion → "Open thread", and Activity (latest first; "Show all N" only when N is all of it, else "Show more", which reads the older page). Attachments are hidden until the platform advertises an audience-safe projection (review round 2, P1-3). |
 | Change status | A menu with only the statuses the platform will accept for this viewer (below). A Suggested card shows Accept (primary) and the menu offers accepting into To do, In progress or Blocked. |
 | Assign to me | Shown only when the platform would take it (below). Sends owners, primary owner and participants together. |
 | Comment | Comments are the card's channel thread, as on the desktop: Discussion → Open thread closes the sheet and opens that channel with the thread on top (the existing `threads.open` route), where the thread composer posts the comment. |
-| Deep link | `https://atumplatform.com/#atum-board/<company>/<board>[/card/<card>]` (desktop `parseCompanyBoardLink`, already parsed and routed on the phone) now opens the board and the card's details. A linked card outside the list (for example hidden by Mine) is read on its own; one that is gone closes quietly. |
-| Revision safety | Every edit carries `expectedCardRevision`. A stale edit shows the card as it now stands with "This task changed. The latest version is shown." A `1` server's 409 (no card in the answer) reads the card again. |
-| Offline and errors | First read failed: "Board is unavailable." with "Check your connection and try again." when offline, and Retry. A later read failed with cards on screen: they stay, with "Not up to date · Retry". An edit with no answer: "Couldn't save the changes. Try again." with Retry, which sends the exact same command (same request id, same revision) so the platform replays instead of applying twice. Refused: "Could not complete that action. Try again."; a card that is gone leaves the board. Pull to refresh on both views and in the details. The board reloads on returning to the foreground. |
+| Deep link | `https://atumplatform.com/#atum-board/<company>/<board>[/card/<card>]` (desktop `parseCompanyBoardLink`, already parsed and routed on the phone) now opens the board and the card's details. A linked card outside the list (for example hidden by Mine) is read on its own and read again after every board read; one the platform refuses closes, one whose read times out keeps the link for the next read. |
+| Revision safety | Every edit carries `expectedCardRevision`. A stale edit shows the card as it now stands with "This task changed. The latest version is shown." A `1` server's 409 (no card in the answer) reads the card again; when that read does not finish the notice is "Not up to date" with Retry (which reads the card), never "the latest version is shown". Answers that finish out of order never take a card back to an older revision, and a removal the server confirmed wins over any read asked before it. |
+| Offline and errors | First read failed: "Board is unavailable." with "Check your connection and try again." when offline, and Retry. A later read failed with cards on screen: they stay, with "Not up to date · Retry". An edit with no answer or an ambiguous 503: "Couldn't save the changes. Try again." with Retry, which sends the exact same command (same request id, same revision) so the platform replays instead of applying twice. Refused: "Could not complete that action. Try again."; the card is then read again and leaves the board if it is no longer this viewer's. A refused board read (403/404) clears the board, the open card, its history and any queued edit; nothing refused is kept for offline reading. Pull to refresh on both views and in the details. The board reloads on returning to the foreground. |
 
 ### Permission rules (mirroring the platform)
 
@@ -36,13 +37,15 @@ From atum-platform `supabase/migrations/0324_company_master_board.sql`
 - A Suggested card is only accepted (into To do, In progress or Blocked), and only
   when the card says `canAccept`. Patching a Suggested card's status is refused by SQL.
 - An accepted card moves between To do, In progress, Blocked and Done when `canEdit`.
-- Done is offered only to the card's owners and to company owners/admins (SQL
-  completion authority). While the viewer's role is not known yet the phone offers it
-  and lets the platform decide, as the desktop does.
+- Done is offered only to the card's owners (its assignees, which the card itself
+  confirms) and to CONFIRMED company owners/admins (SQL completion authority). While
+  the viewer's role is not known yet, Done is not offered unless the viewer owns the
+  card (review round 2, P2-4).
 - Moving a card back to Suggested is not offered (SQL allows it only for Chief of
   Staff cards; left to the desktop).
 - Assign to me: needs `canEdit`, not already an owner, fewer than 20 owners; a member
-  may claim only a card nobody owns, owners/admins may add themselves to any card.
+  may claim only a card nobody owns; confirmed owners/admins may add themselves to
+  any card. An unknown role is treated as a member.
 
 ## Routes used (existing Shell routes only)
 
@@ -52,9 +55,9 @@ exactly as desktop `electron/matrix/company-board.ts`:
 
 | Call | Route |
 | --- | --- |
-| Board | `GET /companies/{id}/board?due=all&includeArchived=false&limit=100[&cursor][&ownerMemberRef]` (follows `nextCursor`, at most 10 pages) |
+| Board | `GET /companies/{id}/board?due=all&includeArchived=false&limit=100[&cursor][&ownerMemberRef]` (follows `nextCursor`, 10 pages per read, all of one board revision and one profile; past the cap "Show more" continues) |
 | One card | `GET /companies/{id}/board/cards/{cardId}` |
-| History (1.1 only) | `GET /companies/{id}/board/cards/{cardId}/activity?limit=100` |
+| History (1.1 only) | `GET /companies/{id}/board/cards/{cardId}/activity?limit=100[&cursor]` |
 | Edit | `POST /companies/{id}/board/commands`: `patch` with `status`, `accept` with `status`, `patch` with `owners`+`primaryOwner`+`participants` |
 
 Not called in this slice: create, title/description/due/priority/project edits,
@@ -112,7 +115,64 @@ checklist and attachment edits, archive, undo, search, `/board/revision` polling
    43-character member refs (needed by the strict board decoding); nothing changes
    without the flag.
 
-## Verification on this Mac (no xcodebuild, disk ~5 GiB)
+## Review round 2 (cross-family review of `6ddd08ee`)
+
+The review's verdict was "don't ship": seven findings. Each is resolved below with a
+behaviour test (store tests use a fake client whose calls can be held and released, so
+answers finish out of order; a mutation run that removed the revision fence failed
+three of them, which shows the hold is real).
+
+| Finding | Resolution | Tests |
+| --- | --- | --- |
+| P1-1 board data kept after access is refused | `CompanyBoardFailure.isRefusal` (403/404) is DEFINITIVE; everything else is transient. A refused board read clears cards, linked cards, history, the queued edit, notices and paging, and bumps an epoch so answers still in flight are dropped. A refused card or history read evicts that card and its history and adds it to `refused`; the page closes the sheet and the link. A card on another board counts as refused. The open (focused) card is the only linked card kept across reads, and every board read reads it again under the new scope; the page reloads when the viewer's member or role changes. Offline retention stays for transient failures. | `testABoardRefusalClearsTheBoardTheOpenCardItsHistoryAndAQueuedEdit`, `testARefusedCardOrHistoryReadEvictsThatCard`, `testTheOpenLinkedCardIsReadAgainWithEachBoardReadAndOthersAreDropped`, `testARefusalFencesAReadStillInFlight`, `testAFirstFailureShowsTheBoardUnavailableAndALaterOneMarksItStale` |
+| P1-2 SwiftPM macOS 13 availability | `CompanyBoardStoreTests` carries `@available(macOS 14.0, *)` like `AgentPetProjectionTests`. The board sources and all four board test files now compile with `-target arm64-apple-macosx13.0` (the package's platform). | build at macOS 13 (below) |
+| P1-3 attachment metadata (platform dependency) | Hidden on the phone. `CompanyBoardFeatures.attachmentMetadata` (default off) gates `CompanyBoardPolicy.visibleAttachments`; the details sheet shows no names or sizes. The wire still decodes attachments strictly. When the platform enforces an audience-safe projection and advertises it in its capability answer, that answer sets the flag; nothing else on the phone changes. The platform fix itself (reads, writes, existing attachments and history) is the platform's, not this branch's. | `testAttachmentMetadataStaysHiddenUntilThePlatformSaysItIsAudienceSafe` |
+| P2-4 Done and the manager override on an unknown role | `viewer.manages == true` (confirmed) or the viewer among the card's owners for Done; `manages == true` or an unowned card for Assign to me. | `testDoneIsForTheCardsOwnersAndCompanyManagers`, `testAssignToMeFollowsThePlatformsOwnerRule` |
+| P2-5 concurrent answers restoring older revisions | Every list, card, history and edit answer is fenced: epoch (no refusal since asked), never an older card revision than shown, a server-confirmed removal (404, archive, refusal) wins over reads asked before it, and history answers are sequenced per card. | `testAnOlderListAnswerDoesNotUndoANewerEdit`, `testAnOlderCardAnswerDoesNotUndoANewerEdit`, `testAConfirmedRemovalWinsOverAnOlderRead`, `testAnOlderHistoryAnswerDoesNotReplaceANewerOne` |
+| P2-6 paging consistency | Desktop `listCompleteCompanyBoard` rules: same board, revision and profile on every page, no card twice, no repeated cursor. A board that changes between pages is read again once from the start; a second drift is a transient failure (nothing mixed is shown). Past 10 pages the board says so with "Show more" (`hasMore`, `loadMore()` continues the same revision). History: "Show all N" only when N is everything; otherwise "Show more" reads the next cursor. | `testABoardThatChangesBetweenPagesIsReadAgainFromTheStart`, `testAMixedSnapshotIsNeverShown`, `testABoardPastThePageCapSaysSoAndContinues`, `testHistoryWithOlderEventsSaysSoAndReadsThem` |
+| P2-7 conflict and retry feedback | A conflict whose follow-up read does not finish shows "Not up to date" with Retry (reads the card), not "the latest version is shown"; a conflict on a refused card says it is gone. An ambiguous 503 keeps the exact pending command (same request id) like a lost answer. A command 403 reads the card to learn whether it is still visible. A deep link is cleared only on a refusal, never on a timeout (`refreshCard` returns `found` / `refused` / `unreachable`). | `testAConflictWhoseReadFailsSaysTheCardIsNotUpToDateAndTryAgainReadsIt`, `testAConflictOnARefusedCardSaysItIsGone`, `testAnAmbiguous503KeepsTheExactPendingEdit`, `testAGoneCardLeavesTheBoardAndARefusalIsShown`, `testALinkedCardOutsideTheListIsReadAndKept` |
+
+Also from the review: the record no longer points at a local research path, and its
+status names the tracked branch. Not addressed here (recorded for the next slice): the
+200-with-legacy-shape fallback for mixed-version Shells, real-Shell fixtures (non-empty
+provenance), and a staging round that posts a reply through "Open thread".
+
+New words: none. "Show more" reuses the exported desktop word
+`shared.matrix-agent-desk-copy.matrixAgentDeskCopy.more`; "Not up to date" is the
+board's own `boardStale`.
+
+### Round 2 verification on this Mac (no xcodebuild; disk ~3.5 GiB free)
+
+| Check | Result |
+| --- | --- |
+| AtumChat + AtumNativeAPI as dylibs and the board test files (`CompanyBoard*.swift`, `OwnerTimeZoneTests`, `PhoneRegistryTransportTests`) as an xctest bundle, all with `-target arm64-apple-macosx13.0` (the package platform), run with `xcrun xctest` | 65 tests, 0 failures (16 new, 6 changed) |
+| Mutation: revision fence removed from the store | 3 failures (the out-of-order tests), fence restored |
+| App type-check with stand-in modules (round 1 `swiftc -typecheck` setup, iOS 26 simulator SDK, Swift 6, `-D DEBUG`) | No diagnostics in `CompanyBoardViews.swift`, `CompanyBoardCopy.swift`, `CompanyWorkspaceViews.swift` or `ScriptedCompanyBoard.swift`; only the pre-existing Matrix SDK stand-in noise in untouched files |
+| Full `swift test --package-path ios -j 2` | NOT run here: ~3.5 GiB free disk, shared with other lanes; run it on the mini or let public CI run it (it is the `public-client.yml` package step) |
+
+Commands (scratch paths are examples):
+
+```bash
+SDK="$(xcrun --show-sdk-path)"; T=arm64-apple-macosx13.0; O=/tmp/board13
+FW="$(xcrun --show-sdk-platform-path)/Developer/Library/Frameworks"
+LIB="$(xcrun --show-sdk-platform-path)/Developer/usr/lib"
+xcrun swiftc -sdk "$SDK" -target $T -swift-version 5 -enable-testing -emit-library -emit-module \
+  -module-name AtumChat -parse-as-library -o $O/libAtumChat.dylib -emit-module-path $O/AtumChat.swiftmodule \
+  -Xlinker -install_name -Xlinker @rpath/libAtumChat.dylib $(find ios/Sources/AtumChat -name '*.swift')
+xcrun swiftc -sdk "$SDK" -target $T -swift-version 5 -enable-testing -emit-library -emit-module \
+  -module-name AtumNativeAPI -parse-as-library -I $O -L $O -lAtumChat -o $O/libAtumNativeAPI.dylib \
+  -emit-module-path $O/AtumNativeAPI.swiftmodule -Xlinker -install_name -Xlinker @rpath/libAtumNativeAPI.dylib \
+  $(find ios/Sources/AtumNativeAPI -name '*.swift')
+mkdir -p $O/BoardTests.xctest/Contents/MacOS
+xcrun swiftc -sdk "$SDK" -target $T -swift-version 5 -enable-testing -module-name BoardTests -I $O -L $O \
+  -lAtumChat -lAtumNativeAPI -F "$FW" -I "$LIB" -L "$LIB" -framework XCTest -Xlinker -bundle \
+  -Xlinker -rpath -Xlinker $O -Xlinker -rpath -Xlinker "$FW" -Xlinker -rpath -Xlinker "$LIB" \
+  -o $O/BoardTests.xctest/Contents/MacOS/BoardTests \
+  ios/Tests/CompanyBoard*.swift ios/Tests/OwnerTimeZoneTests.swift ios/Tests/PhoneRegistryTransportTests.swift
+xcrun xctest $O/BoardTests.xctest
+```
+
+## Verification on this Mac, round 1 (no xcodebuild, disk ~5 GiB)
 
 | Check | Result |
 | --- | --- |
@@ -141,6 +201,8 @@ xcrun swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64
 ## For the coordinator on the mini
 
 ```bash
+# The standard package suite exactly as public CI runs it (macOS 13 package target):
+swift test --package-path ios -j 2
 cd ios
 # Package suites (wire, policy, routes, view model):
 swift test --filter 'CompanyBoard'
