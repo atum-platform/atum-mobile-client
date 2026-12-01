@@ -21,7 +21,9 @@ Branch `feat/widget-snapshot` starts at client revision `cf8f9489`. W1 defines t
 
 ## Verification
 
-The default SwiftPM build attempts were interrupted under host swap pressure. A serial run with the native SwiftPM build engine is in progress at this checkpoint.
+Source checkpoint `9cf655ab`. Swift parsing passed for all six W1 Swift files. The public guard exited 0 on the source checkpoint.
+
+The default and serial SwiftPM runs of `ios` were interrupted during build preparation or compilation after the host began swapping heavily. A separate scratch harness using the W1 sources, their storage helpers, and the 22 test cases stalled while preparing its manifest. Zero XCTest cases ran in these attempts. The on-host test result is pending.
 
 ```sh
 TMPDIR="$PWD/.build/tmp" swift test --package-path ios --cache-path "$SWIFTPM_CACHE" \
