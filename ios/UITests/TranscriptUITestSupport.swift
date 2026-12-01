@@ -766,10 +766,36 @@ class TranscriptUITestCase: AtumUITestCase {
             return false
         }
         let underEdge = frame.minY < top || frame.maxY > bottom
-        let ignored = underEdge || emojiOnly
-        print("MEASURE audit.contrast \(ignored ? "ignored" : "FAILED") \(underEdge ? "edge" : emojiOnly ? "emoji" : "") \(label) \(frame)"
+        let underTopEdge = !underEdge && !inChat
+            && self.isUnderTopScrollEdge(frame, identifier: element?.identifier ?? "", app)
+        let ignored = underEdge || underTopEdge || emojiOnly
+        let reason = underEdge ? "edge" : underTopEdge ? "top-edge" : emojiOnly ? "emoji" : ""
+        print("MEASURE audit.contrast \(ignored ? "ignored" : "FAILED") \(reason) \(label) \(frame)"
               + (ignored ? "" : " | \(issue.detailedDescription) | top \(top) bottom \(bottom)"))
         return ignored
+    }
+
+    /// HDR1: every scroll view has the system soft top scroll edge
+    /// (`atumDesign`), and content scrolls beneath a root's header row
+    /// (`phone.rootHeader`, Home, Store and Drive) and beneath a navigation
+    /// bar, where the edge fades it by design (the chat's top rule above,
+    /// generalised). The hard edge used to hide that content behind an opaque
+    /// band; the owner's rule is to fix the audit, not to bring the band
+    /// back. Content that reaches above the lowest of those bars is under
+    /// the edge. The header's and the bars' own identified controls (the
+    /// search field, the balance, the "…", Cancel) are read there and still
+    /// fail.
+    @MainActor
+    func isUnderTopScrollEdge(_ frame: CGRect, identifier: String, _ app: XCUIApplication) -> Bool {
+        let header = element(app, "phone.rootHeader")
+        var chrome = app.navigationBars.allElementsBoundByIndex.map(\.frame)
+        if header.exists { chrome.append(header.frame) }
+        guard let edge = chrome.filter({ !$0.isEmpty }).map(\.maxY).max(), frame.minY < edge else { return false }
+        guard !identifier.isEmpty else { return true }
+        if header.exists, header.descendants(matching: .any).matching(identifier: identifier).count > 0 {
+            return false
+        }
+        return app.navigationBars.descendants(matching: .any).matching(identifier: identifier).count == 0
     }
 
     /// Plan §0.2 and U: words the chat must never show.
