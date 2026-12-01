@@ -372,6 +372,13 @@ final class DriveRevampUITests: AtumUITestCase {
         XCTAssertTrue(element(app, "drive.search.scope").waitForExistence(timeout: 3))
         Thread.sleep(forTimeInterval: 0.6)
         keepScreenshot(prefix + "-5-search", of: app)
+        // SMALL1: Return ends editing as Cancel does; the query and its
+        // results stay, so Cancel is still there to end the search.
+        field.typeText("\n")
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == false"),
+                                                 object: field)
+        XCTAssertEqual(XCTWaiter().wait(for: [returned], timeout: 5), .completed, "Return left the keyboard up")
+        XCTAssertEqual(field.value as? String, "report", "Return kept the query")
         // HDR1: the root header row ends search with Cancel, as Home does.
         let close = app.buttons.matching(identifier: "drive.search.cancel").firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 2), "no search Cancel")

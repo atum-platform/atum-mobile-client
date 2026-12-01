@@ -63,6 +63,11 @@ public enum PhoneModelPickerCatalog {
         public let isUnavailable: Bool
         /// The row cannot be tapped (unavailable, read-only, or not named yet).
         public let isDisabled: Bool
+        /// An announced model that is not served yet ("Coming soon"). SMALL1:
+        /// never listed (`listed(_:)`).
+        public let isComingSoon: Bool
+        /// The account's own saved choice, even while its plan cannot run it.
+        public let isSavedChoice: Bool
 
         public var id: String { key }
 
@@ -78,6 +83,8 @@ public enum PhoneModelPickerCatalog {
             isApplied = row.selected
             isUnavailable = row.unavailable != nil && !row.selected
             isDisabled = row.namePending || (!row.selectable && !row.selected)
+            isComingSoon = row.model == ManagedModelLineup.announcedID || row.tagline == .flagship
+            isSavedChoice = row.selected || row.isSavedChoice
         }
 
         public init(work row: PhoneModelPickerProjection.WorkRow) {
@@ -92,6 +99,10 @@ public enum PhoneModelPickerCatalog {
             isApplied = row.selected
             isUnavailable = !row.selectable && !row.selected
             isDisabled = !row.selectable && !row.selected
+            isComingSoon = false
+            // `workRows` adds an unselectable row only for the saved selection
+            // its catalog no longer lists.
+            isSavedChoice = row.selected || !row.selectable
         }
     }
 
@@ -116,6 +127,15 @@ public enum PhoneModelPickerCatalog {
     }
 
     // MARK: Search, favorites, visibility
+
+    /// SMALL1 (coordinator decision, 1 Dec 2026; App Store 2.1/2.3): the
+    /// picker lists only models a person can choose. An announced model
+    /// ("Coming soon") and a model marked unavailable are not listed, for
+    /// every account. The account's own saved choice stays, so the picker
+    /// still shows what the chip names and why it cannot answer now.
+    public static func listed(_ entries: [Entry]) -> [Entry] {
+        entries.filter { !$0.isComingSoon && (!$0.isUnavailable || $0.isSavedChoice) }
+    }
 
     /// `favoritesFirst` (`thread-settings-sheet-state.ts:8-18`): starred models
     /// first, each half in catalog order.

@@ -160,3 +160,6 @@ Live checks still open, on device:
 
 - 1 Dec (coordinator): hosted lane check 46559390295 failed to compile `HomeChatsSearchUITests` (missing `import AtumChat` for `ScriptedScenarios`). Added the import; no other change.
 - 1 Dec (coordinator): re-check 46566697639 hit "unable to type-check this expression in reasonable time" in the HomeScreen modifier chain (`HomeScreen.swift:656`). The badge task body and the search-tab change moved into `updateAppIconBadge()` and `searchTabChanged(from:to:)`; behaviour is unchanged.
+- 1 Dec (SMALL1): the Unread filter's home is now a pair of quick chips
+  (Unread, Favourites) on the empty Chats tab; see
+  `docs/plans/small1-ux-decisions.md`.

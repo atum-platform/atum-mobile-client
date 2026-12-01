@@ -133,6 +133,31 @@ enum HomeChatsSearchPolicy {
         return (Array(items.prefix(limit)), true)
     }
 
+    /// SMALL1 (coordinator decision, 1 Dec 2026): the S16 list filters that
+    /// lost their home with the funnel, as quick chips on the Chats tab's
+    /// empty state. All is the chips being off, so it has no chip.
+    static let quickFilters: [ChatRoomListFilter] = [.unread, .favourites]
+
+    /// The chips drawn: a filter with something to show (desktop offers only
+    /// those, `ChatRoomListFilter.available`), and the chosen one even once
+    /// it empties, so a tap can always turn it off.
+    static func quickFilterChips(_ rows: [HomeRow], selected: ChatRoomListFilter?) -> [ChatRoomListFilter] {
+        let available = ChatRoomListFilter.available(in: rows.map(\.filterRow))
+        return quickFilters.filter { available.contains($0) || $0 == selected }
+    }
+
+    /// A tap on a chip chooses it; a tap on the chosen chip clears it.
+    static func toggled(_ selected: ChatRoomListFilter?, tapping filter: ChatRoomListFilter) -> ChatRoomListFilter? {
+        selected == filter ? nil : filter
+    }
+
+    /// The chats a chip shows, in roster order (assistants first, as the
+    /// roster draws them), through the same S16 rule the funnel used.
+    static func quickFiltered(_ rows: [HomeRow], by filter: ChatRoomListFilter) -> [HomeRow] {
+        let found = rows.filter { filter.includes($0.filterRow) }
+        return found.filter(\.kind.isAssistant) + found.filter { !$0.kind.isAssistant }
+    }
+
     /// Leaving Messages while it searches this device goes back to plain
     /// search (which clears the field): a private term never stays where the
     /// other tabs would match it against the roster and remote sources.
@@ -202,6 +227,51 @@ struct HomeChatsSearchTabBar: View {
         .motion(.quick, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("home.search.tab.\(tab.rawValue)")
+    }
+}
+
+/// SMALL1: the Unread and Favourites quick chips at the top of the Chats
+/// tab's empty state. Each is a capsule like the tab bar's segments: the
+/// Kit's quiet fill at rest, its selection fill while chosen, read as a
+/// selected button. A tap chooses one; a tap on the chosen chip clears it.
+struct HomeChatsSearchQuickFilters: View {
+    let design: LiveDesign
+    let filters: [ChatRoomListFilter]
+    let selected: ChatRoomListFilter?
+    let title: (ChatRoomListFilter) -> String
+    let tap: (ChatRoomListFilter) -> Void
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: atum.kit.space(.s2)) {
+                ForEach(filters, id: \.self) { chip($0) }
+            }
+            .padding(.horizontal, atum.kit.space(.s4))
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home.search.filters")
+    }
+
+    private func chip(_ filter: ChatRoomListFilter) -> some View {
+        let isOn = filter == selected
+        return Button { tap(filter) } label: {
+            Text(verbatim: title(filter))
+                .font(.subheadline.weight(isOn ? .semibold : .regular))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, atum.kit.space(.s4))
+                .frame(minHeight: 44)
+                .background(atum.kitColor(isOn ? .fillSelected : .fillQuiet, scheme: scheme), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(atum.color(isOn ? .ink : .muted, scheme: scheme))
+        .motion(.quick, value: isOn)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityIdentifier("home.search.filter.\(filter.rawValue)")
     }
 }
 

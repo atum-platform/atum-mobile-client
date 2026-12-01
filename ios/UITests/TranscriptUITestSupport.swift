@@ -163,13 +163,14 @@ class TranscriptUITestCase: AtumUITestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    /// Team Space's company switcher: the open company's logo leading the bar,
-    /// named by the company (owner decision 4; it replaced the title menu when
-    /// screen titles left the phone, owner 29 Nov 2026).
+    /// Team Space's company switcher: the open company's logo leading the
+    /// root header row (SMALL1; it led the bar before), named by the company
+    /// (owner decision 4; it replaced the title menu when screen titles left
+    /// the phone, owner 29 Nov 2026).
     @MainActor func companyTitle(_ app: XCUIApplication, _ company: String) -> XCUIElement {
         // The open company's name is the switcher's label, so "Studio" does
         // not match while Anka is open.
-        app.navigationBars.buttons.matching(NSPredicate(
+        element(app, "phone.rootHeader").buttons.matching(NSPredicate(
             format: "identifier == 'company.switcher' AND label BEGINSWITH %@", company)).firstMatch
     }
 

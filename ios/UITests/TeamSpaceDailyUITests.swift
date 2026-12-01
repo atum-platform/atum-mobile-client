@@ -29,6 +29,51 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
         return target.exists && target.isHittable
     }
 
+    /// SMALL1 (coordinator decision, 1 Dec 2026): the Team Space root uses
+    /// HDR1's one root row. The company switcher, the search field, the page
+    /// menu, Activity and "…" share one row, with no navigation bar and no
+    /// search drawer under it. Focus swaps the switcher and menus for Cancel;
+    /// Return ends editing. A pushed channel keeps the system bar and Back.
+    @MainActor
+    func testTeamSpaceRootHasOneHeaderRowAndPushedScreensKeepBack() {
+        let app = launchWorkplace()
+        let header = element(app, "phone.rootHeader")
+        XCTAssertTrue(header.waitForExistence(timeout: 5), boundedHierarchy(app))
+        let field = element(app, "company.search")
+        let pieces = [companyTitle(app, "Anka"), field, companyViewMenu(app),
+                      app.buttons.matching(identifier: "company.activity.open").firstMatch,
+                      app.buttons.matching(identifier: "company.menu").firstMatch]
+        for piece in pieces {
+            XCTAssertTrue(piece.waitForExistence(timeout: 3), boundedHierarchy(app))
+            XCTAssertEqual(piece.frame.midY, field.frame.midY, accuracy: 6,
+                           "\(piece.identifier) is not on the search field's row")
+        }
+        XCTAssertFalse(app.navigationBars.buttons.matching(identifier: "company.switcher").firstMatch.exists,
+                       "the switcher left the navigation bar")
+        XCTAssertEqual(app.searchFields.count, 0, "no search drawer under the row")
+        keepScreenshot("small1-team-space-header", of: app)
+
+        // Focus: Cancel replaces the switcher and the menus, as on Home.
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        field.tap()
+        let cancel = element(app, "company.search.cancel")
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(waitFor(3) { !self.companyTitle(app, "Anka").exists }, "the switcher stayed while searching")
+        // Return (nothing typed) ends editing: the keyboard goes and the row comes back.
+        field.typeText("\n")
+        XCTAssertTrue(waitFor(3) { !focused.evaluate(with: field) }, "Return left the keyboard up")
+        XCTAssertTrue(waitFor(3) { self.companyTitle(app, "Anka").exists && !cancel.exists }, boundedHierarchy(app))
+
+        // A pushed channel keeps the system bar and its Back.
+        let general = app.buttons.matching(identifier: "company.channel.general").firstMatch
+        XCTAssertTrue(general.waitForExistence(timeout: 3), boundedHierarchy(app))
+        general.tap()
+        XCTAssertTrue(element(app, "teamSpace.scripted.destination").waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 3), "a pushed screen lost its bar")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(waitFor(3) { header.exists && general.exists }, "Back did not return to the root row")
+    }
+
     /// REL-B1 (App Store 1.0): an account without beta features has no Team
     /// Space tab. A route to Team Space (`-AtumDebugTeamSpace` selects it as
     /// a link would) stays on Chats; no "Coming soon" page or workspace shows.

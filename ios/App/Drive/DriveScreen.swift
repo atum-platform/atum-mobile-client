@@ -77,18 +77,15 @@ struct DriveScreen: View {
     }
 }
 
-/// The root header's "…": plain, ink, on Home's 44 pt glass circle.
+/// The root header's "…": plain, ink, on Home's 44 pt glass circle
+/// (`PhoneRootHeaderGlass`).
 private struct DriveRootMenuGlass: ViewModifier {
     let design: LiveDesign
     let enabled: Bool
-    @Environment(\.colorScheme) private var scheme
 
     @ViewBuilder func body(content: Content) -> some View {
         if enabled {
-            content
-                .buttonStyle(.plain)
-                .foregroundStyle(AtumVisualSystem(design: design).color(.ink, scheme: scheme))
-                .modifier(LiveGlass(design: design, radius: 22))
+            content.modifier(PhoneRootHeaderGlass(design: design))
         } else {
             content
         }

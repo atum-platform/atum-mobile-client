@@ -263,12 +263,13 @@ struct PhoneModelPickerList: View {
     }
 
     /// Every model as a T3 `ModelOption`: the cloud rows in catalog order,
-    /// then the Work rows.
+    /// then the Work rows. Coming-soon and unavailable models are not listed
+    /// (SMALL1, `PhoneModelPickerCatalog.listed`).
     private var entries: [Entry] {
         let catalog = self.catalog
         let cloud = catalog.rows.map { Entry(row: $0, label: shownName($0), subtitle: subtitle($0)) }
-        guard work != nil else { return cloud }
-        return cloud + catalog.work.map(Entry.init(work:))
+        guard work != nil else { return PhoneModelPickerCatalog.listed(cloud) }
+        return PhoneModelPickerCatalog.listed(cloud + catalog.work.map(Entry.init(work:)))
     }
 
     private var groups: [PhoneModelPickerCatalog.ProviderGroup] {
