@@ -45,6 +45,9 @@ struct ChatScreen: View {
     var teamSpaceChat = false
     var infoActions = ChatInfoActions()
     var appBot: AppBotPresentation? = nil
+    /// Reads the app's manifest for the composer's `+` while this app chat is
+    /// open, retrying a failed read (desktop `useAppBotComposerActions`).
+    var loadAppBotComposerActions: (@MainActor @Sendable () async -> Void)? = nil
     var appBotCatalog = AppBotCatalogPresentation.empty
     var onOpenAppBot: @MainActor @Sendable (String) -> Void = { _ in }
     /// A tapped `#atum-board/…` link: Team space → that company → Board (and card).
@@ -384,6 +387,10 @@ struct ChatScreen: View {
                     appBotPresenter.continueRequest = nil
                 }
                 .atumDesign(design)
+            }
+            .task(id: appBot) {
+                guard appBot != nil else { return }
+                await loadAppBotComposerActions?()
             }
             .task(id: appBotProjection) {
                 let projected = await Task.detached(priority: .userInitiated) {

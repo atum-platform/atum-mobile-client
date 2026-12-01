@@ -1079,6 +1079,7 @@ struct AppRoot: View {
                     roomPins: groupThreads.panelPins(roomID: roomID)
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
+                loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
                 appBotCatalog: model.appBotCatalogPresentation(),
                 onOpenAppBot: { router.open(app: $0) },
                 // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
