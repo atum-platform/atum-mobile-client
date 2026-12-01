@@ -117,6 +117,43 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
         return number.doubleValue == 1
     }
 
+    /// Desktop `matrixLatestAnswerFallback` (`matrix-subscription-fallback.ts`
+    /// :201), for the composer chip: the fallback that answered `agent`'s
+    /// latest reply, or nil once a later reply came from the chosen plan.
+    /// Reads the raw transcript (the notice follows its answer) or a folded
+    /// one (the answer carries `answeredByFallback`). Working lines, deleted
+    /// messages and rows that are not event content are not replies and are
+    /// skipped; my own items and other senders are never read.
+    public static func latestAnswer<Items: BidirectionalCollection>(_ items: Items, agent: String?) -> Self?
+        where Items.Element == ChatItem {
+        guard let agent else { return nil }
+        // Scanning back from the end, a notice is seen before the answer it replies to.
+        var notices: [String: ChatSubscriptionFallback] = [:]
+        for item in items.reversed() {
+            guard !item.isOwn, item.sender == agent else { continue }
+            if let fallback = item.subscriptionFallback {
+                if let replyTo = item.replyTo, notices[replyTo] == nil { notices[replyTo] = fallback }
+                continue
+            }
+            guard item.kind.isEventContent, !item.isProgressLine, !item.isRedacted, !item.redactedAsEndedTurn
+            else { continue }
+            return item.answeredByFallback ?? item.eventID.flatMap { notices[$0] }
+        }
+        return nil
+    }
+
+    /// Desktop `workRelayFallbackReason` (`relay-view.ts`) for this notice's
+    /// reason: how the composer chip says why a Mac plan fell back.
+    public var relayReason: RelayTurnChrome.FallbackReason {
+        switch reason {
+        case .offline, .timeout: .macOff
+        case .consentOff: .consentOff
+        case .switchOff: .switchOff
+        case .rateLimited: .limit
+        case .refused, .grantInvalid, .unattended: .other
+        }
+    }
+
     /// Desktop `matrixFoldSubscriptionFallbacks`: a fallback notice is never a
     /// row of its own. Each one marks the answer it replies to (same sender,
     /// already in view), which draws the line; a notice whose answer is not in

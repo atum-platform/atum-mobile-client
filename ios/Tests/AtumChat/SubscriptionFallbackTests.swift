@@ -137,4 +137,50 @@ final class SubscriptionFallbackTests: XCTestCase {
         let items = [F.mine("q"), F.text("a", from: F.agent, replyTo: "$q"), F.notice("x", from: F.agent)]
         XCTAssertEqual(ChatSubscriptionFallback.fold(items), items)
     }
+
+    // MARK: Desktop `matrixLatestAnswerFallback` (the composer chip)
+
+    func testTheLatestAnswerFallbackReadsRawOrFoldedTranscripts() {
+        let items = [F.mine("q"), F.text("a", from: F.agent, replyTo: "$q"),
+                     fallbackNotice("n", from: F.agent, replyTo: "$a")]
+        XCTAssertEqual(ChatSubscriptionFallback.latestAnswer(items, agent: F.agent)?.reason, .offline)
+        let folded = Projection.rows(items, context: F.assistantRoom(), options: .s1).map(\.item)
+        XCTAssertEqual(ChatSubscriptionFallback.latestAnswer(folded, agent: F.agent)?.plan, .chatGPT)
+        XCTAssertNil(ChatSubscriptionFallback.latestAnswer(items, agent: nil))
+    }
+
+    func testALaterAnswerFromThePlanClearsIt() {
+        let items = [F.text("a", from: F.agent), fallbackNotice("n", from: F.agent, replyTo: "$a"),
+                     F.mine("q2"), F.text("b", from: F.agent, replyTo: "$q2")]
+        XCTAssertNil(ChatSubscriptionFallback.latestAnswer(items, agent: F.agent))
+    }
+
+    func testWorkingLinesDeletionsOwnItemsAndOtherSendersAreNotReplies() {
+        var working = F.notice("w", from: F.agent)
+        working.progress = ChatProgress(phase: .working)
+        var deleted = F.text("d", from: F.agent)
+        deleted.kind = .placeholder(.redacted)
+        var ended = F.text("e", from: F.agent)
+        ended.redactedAsEndedTurn = true
+        let items = [F.text("a", from: F.agent), fallbackNotice("n", from: F.agent, replyTo: "$a"),
+                     working, deleted, ended, F.mine("q"), F.text("o", from: F.other), F.divider("day")]
+        XCTAssertEqual(ChatSubscriptionFallback.latestAnswer(items, agent: F.agent)?.reason, .offline)
+    }
+
+    func testANoticeForAnOlderAnswerDoesNotWarnAboutTheLatest() {
+        let items = [F.text("a", from: F.agent), F.text("b", from: F.agent),
+                     fallbackNotice("n", from: F.agent, replyTo: "$a")]
+        XCTAssertNil(ChatSubscriptionFallback.latestAnswer(items, agent: F.agent))
+    }
+
+    func testTheRelayReasonIsDesktopsWorkRelayFallbackReason() {
+        let expected: [ChatSubscriptionFallback.Reason: RelayTurnChrome.FallbackReason] = [
+            .offline: .macOff, .timeout: .macOff, .consentOff: .consentOff, .switchOff: .switchOff,
+            .rateLimited: .limit, .refused: .other, .grantInvalid: .other, .unattended: .other,
+        ]
+        for reason in ChatSubscriptionFallback.Reason.allCases {
+            XCTAssertEqual(ChatSubscriptionFallback(plan: .claude, reason: reason, servedBy: "m").relayReason,
+                           expected[reason], "\(reason)")
+        }
+    }
 }

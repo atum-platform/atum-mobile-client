@@ -1087,7 +1087,8 @@ struct ScriptedChatHost: View {
     /// Mac, Claude and Antigravity connected nowhere. Without the flag the
     /// picker has no registry and offers no Connect entry. `work` (W4-X2) also
     /// has Claude connected on that Mac, so the picker draws its Work models
-    /// read-only with the hand-off to the Mac. Synthetic data.
+    /// read-only, each with desktop's `planReadReason` (relay-honest r2: no
+    /// hand-off line). Synthetic data.
     static let connectionsFlag = "-AtumScriptedConnections"
     private static let scriptedConnectionsDemo: String? = {
         let arguments = ProcessInfo.processInfo.arguments

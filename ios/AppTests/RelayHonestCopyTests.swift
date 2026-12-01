@@ -64,7 +64,7 @@ final class RelayHonestCopyTests: XCTestCase {
     }
 
     /// The Mac plans' rows say loading while the Work read is pending and the
-    /// desktop's unreachable words once it failed (or with no Work read).
+    /// desktop's unreachable words with no Work read.
     func testThePlanReadReasonIsTheDesktopsWords() throws {
         let copy = try AtumCopy()
         for (locale, expected) in Self.desktop where copy.locales.contains(locale) {
@@ -83,8 +83,69 @@ final class RelayHonestCopyTests: XCTestCase {
             PhoneModelPickerProjection.workPlanReadReason(readsWork: reads, eligibility: state).map { copy.unavailable($0) }
         }
         XCTAssertEqual(reason(true, .loading), copy.text(.modelsLoading))
-        XCTAssertEqual(reason(true, .failed), copy.text(.modelsUnavailable))
+        XCTAssertNil(reason(true, .failed), "a failed read is settled: the greyed note speaks")
         XCTAssertEqual(reason(false, nil), copy.text(.modelsUnavailable))
         XCTAssertNil(reason(true, .ready))
+    }
+
+    // MARK: Round 2: `relayNote` and the composer chip's warning
+
+    /// Desktop `relay-copy.ts` `workRelayCopy` (English and Vietnamese; the
+    /// other locales read English, as desktop shows them), verbatim.
+    private static let relay: [String: (connect: String, unavailable: String, chipConnect: String,
+                                        chipUnavailable: String, fallback: String)] = [
+        "en": ("Not connected on any of your Macs", "Plan unavailable. Connect this Mac to Atum Work.",
+               "Claude isn’t connected on any of your Macs", "Claude unavailable",
+               "GPT-6 Luna answered · your Mac was off"),
+        "vi": ("Chưa kết nối trên máy Mac nào", "Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work.",
+               "Claude chưa kết nối trên máy Mac nào", "Claude chưa khả dụng",
+               "GPT-6 Luna trả lời · máy Mac của bạn đang tắt"),
+    ]
+
+    func testTheRelayNoteAndChipWordsAreTheDesktops() throws {
+        let pin = try AtumCopy()
+        for (locale, expected) in Self.relay where pin.locales.contains(locale) {
+            XCTAssertEqual(try pin.text(PhonePickerCopyKey.relayGreyedConnect.rawValue, locale: locale),
+                           expected.connect, locale)
+            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.relayGreyedUnavailable, locale: locale),
+                           expected.unavailable, locale)
+            XCTAssertEqual(try pin.text(PhonePickerCopyKey.relayChipGreyedConnect.rawValue, locale: locale,
+                                        arguments: [.text("Claude")]), expected.chipConnect, locale)
+            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.relayChipGreyedUnavailable, arguments: [.text("Claude")],
+                                                            locale: locale), expected.chipUnavailable, locale)
+        }
+        // Desktop's other locales read the English relay words.
+        for locale in ["ja", "zh", "zh-Hant"] where pin.locales.contains(locale) {
+            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.relayGreyedUnavailable, locale: locale),
+                           Self.relay["en"]!.unavailable, locale)
+        }
+    }
+
+    @MainActor
+    func testTheChipWarningResolvesToTheDesktopsWords() throws {
+        let design = try LiveDesign()
+        let copy = PhoneModelPickerCopy(design: design)
+        let english = design.locale == "en" ? Self.relay["en"] : design.locale == "vi" ? Self.relay["vi"] : nil
+        let fallback = copy.chipWarning(.relayFallback(.macOff, plan: .codex, model: "GPT-6 Luna"))
+        let connect = copy.chipWarning(.relayGreyed(.connect, plan: .claude))
+        let unavailable = copy.chipWarning(.relayGreyed(.unavailable, plan: .claude))
+        if let english {
+            XCTAssertEqual(fallback, english.fallback)
+            XCTAssertEqual(connect, english.chipConnect)
+            XCTAssertEqual(unavailable, english.chipUnavailable)
+        }
+        for warning: PhoneModelPickerProjection.ChipWarning in [
+            .relayFallback(.other, plan: .claude, model: "Atum"), .relayFallback(.limit, plan: .antigravity, model: "Atum"),
+            .fellBack(.offline, provider: "ChatGPT"), .fellBack(.slow, provider: "OpenCode Go"),
+            .planUnavailable(.noMac),
+        ] {
+            let words = copy.chipWarning(warning)
+            XCTAssertFalse(words.isEmpty, "\(warning)")
+            XCTAssertFalse(words.contains("%"), "\(warning): \(words)")
+        }
+        XCTAssertEqual(copy.chipWarning(.fellBack(.offline, provider: "ChatGPT")),
+                       design.text(PhonePickerCopyKey.fallbackWhyOffline.rawValue, arguments: [.text("ChatGPT")]))
+        XCTAssertEqual(copy.relayNote(.connect), copy.text(.relayGreyedConnect))
+        XCTAssertEqual(copy.relayNote(.unavailable), copy.text(.relayGreyedUnavailable))
     }
 }

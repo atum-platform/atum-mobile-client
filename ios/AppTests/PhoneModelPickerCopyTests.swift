@@ -14,6 +14,8 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         case .planAccount, .filterWith, .modelCountOne, .modelCountOther: [.text("X")]
         case .planUnavailableNoMac: [.text("ChatGPT")]
         case .planUnavailableReconnect: [.text("OpenCode Go")]
+        case .relayChipGreyedConnect, .relayChipGreyedUnavailable, .fallbackWhyOffline, .fallbackWhyLimit,
+             .fallbackWhySlow, .fallbackWhyOther: [.text("ChatGPT")]
         default: []
         }
     }

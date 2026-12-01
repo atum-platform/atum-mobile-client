@@ -236,6 +236,7 @@ struct ChatComposer: View {
                     ComposerModelChoiceButton(
                         design: design, actions: modelActions,
                         destinations: modelDestinations,
+                        lastFallback: store.latestAnswerFallback,
                         isVisible: modelVisible,
                         presented: $modelPickerPresented
                     )
@@ -675,6 +676,9 @@ private struct ComposerModelChoiceButton: View {
     /// The 1.3/1.4 destination defaults: the authority for the cloud choice
     /// and the connected subscriptions. Either read alone keeps the chip.
     let destinations: AssistantModelDestinationActions?
+    /// The fallback that answered the assistant's latest reply (desktop
+    /// `lastFallback`, `matrixLatestAnswerFallback`), for the chip's warning.
+    var lastFallback: ChatSubscriptionFallback? = nil
     let isVisible: Bool
     @Binding var presented: Bool
 
@@ -712,9 +716,12 @@ private struct ComposerModelChoiceButton: View {
         let held = holdsChip && known == nil
         let shown = held ? nil : known
         let label = shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelList)
-        let warning = held ? nil : Self.cloudFace(shown)?.planUnavailable.map {
-            PhoneModelPickerCopy(design: design).planWarning($0)
-        }
+        // Desktop `chipWarning` (`model-picker.tsx` :2736): the plan that
+        // answers cannot now, or the latest answer fell back from it.
+        let warning = held ? nil : PhoneModelPickerProjection.chipWarning(
+            shown, greyed: chipGreyed(shown), lastFallback: lastFallback,
+            names: ManagedModelNames(offer: snapshot, cached: ModelNameMemory.names(for: modelFaceKey).all)
+        ).map { PhoneModelPickerCopy(design: design).chipWarning($0) }
         // T3 Code's closed chip (`ComposerModelControl.tsx:13-121`,
         // `ComposerToolbar.tsx:27-138`): the provider's mark, the model's name in
         // the foreground weight 500, the reasoning level muted after it, and a
@@ -946,10 +953,12 @@ private struct ComposerModelChoiceButton: View {
             destinationIsRemembered: destination != nil && destinationReadState == .unavailable)
     }
 
-    private static func cloudFace(_ shown: PhoneModelPickerProjection.ChipShown?)
-        -> PhoneModelPickerProjection.ChipFace? {
-        if case let .cloud(face)? = shown { return face }
-        return nil
+    /// Desktop `relayChip` `greyed`: the answering Work plan's settled read
+    /// greys it (`workRelayGreyed`).
+    private func chipGreyed(_ shown: PhoneModelPickerProjection.ChipShown?)
+        -> PhoneModelPickerProjection.WorkRelayGreyed? {
+        guard case let .work(face)? = shown else { return nil }
+        return PhoneModelPickerProjection.workRelayGreyed(face.plan, state: work?.value)
     }
 }
 
