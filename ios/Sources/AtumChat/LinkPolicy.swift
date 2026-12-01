@@ -33,7 +33,66 @@ public enum LinkPolicy {
     /// holding a page that takes no payment costs nothing, opening one that
     /// does (an `img.vietqr.io` payment QR in a bot's reply) would break the
     /// purchase rule.
-    public static let purchaseHosts: Set<String> = ["payos.vn", "vietqr.io", "vietqr.net"]
+    ///
+    /// REL-B4 (App Store 3.1.1 / 3.1.3(b), owner decision 1 Dec 2026): the
+    /// hosted checkout, payment-link and billing-portal hosts a third-party
+    /// Atum app (Moon, Andy, any catalog app) could send a person to are held
+    /// too, so no in-app page or link reaches a purchase outside Apple IAP:
+    /// Stripe Checkout, Payment Links, Billing portal, hosted invoices and
+    /// the Elements card frames;
+    /// PayPal; Paddle and Lemon Squeezy checkouts; and the Vietnamese wallets
+    /// and gateways (MoMo, ZaloPay, VNPay). The list is a denylist because the
+    /// catalog declares no allowed web origins (`AppDescriptor` carries none);
+    /// `docs/release/b4-iap-position.md` records it.
+    public static let purchaseHosts: Set<String> = [
+        "payos.vn", "vietqr.io", "vietqr.net",
+        "checkout.stripe.com", "buy.stripe.com", "billing.stripe.com", "invoice.stripe.com",
+        // Stripe Elements' embedded card-field frames.
+        "js.stripe.com", "m.stripe.network",
+        "paypal.com", "paypal.me",
+        "checkout.paddle.com", "buy.paddle.com", "lemonsqueezy.com",
+        "momo.vn", "zalopay.vn", "vnpay.vn", "vnpayment.vn",
+    ]
+
+    /// Route IDs and URL path segments that sell or price digital goods. An
+    /// app route with one of these IDs never opens on iOS, and inside a
+    /// third-party app page (`appContentDecision`) a navigation whose path
+    /// has one of these segments is cancelled. Compared lowercased, with `_`
+    /// read as `-` (`top_up` is `top-up`).
+    public static let commerceRouteIDs: Set<String> = [
+        "top-up", "topup", "purchase", "purchases", "buy", "pricing", "plans", "upgrade",
+        "checkout", "billing", "payment", "payments", "subscribe", "subscription", "wallet",
+    ]
+
+    /// Whether `routeID` (an app route ID or one URL path segment) is commerce.
+    public static func isCommerceRoute(_ routeID: String) -> Bool {
+        commerceRouteIDs.contains(routeID.lowercased().replacingOccurrences(of: "_", with: "-"))
+    }
+
+    /// What a navigation inside a third-party app's page does (REL-B4). The
+    /// page is the app's own web content in Atum's in-app browser
+    /// (`AppContentBrowser`): its signed launch, its terms, and every link
+    /// and redirect it follows.
+    public enum AppContentDecision: Equatable, Sendable {
+        case allow
+        /// A checkout, payment or pricing page: cancelled silently. No text
+        /// says where else to buy (guideline 3.1.1 anti-steering).
+        case block
+    }
+
+    /// The decision for one navigation inside a third-party app's page.
+    /// Web pages open unless their host takes payments or their path names
+    /// a commerce page; `about:`, `blob:` and `data:` frames the page builds
+    /// itself stay allowed; any other scheme (mail, phone, store or custom
+    /// app links) never leaves the page.
+    public static func appContentDecision(for url: URL) -> AppContentDecision {
+        guard let scheme = url.scheme?.lowercased() else { return .block }
+        if ["about", "blob", "data"].contains(scheme) { return .allow }
+        guard scheme == "https" || scheme == "http", let host = normalizedHost(of: url), !host.isEmpty,
+              !isPurchaseHost(host) else { return .block }
+        let segments = url.path.split(separator: "/").map { String($0) }
+        return segments.contains(where: isCommerceRoute) ? .block : .allow
+    }
 
     /// The decision for a tapped URL, from any link source.
     public static func decision(for url: URL) -> Decision {
@@ -51,8 +110,11 @@ public enum LinkPolicy {
 
     /// An app route a bot button opens (S5, `open_app_route`): the app's
     /// purchase route (`purchase_route_id` in the catalog) is held, whatever
-    /// URL it would resolve to.
+    /// URL it would resolve to. REL-B4: so is any commerce route
+    /// (`commerceRouteIDs`), whatever the catalog names its purchase route,
+    /// so no button for a page the phone refuses to open is ever drawn.
     public static func holdsAppRoute(_ routeID: String, purchaseRouteID: String?) -> Bool {
+        if isCommerceRoute(routeID) { return true }
         guard let purchaseRouteID, !purchaseRouteID.isEmpty else { return false }
         return routeID == purchaseRouteID
     }

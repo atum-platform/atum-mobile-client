@@ -674,7 +674,10 @@ final class S6SystemUITests: TranscriptUITestCase {
 
         element(app, "live-sign-in").tap()
         XCTAssertTrue(element(app, "ai-consent.sheet").waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertTrue(app.staticTexts["Cho phép nhà cung cấp AI xử lý tác vụ?"].exists)
+        XCTAssertTrue(app.staticTexts["Cho phép AI bên thứ ba cho trợ lý?"].exists)
+        // Finalize (a): the sheet names the processor and keeps the people-chat promise.
+        XCTAssertTrue(element(app, "ai-consent.body").label.contains("OpenRouter"))
+        XCTAssertTrue(element(app, "ai-consent.decline-note").exists)
         XCTAssertTrue(element(app, "ai-consent.allow").exists)
         keepScreenshot("U-S6-18-ai-consent-light-vi", of: app)
         element(app, "ai-consent.not-now").tap()
@@ -703,7 +706,7 @@ final class S6SystemUITests: TranscriptUITestCase {
         let card = element(app, "chat.ai-consent")
         XCTAssertTrue(card.waitForExistence(timeout: 5), boundedHierarchy(app))
         XCTAssertFalse(composerField(app).exists, "no composer before Allow")
-        XCTAssertTrue(app.staticTexts["Cho phép nhà cung cấp AI xử lý tác vụ?"].exists)
+        XCTAssertTrue(app.staticTexts["Cho phép AI bên thứ ba cho trợ lý?"].exists)
         XCTAssertFalse(element(app, "ai-consent.not-now").exists, "the chat card offers Allow only; Back leaves")
         keepScreenshot("U-S6-19-assistant-chat-ai-consent-light-vi", of: app)
         element(app, "ai-consent.allow").tap()
@@ -714,6 +717,27 @@ final class S6SystemUITests: TranscriptUITestCase {
 
         let people = launchChat("chat.people", extra: [AtumLaunchArguments.scriptedAIConsentDeclinedFlag])
         XCTAssertTrue(composerField(people).waitForExistence(timeout: 5), "a people chat never asks")
+        XCTAssertFalse(element(people, "chat.ai-consent").exists)
+    }
+
+    /// REL-B4/B2 finalize (b): a group an assistant is in asks too; the same
+    /// group with people only never does.
+    @MainActor
+    func testU20GroupWithAssistantAsksBeforeContentReachesAI() {
+        let declined = AtumLaunchArguments.scriptedAIConsentDeclinedFlag
+        let app = launchChat("chat.bubbles-group",
+                             extra: probeArguments + [declined, AtumLaunchArguments.scriptedAssistantMemberFlag])
+        let card = element(app, "chat.ai-consent")
+        XCTAssertTrue(card.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertFalse(composerField(app).exists, "no composer in a group an assistant reads before Allow")
+        keepScreenshot("U-S6-20-group-assistant-ai-consent-light-vi", of: app)
+        element(app, "ai-consent.allow").tap()
+        XCTAssertTrue(composerField(app).waitForExistence(timeout: 5), "Allow did not bring the composer back")
+        XCTAssertEqual(probeLines("ai-consent.txt").map(\.text), ["allowed"])
+        app.terminate()
+
+        let people = launchChat("chat.bubbles-group", extra: [declined])
+        XCTAssertTrue(composerField(people).waitForExistence(timeout: 5), "a people-only group never asks")
         XCTAssertFalse(element(people, "chat.ai-consent").exists)
     }
 

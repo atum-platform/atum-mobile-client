@@ -596,10 +596,16 @@ final class LiveAppModel {
     @ObservationIgnored private var lastRenewalAttemptAt: Date?
     @ObservationIgnored private var isSceneActive = false
     @ObservationIgnored private let shareIntake = ShareIntake()
-    /// REL-B2: the per-account third-party AI choice (device-local; the
-    /// platform records none). `aiConsentRevision` makes a write observable.
+    /// REL-B2: the per-account third-party AI choice. The account's copy is
+    /// Matrix account data (`AIProviderConsentRecord.accountDataType`); this
+    /// store is the device's cache of it. `aiConsentRevision` makes a write
+    /// observable.
     @ObservationIgnored private let aiConsentStore = AIProviderConsentStore()
     private var aiConsentRevision: UInt64 = 0
+    /// The account whose account-data copy has been read this session (or
+    /// whose read gave up), so the post-sign-in question can ask.
+    private var aiConsentSettledAccount: String?
+    @ObservationIgnored private var aiConsentSyncing = false
     @ObservationIgnored private var keepAliveTask: Task<Void, Never>?
     @ObservationIgnored private var keepAliveSleep: Task<Void, Error>?
     @ObservationIgnored private var keepAliveGeneration: UInt64 = 0
@@ -5618,6 +5624,7 @@ final class LiveAppModel {
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
+                await self?.syncAIProviderConsent()
             }
         }
         matrix.onInitialSyncCompleted = { [weak self, weak matrix] in
@@ -5626,6 +5633,7 @@ final class LiveAppModel {
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
+                await self?.syncAIProviderConsent()
             }
         }
         matrix.onSyncRecovered = { [weak self, weak matrix] in
@@ -8431,30 +8439,137 @@ final class LiveAppModel {
         guard let account = shareAccount, let session = liveMatrix, session.isReady, session.hasPublishedRooms else { return nil }
         let directory = ShareIntake.directory(account: account, products: rooms, rooms: session.rooms,
                                              workspace: companyWorkspace, allows: allowsShareTarget)
-            // REL-B2: no assistant chats in the Share sheet until Allow.
-            .admittingAssistants(AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent))
+            // REL-B2: no chat an assistant reads in the Share sheet until
+            // Allow: assistant chats, and groups or team rooms with an
+            // assistant member (finalize (b)).
+            .admittingAssistants(AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent),
+                                 gatedRoomIDs: aiConsentGatedRoomIDs(session.rooms.map(\.roomID)))
         return ShareIntake.Input(directory: directory, sessionID: ObjectIdentifier(session))
     }
 
     // MARK: REL-B2 third-party AI consent
 
-    /// The signed-in account's answer to "Allow AI providers to process your
-    /// task?"; nil until asked. Read from the device store on each access, so
-    /// an account switch reads that account's own answer.
+    /// The signed-in account's answer to "Allow third-party AI for
+    /// assistants?"; nil until asked. Read from the device cache on each
+    /// access, so an account switch reads that account's own answer.
     var aiProviderConsent: AIProviderConsentChoice? {
         _ = aiConsentRevision
         guard case let .signedIn(account) = stage else { return nil }
         return aiConsentStore.choice(accountID: account.matrixUserID)
     }
 
-    /// Allow or Not now, from the post-sign-in question, an assistant chat's
-    /// card or Settings. Local only: no network, nothing that can fail or
-    /// hold sign-in.
+    /// Whether the account's copy has been read this session (or the read
+    /// gave up), so the post-sign-in question may ask without overriding an
+    /// answer given on another device.
+    var aiProviderConsentSettled: Bool {
+        guard case let .signedIn(account) = stage else { return false }
+        return aiConsentSettledAccount == account.matrixUserID
+    }
+
+    /// Allow or Not now, from the post-sign-in question, a chat's card or
+    /// Settings. The device cache is written at once (nothing can fail or
+    /// hold sign-in); the account's copy follows in the background, and a
+    /// failed write is retried by the next sync (the device answer is newer).
     func setAIProviderConsent(_ choice: AIProviderConsentChoice) {
         guard case let .signedIn(account) = stage else { return }
-        aiConsentStore.record(choice, accountID: account.matrixUserID)
+        let record = AIProviderConsentRecord(choice: choice,
+                                             updatedAt: Int64(Date().timeIntervalSince1970 * 1_000))
+        aiConsentStore.store(record, accountID: account.matrixUserID)
+        aiConsentSettledAccount = account.matrixUserID
         aiConsentRevision &+= 1
         LiveFlowLog.session(.aiProviderConsent, outcome: choice.rawValue)
+        guard let current = context else { return }
+        Task { @MainActor in
+            do {
+                try await current.runtime.client.setAccountData(eventType: AIProviderConsentRecord.accountDataType,
+                                                                content: record.accountDataJSON)
+            } catch {
+                LiveFlowLog.session(.aiProviderConsent, outcome: "account_write_failed")
+            }
+        }
+    }
+
+    /// After sign-in, once the Matrix session can read account data: adopt
+    /// the account's answer when it is newer (a new phone never asks again),
+    /// or upload the device's when the account lacks it or it is older.
+    private func syncAIProviderConsent() async {
+        guard case let .signedIn(account) = stage, !signOutInProgress, !aiConsentSyncing,
+              let current = context, let matrix = liveMatrix,
+              FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
+                                              completedInitialSync: matrix.hasCompletedInitialSync) else { return }
+        let accountID = account.matrixUserID
+        aiConsentSyncing = true
+        defer { aiConsentSyncing = false }
+        let remote: AIProviderConsentRecord?
+        do {
+            remote = AIProviderConsentRecord.decode(accountDataJSON: try await current.runtime.client.accountData(
+                eventType: AIProviderConsentRecord.accountDataType))
+        } catch {
+            LiveFlowLog.session(.aiProviderConsent, outcome: "account_read_failed")
+            settleAIProviderConsent(accountID: accountID)
+            return
+        }
+        guard case let .signedIn(now) = stage, now.matrixUserID == accountID,
+              context?.runtime === current.runtime else { return }
+        let resolution = AIProviderConsentSync.resolve(local: aiConsentStore.record(accountID: accountID),
+                                                       remote: remote)
+        if let adopt = resolution.adopt {
+            aiConsentStore.store(adopt, accountID: accountID)
+            aiConsentRevision &+= 1
+            LiveFlowLog.session(.aiProviderConsent, outcome: "account_adopted")
+        }
+        settleAIProviderConsent(accountID: accountID)
+        if let upload = resolution.upload {
+            do {
+                try await current.runtime.client.setAccountData(eventType: AIProviderConsentRecord.accountDataType,
+                                                                content: upload.accountDataJSON)
+            } catch {
+                LiveFlowLog.session(.aiProviderConsent, outcome: "account_write_failed")
+            }
+        }
+    }
+
+    /// The account's copy could not be read in time: the device cache
+    /// decides, so the question is never held back for good.
+    func settleAIProviderConsent() {
+        guard case let .signedIn(account) = stage else { return }
+        settleAIProviderConsent(accountID: account.matrixUserID)
+    }
+
+    private func settleAIProviderConsent(accountID: String) {
+        guard aiConsentSettledAccount != accountID else { return }
+        aiConsentSettledAccount = accountID
+    }
+
+    /// Finalize (b): whether this room's composer waits for Allow, by the
+    /// shared rule (`AIProviderConsentPolicy.gatesRoom`): the person's
+    /// assistant chat, a Chief of Staff room, a company thread bound to its
+    /// agent, or any group or team room with one of the account's agents or
+    /// a company agent as a member.
+    func aiConsentGatesRoom(roomID: String) -> Bool {
+        let choice = aiProviderConsent
+        guard case let .signedIn(account) = stage,
+              !AIProviderConsentPolicy.allowsAssistantContent(choice) else { return false }
+        guard let room = liveMatrix?.rooms.first(where: { $0.roomID == roomID }),
+              let info = conversationInfo(roomID: roomID, title: room.displayName, ownUserID: account.matrixUserID)
+        else {
+            // Before the room row exists only an open assistant chat is known.
+            return conversation?.roomID == roomID && conversation?.kind == .assistant
+        }
+        let members = Set(room.memberUserIDs).union(room.memberProfiles.map(\.userID))
+        return AIProviderConsentPolicy.gatesRoom(info.context, memberUserIDs: members,
+                                                 companyAgentUserIDs: companyAgentUserIDs, choice: choice)
+    }
+
+    /// The rooms among `roomIDs` that wait for Allow (Share and Forward).
+    func aiConsentGatedRoomIDs(_ roomIDs: [String]) -> Set<String> {
+        guard !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return [] }
+        return Set(roomIDs.filter { aiConsentGatesRoom(roomID: $0) })
+    }
+
+    /// Company agents the account can see: the Chief of Staff bindings.
+    private var companyAgentUserIDs: Set<String> {
+        Set(companyWorkspace.privateCosStates.values.compactMap { $0.view.binding?.agentUserId })
     }
 
     func updateShareIntake(_ input: ShareIntake.Input?) {

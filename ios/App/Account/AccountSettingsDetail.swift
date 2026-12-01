@@ -554,9 +554,11 @@ struct AccountSettingsDetail: View {
                 // REL-B2: the post-sign-in answer, changeable either way.
                 Toggle(isOn: Binding(get: { consent.allowed }, set: { consent.set($0) })) {
                     VStack(alignment: .leading, spacing: kit.space(.s1)) {
-                        Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentTitle"))
+                        // REL-B4/B2 finalize: a statement-style label and
+                        // help that says what On and Off do (`AIConsentText`).
+                        Text(AIConsentText.text(design, .settingsTitle))
                             .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentHelp"))
+                        Text(AIConsentText.text(design, .settingsHelp))
                             .font(.footnote)
                             .foregroundStyle(atum.color(.soft, scheme: scheme))
                     }
@@ -1450,7 +1452,10 @@ extension AccountAssistantSummary {
 @MainActor
 enum AccountSettingsCopy {
     static func text(_ key: AccountSettingsText, design: LiveDesign) -> String {
-        key.resolved(locale: design.locale) { exportKey in
+        // REL-B4/B2 finalize: the usage-data help names who receives the
+        // data (PostHog), here and on the welcome screen.
+        if key == .shareUsageDataHelp { return AIConsentText.text(design, .usageDataHelp) }
+        return key.resolved(locale: design.locale) { exportKey in
             design.copy.contains(exportKey) ? design.text(exportKey) : nil
         }
     }

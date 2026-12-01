@@ -234,7 +234,8 @@ struct AppPanelPageView: View {
             }
         }
         .atumFullScreenCover(item: $presented, onDismiss: { dismiss() }) { page in
-            SafariView(url: page.url).ignoresSafeArea()
+            // REL-B4: the app's page in the browser that never reaches a checkout.
+            AppContentBrowser(url: page.url, design: design) { presented = nil }.ignoresSafeArea()
         }
     }
 }

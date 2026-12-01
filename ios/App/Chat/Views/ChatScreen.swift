@@ -97,10 +97,12 @@ struct ChatScreen: View {
     /// state from the rows.
     var transcriptAvailability: ChatTranscriptAvailability = .automatic
     /// REL-B2 (guideline 5.1.2(i)): set while this account has not allowed
-    /// third-party AI processing. In an assistant chat the exported question
-    /// takes the composer's place (the transcript stays readable, the back
-    /// button stays) and Allow calls this. Nil, or any other chat kind: the
-    /// normal composer.
+    /// third-party AI processing and an assistant reads this chat (the
+    /// person's assistant chat, a group or team room with an assistant
+    /// member, a Chief of Staff room: `AIProviderConsentPolicy.gatesRoom`,
+    /// decided by the host). The question takes the composer's place (the
+    /// transcript stays readable, the back button stays) and Allow calls
+    /// this. Nil: the normal composer.
     var aiConsentAllow: (@MainActor () -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
@@ -441,7 +443,13 @@ struct ChatScreen: View {
             }
             .onDisappear { store.setTurnStopAnnouncement(nil) }
             .atumFullScreenCover(item: $links.presented) { page in
-                SafariView(url: page.url).ignoresSafeArea()
+                if links.isAppChat {
+                    // REL-B4: an app's links never reach its checkout.
+                    AppContentBrowser(url: page.url, design: design) { links.presented = nil }
+                        .ignoresSafeArea()
+                } else {
+                    SafariView(url: page.url).ignoresSafeArea()
+                }
             }
             .atumFullScreenCover(item: $mediaPresenter.viewer) { request in
                 MediaViewer(request: request, design: design, access: mediaAccess,
@@ -488,10 +496,8 @@ struct ChatScreen: View {
         }
     }
 
-    /// REL-B2: the consent card's Allow, only in an assistant chat.
-    private var aiConsentGate: (@MainActor () -> Void)? {
-        store.kind == .assistant ? aiConsentAllow : nil
-    }
+    /// REL-B2: the consent card's Allow, in any chat the host gates.
+    private var aiConsentGate: (@MainActor () -> Void)? { aiConsentAllow }
 
     /// The composer, split out of `body` so the type checker stays within its
     /// time limit (TS-6b's thread placeholder tipped the inline call over).
