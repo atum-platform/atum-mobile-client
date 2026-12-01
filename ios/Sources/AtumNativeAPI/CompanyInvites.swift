@@ -582,6 +582,13 @@ public enum CompanyChannelCreation {
         guard viewerIsAdmin == true else { return false }
         return !profile.channels || profile.rooms
     }
+
+    /// Team Space wave 1: the create sheet offers Public and Private (Mattermost
+    /// `create_or_edit_channel`) only once channel admission is on; before it a
+    /// channel is company-wide and the 1.1 create takes a name only.
+    public static func offersVisibility(profile: CompanyTeamSpaceProfile) -> Bool {
+        profile.channels && profile.rooms
+    }
 }
 
 /// The channel list's sections (desktop `channel-sections.tsx`): Favorites (the

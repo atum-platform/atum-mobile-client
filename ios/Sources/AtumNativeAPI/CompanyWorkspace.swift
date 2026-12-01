@@ -39,8 +39,14 @@ public enum CompanyWire: String, Sendable, Equatable {
     case v1_2 = "1.2"
     /// Capability discovery (`GET /company-capabilities`).
     case v1_3 = "1.3"
+    /// Channel admission: admitted directory, members, commands (`CompanyChannelAdmission.swift`).
+    case v1_4 = "1.4"
     /// Company DMs and group DMs (`CompanyConversations.swift`).
     case v1_5 = "1.5"
+    /// The joinable public-channel browse (with each channel's generation).
+    case v1_6 = "1.6"
+    /// Email invitations.
+    case v1_9 = "1.9"
 
     public static let headerName = "Atum-Company-Wire"
 }

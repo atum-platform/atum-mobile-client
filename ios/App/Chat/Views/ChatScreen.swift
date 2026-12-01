@@ -423,6 +423,8 @@ struct ChatScreen: View {
             // A group's thread reads attach after the chat opens (S4), and
             // leave with eligibility: the menu follows.
             .onChange(of: openThreads != nil) { _, _ in updateThreadAction() }
+            // The room info (and so "this is Team Space") can resolve after the first frame.
+            .onChange(of: info?.company != nil || conversationChat != nil) { _, _ in updateThreadAction() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { refreshToday() }
             }
@@ -586,6 +588,8 @@ struct ChatScreen: View {
     private func updateThreadAction() {
         presenter.openThread = thread == nil
             ? openThreads.map { open in { (rootID: String) -> Void in open(rootID) } } : nil
+        // Team Space channel or conversation: Reply opens the thread (Mattermost mobile CRT).
+        presenter.replyOpensThread = thread == nil && (info?.company != nil || conversationChat != nil)
     }
 
     private func openSearch() {

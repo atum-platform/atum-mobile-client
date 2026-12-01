@@ -978,14 +978,14 @@ public struct AgentsRead: Sendable {
         return answer
     }
 
-    private func conversationBody<T: Encodable>(_ value: T) throws -> Data {
+    func conversationBody<T: Encodable>(_ value: T) throws -> Data {
         do { return try JSONEncoder().encode(value) }
         catch { throw CompanyAPIError.invalid }
     }
 
     /// An answer that is not the closed shape (an unknown key, a forged digest,
     /// the wrong schema) is `.invalid`: a refusal, never data.
-    private func decodeConversationAnswer<T>(_ data: Data, _ decode: (Data) throws -> T) throws -> T {
+    func decodeConversationAnswer<T>(_ data: Data, _ decode: (Data) throws -> T) throws -> T {
         do { return try decode(data) }
         catch { throw CompanyAPIError.invalid }
     }
@@ -1019,7 +1019,8 @@ public struct AgentsRead: Sendable {
         return view
     }
 
-    private func companyData(url: URL, method: String, body: Data?,
+    /// Internal (not private) so the channel-admission client module in its own file uses the same transport.
+    func companyData(url: URL, method: String, body: Data?,
                              wire: CompanyWire = .v1_1,
                              acceptedStatuses: Set<Int> = [200],
                              extraHeaders: [String: String] = [:]) async throws -> Data {
@@ -1935,6 +1936,12 @@ public struct AgentsRead: Sendable {
                       return value == ChatGPTTraining.contract && url.path == ChatGPTTraining.url.path
                           && ["GET", "POST"].contains(method)
                   }
+                  // Company channel command 1.1: a create with its people, or a direct add.
+                  if name == CompanyChannelCommand.profileHeader {
+                      return value == CompanyChannelCommand.profile && method == "POST" && companyWire == .v1_4
+                          && isCompanyPath(url.path)
+                          && (url.path.hasSuffix("/channels") || url.path.hasSuffix("/members"))
+                  }
                   if name == CompanyInviteReadiness.profileHeader {
                       return value == CompanyInviteReadiness.profile && method == "GET"
                           && url.path == Self.companyCapabilitiesURL.path && companyWire == .v1_3
@@ -1974,7 +1981,7 @@ public struct AgentsRead: Sendable {
         }
     }
 
-    private func companyURL(_ companyID: NativeID, suffix: String? = nil) throws -> URL {
+    func companyURL(_ companyID: NativeID, suffix: String? = nil) throws -> URL {
         var value = Self.companiesURL.absoluteString + "/" + companyID.rawValue
         if let suffix { value += "/" + suffix }
         guard let url = URL(string: value) else { throw NativeDomainClientFailure.invalidRequest }
@@ -2125,7 +2132,15 @@ public struct AgentsRead: Sendable {
         if parts.count == 1 { return true }
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
-                    "invite-links", "ai"].contains(parts[1])
+                    "invite-links", "ai", "email-invitations"].contains(parts[1])
+        }
+        // Team Space wave 1 (wire 1.4/1.6): channels/browse, channels/{id} and
+        // channels/{id}/{members|join|leave|invite|accept|decline|cancel|remove|update-metadata|archive|restore}.
+        if parts[1] == "channels" {
+            if parts.count == 3 { return parts[2] == "browse" || (try? NativeID(parts[2])) != nil }
+            return parts.count == 4 && (try? NativeID(parts[2])) != nil
+                && ["members", "join", "leave", "invite", "accept", "decline", "cancel", "remove",
+                    "update-metadata", "archive", "restore"].contains(parts[3])
         }
         // invite-links/{id}/revoke (wire 1.2)
         if parts[1] == "invite-links" {
