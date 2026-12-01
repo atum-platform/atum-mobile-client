@@ -27,7 +27,7 @@ struct HomeAccountFace: View {
     /// The face at r15's 44 pt size, its own tap target. Desktop #190's rail
     /// foot draws the avatar and every utility control there as one circle
     /// size (`rail-account.tsx:176`, `styles.css:4441`); on the phone the
-    /// face, the roster funnel and the plus are all this 44 pt circle.
+    /// face and the plus are both this 44 pt circle.
     static let size: CGFloat = 44
     /// Desktop's open face: `0 0 0 2px` of ink at 22 % outside the circle
     /// (`.atum-rail-account[data-state='open']`, `styles.css:4472`).

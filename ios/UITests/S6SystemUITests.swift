@@ -174,15 +174,19 @@ final class S6SystemUITests: TranscriptUITestCase {
         let app = launchS6("store.catalog")
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
         XCTAssertTrue(element(app, "store.balance").exists)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Mở")).count, 1)
+        let featuredMoon = element(app, "store.featured.app.moon")
+        XCTAssertTrue(featuredMoon.waitForExistence(timeout: 3))
+        XCTAssertTrue(featuredMoon.label.hasSuffix("Mở"))
         keepScreenshot("U-S6-7-store-catalog-light-vi", of: app)
-        for section in ["Nổi bật", "Ứng dụng", "Trợ lý"] {
+        for section in ["Nổi bật", "Kỹ năng", "Trợ lý"] {
             XCTAssertTrue(scrollTo(labelled(app, section), in: app), "missing Store section \(section)")
         }
-        XCTAssertTrue(scrollTo(app.staticTexts["Miễn phí"], in: app))
-        for section in ["Kỹ năng", "Thú cưng"] {
-            XCTAssertTrue(scrollTo(labelled(app, section), in: app), "missing Store section \(section)")
-        }
+        let assistant = element(app, "store.item.assistant")
+        XCTAssertTrue(scrollTo(assistant, in: app))
+        XCTAssertTrue(assistant.label.hasSuffix("Miễn phí"))
+        XCTAssertTrue(scrollTo(labelled(app, "Ứng dụng"), in: app))
+        XCTAssertTrue(scrollTo(element(app, "store.open.moon"), in: app))
+        XCTAssertTrue(scrollTo(labelled(app, "Thú cưng"), in: app))
         assertNoStorePurchaseWords(app)
         assertS6TextSafe(app)
         keepScreenshot("U-S6-7-store-catalog-light-vi-bottom", of: app)
@@ -259,8 +263,8 @@ final class S6SystemUITests: TranscriptUITestCase {
     func testU9StoreOpenPushesItsScriptedRoom() {
         let app = launchS6("store.open-app")
         XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
-        // The app row is the button (design review S1), labelled with its action.
-        let open = element(app, "store.open.moon")
+        // Featured reuses the app row, including the existing Open action.
+        let open = element(app, "store.featured.app.moon")
         XCTAssertTrue(scrollTo(open, in: app))
         XCTAssertTrue(open.label.hasSuffix("Mở"))
         open.tap()
@@ -652,7 +656,67 @@ final class S6SystemUITests: TranscriptUITestCase {
         requestRunner("appearance light")
     }
 
+    /// REL-B6 and REL-B2: the welcome carries the usage-data switch (on for a
+    /// fresh install, and it turns off); the third-party AI question comes
+    /// only after sign-in succeeds; Not now keeps the signed-in app with its
+    /// Sign out; and signing out and in again never asks a second time.
     @MainActor
+    func testU18UsageSwitchAndAIConsentOnceAfterSignIn() {
+        let app = launchS6("consent.first-run")
+        XCTAssertTrue(element(app, "welcome.screen").waitForExistence(timeout: 15))
+        let usage = app.switches["welcome.usage-data"]
+        XCTAssertTrue(usage.waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertEqual(usage.value as? String, "1", "usage data is on for a fresh install")
+        XCTAssertFalse(element(app, "ai-consent.sheet").exists, "nothing is asked before sign-in")
+        keepScreenshot("U-S6-18-welcome-usage-light-vi", of: app)
+        usage.switches.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(waitFor(3) { (usage.value as? String) == "0" }, "the usage switch did not turn off")
+
+        element(app, "live-sign-in").tap()
+        XCTAssertTrue(element(app, "ai-consent.sheet").waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(app.staticTexts["Cho phép nhà cung cấp AI xử lý tác vụ?"].exists)
+        XCTAssertTrue(element(app, "ai-consent.allow").exists)
+        keepScreenshot("U-S6-18-ai-consent-light-vi", of: app)
+        element(app, "ai-consent.not-now").tap()
+        XCTAssertTrue(waitFor(5) { !self.element(app, "ai-consent.sheet").exists }, "Not now did not close")
+        let probe = element(app, "scripted.ai-consent-choice")
+        XCTAssertTrue(probe.waitForExistence(timeout: 3))
+        XCTAssertEqual(probe.label, "ai-consent declined sign-ins 1")
+        XCTAssertEqual(element(app, "scripted.usage-data").label, "usage-data false")
+
+        // Declining keeps a way forward: the signed-in app and its Sign out.
+        element(app, "scripted.sign-out").tap()
+        XCTAssertTrue(element(app, "welcome.screen").waitForExistence(timeout: 5))
+        element(app, "live-sign-in").tap()
+        XCTAssertTrue(element(app, "scripted.signed-in").waitForExistence(timeout: 5))
+        XCTAssertFalse(waitFor(3) { self.element(app, "ai-consent.sheet").exists },
+                       "the question came back after sign-out and sign-in")
+        XCTAssertEqual(element(app, "scripted.ai-consent-choice").label, "ai-consent declined sign-ins 2")
+    }
+
+    /// REL-B2: without Allow, an assistant chat shows the exported question in
+    /// the composer's place (the transcript stays readable); Allow brings the
+    /// composer back. A people chat keeps its composer whatever the answer.
+    @MainActor
+    func testU19AssistantChatAsksBeforeContentReachesAI() {
+        let app = launchChat("chat.send", extra: probeArguments + [AtumLaunchArguments.scriptedAIConsentDeclinedFlag])
+        let card = element(app, "chat.ai-consent")
+        XCTAssertTrue(card.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertFalse(composerField(app).exists, "no composer before Allow")
+        XCTAssertTrue(app.staticTexts["Cho phép nhà cung cấp AI xử lý tác vụ?"].exists)
+        XCTAssertFalse(element(app, "ai-consent.not-now").exists, "the chat card offers Allow only; Back leaves")
+        keepScreenshot("U-S6-19-assistant-chat-ai-consent-light-vi", of: app)
+        element(app, "ai-consent.allow").tap()
+        XCTAssertTrue(composerField(app).waitForExistence(timeout: 5), "Allow did not bring the composer back")
+        XCTAssertFalse(card.exists)
+        XCTAssertEqual(probeLines("ai-consent.txt").map(\.text), ["allowed"])
+        app.terminate()
+
+        let people = launchChat("chat.people", extra: [AtumLaunchArguments.scriptedAIConsentDeclinedFlag])
+        XCTAssertTrue(composerField(people).waitForExistence(timeout: 5), "a people chat never asks")
+        XCTAssertFalse(element(people, "chat.ai-consent").exists)
+    }
+
     private func launchS6(_ name: String, disablesAnimations: Bool = true,
                           contentSize: String = S6SystemUITests.defaultSize,
                           extra: [String] = []) -> XCUIApplication {

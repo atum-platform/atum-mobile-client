@@ -63,9 +63,7 @@ final class R16L7ParityUITests: TranscriptUITestCase {
         XCTAssertTrue(plus.exists, boundedHierarchy(app))
         XCTAssertEqual(face.frame.width, plus.frame.width, accuracy: 1, "face and plus: one circle size")
         XCTAssertEqual(face.frame.height, plus.frame.height, accuracy: 1)
-        if funnel.exists {
-            XCTAssertEqual(funnel.frame.width, plus.frame.width, accuracy: 1, "funnel and plus: one circle size")
-        }
+        XCTAssertFalse(funnel.exists, "SRCH1 retired the Chats filter funnel")
         XCTAssertFalse(face.isSelected, "a closed face has no ring")
         let closed = face.frame
         keepScreenshot("r16-l7-face-closed", of: app)

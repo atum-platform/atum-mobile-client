@@ -269,7 +269,9 @@ extension LiveAppModel {
             else { return .unavailable }
             if destination, info.context.kind == .appBot { return .unavailable }
             if row.roomType == "io.atum.assistant", row.memberCount == 2, info.context.kind == .assistant {
-                return .ownAssistant
+                // REL-B2: no forwarding into an assistant until Allow.
+                return AIProviderConsentPolicy.forwardScope(.ownAssistant, destination: destination,
+                                                            choice: aiProviderConsent)
             }
             // Unknown typed rooms may carry company ownership even before the
             // directory has caught up. A custom type alone grants no scope.

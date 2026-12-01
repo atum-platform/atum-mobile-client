@@ -37,7 +37,7 @@ final class S6PresentationTests: XCTestCase {
         let row = ChatRow(item: ChatItem(id: "m1", kind: .message, sender: "@ann:atum.test", body: "Hi"))
         presenter.actionsOverlay = MessageOverlayRequest(row: row, kind: .person, roomTitle: "Ann",
                                                          ownUserID: nil, parsedBody: nil,
-                                                         items: [.react, .reply, .copy], sourceFrame: .zero)
+                                                         items: [.react, .reply, .copy])
         XCTAssertTrue(presenter.covers)
 
         presenter.actionsOverlay = nil

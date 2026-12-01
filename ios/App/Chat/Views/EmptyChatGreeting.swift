@@ -44,7 +44,7 @@ struct EmptyChatGreeting<Face: View>: View {
                         .frame(maxWidth: .infinity, minHeight: available)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { available = $0 }
             .accessibilityElement(children: .contain)

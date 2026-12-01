@@ -60,6 +60,10 @@ final class Router: RouterOpening {
     static let coldDeepLinkHold = chatRestoreHold(for: .launch)
 
     private(set) var selectedTab: Tab = .home
+    /// REL-B1: Team Space is not a destination for an account without beta
+    /// features (`TeamSpaceBetaGate.hidden`). The shells set it from the gate;
+    /// while it is set nothing selects the Team Space tab.
+    private(set) var hidesTeamSpace = false
     var homePath = NavigationPath()
     var drivePath = NavigationPath()
     var storePath = NavigationPath()
@@ -121,6 +125,7 @@ final class Router: RouterOpening {
     /// retained channel, which would land the person on that channel instead
     /// of the root (review r1).
     func openTeamSpaceSettings(_ tab: CompanySettingsSection?, companyID: String?) {
+        guard !hidesTeamSpace else { return }
         isAccountPresented = false
         teamSpaceSettingsRequest = nil
         showTeamSpaceRoot()
@@ -227,7 +232,7 @@ final class Router: RouterOpening {
     }
 
     func openTeamSpace(roomId: String) {
-        guard !roomId.isEmpty else { return }
+        guard !roomId.isEmpty, !hidesTeamSpace else { return }
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
@@ -265,6 +270,7 @@ final class Router: RouterOpening {
     }
 
     func showTeamSpaceRoot() {
+        guard !hidesTeamSpace else { return }
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
@@ -401,7 +407,7 @@ final class Router: RouterOpening {
     }
 
     func stageColdTeamSpaceRoom(roomID: String) {
-        guard !roomID.isEmpty else { return }
+        guard !roomID.isEmpty, !hidesTeamSpace else { return }
         claimNavigation()
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
@@ -444,6 +450,7 @@ final class Router: RouterOpening {
     /// re-tap.  A re-tap pops that tab only; Home at root is the roster's
     /// scroll-to-top affordance.
     func select(tab: Tab) {
+        guard tab != .teamSpace || !hidesTeamSpace else { return }
         claimNavigation()
         guard selectedTab == tab else {
             selectedTab = tab
@@ -562,6 +569,23 @@ final class Router: RouterOpening {
         hasActivePresentation = false
         homePath = NavigationPath()
         homeRoomID = nil
+    }
+
+    /// REL-B1: hides or shows Team Space for the signed-in account. Hiding it
+    /// while it is on screen (beta features turned off, another account)
+    /// lands on Chats and drops Team Space's stack and any Settings hand-off.
+    func setTeamSpaceHidden(_ hidden: Bool) {
+        guard hidesTeamSpace != hidden else { return }
+        hidesTeamSpace = hidden
+        guard hidden else { return }
+        pendingTeamSpaceSettings = nil
+        teamSpaceSettingsRequest = nil
+        teamSpacePath = NavigationPath()
+        teamSpaceRoomID = nil
+        if selectedTab == .teamSpace {
+            claimNavigation()
+            selectedTab = .home
+        }
     }
 
     func popTeamSpaceToRoot() {

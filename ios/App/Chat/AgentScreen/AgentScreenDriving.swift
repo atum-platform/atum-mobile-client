@@ -103,7 +103,9 @@ extension LiveAppModel {
     /// engine (`agentScreen(roomID:)`) refuses anything but my private,
     /// invite-only assistant room on this device.
     func agentScreenEntry(roomID: String) -> AgentScreenEntry? {
-        guard !signOutInProgress, let conversation, conversation.roomID == roomID, conversation.kind == .assistant,
+        // REL-B2: the Screen's Ask reaches the agent, so no entry until Allow.
+        guard !signOutInProgress, AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent),
+              let conversation, conversation.roomID == roomID, conversation.kind == .assistant,
               let ticket = liveMatrix?.runtime.ticket, let desk = agentDeskContext(roomID: roomID),
               desk.agent.runsOnHermes, let agentUserID = desk.agent.matrixUser?.rawValue else { return nil }
         let identity = AgentScreenEntry.Identity.live(.init(

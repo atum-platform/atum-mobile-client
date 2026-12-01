@@ -25,6 +25,10 @@ struct ScriptedChatHost: View {
     @State private var path: [String]
     @State private var infoPinned = false
     @State private var infoMuted = false
+    /// REL-B2: `-AtumScriptedAIConsentDeclined` starts the scripted account
+    /// without Allow, so an assistant chat shows the question for the composer.
+    @State private var scriptedAIConsentAllowed = !ProcessInfo.processInfo.arguments
+        .contains(AtumLaunchArguments.scriptedAIConsentDeclinedFlag)
     /// S3: the scripted room's notification mode (inherited All at first).
     @State private var scriptedNotifications = ScriptedRoomNotifications()
     @State private var infoLowPriority = false
@@ -468,7 +472,12 @@ struct ScriptedChatHost: View {
                             lookActions: ScriptedLook.actions(roomKind: script.context.kind),
                             // W4-AG2 captures (`-AtumScriptedAgentScreen <mode>`).
                             agentScreen: ScriptedAgentScreen.entry(scenario: script.name),
-                            headerSeed: headerSeed
+                            headerSeed: headerSeed,
+                            // REL-B2 (`-AtumScriptedAIConsentDeclined`): Allow is logged to `ai-consent.txt`.
+                            aiConsentAllow: scriptedAIConsentAllowed ? nil : {
+                                scriptedAIConsentAllowed = true
+                                UITestProbe.append("allowed", to: "ai-consent.txt")
+                            }
                         )
                         // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
                         .modifier(ScriptedGroupThreadsCapture(store: store, design: design,

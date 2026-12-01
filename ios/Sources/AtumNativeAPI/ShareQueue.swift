@@ -36,6 +36,14 @@ public struct ShareDirectory: Codable, Equatable, Sendable {
     /// Already sorted by recency and filtered by the app's visibility/archival policies.
     public let chats: [ShareChat]
     public init(account: ShareAccount, chats: [ShareChat]) { self.account = account; self.chats = chats }
+
+    /// REL-B2: until the person allows third-party AI processing, the Share
+    /// sheet offers no assistant chats (Atum's own or another assistant).
+    /// People, groups and apps (which run their own disclosure) stay.
+    public func admittingAssistants(_ allowed: Bool) -> ShareDirectory {
+        guard !allowed else { return self }
+        return ShareDirectory(account: account, chats: chats.filter { $0.face != .atum && $0.face != .assistant })
+    }
 }
 
 public struct ShareItem: Codable, Equatable, Sendable {

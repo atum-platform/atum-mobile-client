@@ -96,6 +96,12 @@ struct ChatScreen: View {
     /// transcript then shows no loading mark; `.automatic` derives the cold
     /// state from the rows.
     var transcriptAvailability: ChatTranscriptAvailability = .automatic
+    /// REL-B2 (guideline 5.1.2(i)): set while this account has not allowed
+    /// third-party AI processing. In an assistant chat the exported question
+    /// takes the composer's place (the transcript stays readable, the back
+    /// button stays) and Allow calls this. Nil, or any other chat kind: the
+    /// normal composer.
+    var aiConsentAllow: (@MainActor () -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -148,10 +154,6 @@ struct ChatScreen: View {
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
                        availability: transcriptAvailability)
             .modifier(ChatLookScope(look: look))
-            // Polish P3: while the message menu is up, the finger that opened
-            // it may slide on to an action (`MessageMenuModifier`); the
-            // transcript under the dimmed chat must not scroll meanwhile.
-            .scrollDisabled(presenter.actionsOverlay != nil)
             .overlay {
                 Group {
                 if Self.isEmptyChat(rows: store.snapshot.rows, pagination: store.pagination) {
@@ -174,7 +176,7 @@ struct ChatScreen: View {
                                             actions: infoActions.companyChannel)
                     } else if EmptyChatPolicy.content(for: store.kind) == .assistantGreeting {
                         EmptyChatGreeting(face: greetingFace(roomFace),
-                                          onPickStarter: conversationChat?.banner == nil
+                                          onPickStarter: conversationChat?.banner == nil && aiConsentGate == nil
                                               ? { store.pickStarter($0) } : nil)
                     } else {
                         EmptyChatNote()
@@ -213,26 +215,7 @@ struct ChatScreen: View {
                         } else {
                             // The notice shares the composer's stack (spacing 0) so its
                             // empty host, kept for the sheet, adds no gap above the composer.
-                            VStack(spacing: 0) {
-                                // ST-5 (lane 4 W7): out of Protons, the same top-up as the Store.
-                                if store.kind == .assistant, conversationChat?.banner == nil {
-                                    ProtonTopUpChatNotice(design: design)
-                                }
-                                if let banner = conversationChat?.banner {
-                                    // Read-only is the platform's word: no composer, only the banner.
-                                    ConversationReadOnlyBanner(text: banner, design: design)
-                                } else {
-                                    // Desktop keeps the companion off the first-run greeting,
-                                    // company channels and conversations (`app.tsx:6122`).
-                                    if store.kind == .assistant, info?.company == nil,
-                                       conversationChat == nil, firstRunContext == nil {
-                                        AgentPetStage(roomID: store.roomID, design: design, away: covered,
-                                                      working: !store.typingNames.isEmpty,
-                                                      activity: store.snapshot.rows.count &* 31 &+ store.draft.count)
-                                    }
-                                    composer(modelVisible: !covered)
-                                }
-                            }
+                            VStack(spacing: 0) { composerArea(covered: covered) }
                         }
                     }
                 }
@@ -470,6 +453,40 @@ struct ChatScreen: View {
             .alert(theme.copy.text(.linkHeld), isPresented: $links.showsHeld) {
                 Button(theme.copy.text(.dismiss), role: .cancel) {}
             }
+    }
+
+    /// The composer's place: REL-B2's consent card in an unconsented
+    /// assistant chat, a read-only banner, or the composer (with the top-up
+    /// notice and the pet). Split out of `body` for the type checker.
+    @ViewBuilder private func composerArea(covered: Bool) -> some View {
+        if let allowAI = aiConsentGate {
+            // REL-B2: nothing reaches the assistant until Allow.
+            AIProviderConsentCard(design: design, placement: .chat, allow: allowAI)
+        } else {
+            // ST-5 (lane 4 W7): out of Protons, the same top-up as the Store.
+            if store.kind == .assistant, conversationChat?.banner == nil {
+                ProtonTopUpChatNotice(design: design)
+            }
+            if let banner = conversationChat?.banner {
+                // Read-only is the platform's word: no composer, only the banner.
+                ConversationReadOnlyBanner(text: banner, design: design)
+            } else {
+                // Desktop keeps the companion off the first-run greeting,
+                // company channels and conversations (`app.tsx:6122`).
+                if store.kind == .assistant, info?.company == nil,
+                   conversationChat == nil, firstRunContext == nil {
+                    AgentPetStage(roomID: store.roomID, design: design, away: covered,
+                                  working: !store.typingNames.isEmpty,
+                                  activity: store.snapshot.rows.count &* 31 &+ store.draft.count)
+                }
+                composer(modelVisible: !covered)
+            }
+        }
+    }
+
+    /// REL-B2: the consent card's Allow, only in an assistant chat.
+    private var aiConsentGate: (@MainActor () -> Void)? {
+        store.kind == .assistant ? aiConsentAllow : nil
     }
 
     /// The composer, split out of `body` so the type checker stays within its

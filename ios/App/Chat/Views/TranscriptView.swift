@@ -173,13 +173,14 @@ struct TranscriptView: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(sizeChangeAnchor(following: following), for: .sizeChanges)
-        .scrollDismissesKeyboard(.interactively)
-        // Telegram and Messages: a tap anywhere on the transcript, or a drag
-        // towards older messages, puts the keyboard away. Both recognizers
-        // run beside every other touch (links, media, quotes, Show more, the
-        // long-press menu) and cancel none; the draft stays in the composer.
+        // TOUCH1 (spec X9): Element X hides the keyboard as soon as the
+        // timeline is dragged, either way (UIKit's `.onDrag`).
+        .scrollDismissesKeyboard(.immediately)
+        // Owner, 2026-11-11 (Telegram and Messages): a tap anywhere on the
+        // transcript also puts the keyboard away. The recognizer runs beside
+        // every other touch (links, media, quotes, Show more, the long-press
+        // menu) and cancels none; the draft stays in the composer.
         .gesture(TranscriptKeyboardDismissal.Tap())
-        .gesture(TranscriptKeyboardDismissal.Pan())
         // Both edges soft: under the glass header `automatic` resolved to the
         // hard style (a divider and a flat band), a ledge in every chat
         // (owner, 30 Nov 2026). The ground runs under the bar instead.
@@ -1096,11 +1097,13 @@ private extension ScrollMotion {
     }
 }
 
-/// Puts the keyboard away from the transcript, as Telegram and Messages do
-/// (owner, 2026-11-11). UIKit recognizers rather than SwiftUI gestures, so
-/// they can be told to recognise beside every other gesture and to cancel no
-/// touch: a tap on a link, a photo, a quote, Show more or the jump pill still
-/// does what it does, and the long-press menu still opens. Resigning the
+/// Puts the keyboard away on a tap on the transcript, as Telegram and
+/// Messages do (owner, 2026-11-11); a drag hides it through
+/// `.scrollDismissesKeyboard(.immediately)` (TOUCH1). A UIKit recognizer
+/// rather than a SwiftUI gesture, so it can be told to recognise beside every
+/// other gesture and to cancel no touch: a tap on a link, a photo, a quote,
+/// Show more or the jump pill still does what it does, and the long-press
+/// menu still opens. Resigning the
 /// first responder only hides the keyboard; the composer keeps its draft.
 /// While following, the transcript's bottom anchor keeps the newest row at
 /// the bottom as the keyboard goes; while reading, the rows on screen stay.
@@ -1111,9 +1114,6 @@ enum TranscriptKeyboardDismissal {
 
     /// Recognises beside everything; never delays or cancels a touch.
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        /// The pan already put the keyboard away during this drag.
-        var dismissedThisDrag = false
-
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
@@ -1135,40 +1135,6 @@ enum TranscriptKeyboardDismissal {
 
         func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
             if recognizer.state == .ended { TranscriptKeyboardDismissal.dismiss() }
-        }
-    }
-
-    /// A drag towards older messages (the finger moving down) of more than
-    /// `distance` points, Telegram's rule. `.scrollDismissesKeyboard(
-    /// .interactively)` alone hides it only once the finger reaches the
-    /// keyboard. A drag towards newer messages keeps it up.
-    struct Pan: UIGestureRecognizerRepresentable {
-        static let distance: CGFloat = 24
-
-        func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-        func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-            let recognizer = UIPanGestureRecognizer()
-            recognizer.cancelsTouchesInView = false
-            recognizer.delaysTouchesBegan = false
-            recognizer.delaysTouchesEnded = false
-            recognizer.delegate = context.coordinator
-            return recognizer
-        }
-
-        func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-            let coordinator = context.coordinator
-            switch recognizer.state {
-            case .began:
-                coordinator.dismissedThisDrag = false
-            case .changed:
-                guard !coordinator.dismissedThisDrag,
-                      recognizer.translation(in: recognizer.view).y > Self.distance else { return }
-                coordinator.dismissedThisDrag = true
-                TranscriptKeyboardDismissal.dismiss()
-            default:
-                break
-            }
         }
     }
 }

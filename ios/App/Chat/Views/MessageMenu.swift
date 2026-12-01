@@ -1,22 +1,22 @@
 import AtumChat
 import AtumDesign
 import AtumNativeAPI
-import ImageIO
 import SwiftUI
 import Textual
 import UIKit
 
-// The long-press menu (revamp plan B20–B22, §2.7, §3.5), drawn to the Kit's
-// FlowPhone3 › Message actions: over a dimmed chat, a glass reaction capsule
-// (desktop's set) above the message and a short glass menu under it: "Trả
-// lời", "Sao chép", "Chọn văn bản" on answers, "Sửa" on my messages in people
-// chats, "Xóa" (danger) on my messages. The system `contextMenu(menuItems:
-// preview:)` was weighed first (review A1): its preview is not interactive,
-// so it cannot carry the reaction capsule, and it has no reaction accessory
-// API. So this stays a custom overlay presented from the long press, laid out
-// as the system lifts a preview (see `MessageActionsOverlay`). Which items a
-// row offers is `MessageMenuRules` (tested); every action goes through the
-// frozen `ChatActions`, which the store enforces again.
+// The long-press menu (revamp plan B20–B22, §2.7, §3.5). TOUCH1 (owner,
+// 1 Dec 2026) matches Element X's behaviour: a hold of 0.25 s that never runs
+// beside the transcript's scroll lifts the bubble, the menu opens half a
+// second later with a heavy tick, and the menu is a system sheet (medium and
+// large detents) that any tap outside it, or a swipe down, closes. The
+// behaviour spec, with Element X file:line citations, is
+// docs/plans/touch1-element-x-gestures.md; no Element X code is used. The
+// sheet carries the reaction row (desktop's set) and the items: "Trả lời",
+// "Sao chép", "Chọn văn bản" on answers, "Sửa" on my messages in people
+// chats, "Xóa" (danger) on my messages. Which items a row offers is
+// `MessageMenuRules` (tested); every action goes through the frozen
+// `ChatActions`, which the store enforces again.
 //
 // The sheets the menu and the failed-send mark open (select text, the delete
 // confirmation, "Thử lại" / "Xóa") hang once on the chat screen
@@ -34,84 +34,19 @@ final class MessageActionsPresenter {
     var failedSend: FailedSendRequest?
     /// "Báo cáo" on someone else's message: the report sheet (HC-2).
     var reportRequest: ReportMessageRequest?
-    /// The message-actions overlay on screen, if any.
+    /// The message-actions sheet on screen, if any.
     var actionsOverlay: MessageOverlayRequest?
-    /// The row whose lifted copy the overlay draws now; that row hides itself
-    /// while the copy is up (polish P3), and only then, so it never blinks out
-    /// before the cover is on screen.
-    var liftedRowID: String?
-    /// The overlay part under the finger that opened the menu, while that
-    /// finger slides (polish P3: press, slide on to an action, let go).
-    var highlighted: MessageMenuTarget?
-    /// Where each overlay part sits on screen (global), for the sliding finger.
-    @ObservationIgnored var targetFrames: [MessageMenuTarget: CGRect] = [:]
-    /// Runs one overlay part, as a tap on it does; the overlay sets it while it shows.
-    @ObservationIgnored var commitTarget: ((MessageMenuTarget) -> Void)?
-    /// What a menu item still has to do once the cover has gone: a sheet or the
-    /// delete alert can only be presented then (`fullScreenCover`'s `onDismiss`).
+    /// What a menu item still has to do once the sheet has gone: another sheet
+    /// or the delete alert can only be presented then (the sheet's `onDismiss`).
     @ObservationIgnored var afterOverlay: (() -> Void)?
 
-    /// Where the opening finger was when the menu opened (global).
-    @ObservationIgnored private var pressStart: CGPoint?
-    /// A finger must travel this far before it selects anything, so a press
-    /// released where it began never runs the part that landed under it
-    /// (the system's menus behave the same).
-    static let slideDistance: CGFloat = 10
-
-    /// The menu opened under a finger that is still down at `location`.
-    func pressBegan(at location: CGPoint) {
-        pressStart = location
-    }
-
-    /// The opening finger moved: highlight the part under it, if any.
-    func slide(to location: CGPoint) {
-        guard actionsOverlay != nil, let start = pressStart,
-              hypot(location.x - start.x, location.y - start.y) >= Self.slideDistance else { return }
-        let hit = targetFrames.first { $0.value.contains(location) }?.key
-        if hit != highlighted { highlighted = hit }
-    }
-
-    /// The opening finger lifted at `location`: on a part, run it (tested
-    /// again here, since a quick flick can arrive before the parts are laid
-    /// out); anywhere else the menu stays open for a tap, as the system's does.
-    func release(at location: CGPoint) {
-        slide(to: location)
-        #if DEBUG
-        // `-AtumUITestProbeDir` only: the lift against the parts' frames, for the P3 captures.
-        let frames = targetFrames.map { "\($0.key)=\(Int($0.value.minX)),\(Int($0.value.minY)),"
-            + "\(Int($0.value.width))x\(Int($0.value.height))" }.sorted().joined(separator: " ")
-        UITestProbe.append("release at=\(Int(location.x)),\(Int(location.y)) start=\(String(describing: pressStart)) "
-                           + "hit=\(String(describing: highlighted)) frames=\(frames)", to: "menu-press.txt")
-        #endif
-        pressStart = nil
-        guard let target = highlighted else { return }
-        highlighted = nil
-        commitTarget?(target)
-    }
-
-    /// The opening finger's press was cancelled or failed (the system took
-    /// the touch): nothing runs, the menu stays open for a tap, and no part
-    /// stays highlighted.
-    func pressCancelled() {
-        pressStart = nil
-        highlighted = nil
-    }
-
-    /// The cover has gone: forget the overlay's parts and run what waited for it.
+    /// The sheet has gone: run what waited for it.
     func overlayDismissed() {
-        pressStart = nil
-        // The row stayed sunk under its copy until now (`MessageMenuModifier`
-        // counts `liftedRowID` as pressed); it springs back here, animated.
-        // The cover went in a transaction with animations off, so this one
-        // starts fresh and the row's own press animation applies.
-        withTransaction(Transaction()) { liftedRowID = nil }
-        highlighted = nil
-        targetFrames = [:]
-        commitTarget = nil
         let after = afterOverlay
         afterOverlay = nil
         after?()
     }
+
     /// A link tapped in the select-text sheet (B17): the sheet closes first
     /// and the link is routed once it has gone, because the chat screen
     /// presents the in-app page or the held-link line, and SwiftUI presents
@@ -185,13 +120,7 @@ extension View {
     }
 }
 
-/// One part of the overlay a finger can slide on to: a menu row or a reaction.
-enum MessageMenuTarget: Hashable {
-    case item(MessageMenuItem)
-    case reaction(String)
-}
-
-/// One long press on an event row opens the actions overlay for it.
+/// One long press on an event row opens the actions sheet for it.
 struct MessageOverlayRequest: Identifiable {
     let row: ChatRow
     let kind: RoomKind
@@ -204,11 +133,14 @@ struct MessageOverlayRequest: Identifiable {
     var pins: ChatPinMenu? = nil
     /// The chat's Forward route when the menu opened (S10). Nil where it has none.
     var forward: ChatForwardMenu? = nil
-    /// The row's frame on screen when it was pressed.
-    let sourceFrame: CGRect
     var id: String { row.id }
 }
 
+/// TOUCH1 (docs/plans/touch1-element-x-gestures.md, spec X1–X3): the row's
+/// hold. Nothing shows on touch-down. Once a finger has stayed still for
+/// `holdThreshold`, the bubble lifts (a little larger, with a soft shadow);
+/// `openDelay` later the menu opens with a heavy tick. A lift before then
+/// cancels it, and the bubble settles back when the finger lifts.
 private struct MessageMenuModifier: ViewModifier {
     let row: ChatRow
     let kind: RoomKind
@@ -221,24 +153,18 @@ private struct MessageMenuModifier: ViewModifier {
 
     @Environment(\.chatPinMenu) private var pinMenu
     @Environment(\.chatForwardMenu) private var forwardMenu
-    @State private var frame: CGRect = .zero
-    /// The finger is down on the row and the press has not reached the menu yet.
-    /// Set by `MenuPressSink` (UIKit), not a SwiftUI `@GestureState`: a long
-    /// press with `.updating` on every row left the transcript unable to
-    /// scroll after the keyboard went (PR #109's hosted shard 2,
-    /// `testQuotesInBothBubblesMeetContrast`).
-    @State private var pressing = false
     @Environment(\.chatReducesMotion) private var reduceMotion
+    /// The hold was recognised and the finger is still down.
+    @State private var holding = false
+    /// Opens the menu once the hold has lasted `openDelay`.
+    @State private var opening: Task<Void, Never>?
 
-    /// How long a press takes to open the menu.
-    static let pressDuration: Double = 0.35
-    /// The row shrinks to this while pressed, as the system's previews and
-    /// Telegram's bubbles do; the overlay's copy lifts from it.
-    static let pressedScale: CGFloat = 0.96
-    /// A touch that is only passing (a scroll, a tap) shows no shrink.
-    static let pressDelay: Double = 0.08
-    /// The lifted row: invisible, but still hit-testable.
-    static let liftedOpacity: Double = 0.001
+    /// How long a finger stays still before the bubble lifts.
+    static let holdThreshold: Double = 0.25
+    /// How long the lifted bubble is held before the menu opens.
+    static let openDelay: Duration = .milliseconds(500)
+    /// The lifted bubble's size.
+    static let liftedScale: CGFloat = 1.05
 
     func body(content: Content) -> some View {
         let items = MessageMenuRules.items(for: row.item, in: kind, threads: presenter.openThread != nil,
@@ -246,39 +172,20 @@ private struct MessageMenuModifier: ViewModifier {
         if items.isEmpty {
             content
         } else {
-            // Review A1: while its menu is open the row is lifted, so the
-            // original is hidden and only the overlay's copy shows (the
-            // system context menu does the same). The overlay is modal, so
-            // VoiceOver never reaches the hidden row either.
-            let source = presenter.actionsOverlay?.id == row.id
-            let lifted = source && presenter.liftedRowID == row.id
-            // Polish P3 (audit issue 5): press anticipation. The row sinks
-            // while the finger is down and stays sunk under its lifted copy,
-            // so the copy rises from it and lands back on it. It stays sunk
-            // until the cover has gone (`liftedRowID` is cleared in
-            // `overlayDismissed`, animated), so it springs back from 0.96
-            // instead of snapping to full size with the cover's last frame
-            // (fix round 2). Under Reduce Motion it never sinks.
-            let pressed = (pressing || source || presenter.liftedRowID == row.id) && !reduceMotion
+            let opened = presenter.actionsOverlay?.id == row.id
             content
-                .scaleEffect(pressed ? Self.pressedScale : 1)
-                .animation(pressAnimation(down: pressed), value: pressed)
-                // Measured outside the shrink: the overlay places the copy at
-                // the row's own size.
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
-                // Not 0: SwiftUI stops hit-testing a fully transparent view,
-                // and the finger that opened the menu is still on this row
-                // (`MenuPressFollower`). The overlay's opaque copy and its
-                // blur cover what is left.
-                .opacity(lifted ? Self.liftedOpacity : 1)
-                .accessibilityHidden(lifted)
-                // Simultaneous, so the answer's own text views (links, the
-                // markdown renderer) never swallow the press.
-                .simultaneousGesture(pressGesture(items))
-                .gesture(MenuPressSink(delay: Self.pressDelay) { pressing = $0 })
-                .gesture(followRecognizer(items))
-                // One medium tick when the menu opens, never when it closes.
-                .sensoryFeedback(.impact(weight: .medium), trigger: source) { _, opened in opened }
+                // One shadow for the bubble as a whole, not one per part.
+                .compositingGroup()
+                .shadow(color: .black.opacity(holding ? 0.2 : 0), radius: holding ? 12 : 0)
+                .shadow(color: .black.opacity(holding ? 0.1 : 0), radius: holding ? 3 : 0)
+                // Under Reduce Motion the shadow alone marks the hold.
+                .scaleEffect(holding && !reduceMotion ? Self.liftedScale : 1)
+                .animation(liftAnimation, value: holding)
+                .gesture(MessageHoldRecognizer(threshold: Self.holdThreshold) { held in
+                    hold(held, items: items)
+                })
+                // One heavy tick when the menu opens, never when it closes.
+                .sensoryFeedback(.impact(weight: .heavy), trigger: opened) { _, now in now }
                 // VoiceOver: every item is an action on the message itself.
                 .accessibilityActions {
                     ForEach(items.filter { $0 != .react && MessageMenuRules.isEnabled($0, pins: pinMenu?.context,
@@ -297,179 +204,76 @@ private struct MessageMenuModifier: ViewModifier {
         }
     }
 
-    /// Down: a gentle sink (the touch has already stayed `pressDelay`, see
-    /// `MenuPressSink`). Up: a quick return.
-    private func pressAnimation(down: Bool) -> Animation? {
-        down ? ChatMotion.animation(.standard, reduceMotion: reduceMotion)
-             : ChatMotion.animation(.quick, reduceMotion: reduceMotion)
+    /// A slow spring, starting a beat after the hold is recognised; back
+    /// without the beat. Nothing moves under the UI-test flag.
+    private var liftAnimation: Animation? {
+        // Element X's hold spring, matched for TOUCH1 (spec X2).
+        ChatMotion.disabledForUITests ? nil : .spring(response: 0.7).delay(holding ? 0.1 : 0) // design-lint: allow: TOUCH1 X2
     }
 
-    /// Hold to open: the menu opens at the threshold. A touch that moves
-    /// first is a scroll and fails the press. The sink while the finger is
-    /// down comes from `MenuPressSink`.
-    private func pressGesture(_ items: [MessageMenuItem]) -> some Gesture {
-        LongPressGesture(minimumDuration: Self.pressDuration)
-            .onEnded { _ in open(items) }
-    }
-
-    /// The same press, followed after the threshold, as the system's context
-    /// menus behave: keep the finger down, slide on to an action or a
-    /// reaction and let go to run it; letting go anywhere else leaves the
-    /// menu open for a tap. The transcript stops scrolling while the menu is
-    /// up. UIKit's long press, because it is continuous (began at the
-    /// threshold, changed while the finger moves, ended on lift). The lift is
-    /// hit-tested again where it happens: a finger that reached its target
-    /// before the menu had laid its parts out still runs it (P3 run 5's
-    /// probe: a quick flick arrives before the targets exist).
-    private func followRecognizer(_ items: [MessageMenuItem]) -> MenuPressFollower {
-        MenuPressFollower(duration: Self.pressDuration,
-                          began: { location in
-                              open(items)
-                              guard presenter.actionsOverlay?.id == row.id else { return }
-                              presenter.pressBegan(at: location)
-                          },
-                          moved: { location in
-                              guard presenter.actionsOverlay?.id == row.id else { return }
-                              presenter.slide(to: location)
-                          },
-                          ended: { location in
-                              guard presenter.actionsOverlay?.id == row.id else { return }
-                              presenter.release(at: location)
-                          },
-                          cancelled: {
-                              guard presenter.actionsOverlay?.id == row.id else { return }
-                              presenter.pressCancelled()
-                          })
+    private func hold(_ held: Bool, items: [MessageMenuItem]) {
+        holding = held
+        opening?.cancel()
+        opening = nil
+        guard held else { return }
+        opening = Task { @MainActor in
+            try? await Task.sleep(for: Self.openDelay)
+            guard !Task.isCancelled else { return }
+            open(items)
+        }
     }
 
     private func open(_ items: [MessageMenuItem]) {
         guard presenter.actionsOverlay == nil else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            presenter.actionsOverlay = MessageOverlayRequest(row: row, kind: kind, roomTitle: roomTitle,
-                                                             ownUserID: ownUserID, parsedBody: parsedBody,
-                                                             items: items, pins: pinMenu, forward: forwardMenu,
-                                                             sourceFrame: frame)
-        }
+        presenter.actionsOverlay = MessageOverlayRequest(row: row, kind: kind, roomTitle: roomTitle,
+                                                         ownUserID: ownUserID, parsedBody: parsedBody,
+                                                         items: items, pins: pinMenu, forward: forwardMenu)
     }
 }
 
-/// Whether a finger is resting on a row (polish P3's press anticipation):
-/// `true` once a touch has stayed `delay` without moving, `false` when it
-/// lifts, is cancelled (the transcript's pan took it) or drifts past UIKit's
-/// allowable movement. UIKit, beside every other touch and never delaying or
-/// cancelling one, like `MenuPressFollower`: it only observes.
-private struct MenuPressSink: UIGestureRecognizerRepresentable {
-    let delay: Double
+/// A finger held still on a row (TOUCH1, spec X1): UIKit's long press at
+/// `threshold`, which never recognises beside another recognizer. A scroll
+/// that starts first fails it, so a finger resting on a bubble while the chat
+/// scrolls shows nothing; a hold that starts first keeps the transcript still
+/// until the finger lifts. `changed(true)` once the hold is recognised,
+/// `changed(false)` when it ends, is cancelled or fails. UIKit rather than
+/// SwiftUI's `LongPressGesture`, which on iOS 18 and later fights the scroll
+/// view.
+private struct MessageHoldRecognizer: UIGestureRecognizerRepresentable {
+    let threshold: Double
     let changed: @MainActor (Bool) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let recognizer = UILongPressGestureRecognizer()
-        recognizer.minimumPressDuration = delay
-        recognizer.cancelsTouchesInView = false
-        recognizer.delaysTouchesBegan = false
-        recognizer.delaysTouchesEnded = false
+        recognizer.minimumPressDuration = threshold
         recognizer.delegate = context.coordinator
         return recognizer
     }
 
     func updateUIGestureRecognizer(_ recognizer: UILongPressGestureRecognizer, context: Context) {
-        recognizer.minimumPressDuration = delay
+        recognizer.minimumPressDuration = threshold
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
-        let coordinator = context.coordinator
         switch recognizer.state {
-        case .began:
-            coordinator.start = recognizer.location(in: nil)
-            coordinator.down = true
-            changed(true)
-        case .changed:
-            // Resting first and then dragging is a scroll: the row comes back up.
-            guard coordinator.down, let start = coordinator.start else { return }
-            let point = recognizer.location(in: nil)
-            if hypot(point.x - start.x, point.y - start.y) > recognizer.allowableMovement {
-                coordinator.down = false
-                changed(false)
-            }
-        case .ended, .cancelled, .failed:
-            coordinator.start = nil
-            if coordinator.down {
-                coordinator.down = false
-                changed(false)
-            }
-        default:
-            break
-        }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var start: CGPoint?
-        var down = false
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            true
-        }
-    }
-}
-
-/// UIKit's continuous long press on a row, beside every other touch (links,
-/// the markdown renderer, the transcript's own recognizers): it never delays
-/// or cancels a touch. `began` at the threshold, `moved` with the finger's
-/// place on screen (global), `ended` when it lifts. A cancelled or failed
-/// press only reports `cancelled` (the highlight goes); the menu stays open.
-private struct MenuPressFollower: UIGestureRecognizerRepresentable {
-    let duration: Double
-    let began: @MainActor (CGPoint) -> Void
-    let moved: @MainActor (CGPoint) -> Void
-    let ended: @MainActor (CGPoint) -> Void
-    let cancelled: @MainActor () -> Void
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
-        let recognizer = UILongPressGestureRecognizer()
-        recognizer.minimumPressDuration = duration
-        recognizer.cancelsTouchesInView = false
-        recognizer.delaysTouchesBegan = false
-        recognizer.delaysTouchesEnded = false
-        recognizer.delegate = context.coordinator
-        return recognizer
-    }
-
-    func updateUIGestureRecognizer(_ recognizer: UILongPressGestureRecognizer, context: Context) {
-        recognizer.minimumPressDuration = duration
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
-        #if DEBUG
-        // `-AtumUITestProbeDir` only: what the follower saw, for the P3 captures.
-        let point = context.converter.location(in: .global)
-        UITestProbe.append(String(format: "follower state=%d x=%.0f y=%.0f", recognizer.state.rawValue,
-                                  point.x, point.y), to: "menu-press.txt")
-        #endif
-        switch recognizer.state {
-        case .began: began(context.converter.location(in: .global))
-        case .changed: moved(context.converter.location(in: .global))
-        case .ended: ended(context.converter.location(in: .global))
-        case .cancelled, .failed: cancelled()
+        case .began: changed(true)
+        case .ended, .cancelled, .failed: changed(false)
         default: break
         }
     }
 
+    /// Refuses every simultaneous recognition it is asked about.
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            true
+            false
         }
     }
 }
 
-/// What each menu item says, shows and does; shared by the overlay and the
+/// What each menu item says, shows and does; shared by the sheet and the
 /// VoiceOver actions.
 @MainActor
 enum MessageMenuActions {
@@ -508,7 +312,7 @@ enum MessageMenuActions {
         }
     }
 
-    /// Whether an item runs only once the menu's cover has gone: everything
+    /// Whether an item runs only once the menu's sheet has gone: everything
     /// that presents (a sheet, the delete alert, the thread panel) or moves the
     /// keyboard on to the composer (Reply, Edit). Copy runs at once.
     static func waitsForCover(_ item: MessageMenuItem) -> Bool {
@@ -525,7 +329,7 @@ enum MessageMenuActions {
         switch item {
         case .react: break
         case .forward:
-            // Re-derived once the cover has gone; the SDK adapter checks the
+            // Re-derived once the sheet has gone; the SDK adapter checks the
             // original event and its displayed revision again.
             guard let forward, MessageMenuRules.isEnabled(item, pins: nil, forward: forward.context),
                   let eventID = MessageMenuRules.forwardEventID(for: row.item) else { return }
@@ -557,461 +361,250 @@ enum MessageMenuActions {
     }
 }
 
-/// FlowPhone3 › Message actions, laid out the way the system lifts a context
-/// menu (review A1): the pressed row is hidden (`MessageMenuModifier`), so only
-/// its lifted copy shows; the chat behind sits under a material blur plus the
-/// Kit scrim, which separates the layers in light and dark (and turns opaque
-/// under Reduce Transparency); and `MessageMenuLayout` keeps the copy where it
-/// was pressed with the glass reaction capsule and the glass menu on opposite
-/// sides of it, flipping them for a message low on the screen, so neither
-/// ever covers the copy, the other, or the bars. A tap outside closes it.
-struct MessageActionsOverlay: View {
+/// TOUCH1 (docs/plans/touch1-element-x-gestures.md, spec X5–X8): the
+/// message's actions as a system sheet, at half height and draggable to full
+/// height. The system dims the chat behind it, and any tap on the dim, a
+/// swipe down or an action closes it. Top to bottom: who sent the message,
+/// what it is and when; the reaction row; the items, with Report and Delete
+/// apart at the end.
+struct MessageActionsSheet: View {
     let request: MessageOverlayRequest
     let design: LiveDesign
     let actions: ChatActions
     let presenter: MessageActionsPresenter
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatReducesMotion) private var reduceMotion
-    @State private var shown = false
-    @State private var closing = false
-    @State private var reactionsHeight: CGFloat = 0
-    @State private var previewHeight: CGFloat = 0
-    @State private var menuHeight: CGFloat = 0
-    /// The band's height when the menu opened. A slide towards older messages
-    /// may put the keyboard away under the cover; the parts stay where the
-    /// finger expects them.
-    @State private var frozenHeight: CGFloat?
-    /// Review A2: the palette and the menu follow Dynamic Type, within limits
-    /// that keep six reactions on one line of a phone.
+    /// The reaction row's own width, so a row that fits sits centred.
+    @State private var reactionsWidth: CGFloat = 0
+    /// Review A2: the reactions follow Dynamic Type, within limits that keep
+    /// them at least 44 pt to tap.
     @ScaledMetric(relativeTo: .title2) private var emojiSize: CGFloat = 26
     @ScaledMetric(relativeTo: .title2) private var reactionTarget: CGFloat = 44
-    @ScaledMetric(relativeTo: .body) private var menuWidth: CGFloat = 250
 
     private var kit: AtumKit { design.kit }
-    private var own: Bool { request.row.item.isOwn }
     private var hasReactions: Bool { request.items.contains(.react) }
-    private var menuRows: [MessageMenuItem] { request.items.filter { $0 != .react } }
+    private var primaryItems: [MessageMenuItem] {
+        request.items.filter { $0 != .react && !Self.isSecondary($0) }
+    }
+    private var secondaryItems: [MessageMenuItem] { request.items.filter(Self.isSecondary) }
 
-    /// Space kept from the safe area's edges, and between the parts.
-    private var margin: CGFloat { kit.space(.s2) }
-    private var gap: CGFloat { kit.space(.s2) }
-    /// The capsule and the menu grow out of the copy from this scale.
-    private static let partScale: CGFloat = 0.6
+    /// Report and Delete close the list, after a divider.
+    static func isSecondary(_ item: MessageMenuItem) -> Bool { item == .report || item == .delete }
 
-    // Polish P3 (audit issue 5): the copy is drawn where the row was from the
-    // first frame, at the row's pressed size, and springs (`Motion.send`) to
-    // its full size and its laid-out place while the capsule and the menu grow
-    // out of it; closing runs the same motion back (`Motion.quick`), and the
-    // row takes over in the same place. Under Reduce Motion nothing moves or
-    // scales: the copy sits at its place and the rest fades.
     var body: some View {
-        GeometryReader { proxy in
-            let bounds = proxy.frame(in: .global)
-            let height = frozenHeight ?? proxy.size.height
-            let top = Double(margin)
-            let bottom = Double(max(margin, height - margin))
-            let sourceTop = Double(request.sourceFrame.minY - bounds.minY)
-            let layout = MessageMenuLayout.place(
-                sourceTop: sourceTop, bounds: top...bottom,
-                reactions: hasReactions ? Double(reactionsHeight) : nil,
-                preview: Double(previewHeight), menu: Double(menuHeight), gap: Double(gap))
-            // The most the copy may take, whatever its own height.
-            let room = bottom - top - (hasReactions ? Double(reactionsHeight + gap) : 0)
-                - (menuRows.isEmpty ? 0 : Double(menuHeight + gap))
-            let measured = previewHeight > 0 && (menuRows.isEmpty || menuHeight > 0)
-                && (!hasReactions || reactionsHeight > 0)
-            let settled = shown || reduceMotion
-            let menuAbove = layout.arrangement == .menuAbove
-            // How far the row's own edge sits from the copy's laid-out edge.
-            let sourceShift = own
-                ? request.sourceFrame.maxX - (bounds.maxX - ChatLayout.sideMargin)
-                : request.sourceFrame.minX - (bounds.minX + ChatLayout.sideMargin)
-            ZStack(alignment: .topLeading) {
-                backdrop
-                ZStack(alignment: .topLeading) {
+        VStack(spacing: kit.space(.s2)) {
+            header
+                .padding(.horizontal, kit.space(.s4))
+                .padding(.top, 32)
+                .padding(.bottom, kit.space(.s1))
+            divider
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
                     if hasReactions {
                         reactions
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { reactionsHeight = $0 }
-                            .scaleEffect(settled ? 1 : Self.partScale, anchor: partAnchor(below: menuAbove))
-                            .opacity(shown && measured ? 1 : 0)
-                            .modifier(Placed(top: layout.reactionsTop ?? 0, own: own))
+                            .padding(.bottom, kit.space(.s2))
+                        divider
                     }
-                    MessageMenuPreview(row: request.row, kind: request.kind, parsedBody: request.parsedBody,
-                                       design: design, maxHeight: CGFloat(max(0, room)))
-                        .contentShape(Rectangle())
-                        .onTapGesture { close() }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
-                        .scaleEffect(settled ? 1 : MessageMenuModifier.pressedScale)
-                        .offset(x: settled ? 0 : sourceShift)
-                        .opacity(reduceMotion && !shown ? 0 : 1)
-                        .modifier(Placed(top: settled && measured ? layout.previewTop : sourceTop, own: own))
-                    if !menuRows.isEmpty {
-                        menu(width: min(menuWidth, proxy.size.width - 2 * ChatLayout.sideMargin))
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { menuHeight = $0 }
-                            .scaleEffect(settled ? 1 : Self.partScale, anchor: partAnchor(below: !menuAbove))
-                            .opacity(shown && measured ? 1 : 0)
-                            .modifier(Placed(top: layout.menuTop, own: own))
+                    VStack(spacing: 0) {
+                        rows(primaryItems)
+                        if !primaryItems.isEmpty, !secondaryItems.isEmpty { divider }
+                        rows(secondaryItems)
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(Self.menuID)
                 }
             }
-            .onChange(of: measured, initial: true) { _, ready in
-                guard ready, !shown, !closing else { return }
-                frozenHeight = proxy.size.height
-                withAnimation(ChatMotion.animation(.send, reduceMotion: reduceMotion)) { shown = true }
-            }
         }
-        .onAppear {
-            // The copy is on screen from this frame: the row may hide now.
-            presenter.liftedRowID = request.id
-            presenter.commitTarget = { perform($0) }
-        }
-        .sensoryFeedback(.selection, trigger: presenter.highlighted) { _, new in new != nil }
+        .presentationSizing(.page)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(kit.color(.surface, scheme: scheme))
         .accessibilityAction(.escape) { close() }
         .atumDesign(design)
     }
 
-    /// A part grows from its edge nearest the copy, on the message's side.
-    private func partAnchor(below: Bool) -> UnitPoint {
-        switch (below, own) {
-        case (true, true): .topTrailing
-        case (true, false): .topLeading
-        case (false, true): .bottomTrailing
-        case (false, false): .bottomLeading
-        }
+    private var divider: some View {
+        Rectangle()
+            .fill(kit.color(.line, scheme: scheme))
+            .frame(height: 0.5)
+            .accessibilityHidden(true)
     }
 
-    /// One part, tapped or slid on to and released.
-    private func perform(_ target: MessageMenuTarget) {
-        switch target {
-        case let .reaction(key):
-            actions.toggleReaction(request.row.id, key)
-            close()
-        case let .item(item):
-            let request = request
-            let actions = actions
-            let presenter = presenter
-            let run = {
-                MessageMenuActions.perform(item, row: request.row, kind: request.kind,
-                                           roomTitle: request.roomTitle, parsedBody: request.parsedBody,
-                                           actions: actions, presenter: presenter, pins: request.pins,
-                                           forward: request.forward)
+    // MARK: Header
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: kit.space(.s2)) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let senderName {
+                    Text(verbatim: senderName)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(kit.color(.ink, scheme: scheme))
+                }
+                Text(verbatim: summary)
+                    .font(.subheadline)
+                    .foregroundStyle(design.color("soft", scheme: scheme))
+                    .lineLimit(1)
             }
-            if MessageMenuActions.waitsForCover(item) {
-                close(then: run)
-            } else {
-                run()
-                close()
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: time)
+                .font(.caption2)
+                .foregroundStyle(design.color("soft", scheme: scheme))
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(Self.previewID)
     }
 
-    /// The material dim: blur, then the Kit scrim over it.
-    private var backdrop: some View {
-        ZStack {
-            Rectangle().fill(.regularMaterial)
-            kit.color(.scrim, scheme: scheme)
-        }
-        .opacity(shown ? 1 : 0)
-        .ignoresSafeArea()
-        .contentShape(Rectangle())
-        .onTapGesture { close() }
-        .accessibilityHidden(true)
-        .accessibilityIdentifier(Self.backdropID)
+    /// The sender's name; in a 1:1 chat with no name on the event, the chat's
+    /// title. My own messages carry no name unless the event has one.
+    private var senderName: String? {
+        let item = request.row.item
+        if let name = item.senderName, !name.isEmpty { return name }
+        guard !item.isOwn, request.kind != .group, !request.roomTitle.isEmpty else { return nil }
+        return request.roomTitle
     }
+
+    /// One line saying what the message is.
+    private var summary: String {
+        let item = request.row.item
+        let text: String
+        switch item.kind {
+        case .image:
+            text = item.body.isEmpty ? ChatCopy.text(design, ChatCopy.Key.photo) : item.body
+        case let .file(name):
+            text = item.media?.filename ?? name
+        default:
+            text = request.parsedBody.map { String($0.characters) } ?? item.body
+        }
+        return text.replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private var time: String {
+        request.row.item.timestamp.formatted(
+            Date.FormatStyle(date: .omitted, time: .shortened).locale(Locale(identifier: design.locale)))
+    }
+
+    // MARK: Reactions
 
     private var reactions: some View {
         let choices = MessageMenuRules.reactionChoices(for: request.row.item, ownUserID: request.ownUserID)
         let target = min(reactionTarget, 52)
-        return HStack(spacing: 2) {
-            ForEach(choices, id: \.key) { choice in
-                let highlighted = presenter.highlighted == .reaction(choice.key)
-                Button {
-                    perform(.reaction(choice.key))
-                } label: {
-                    Text(verbatim: choice.key)
-                        .font(.system(size: min(emojiSize, 34)))
-                        // The emoji under a sliding finger grows, as the
-                        // system's and Telegram's reaction bars do.
-                        .scaleEffect(highlighted && !reduceMotion ? Self.highlightedEmojiScale : 1)
-                        // At least 44 pt to tap (the Kit's phone control height).
-                        .frame(width: target, height: target)
-                        .background {
-                            if choice.isSelected || highlighted {
-                                Circle().fill(kit.color(.fillSelected, scheme: scheme)).padding(kit.space(.s1))
+        return ScrollView(.horizontal) {
+            HStack(spacing: kit.space(.s2)) {
+                ForEach(choices, id: \.key) { choice in
+                    Button {
+                        react(choice.key)
+                    } label: {
+                        Text(verbatim: choice.key)
+                            .font(.system(size: min(emojiSize, 34)))
+                            // At least 44 pt to tap (the Kit's phone control height).
+                            .frame(width: target, height: target)
+                            .background {
+                                if choice.isSelected {
+                                    Circle().fill(kit.color(.fillSelected, scheme: scheme))
+                                }
                             }
-                        }
-                        .contentShape(Circle())
-                        .chatMotion(.quick, value: highlighted)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(ChatCopy.text(design, ChatCopy.Key.reactWith, [.text(choice.key)]))
+                    .accessibilityAddTraits(choice.isSelected ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .modifier(TargetFrame(target: .reaction(choice.key), presenter: presenter))
-                .accessibilityLabel(ChatCopy.text(design, ChatCopy.Key.reactWith, [.text(choice.key)]))
-                .accessibilityAddTraits(choice.isSelected ? .isSelected : [])
             }
+            .padding(.horizontal, kit.space(.s4))
+            .frame(minWidth: reactionsWidth, alignment: .center)
         }
-        .padding(.vertical, kit.space(.s1))
-        .padding(.horizontal, kit.space(.s2))
-        .modifier(LiveGlass(design: design, radius: Double(kit.phoneRadius(.full))))
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { reactionsWidth = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(Self.reactionsID)
     }
 
-    private func menu(width: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(menuRows.enumerated()), id: \.element) { index, item in
-                if index > 0 {
-                    Rectangle()
-                        .fill(kit.color(.line, scheme: scheme))
-                        .frame(height: 0.5)
-                        .padding(.leading, kit.space(.s4))
-                }
-                let enabled = MessageMenuRules.isEnabled(item, pins: request.pins?.context,
-                                                         forward: request.forward?.context)
-                Button {
-                    perform(.item(item))
-                } label: {
-                    HStack(spacing: kit.space(.s3)) {
-                        Text(MessageMenuActions.title(item, design: design))
-                            .font(.body)
-                        Spacer(minLength: kit.space(.s2))
+    private func react(_ key: String) {
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        actions.toggleReaction(request.row.id, key)
+        close()
+    }
+
+    // MARK: Items
+
+    @ViewBuilder
+    private func rows(_ items: [MessageMenuItem]) -> some View {
+        ForEach(items, id: \.self) { item in
+            let enabled = MessageMenuRules.isEnabled(item, pins: request.pins?.context,
+                                                     forward: request.forward?.context)
+            let title = MessageMenuActions.title(item, design: design)
+            Button(role: item == .delete ? .destructive : nil) {
+                perform(item)
+            } label: {
+                HStack(spacing: kit.space(.s4)) {
+                    Group {
                         if enabled {
                             Image(design.symbol(MessageMenuActions.glyph(item).rawValue))
                                 .font(.body)
-                                .accessibilityHidden(true)
                         } else {
                             // A pin write is still reaching sync (S5): the
                             // item waits instead of writing a stale list.
                             ProgressView().controlSize(.small)
                         }
                     }
-                    .foregroundStyle(kit.color(item == .delete ? .danger : enabled ? .ink : .ink3, scheme: scheme))
-                    .padding(.horizontal, kit.space(.s4))
-                    .frame(minHeight: 46)
-                    // The row under a sliding finger shows the system's
-                    // pressed fill.
-                    .background(presenter.highlighted == .item(item)
-                                ? kit.color(.fillSelected, scheme: scheme) : .clear)
-                    .contentShape(Rectangle())
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                    Text(title)
+                        .font(.body)
                 }
-                .buttonStyle(.plain)
-                .disabled(!enabled)
-                .modifier(TargetFrame(target: .item(item), presenter: presenter))
-                .accessibilityLabel(MessageMenuActions.title(item, design: design))
             }
+            .buttonStyle(MenuSheetRowStyle(color: kit.color(item == .delete ? .danger : enabled ? .ink : .ink3,
+                                                            scheme: scheme)))
+            .disabled(!enabled)
+            .accessibilityLabel(title)
         }
-        .frame(width: width)
-        .clipShape(RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous))
-        .modifier(LiveGlass(design: design, radius: Double(kit.phoneRadius(.lg))))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(Self.menuID)
     }
 
-    /// Closes the menu: the parts shrink back into the copy and the copy
-    /// returns to the row (`Motion.quick`), then the cover goes and the row
-    /// shows again in the same place. `then` runs once the cover has gone
-    /// (a sheet or the delete alert needs that), with no timed wait.
-    private func close(then after: (() -> Void)? = nil) {
-        guard !closing else { return }
-        closing = true
-        presenter.highlighted = nil
-        presenter.commitTarget = nil
-        if let after { presenter.afterOverlay = after }
+    /// Items that present something or move the keyboard run once the sheet
+    /// has gone (`waitsForCover`); the rest run at once.
+    private func perform(_ item: MessageMenuItem) {
+        let request = request
+        let actions = actions
         let presenter = presenter
-        let finish = {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { presenter.actionsOverlay = nil }
+        let run = {
+            MessageMenuActions.perform(item, row: request.row, kind: request.kind,
+                                       roomTitle: request.roomTitle, parsedBody: request.parsedBody,
+                                       actions: actions, presenter: presenter, pins: request.pins,
+                                       forward: request.forward)
         }
-        guard shown, let animation = ChatMotion.animation(.quick, reduceMotion: reduceMotion) else {
-            finish()
-            return
-        }
-        withAnimation(animation, completionCriteria: .logicallyComplete) {
-            shown = false
-        } completion: {
-            finish()
+        if MessageMenuActions.waitsForCover(item) {
+            close(then: run)
+        } else {
+            run()
+            close()
         }
     }
 
-    /// The emoji under a sliding finger.
-    private static let highlightedEmojiScale: CGFloat = 1.25
+    /// Dismisses the sheet; `then` runs from its `onDismiss`, once it has gone.
+    private func close(then after: (() -> Void)? = nil) {
+        if let after { presenter.afterOverlay = after }
+        presenter.actionsOverlay = nil
+    }
 
-    /// The overlay's parts, for UI tests (beside the frozen row IDs).
+    /// The sheet's parts, for UI tests (beside the frozen row IDs).
     static let reactionsID = "menu.reactions"
     static let previewID = "menu.preview"
     static let menuID = "menu.items"
-    static let backdropID = "menu.backdrop"
-
-    /// Hands one part's frame on screen to the presenter, for the sliding finger.
-    private struct TargetFrame: ViewModifier {
-        let target: MessageMenuTarget
-        let presenter: MessageActionsPresenter
-
-        func body(content: Content) -> some View {
-            content.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                presenter.targetFrames[target] = frame
-            }
-        }
-    }
-
-    /// One part at its layout top, on the message's side of the screen.
-    private struct Placed: ViewModifier {
-        let top: Double
-        let own: Bool
-
-        func body(content: Content) -> some View {
-            content
-                .frame(maxWidth: .infinity, alignment: own ? .trailing : .leading)
-                .padding(.horizontal, ChatLayout.sideMargin)
-                .offset(y: CGFloat(top))
-        }
-    }
 }
 
-/// Offers its child at most `maxWidth` and takes the child's own size, so a
-/// short message keeps a short bubble and a long one wraps. `maxHeight`
-/// caps the height without ever growing a short message to it (a flexible
-/// `.frame(maxHeight:)` takes the whole cap when offered more).
-private struct HugWidth: Layout {
-    let maxWidth: CGFloat
-    var maxHeight: CGFloat? = nil
+/// A row of the actions sheet (spec X7): icon and title across the sheet,
+/// fading while pressed rather than scaling.
+private struct MenuSheetRowStyle: ButtonStyle {
+    let color: Color
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let size = child.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? maxWidth, maxWidth), height: nil))
-        return CGSize(width: size.width, height: min(size.height, maxHeight ?? .infinity))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        // The child keeps its own height; a cut one runs past the bottom and
-        // is clipped by the caller.
-        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-                              proposal: ProposedViewSize(width: bounds.width, height: nil))
-    }
-}
-
-/// The pressed message, lifted above the dimmed chat as a Kit bubble: yours
-/// on `bubble-own`, everyone else's on `surface` (FlowPhone3).
-private struct MessageMenuPreview: View {
-    let row: ChatRow
-    let kind: RoomKind
-    let parsedBody: AttributedString?
-    let design: LiveDesign
-    /// The most the bubble may take (`MessageMenuLayout`'s room); a longer
-    /// message is cut at the bottom inside its bubble.
-    var maxHeight: CGFloat? = nil
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let own = row.item.isOwn
-        let shape = RoundedRectangle(cornerRadius: ChatLayout.bubbleRadius, style: .continuous)
-        HugWidth(maxWidth: 292, maxHeight: maxHeight.map { max(0, $0 - 18) }) { content }
-            .clipped()
-            .padding(.vertical, 9)
-            .padding(.horizontal, 14)
-            .foregroundStyle(design.kit.color(own ? .onBubbleOwn : .ink, scheme: scheme))
-            .background(design.kit.color(own ? .bubbleOwn : .surface, scheme: scheme), in: shape)
-            .atumKitElevation(.one, in: shape)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier(MessageActionsOverlay.previewID)
-    }
-
-    @ViewBuilder private var content: some View {
-        switch row.item.kind {
-        case .image where row.item.media != nil:
-            MessageMenuImagePreview(row: row, design: design)
-        case .image:
-            Label(ChatCopy.text(design, ChatCopy.Key.photo), image: design.symbol("Photo"))
-        case let .file(name):
-            if let media = row.item.media {
-                let kind = media.presentationKind(fallbackFilename: name)
-                HStack(spacing: 12) {
-                    Image(design.symbol(kind.glyphAlias)).font(.title3)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: media.filename ?? name).lineLimit(2).truncationMode(.middle)
-                        Text(ChatCopy.text(design, kind.copyKey)).font(.footnote)
-                            .foregroundStyle(design.color("soft", scheme: scheme))
-                    }
-                }
-                .padding(12)
-                .background(design.color("cell", scheme: scheme),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            } else {
-                Label(name, image: design.symbol("File"))
-            }
-        default:
-            if MessageMenuRules.isAnswer(row.item, in: kind) || row.item.privateCosGreeting != nil {
-                // Answers render as markdown, from the store's parse; so does the Chief of
-                // Staff greeting, whose board URL is never shown raw.
-                // Textual turns line limits off inside, so a long answer is
-                // cut by height: the preview stays a preview.
-                StructuredText(row.item.markdownBody, parser: ParsedOrFreshMarkdown(parsed: parsedBody))
-                    .font(.body)
-                    .textual.inlineStyle(design.chatInlineStyle(scheme))
-                    .frame(maxHeight: Self.maximumContentHeight, alignment: .top)
-                    .clipped()
-            } else {
-                // People's and my own messages show literally (B6).
-                Text(verbatim: row.item.body)
-                    .font(.body)
-                    .lineLimit(14)
-            }
-        }
-    }
-
-    /// About 14 lines of body text.
-    private static let maximumContentHeight: CGFloat = 330
-}
-
-private struct MessageMenuImagePreview: View {
-    let row: ChatRow
-    let design: LiveDesign
-    @Environment(\.chatMediaAccess) private var access
-    @Environment(\.chatLocalMediaFiles) private var localFiles
-    @Environment(\.colorScheme) private var scheme
-    @State private var image: Image?
-
-    private var size: CGSize {
-        guard case let .image(width, height) = row.item.kind,
-              let width, let height, width > 0, height > 0 else {
-            return CGSize(width: 288, height: 216)
-        }
-        let previewHeight = 288 * CGFloat(height) / CGFloat(width)
-        return CGSize(width: 288, height: min(360, max(120, previewHeight)))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                design.color("bubble", scheme: scheme)
-                if let image { image.resizable().scaledToFill() }
-                else { Image(design.symbol("Photo")).font(.title2) }
-            }
-            .frame(width: size.width, height: size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            if !row.item.body.isEmpty {
-                Text(verbatim: row.item.body).font(.body).lineLimit(6)
-            }
-        }
-        .task(id: row.item.media) {
-            let data: Data?
-            if let local = localFiles[row.id] {
-                data = try? Data(contentsOf: local, options: [.mappedIfSafe])
-            } else if let media = row.item.media {
-                data = await access.thumbnail(media, Int(size.width * 3), Int(size.height * 3))
-            } else {
-                data = nil
-            }
-            guard let data,
-                  !Task.isCancelled,
-                  let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let value = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: Int(max(size.width, size.height) * 3),
-                  ] as CFDictionary), !Task.isCancelled else { return }
-            image = Image(uiImage: UIImage(cgImage: value))
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.3 : 1)
     }
 }
 
@@ -1045,9 +638,9 @@ private struct MessageActionSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fullScreenCover(item: $presenter.actionsOverlay, onDismiss: { presenter.overlayDismissed() }) { request in
-                MessageActionsOverlay(request: request, design: design, actions: actions, presenter: presenter)
-                    .presentationBackground(.clear)
+            // TOUCH1: a system sheet (spec X5); its own dim closes it on any tap.
+            .sheet(item: $presenter.actionsOverlay, onDismiss: { presenter.overlayDismissed() }) { request in
+                MessageActionsSheet(request: request, design: design, actions: actions, presenter: presenter)
             }
             .sheet(item: $presenter.selectText, onDismiss: {
                 guard let link = presenter.linkAfterSelectText else { return }

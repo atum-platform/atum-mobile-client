@@ -171,3 +171,22 @@ remains in the hosted quarantine. The selector resolves to the current test.
 - Both updated UI test files type-checked against the iPhone Simulator SDK with an `AtumChat` module from current sources. The changed app sources parsed, all six `tests.test_ios_project_sources` tests passed, and `git diff --check` passed. Simulator execution remains with hosted CI because the local machine had about 1.3 GiB of swap free and no booted simulator.
 - Hosted shards 0 and 2 on `c8f139c1` failed to compile: the fixture read `ManagedModelDestinationSource.rawValue`, which is `fileprivate` in AtumNativeAPI. The debug fixture now spells the wire value itself (`scriptedSource`), and the API stays unchanged. The file parsed locally, and hosted CI does the full compile.
 - Hosted shard 1 on `8ec636ac` got past Record. It then failed `testRecordStopReviewThenDiscardInDesktopOrder` because it expected a square Send frame. The review Send is a 36 pt round circle in a 44 pt-wide hit target (`VoiceNoteViews.inkCircle`), so its accessibility frame is 44 × 36 by design. The test now checks the 44 pt target and that the height doesn't exceed the width. The UI is unchanged. The same run's `PhoneApprovalsUITests.testApprovalStatesAppearances` failure ("devices page did not open") is the known hosted-runner timing flake seen on #95 and #111. This PR doesn't touch that screen.
+
+## 2026-12-01 REL-B1 hide placeholders for public accounts
+
+- Branch `feat/rel-b1-hide-placeholders`, on `origin/feat/r17-integration`.
+  Accounts without beta features no longer see the Team Space tab, page or
+  Settings section. Discover drops unowned hires and skills and the empty
+  Assistants "Coming soon" shelf. The New assistant sheet has no Ready to hire
+  shelf, and the assistant card has no "Find more skills". Routes into
+  company rooms land on Chats.
+- Connections loses its never-live Apps and Google "Not available yet" rows
+  for every account. Beta accounts are otherwise unchanged.
+- Left visible: the model picker's "Sonnet 5.5 · Coming soon" (not beta-gated;
+  needs an owner call), the Memory disclosure's "Not available yet" (with B2),
+  and the beta-revoked-mid-flow states.
+- Verification: the Debug compile was skipped (637 MB swap free).
+  `TeamSpaceBetaGateTests` passed 5/5 as a standalone bundle. UI tests
+  type-checked against the simulator SDK. Design lint and the copy-key, design
+  and project-source unit tests passed. `public_guard.py` exited 0. Inventory, details and the lane-check
+  command are in `docs/plans/rel-b1-hide-placeholders.md`.

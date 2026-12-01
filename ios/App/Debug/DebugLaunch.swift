@@ -152,6 +152,12 @@ enum S6ScriptedScenario: String, CaseIterable {
     /// Antigravity lands on a Mac while its connect sheet is open.
     case connectionsLands = "connections.lands"
 
+    /// REL-B2/B6 first run over a per-launch consent store: the real welcome
+    /// (with its usage-data switch), a scripted sign-in, then the real
+    /// post-sign-in AI question. Sign out returns to the welcome; signing in
+    /// again must not ask again. No account, no network.
+    case consentFirstRun = "consent.first-run"
+
     var isPhoneApprovals: Bool { rawValue.hasPrefix("approvals.") }
     var isConnections: Bool { rawValue.hasPrefix("connections.") }
 }
