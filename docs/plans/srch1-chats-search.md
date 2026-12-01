@@ -157,3 +157,5 @@ Live checks still open, on device:
 - Close restores the roster's scroll position.
 - The root tab bar hides and returns.
 - The private scope on Messages starts and stops backfill.
+
+- 1 Dec (coordinator): hosted lane check 46559390295 failed to compile `HomeChatsSearchUITests` (missing `import AtumChat` for `ScriptedScenarios`). Added the import; no other change.

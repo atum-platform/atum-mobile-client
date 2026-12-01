@@ -1,3 +1,4 @@
+import AtumChat
 import XCTest
 
 /// SRCH1 (owner, 1 Dec 2026): Chats has no Filter button, and Search is a
