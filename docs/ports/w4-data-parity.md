@@ -28,10 +28,11 @@ The package tests cover legacy and null fallback, a spendable zero, a reduced ba
 
 ## r17 follow-up verification
 
-- The SwiftPM runs use `/Volumes/AtumTestFlight/w4-b-spm/build`. A temporary compiler module cache, the native engine, one job, and disabled indexing let the build move past the initial disk stalls. The test build caught the consent tests' old callback arity and the new race test's revision type. Both are corrected and the package rerun is in progress.
+- `swift test` compiled the package and all test sources in `/Volumes/AtumTestFlight/w4-b-spm/build` with the native engine, one job, indexing disabled and a temporary compiler module cache. The default linker stalled. The classic linker could read the host SDK but the full bundle needed a newer Swift runtime symbol from `MatrixNotificationSession`.
+- A focused bundle linked the same SwiftPM objects for the parity tests and their dependencies with the host SDK. `swift test --skip-build` stalled loading the bundle from the test volume. XCTest ran a copy of that bundle and its resources from local temporary storage and passed **58 tests with zero failures**, including the picker retry, roster preview and additive wallet regressions. The log is `xctest-focused.log` in the SwiftPM scratch directory's parent.
 - The edited app files passed `swiftc -parse`. `python3 -m unittest tests.test_ios_project_sources` passed all six checks.
 - Direct smoke checks passed for additive wallet fields and the roster's self-redaction and ordinary-deletion cases.
-- The hosted app build and live Matrix and wallet verification remain with the assembly lane. The local verification uses SwiftPM.
+- The full SwiftPM run, hosted app build and live Matrix and wallet verification remain with the assembly lane.
 
 ## Prior port verification
 
