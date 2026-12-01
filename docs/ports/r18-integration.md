@@ -149,3 +149,4 @@ from the failure hierarchy and the `ui-3-xcresult` trace attachment.
   `home.search.screen`, verified on device. It was not shipped blind here.
 - **Checks:** `swiftc -parse` on the three changed Swift files: OK. Public
   guard: see the commit. Hosted shard 3 on the new head is the UI evidence.
+- Round 4b (`a5a9ea13` CI): shard 0 `HomeChatsSearchUITests.testOpenSearchSwitchTabAndClose` checked `phone.tab.chats` with `.exists` immediately after launch, before the tab bar identifiers are pinned. It now waits up to 5 s. Test-only.
