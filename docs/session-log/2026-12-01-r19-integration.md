@@ -13,3 +13,4 @@ the baseline for the lanes below.
 4. `feat/read1-one-read-signal` (`deb69f79`). Keeps reader avatars as the read indicator and removes the duplicate checkmarks. No conflicts.
 5. `feat/small1-ux-decisions` (`ad70f797`). Hides unavailable models, puts Team Space on a one-row header, and updates unread and search interactions. No conflicts.
 6. `fix/ui-shards-by-class` (`5735e9dc`). Selects hosted UI tests by class and adds bounded package-resolution retries. No conflicts.
+7. `feat/touch2-element-x` (`387cc461`, hosted run 46593043151). Adds swipe to reply, sender faces, an emoji picker and Reduce Motion handling. Git combined the gesture changes with READ1 in the message row.
