@@ -3920,6 +3920,25 @@ final class LiveAppModel {
         )
     }
 
+    /// An app chat's `+` needs its app's manifest (desktop
+    /// `useAppBotComposerActions`). While the chat is open and the app is
+    /// ready without a manifest for its current version, read it; after a
+    /// failed read, try again at 3, 10 and 30 s, then wait for the chat to
+    /// change. A held manifest costs nothing here: the prefetch and the
+    /// panel keep it fresh.
+    func loadAppComposerActions(roomID: String) async {
+        guard let slug = appDescriptor(roomID: roomID)?.app else { return }
+        var retries = AppComposerActionsPolicy.readRetryDelays[...]
+        while !Task.isCancelled {
+            guard let app = appsRead.value?.apps.first(where: { $0.app == slug }),
+                  AppComposerActionsPolicy.needsWorkspace(app, workspace: appWorkspaceReads.workspace(for: app))
+            else { return }
+            if await refreshAppWorkspace(slug: slug) { return }
+            guard let delay = retries.popFirst() else { return }
+            try? await Task.sleep(for: delay)
+        }
+    }
+
     /// Panel opens and onboarding can await this app's manifest. A failed
     /// refresh leaves any matching last good workspace available.
     private func refreshAppWorkspace(slug: String) async -> Bool {

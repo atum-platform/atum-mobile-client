@@ -15,17 +15,18 @@ public enum ComposerRules {
 
     /// The `+` at the leading edge of the controls row. Every chat kind has
     /// one except while a message is being edited; an app bot has it only when
-    /// its app offers a composer action (apps are not known to accept files).
-    public static func showsAddButton(kind: RoomKind, isEditing: Bool, hasAppComposerAction: Bool) -> Bool {
+    /// its app places at least one route in the composer (desktop
+    /// `useAppBotComposerActions`; apps are not known to accept files).
+    public static func showsAddButton(kind: RoomKind, isEditing: Bool, hasAppComposerActions: Bool) -> Bool {
         guard !isEditing else { return false }
         switch kind {
         case .person, .group, .assistant: return true
-        case .appBot: return hasAppComposerAction
+        case .appBot: return hasAppComposerActions
         }
     }
 
     /// Whether the `+` menu offers Photo Library and Choose File: every kind
-    /// that has a `+` except an app bot, whose menu is its one app action.
+    /// that has a `+` except an app bot, whose menu is its app's actions.
     public static func addMenuOffersFiles(kind: RoomKind) -> Bool { kind != .appBot }
 
     /// The mic sits in the controls row of every chat except while editing.

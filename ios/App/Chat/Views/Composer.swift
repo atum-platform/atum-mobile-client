@@ -538,7 +538,7 @@ struct ChatComposer: View {
 
     private var showsAddButton: Bool {
         ComposerRules.showsAddButton(kind: store.kind, isEditing: store.editTarget != nil,
-                                     hasAppComposerAction: appBot?.composerAction != nil)
+                                     hasAppComposerActions: !(appBot?.composerActions.isEmpty ?? true))
     }
 
     private var showsMicButton: Bool { ComposerRules.showsMicButton(isEditing: store.editTarget != nil) }
@@ -554,7 +554,8 @@ struct ChatComposer: View {
     }
 
     /// The + opens the attach sheet (FlowPhone3 › Attach): recent photos,
-    /// then Photos and Files, and the app's own action in an app chat.
+    /// then Photos and Files; in an app chat, the app's own actions instead.
+    /// Its name is desktop's for an app chat's "+" ("App actions").
     private var addButton: some View {
         Button { attachSheetPresented = true } label: {
             Image(design.symbol("Plus"))
@@ -566,12 +567,12 @@ struct ChatComposer: View {
                 .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(appBot?.composerAction?.label ?? ChatCopy.text(design, .addFiles))
+        .accessibilityLabel(ChatCopy.text(design, store.kind == .appBot ? .appBotActions : .addFiles))
         .accessibilityIdentifier(AccessibilityID.mediaAdd)
         .chatMotionTransition(ChatMotion.controlSwap)
         .atumSheet(isPresented: $attachSheetPresented) {
             AttachSheet(design: design,
-                        appAction: appComposerAction,
+                        appActions: appComposerActions,
                         closedReason: attachmentsClosedReason,
                         offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
                         isFull: store.mediaComposer.isFull,
@@ -582,14 +583,26 @@ struct ChatComposer: View {
         }
     }
 
-    private var appComposerAction: (label: String, run: () -> Void)? {
-        guard let appBot, let action = appBot.composerAction else { return nil }
+    /// Each of the app's actions opens its route through the signed launch.
+    /// An app still waiting for setup goes into setup instead, and a route the
+    /// phone cannot open hands off to the continue-on-computer sheet (as the
+    /// chat's notices do, `NoticeRow`).
+    private var appComposerActions: [AttachSheet.AppAction] {
+        guard let appBot else { return [] }
         let presenter = appBotPresenter
-        return (action.label, {
-            if presenter?.openRoute(appBot, action.routeID) != true {
-                presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .route)
+        return appBot.composerActions.map { action in
+            AttachSheet.AppAction(id: action.routeID, label: action.label, icon: action.icon) {
+                guard appBot.setupComplete else {
+                    if presenter?.beginSetup(appBot) != true {
+                        presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
+                    }
+                    return
+                }
+                if presenter?.openRoute(appBot, action.routeID) != true {
+                    presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .route)
+                }
             }
-        })
+        }
     }
 
     /// Dictation: tap to listen, tap again to stop. The recognised words are

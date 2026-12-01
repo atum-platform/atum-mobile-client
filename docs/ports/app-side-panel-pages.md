@@ -76,8 +76,10 @@ The phone previously read the workspace at `GET /api/matrix/v1/apps/{slug}`. atu
 main serves no such route (`apps/shell/src/app/api/matrix/v1/apps/[slug]/` has `manifest`,
 not a bare route, and `middleware.ts:61` admits only the suffixed paths), so that read
 always failed and `appWorkspaces` stayed empty live. Moving it to `/manifest` also brings
-Moon's composer "readings" action (`AppBotPresentation.composerAction`) and
-`openAppRoute` to life on the phone; both keep their existing gates.
+Moon's composer "readings" action and `openAppRoute` to life on the phone.
+Since 1 Dec the composer's `+` lists every composer route of any app
+(`AppBotPresentation.composerActions`, see
+[the app chat + menu note](../implementation/2026-12-01-app-chat-plus-menu.md)).
 
 ## Remaining differences (desktop ↔ phone)
 

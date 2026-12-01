@@ -642,7 +642,8 @@ struct ScriptedChatHost: View {
             accentHex: fallback,
             verification: .official,
             purchaseRouteID: "purchase",
-            setupComplete: Self.appStoreCapture
+            setupComplete: Self.appStoreCapture,
+            composerActions: ScriptedAppPanel.composerActions(locale: design.locale)
         )
     }
 

@@ -18,7 +18,9 @@ struct AppBotPresentation: Equatable, Sendable {
     let transportMode: AppBotDescriptor.TransportMode
     let setupComplete: Bool
     let onboardingCopy: AppOnboardingCopy?
-    let composerAction: AppBotComposerAction?
+    /// The app's `+` menu (desktop's app-DM composer actions), in manifest
+    /// order; empty draws no `+`.
+    let composerActions: [AppBotComposerAction]
 
     init(appID: String, slug: String, botUserID: String, name: String,
          subtitle: String?, avatarURL: URL, avatarSHA256: String,
@@ -26,7 +28,7 @@ struct AppBotPresentation: Equatable, Sendable {
          purchaseRouteID: String, transportMode: AppBotDescriptor.TransportMode = .legacyTurn,
          setupComplete: Bool,
          onboardingCopy: AppOnboardingCopy? = nil,
-         composerAction: AppBotComposerAction? = nil) {
+         composerActions: [AppBotComposerAction] = []) {
         self.appID = appID
         self.slug = slug
         self.botUserID = botUserID
@@ -40,7 +42,7 @@ struct AppBotPresentation: Equatable, Sendable {
         self.transportMode = transportMode
         self.setupComplete = setupComplete
         self.onboardingCopy = onboardingCopy
-        self.composerAction = composerAction
+        self.composerActions = composerActions
     }
 
     init?(app: AppDescriptor, locale: String,
@@ -66,23 +68,18 @@ struct AppBotPresentation: Equatable, Sendable {
             || (bot.consent == .accepted && app.link.state == .linked)
         setupComplete = isSetupComplete
         self.onboardingCopy = bot.transportMode == .botAPI ? nil : onboardingCopy
-        composerAction = workspace.flatMap { workspace in
-            guard isSetupComplete, workspace.slug == app.app,
-                  workspace.appVersionID == app.appVersionID,
-                  workspace.supportsLaunch,
-                  let route = workspace.routes.first(where: {
-                      $0.placements.contains(.composer)
-                          && $0.session == .required
-                          && AppOnboardingPolicy.allowsComposerRoute(slug: app.app, routeID: $0.id)
-                  }), let label = onboardingCopy?.readings else { return nil }
-            return AppBotComposerAction(routeID: route.id, label: label)
+        composerActions = AppComposerActionsPolicy.actions(app: app, workspace: workspace).map {
+            AppBotComposerAction(routeID: $0.id, label: $0.label.localized(locale: locale), icon: $0.icon)
         }
     }
 }
 
-struct AppBotComposerAction: Equatable, Sendable {
+struct AppBotComposerAction: Equatable, Sendable, Identifiable {
     let routeID: String
     let label: String
+    /// The manifest's glyph name, drawn through `AppPanelGlyph`.
+    let icon: String
+    var id: String { routeID }
 }
 
 struct AppBotCatalogPresentation: Equatable, Sendable {
