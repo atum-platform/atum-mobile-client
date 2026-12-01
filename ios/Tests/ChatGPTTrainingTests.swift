@@ -133,7 +133,7 @@ final class ChatGPTTrainingConsentTests: XCTestCase {
             from: Snapshot(revision: 7), choice: .subscription(.chatGPTPlan, model: "gpt-6.1", effort: .medium),
             requestID: ModelWriteRequests<NativeID>.freshID(), refreshAfterSecondConflict: true,
             isCurrent: { true }, fetch: { Snapshot(revision: 8) }, revalidate: { await check.stillCurrent() }
-        ) { _, _ in
+        ) { _, _, _ in
             writes += 1
             throw ManagedModelFenceConflict.revision
         }
@@ -153,7 +153,7 @@ final class ChatGPTTrainingConsentTests: XCTestCase {
             requestID: ModelWriteRequests<NativeID>.freshID(), refreshAfterSecondConflict: true,
             isCurrent: { true }, fetch: { Snapshot(revision: 8) },
             revalidate: { checks += 1; return true }
-        ) { fence, _ in
+        ) { fence, _, _ in
             fences.append(fence.revision)
             if fences.count == 1 { throw ManagedModelFenceConflict.revision }
             return Snapshot(revision: 9)
@@ -177,7 +177,7 @@ final class ChatGPTTrainingConsentTests: XCTestCase {
                 requestID: ModelWriteRequests<NativeID>.freshID(), refreshAfterSecondConflict: true,
                 isCurrent: { true }, fetch: { Snapshot(revision: 7) },
                 revalidate: { checks += 1; return holds }
-            ) { _, _ in throw NativeDomainClientFailure.http(refusal) }
+            ) { _, _, _ in throw NativeDomainClientFailure.http(refusal) }
             XCTAssertEqual(checks, 1)
             switch (holds, result) {
             case (false, .preconditionChanged(nil)), (true, .refused(nil)): break
@@ -296,7 +296,7 @@ final class ChatGPTTrainingConsentTests: XCTestCase {
                 return Snapshot(revision: 8)
             },
             isSelectionCurrent: { lifetime.isCurrent(selection) }, revalidate: { await check.stillCurrent() }
-        ) { _, _ in
+        ) { _, _, _ in
             writes += 1
             throw ManagedModelFenceConflict.revision
         }
@@ -323,7 +323,7 @@ final class ChatGPTTrainingConsentTests: XCTestCase {
                     checks += 1
                     return !readbackFails && checks == 1
                 }
-            ) { _, _ in
+            ) { _, _, _ in
                 writes += 1
                 throw ManagedModelFenceConflict.revision
             }

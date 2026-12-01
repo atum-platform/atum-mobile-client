@@ -958,9 +958,9 @@ import AtumChat
         let fetch = { try await api.managedModels(agentPrincipal: principal) }
         let initial = try await picker.read(isCurrent: { true }, fetch: fetch)
         let result = await picker.save(from: initial, choice: .offer(model: "sonnet", effort: .high),
-                                       requestID: requestID, refreshAfterSecondConflict: false, isCurrent: { true }, fetch: fetch) { fence, id in
+                                       requestID: requestID, refreshAfterSecondConflict: false, isCurrent: { true }, fetch: fetch) { fence, id, isCurrent in
             let write = try ManagedModelWrite(requestId: id, snapshot: fence, model: "sonnet", effort: .high)
-            return try await api.writeManagedModel(agentPrincipal: principal, value: write)
+            return try await api.writeManagedModel(agentPrincipal: principal, value: write, isCurrent: isCurrent)
         }
         guard case let .saved(saved) = result else { return XCTFail("The fresh policy should save the pick") }
         XCTAssertEqual(saved.choice.effort, .high)
@@ -1000,15 +1000,75 @@ import AtumChat
             from: initial, choice: .offer(model: "sonnet", effort: .high),
             requestID: ModelWriteRequests<NativeID>.freshID(),
             refreshAfterSecondConflict: false, isCurrent: { true }, fetch: fetch
-        ) { fence, id in
+        ) { fence, id, isCurrent in
             let write = try ManagedModelWrite(requestId: id, snapshot: fence, model: "sonnet", effort: .high)
             return try await api.writeManagedModelEffort(agentPrincipal: principal, value: write,
-                                                         work: work, isCurrent: { true })
+                                                         work: work, isCurrent: isCurrent)
         }
         guard case let .refused(latest) = result else { return XCTFail("The Work revision should stop the retry") }
         XCTAssertEqual(latest?.revision, 5)
         XCTAssertEqual(attempts, [4])
         XCTAssertEqual(calls, ["POST", "GET", "PUT", "GET"])
+    }
+
+    func testSupersededDestinationRetryStopsBeforeTransportDispatch() async throws {
+        let principal = try NativeID(agentPrincipal)
+        let destination = try ManagedModelDestinationID("cloud")
+        let initial = try NativeAPI.decode(ManagedModelDestinationSnapshot.self, from: managedModelDestinationsBody())
+        let picker = ManagedModelPickerState<ManagedModelDestinationSnapshot>(revision: \.revision)
+        let (retryAuthorizing, started) = AsyncStream<Void>.makeStream()
+        let (resumeRetry, release) = AsyncStream<Void>.makeStream()
+        var authorizationCalls = 0
+        let api = NativeDomainClient(testAuthorization: { _ in
+            authorizationCalls += 1
+            if authorizationCalls == 3 {
+                started.yield(())
+                _ = await resumeRetry.first(where: { _ in true })
+            }
+            return "synthetic-model-token"
+        }, protocolClasses: [NativeDomainProtocol.self])
+
+        var putRevisions: [Int64] = []
+        var putModels: [String] = []
+        NativeDomainProtocol.state.handler = { request in
+            if request.httpMethod == "GET" { return .json(try! self.managedModelDestinationsBody(revision: 4)) }
+            let body = try! JSONSerialization.jsonObject(with: XCTUnwrap(self.body(of: request))) as! [String: Any]
+            putRevisions.append(try! XCTUnwrap(body["expectedRevision"] as? Int64))
+            putModels.append(try! XCTUnwrap((body["choice"] as? [String: Any])?["model"] as? String))
+            if putRevisions.count == 1 {
+                return .init(status: 409, chunks: [
+                    Data(#"{"error":"matrix_409","details":{"reason":"revision_conflict"},"revision":4}"#.utf8)
+                ])
+            }
+            return .json(try! self.managedModelDestinationsBody(revision: 5))
+        }
+
+        func pick(_ model: String) async -> ManagedModelPickerState<ManagedModelDestinationSnapshot>.SaveResult {
+            await picker.save(from: initial, choice: .destination(destination, model: model),
+                              requestID: ModelWriteRequests<NativeID>.freshID(), refreshAfterSecondConflict: true,
+                              isCurrent: { true }, fetch: { try await api.managedModelDestinations(agentPrincipal: principal) }
+            ) { fence, id, isCurrent in
+                let write = try ManagedModelDestinationWrite(requestId: id, snapshot: fence,
+                                                             destination: destination, model: model)
+                return try await api.writeManagedModelDestination(agentPrincipal: principal, value: write,
+                                                                  isCurrent: isCurrent)
+            }
+        }
+
+        let older = Task {
+            defer { started.finish() }
+            return await pick("nhat-thuc")
+        }
+        guard await retryAuthorizing.first(where: { _ in true }) != nil else {
+            return XCTFail("The conflict should start authorizing a retry")
+        }
+        let newer = await pick("nguyet-thuc")
+        release.finish()
+        guard case .failed = await older.value else { return XCTFail("The retry was superseded") }
+        guard case let .saved(saved) = newer else { return XCTFail("The newer pick should save") }
+        XCTAssertEqual(saved.revision, 5)
+        XCTAssertEqual(putRevisions, [initial.revision, 4])
+        XCTAssertEqual(putModels, ["nhat-thuc", "nguyet-thuc"])
     }
 
     func testDestinationRevisionConflictRetriesOnceAndKeepsTheFinalReadback() async throws {
@@ -1033,10 +1093,11 @@ import AtumChat
         let model = "nhat-thuc"
         let destination = try ManagedModelDestinationID("cloud")
         let result = await picker.save(from: initial, choice: .destination(destination, model: model),
-                                       requestID: requestID, refreshAfterSecondConflict: true, isCurrent: { true }, fetch: fetch) { fence, id in
+                                       requestID: requestID, refreshAfterSecondConflict: true, isCurrent: { true }, fetch: fetch) { fence, id, isCurrent in
             let write = try ManagedModelDestinationWrite(requestId: id, snapshot: fence,
                                                          destination: destination, model: model)
-            return try await api.writeManagedModelDestination(agentPrincipal: principal, value: write)
+            return try await api.writeManagedModelDestination(agentPrincipal: principal, value: write,
+                                                              isCurrent: isCurrent)
         }
         guard case let .refused(latest) = result else { return XCTFail("Two conflicts must end the attempt") }
         XCTAssertEqual(latest?.revision, 5)

@@ -2216,30 +2216,30 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
     }
 
-    nonisolated private static func latestText(from event: LatestEventValue) -> LiveLatestEventPreview {
+    nonisolated private static func latestText(from event: LatestEventValue) -> RowPreview.LatestEvent {
         switch event {
         case let .remote(timestamp, sender, isOwn, profile, content):
-            return LiveLatestEventPreview(text: text(from: content), content: previewContent(from: content),
-                                          senderID: sender, senderName: senderName(from: profile, userID: sender),
-                                          isOwn: isOwn, isNotice: isNotice(content),
-                                          sendState: .sent, timestamp: UInt64(timestamp))
+            return .init(text: text(from: content), content: previewContent(from: content),
+                         senderID: sender, senderName: senderName(from: profile, userID: sender),
+                         isOwn: isOwn, isNotice: isNotice(content),
+                         sendState: .sent, timestamp: UInt64(timestamp))
         case let .local(timestamp, sender, profile, content, state):
             let sendState: RowPreview.SendState = switch state {
             case .isSending: .sending
             case .hasBeenSent: .sent
             case .cannotBeSent: .cannotBeSent
             }
-            return LiveLatestEventPreview(text: text(from: content), content: previewContent(from: content),
-                                          senderID: sender, senderName: senderName(from: profile, userID: sender),
-                                          isOwn: true, isNotice: isNotice(content),
-                                          sendState: sendState, timestamp: UInt64(timestamp))
+            return .init(text: text(from: content), content: previewContent(from: content),
+                         senderID: sender, senderName: senderName(from: profile, userID: sender),
+                         isOwn: true, isNotice: isNotice(content),
+                         sendState: sendState, timestamp: UInt64(timestamp))
         case .none, .remoteInvite:
-            return LiveLatestEventPreview()
+            return .init()
         }
     }
 
     nonisolated private static func rosterPreview(from event: LatestEventValue, room: Room) async
-        -> LiveLatestEventPreview {
+        -> RowPreview.LatestEvent {
         let latest = latestText(from: event)
         guard latest.content == .redacted else { return latest }
 
@@ -2259,12 +2259,15 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         handle.cancel()
         continuation.finish()
         guard let items = await updates.first(where: { _ in true }) else { return latest }
-        let recent = items.suffix(60).compactMap { item -> LiveLatestEventPreview.Candidate? in
-            guard let event = item.asEvent(), event.isRemote else { return nil }
+        // Desktop bounds its lookback by events. SDK date and read markers
+        // are virtual timeline items and do not count toward that limit.
+        let events = items.reversed().lazy.compactMap { $0.asEvent() }.prefix(60)
+        let recent = Array(events).reversed().compactMap { event -> RowPreview.LatestEvent.Candidate? in
+            guard event.isRemote else { return nil }
             let content = previewContent(from: event.content)
             guard content != .none else { return nil }
             return .init(
-                preview: LiveLatestEventPreview(text: text(from: event.content), content: content,
+                preview: .init(text: text(from: event.content), content: content,
                     senderID: event.sender, senderName: senderName(from: event.senderProfile, userID: event.sender),
                     isOwn: event.isOwn, isNotice: isNotice(event.content), timestamp: UInt64(event.timestamp)),
                 redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil
@@ -2308,60 +2311,6 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         case .unableToDecrypt: return .undecryptable
         case .other, .liveLocation: return .none
         }
-    }
-}
-
-struct LiveLatestEventPreview {
-    struct Candidate {
-        let preview: LiveLatestEventPreview
-        let redactedJSON: String?
-
-        var clearedWorkingLine: Bool {
-            guard preview.content == .redacted, let sender = preview.senderID else { return false }
-            return ClearedWorkingLine.matches(json: redactedJSON, originalSender: sender)
-        }
-    }
-
-    var text: String?
-    var content: RowPreview.Content
-    var senderID: String?
-    var senderName: String?
-    var isOwn: Bool
-    var isNotice: Bool
-    var sendState: RowPreview.SendState
-    var timestamp: UInt64?
-
-    init(text: String? = nil, content: RowPreview.Content = .none,
-         senderID: String? = nil, senderName: String? = nil,
-         isOwn: Bool = false, isNotice: Bool = false,
-         sendState: RowPreview.SendState = .sent,
-         timestamp: UInt64? = nil) {
-        self.text = text
-        self.content = content
-        self.senderID = senderID
-        self.senderName = senderName
-        self.isOwn = isOwn
-        self.isNotice = isNotice
-        self.sendState = sendState
-        self.timestamp = timestamp
-    }
-
-    func replacingClearedWorkingLine(in cached: [Candidate]) -> Self {
-        guard content == .redacted, let index = cached.lastIndex(where: {
-            $0.preview.content == .redacted && $0.preview.timestamp == timestamp
-                && $0.preview.senderID == senderID
-        }), cached[index].clearedWorkingLine else { return self }
-
-        for candidate in cached[..<index].reversed() where !candidate.clearedWorkingLine {
-            let preview = candidate.preview
-            if preview.content == .none { continue }
-            if case let .text(body) = preview.content, body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || RowPreview.suppressesPreview(body: body, isOwn: preview.isOwn, isNotice: preview.isNotice) {
-                continue
-            }
-            return preview
-        }
-        return Self()
     }
 }
 

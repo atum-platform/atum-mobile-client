@@ -529,7 +529,7 @@ final class LiveAppModel {
         return state
     }
 
-    private func modelPickerScope(client: NativeDomainClient, roomID: String, principal: NativeID) -> @MainActor () -> Bool {
+    private func modelPickerScope(client: NativeDomainClient, roomID: String, principal: NativeID) -> NativeDispatchGate {
         let generation = accountScopeGeneration
         return { [weak self] in
             self?.accountScopeGeneration == generation && self?.domainClient === client
@@ -2941,15 +2941,15 @@ final class LiveAppModel {
             refreshAfterSecondConflict: false,
             isCurrent: current, fetch: { try await client.managedModels(agentPrincipal: agent.principal) },
             isSelectionCurrent: selectionIsCurrent
-        ) { fence, id in
+        ) { fence, id, isCurrent in
             let write = try ManagedModelWrite(requestId: id, snapshot: fence, model: model, effort: effort)
             if let work {
                 return try await client.writeManagedModelEffort(
                     agentPrincipal: agent.principal, value: write, work: work,
-                    isCurrent: { current() && selectionIsCurrent() }
+                    isCurrent: isCurrent
                 )
             }
-            return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write)
+            return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write, isCurrent: isCurrent)
         }
         switch result {
         case let .saved(value):
@@ -3132,11 +3132,12 @@ final class LiveAppModel {
         let result = await saveAssistantDestinationChoice(roomID: roomID, snapshot: snapshot,
                                                           choice: .destination(destination, model: model, effort: effort),
                                                           requestID: requestID) {
-            client, principal, fence, id, _ in
+            client, principal, fence, id, isCurrent in
             let write = try ManagedModelDestinationWrite(
                 requestId: id, snapshot: fence, destination: destination, model: model, effort: effort
             )
-            return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write)
+            return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write,
+                                                                 isCurrent: isCurrent)
         }
         switch result {
         case let .saved(value): return .saved(value)
@@ -3206,7 +3207,7 @@ final class LiveAppModel {
                                                 effort: ManagedModelEffort,
                                                 requestID: NativeID,
                                                 consent: ChatGPTTrainingConsent?,
-                                                isSelectionCurrent: @escaping @MainActor () -> Bool) async
+                                                isSelectionCurrent: @escaping NativeDispatchGate) async
         -> AssistantModelDestinationSaveResult {
         var recheck: ChatGPTTrainingRecheck?
         if source == .chatGPTPlan {
@@ -3246,10 +3247,10 @@ final class LiveAppModel {
 
     private func saveAssistantDestinationChoice(
         roomID: String, snapshot: ManagedModelDestinationSnapshot, choice: ManagedModelPickerChoice,
-        requestID: NativeID, isSelectionCurrent: @escaping @MainActor () -> Bool = { true },
+        requestID: NativeID, isSelectionCurrent: @escaping NativeDispatchGate = { true },
         revalidate: (() async -> Bool)? = nil,
         write: @MainActor (NativeDomainClient, NativeID, ManagedModelDestinationSnapshot, NativeID,
-                           @MainActor () -> Bool) async throws -> ManagedModelDestinationSnapshot
+                           @escaping NativeDispatchGate) async throws -> ManagedModelDestinationSnapshot
     ) async -> ManagedModelPickerState<ManagedModelDestinationSnapshot>.SaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.agentPrincipal == agent.principal else { return .failed }
@@ -3258,10 +3259,8 @@ final class LiveAppModel {
             from: snapshot, choice: choice, requestID: requestID, refreshAfterSecondConflict: true,
             isCurrent: current, fetch: { try await client.managedModelDestinations(agentPrincipal: agent.principal) },
             isSelectionCurrent: isSelectionCurrent, revalidate: revalidate
-        ) { fence, id in
-            try await write(client, agent.principal, fence, id) {
-                current() && isSelectionCurrent()
-            }
+        ) { fence, id, isCurrent in
+            try await write(client, agent.principal, fence, id, isCurrent)
         }
         if case .saved = result {
             let affectsCloudRoute: Bool = switch choice {

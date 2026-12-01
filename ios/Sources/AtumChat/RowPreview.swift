@@ -67,6 +67,67 @@ public enum RowPreview {
         case none
     }
 
+    /// The roster source's preview before locale and room presentation.
+    public struct LatestEvent: Equatable, Sendable {
+        public struct Candidate: Sendable {
+            let preview: LatestEvent
+            let redactedJSON: String?
+
+            public init(preview: LatestEvent, redactedJSON: String?) {
+                self.preview = preview
+                self.redactedJSON = redactedJSON
+            }
+
+            var clearedWorkingLine: Bool {
+                guard preview.content == .redacted, let sender = preview.senderID else { return false }
+                return ClearedWorkingLine.matches(json: redactedJSON, originalSender: sender)
+            }
+        }
+
+        public let text: String?
+        public let content: Content
+        public let senderID: String?
+        public let senderName: String?
+        public let isOwn: Bool
+        public let isNotice: Bool
+        public let sendState: SendState
+        public let timestamp: UInt64?
+
+        public init(text: String? = nil, content: Content = .none,
+                    senderID: String? = nil, senderName: String? = nil,
+                    isOwn: Bool = false, isNotice: Bool = false,
+                    sendState: SendState = .sent, timestamp: UInt64? = nil) {
+            self.text = text
+            self.content = content
+            self.senderID = senderID
+            self.senderName = senderName
+            self.isOwn = isOwn
+            self.isNotice = isNotice
+            self.sendState = sendState
+            self.timestamp = timestamp
+        }
+
+        /// Match the SDK's summary against its cached timeline before walking
+        /// back. An ordinary deletion or a missing redaction keeps its preview.
+        public func replacingClearedWorkingLine(in cached: [Candidate]) -> Self {
+            guard content == .redacted, let index = cached.lastIndex(where: {
+                $0.preview.content == .redacted && $0.preview.timestamp == timestamp
+                    && $0.preview.senderID == senderID
+            }), cached[index].clearedWorkingLine else { return self }
+
+            for candidate in cached[..<index].reversed() where !candidate.clearedWorkingLine {
+                let preview = candidate.preview
+                if preview.content == .none { continue }
+                if case let .text(body) = preview.content, body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || RowPreview.suppressesPreview(body: body, isOwn: preview.isOwn, isNotice: preview.isNotice) {
+                    continue
+                }
+                return preview
+            }
+            return Self()
+        }
+    }
+
     public struct LocalizedLine: Equatable, Sendable {
         public var localeIdentifier: String
         public var text: String

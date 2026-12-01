@@ -107,7 +107,7 @@ struct AssistantSubscriptionActions {
     /// under (nil for any other plan); the save re-checks it before an
     /// automatic retry and after a refusal. The selection must remain live for each send.
     let save: @MainActor (ManagedModelDestinationSnapshot, ManagedModelDestinationSource, String, ManagedModelEffort,
-                          NativeID, ChatGPTTrainingConsent?, @escaping @MainActor () -> Bool) async
+                          NativeID, ChatGPTTrainingConsent?, @escaping NativeDispatchGate) async
         -> AssistantModelDestinationSaveResult
     /// The one-time training-off confirmation a ChatGPT pick needs first.
     /// Without it a ChatGPT pick is never written (`ChatGPTTrainingGate`).

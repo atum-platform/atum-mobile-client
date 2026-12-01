@@ -8,3 +8,4 @@ the baseline for the lanes below.
 
 1. `feat/w4-turn-state` (`d07289a2`).
  Applies the interim, status, Company binding and scheduled Stop rules. No conflicts.
+2. `feat/w4-data-parity` (`40485a31`). Adds the dispatch fence, roster redaction lookback and wallet projection. No conflicts.
