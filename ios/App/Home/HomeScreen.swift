@@ -653,10 +653,7 @@ struct HomeScreen: View {
         }
         .task(id: HomeBadgeUpdate(state: presentation.state, count: appIconBadge,
                                   isActive: scenePhase == .active)) {
-            guard scenePhase == .active,
-                  presentation.state != .loading, presentation.state != .error,
-                  let setAppIconBadge = actions.setAppIconBadge else { return }
-            await setAppIconBadge(appIconBadge)
+            await updateAppIconBadge()
         }
         .onAppear {
             router.onHomeRootRetap = { scrollRequest &+= 1 }
@@ -681,9 +678,7 @@ struct HomeScreen: View {
         // A new query starts with every section collapsed again.
         .onChange(of: query) { _, _ in searchExpanded = [] }
         .onChange(of: searchTab) { old, new in
-            if let scope = search.flatMap({ HomeChatsSearchPolicy.scopeAfterLeaving(old, to: new, scope: $0.scope) }) {
-                search?.select(scope)
-            }
+            searchTabChanged(from: old, to: new)
         }
         .confirmationDialog(pendingExit.map { exitText($0.action, delete: "src.matrix.chat-copy.copies.deleteChatTitle",
                                                         leave: "src.matrix.chat-copy.copies.leaveTitle") } ?? "",
@@ -853,6 +848,23 @@ struct HomeScreen: View {
 
     /// Close (X): the controller goes back to plain with the field cleared
     /// and device work stopped; the next search opens on Chats.
+    /// The app icon badge follows the roster count while the app is active
+    /// and the roster has loaded.
+    private func updateAppIconBadge() async {
+        guard scenePhase == .active else { return }
+        let state = presentation.state
+        guard state != .loading, state != .error else { return }
+        guard let setAppIconBadge = actions.setAppIconBadge else { return }
+        await setAppIconBadge(appIconBadge)
+    }
+
+    /// Leaving the Messages tab while in private scope returns to plain search.
+    private func searchTabChanged(from old: HomeChatsSearchTab, to new: HomeChatsSearchTab) {
+        guard let controller = search else { return }
+        let scope: GlobalChatSearchScope? = HomeChatsSearchPolicy.scopeAfterLeaving(old, to: new, scope: controller.scope)
+        if let scope { controller.select(scope) }
+    }
+
     private func endSearch() {
         search?.dismiss()
         searchFocused = false
