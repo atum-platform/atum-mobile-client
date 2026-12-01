@@ -1,9 +1,9 @@
 import XCTest
 @testable import AtumChat
 
-/// R19 fix round (REL-B2, guideline 5.1.2(i)): unknown membership fails
-/// closed, and assistant dispatch needs Allow backed by a fresh read of the
-/// account's copy.
+/// R19 fix rounds (REL-B2, guideline 5.1.2(i)): unknown membership is never
+/// "people only", an assistant handoff needs Allow read from the account's
+/// server copy right then, and an undecided room holds instead of bouncing.
 final class AIProviderConsentDispatchTests: XCTestCase {
     private let me = "@lan:atum.example"
     private let myAgent = "@agent-1:atum.example"
@@ -55,40 +55,71 @@ final class AIProviderConsentDispatchTests: XCTestCase {
         }
     }
 
-    // MARK: Dispatch fence
+    // MARK: Dispatch fence (R19 consent round 2)
 
-    func testPeopleRoomsAlwaysDispatch() {
-        for choice: AIProviderConsentChoice? in [nil, .declined, .allowed] {
-            for proven in [false, true] {
-                XCTAssertTrue(AIProviderConsentPolicy.admitsDispatch(reachesAssistant: false, choice: choice,
-                                                                     accountProven: proven))
-            }
+    private var person: RoomContext {
+        var context = RoomContext(kind: .person, ownUserID: me)
+        context.knownAgentUserIDs = [myAgent]
+        return context
+    }
+
+    func testAProvenPeopleRoomAlwaysDispatchesWithoutAConsentRead() {
+        let reach = AIProviderConsentPolicy.reach([person], membership: .known([me, friend]), agentRosterKnown: true)
+        XCTAssertEqual(reach, .none)
+        for answer: AIProviderConsentFreshAnswer in [.allowed, .notAllowed, .unreadable, .notAsked] {
+            XCTAssertEqual(AIProviderConsentPolicy.dispatch(reach: reach, freshAnswer: answer), .admit)
         }
     }
 
-    func testAssistantRoomsNeedAllowBackedByAFreshAccountRead() {
-        XCTAssertTrue(AIProviderConsentPolicy.admitsDispatch(reachesAssistant: true, choice: .allowed,
-                                                             accountProven: true))
-        // A cached Allow alone (another device may have switched it off).
-        XCTAssertFalse(AIProviderConsentPolicy.admitsDispatch(reachesAssistant: true, choice: .allowed,
-                                                              accountProven: false))
-        XCTAssertFalse(AIProviderConsentPolicy.admitsDispatch(reachesAssistant: true, choice: .declined,
-                                                              accountProven: true))
-        XCTAssertFalse(AIProviderConsentPolicy.admitsDispatch(reachesAssistant: true, choice: nil,
-                                                              accountProven: true))
+    func testAnAssistantRoomNeedsTheServerAnswerReadNow() {
+        let assistant = RoomContext(kind: .assistant, ownUserID: me, agentUserIDs: [myAgent])
+        let reach = AIProviderConsentPolicy.reach([assistant], membership: .unknown, agentRosterKnown: false)
+        XCTAssertEqual(reach, .assistant, "positive identification needs no member read")
+        XCTAssertEqual(AIProviderConsentPolicy.dispatch(reach: reach, freshAnswer: .allowed), .admit)
+        // Off on another device, offline, or never allowed: back to the
+        // composer whole, where the card shows.
+        for answer: AIProviderConsentFreshAnswer in [.notAllowed, .unreadable, .notAsked] {
+            XCTAssertEqual(AIProviderConsentPolicy.dispatch(reach: reach, freshAnswer: answer), .restore)
+        }
     }
 
-    func testAccountProofExpires() {
-        let now = Date(timeIntervalSince1970: 1_764_567_890)
-        let lifetime = AIProviderConsentPolicy.accountProofLifetime
-        XCTAssertFalse(AIProviderConsentPolicy.accountProofIsFresh(provenAt: nil, now: now))
-        XCTAssertTrue(AIProviderConsentPolicy.accountProofIsFresh(provenAt: now, now: now))
-        XCTAssertTrue(AIProviderConsentPolicy.accountProofIsFresh(provenAt: now.addingTimeInterval(-lifetime + 1),
-                                                                  now: now))
-        XCTAssertFalse(AIProviderConsentPolicy.accountProofIsFresh(provenAt: now.addingTimeInterval(-lifetime),
-                                                                   now: now))
-        // A proof from the future (clock moved back) proves nothing.
-        XCTAssertFalse(AIProviderConsentPolicy.accountProofIsFresh(provenAt: now.addingTimeInterval(5), now: now))
+    func testTheRosterStillLoadingIsUnknownNotAbsent() {
+        // F4: /agents not loaded yet, so the context knows no agents.
+        let loading = RoomContext(kind: .group, ownUserID: me)
+        XCTAssertEqual(AIProviderConsentPolicy.reach([loading], membership: .known([me, friend, myAgent]),
+                                                     agentRosterKnown: false), .unknown)
+        XCTAssertEqual(AIProviderConsentPolicy.reach([loading], membership: .known([me, friend, myAgent]),
+                                                     agentRosterKnown: true), .none)
+    }
+
+    func testUnknownMembersHoldInsteadOfBouncing() {
+        let reach = AIProviderConsentPolicy.reach([person], membership: .unknown, agentRosterKnown: true)
+        XCTAssertEqual(reach, .unknown)
+        XCTAssertEqual(AIProviderConsentPolicy.dispatch(reach: reach, freshAnswer: .notAsked), .hold)
+        XCTAssertEqual(AIProviderConsentPolicy.dispatch(reach: reach, freshAnswer: .unreadable), .hold)
+        XCTAssertEqual(AIProviderConsentPolicy.dispatch(reach: reach, freshAnswer: .allowed), .admit)
+        // A known member that is an assistant identifies the room positively.
+        XCTAssertEqual(AIProviderConsentPolicy.reach([person], membership: .unknown, presentUserIDs: [myAgent],
+                                                     agentRosterKnown: true), .assistant)
+        XCTAssertEqual(AIProviderConsentPolicy.reach([], membership: .known([me]), agentRosterKnown: true),
+                       .unknown, "no room row yet")
+    }
+
+    func testAppBotsNeverWait() {
+        let app = RoomContext(kind: .appBot, ownUserID: me, agentUserIDs: ["@moon:atum.example"])
+        XCTAssertEqual(AIProviderConsentPolicy.reach([app], membership: .unknown, agentRosterKnown: false), .none)
+    }
+
+    func testQueueWakesOnlyAdmittedRooms() {
+        XCTAssertTrue(AIProviderConsentPolicy.wakesSendQueue(reach: .none, freshAnswer: .notAsked))
+        XCTAssertFalse(AIProviderConsentPolicy.wakesSendQueue(reach: .assistant, freshAnswer: .notAllowed))
+        XCTAssertFalse(AIProviderConsentPolicy.wakesSendQueue(reach: .unknown, freshAnswer: .unreadable))
+        XCTAssertTrue(AIProviderConsentPolicy.wakesSendQueue(reach: .assistant, freshAnswer: .allowed))
+    }
+
+    func testHeldSendsRetryOnABoundedBackoff() {
+        XCTAssertEqual((0..<7).map(AIProviderConsentPolicy.heldRetryDelay(attempt:)), [2, 4, 8, 15, 30, 30, 30])
+        XCTAssertEqual(AIProviderConsentPolicy.heldRetryDelay(attempt: -1), 2)
     }
 
     func testABoundThreadReachesItsAgentWithoutAMemberRead() {

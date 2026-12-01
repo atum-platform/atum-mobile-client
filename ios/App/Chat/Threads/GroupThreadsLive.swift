@@ -348,6 +348,8 @@ final class GroupThreadsCoordinator {
     private(set) var live: GroupRoomLive?
     /// Thread composers' drafts, in memory, keyed `room#root` like desktop.
     @ObservationIgnored var drafts = [String: String]()
+    /// F6: refused or held thread sends after Back, kept whole.
+    @ObservationIgnored let unsent = ThreadUnsentDrafts()
     /// Whether a chat for this room is still the app's open conversation.
     @ObservationIgnored var isOpenRoom: (String) -> Bool = { _ in false }
 

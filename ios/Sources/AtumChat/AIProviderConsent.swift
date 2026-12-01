@@ -137,23 +137,44 @@ public enum AIProviderConsentMembership: Equatable, Sendable {
     case unknown
 }
 
+/// Whether an assistant reads a room, as far as the phone knows now.
+public enum AIProviderConsentReach: Equatable, Sendable {
+    /// Proven: complete members and the account's agent roster, no assistant.
+    case none
+    /// Positively identified: an assistant reads this room.
+    case assistant
+    /// Members or the agent roster are still loading.
+    case unknown
+}
+
+/// What a read of the account's server copy, made right before an assistant
+/// handoff, said.
+public enum AIProviderConsentFreshAnswer: Equatable, Sendable {
+    /// Read now, and the account's current answer is Allow.
+    case allowed
+    /// Read now, and the answer is Not now (or none).
+    case notAllowed
+    /// The read failed (offline, refused): proves nothing.
+    case unreadable
+    /// Not read: the device has no Allow to confirm.
+    case notAsked
+}
+
+/// The dispatch fence's answer for one outgoing item.
+public enum AIProviderConsentDispatch: Equatable, Sendable {
+    /// Hand it to the SDK now.
+    case admit
+    /// Back into the room's composer, whole (text, reply target, media and
+    /// caption).
+    case restore
+    /// Keep it (a held row) and ask again when members, the roster or the
+    /// answer change.
+    case hold
+}
+
 /// Where the choice applies. Pure, so the sign-in, chat, Share and Forward
 /// paths share one rule.
 public enum AIProviderConsentPolicy {
-    /// How long a read of the account's server copy proves the answer for
-    /// assistant sends. Another device can switch the answer off at any
-    /// time, and the SDK has no listener for a custom account-data type, so
-    /// the phone reads the server copy again on foreground, on sync recovery
-    /// and before an assistant send once this has passed.
-    public static let accountProofLifetime: TimeInterval = 120
-
-    /// Whether a server read made at `provenAt` still proves the answer.
-    public static func accountProofIsFresh(provenAt: Date?, now: Date) -> Bool {
-        guard let provenAt else { return false }
-        let age = now.timeIntervalSince(provenAt)
-        return age >= 0 && age < accountProofLifetime
-    }
-
     /// The membership-aware form of `roomReachesAssistant`. Unknown members
     /// fail closed for people and group rooms: an assistant may be one of
     /// them. App bots stay outside the rule either way.
@@ -176,13 +197,72 @@ public enum AIProviderConsentPolicy {
             && roomReachesAssistant(context, membership: membership, companyAgentUserIDs: companyAgentUserIDs)
     }
 
-    /// The dispatch fence (chat send, failed-send retry, queue wake): a room
-    /// no assistant reads always dispatches; one an assistant reads (or may
-    /// read) dispatches only on Allow backed by a fresh read of the account's
-    /// copy, so an Off given on another device stops this one too.
-    public static func admitsDispatch(reachesAssistant: Bool, choice: AIProviderConsentChoice?,
-                                      accountProven: Bool) -> Bool {
-        !reachesAssistant || (allowsAssistantContent(choice) && accountProven)
+    /// R19 consent round 2, the dispatch fence's first question: does an
+    /// assistant read what goes into this room? `contexts` are the sending
+    /// store's own context (a focused thread's binding) and the room's.
+    /// Positive identification needs no member read: an assistant chat, a
+    /// Chief of Staff room, a bound thread, or a known member that is one of
+    /// the account's agents or a company agent. "No assistant" needs a
+    /// complete member list AND the account's `/agents` roster
+    /// (`agentRosterKnown`): while either is still loading the answer is
+    /// `unknown`, never `none`. No context at all (the room row is not
+    /// published yet) is `unknown` too. App bots stay outside the rule.
+    /// `presentUserIDs`: members known to be in the room while the full list
+    /// is not (the room row's heroes); they can only identify an assistant.
+    public static func reach(_ contexts: [RoomContext], membership: AIProviderConsentMembership,
+                             presentUserIDs: Set<String> = [], agentRosterKnown: Bool,
+                             companyAgentUserIDs: Set<String> = []) -> AIProviderConsentReach {
+        guard !contexts.isEmpty else { return .unknown }
+        if contexts.allSatisfy({ $0.kind == .appBot }) { return .none }
+        let members: Set<String>
+        switch membership {
+        case let .known(known): members = known
+        case .unknown: members = presentUserIDs
+        }
+        if contexts.contains(where: {
+            roomReachesAssistant($0, memberUserIDs: members, companyAgentUserIDs: companyAgentUserIDs)
+        }) { return .assistant }
+        guard case .known = membership, agentRosterKnown else { return .unknown }
+        return .none
+    }
+
+    /// The dispatch fence's answer, from the room's reach and the answer a
+    /// read of the account's SERVER copy gave right before this send
+    /// (`freshAnswer`; `.notAsked` when the device has no Allow to check).
+    /// - `none`: always dispatches; people chats never wait on consent.
+    /// - `assistant`: only on a current Allow; otherwise the whole item goes
+    ///   back to the composer (`restore`), where the consent card shows. An
+    ///   unreadable server copy (offline) also restores: nothing is lost.
+    /// - `unknown`: a current Allow dispatches; otherwise the item is held
+    ///   and retried when members, the roster or the answer change, never
+    ///   bounced and never the consent card.
+    public static func dispatch(reach: AIProviderConsentReach,
+                                freshAnswer: AIProviderConsentFreshAnswer) -> AIProviderConsentDispatch {
+        switch reach {
+        case .none: return .admit
+        case .assistant: return freshAnswer == .allowed ? .admit : .restore
+        case .unknown: return freshAnswer == .allowed ? .admit : .hold
+        }
+    }
+
+    /// Whether a room's Matrix send queue may be woken on session start,
+    /// foreground return or sync recovery (`SessionLifecycle`). A current
+    /// Allow wakes every room; otherwise only rooms proven to reach no
+    /// assistant. The rest stay asleep until this is asked again (the
+    /// answer, members or roster changed), so a message queued before an
+    /// Off never goes out on recovery.
+    public static func wakesSendQueue(reach: AIProviderConsentReach,
+                                      freshAnswer: AIProviderConsentFreshAnswer) -> Bool {
+        dispatch(reach: reach, freshAnswer: freshAnswer) == .admit
+    }
+
+    /// How long a chat waits before asking the fence again about sends it
+    /// held (`AIProviderConsentDispatch.hold`): 2, 4, 8, 15, then every 30
+    /// seconds. The app also asks at once when the answer, a member list or
+    /// the agent roster changes.
+    public static func heldRetryDelay(attempt: Int) -> TimeInterval {
+        let steps: [TimeInterval] = [2, 4, 8, 15, 30]
+        return steps[min(max(attempt, 0), steps.count - 1)]
     }
 
     /// The one question after sign-in succeeds: only while the account has no

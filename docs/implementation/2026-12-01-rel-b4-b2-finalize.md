@@ -125,6 +125,17 @@ backed by a fresh server read of the account copy (120 s), re-read on
 foreground and sync recovery. Details and trade-offs are in
 `docs/session-log/2026-12-01-r19-consent-fixes.md`.
 
+## R19 consent round 2 (2026-12-01)
+
+Superseding the 120 s proof: every assistant handoff (send, edit, retry,
+token-parked retry, queue wake, Agent Screen entry and continuation) reads the
+account copy from the homeserver right then; offline holds the item in the
+composer. Session-start, foreground and sync-recovery wakes resume only
+admitted room queues. The `/agents` roster loading counts as "unknown", and an
+undecided room holds the send as a row that retries; the AI card shows only on
+positive assistant identification. A refused send restores the whole item,
+also after Back. Details: `docs/session-log/2026-12-01-r19-consent-round2.md`.
+
 ## Fix round r19 (Sol review of `dadc7f85`, BLOCK finding 1)
 
 **Gap.** `ChatLinkRouter` held a commerce path only inside an app's own chat.

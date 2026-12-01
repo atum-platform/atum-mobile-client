@@ -1163,8 +1163,7 @@ struct AppRoot: View {
                 // REL-B2: any chat an assistant reads (its own chat, a group
                 // or team room with an assistant member) asks before anything
                 // reaches it.
-                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext,
-                                                         unknownMembersGate: false)
+                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
                     ? { model.setAIProviderConsent(.allowed) } : nil
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,

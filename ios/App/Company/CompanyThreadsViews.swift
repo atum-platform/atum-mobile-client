@@ -49,6 +49,8 @@ final class CompanyThreadsCoordinator {
     /// A thread the company list opened: shown once its room's chat is up.
     var pending: CompanyThreadRoute?
     @ObservationIgnored var drafts = [String: String]()
+    /// F6: refused or held thread sends after Back, kept whole.
+    @ObservationIgnored let unsent = ThreadUnsentDrafts()
 
     func open(roomID: String, rootID: String?) {
         panel = CompanyThreadRoute(roomID: roomID, rootID: rootID)
@@ -297,8 +299,7 @@ struct CompanyThreadDetail: View {
                            // REL-B2: the thread's own context carries its
                            // agent binding, so a bound thread asks first.
                            aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
-                                                                    focusedContext: store.aiConsentContext,
-                                                                    unknownMembersGate: false)
+                                                                    focusedContext: store.aiConsentContext)
                                ? { model.setAIProviderConsent(.allowed) } : nil)
             } else {
                 ProgressView()
@@ -365,6 +366,7 @@ struct CompanyThreadDetail: View {
             store = model.companyThreadStore(roomID: roomID, rootID: rootID,
                                              draft: coordinator.drafts[draftKey] ?? "")
             store?.searchTargetEventID = focusEventID
+            if let store { adoptUnsent(store) }
         }
         return store
     }
@@ -411,11 +413,19 @@ struct CompanyThreadDetail: View {
         }
     }
 
+    private func adoptUnsent(_ store: LiveConversationStore) {
+        let coordinator = coordinator
+        coordinator.unsent.adopt(store, key: draftKey,
+                                 drafts: { [weak coordinator] in coordinator?.drafts[$0] },
+                                 setDraft: { [weak coordinator, key = draftKey] in coordinator?.drafts[key] = $0 })
+    }
+
     private func close() {
         turnLease.reset()
         guard let store else { return }
-        coordinator.drafts[draftKey] = store.draft
+        // Closing first returns any held send to the draft (F6).
         store.close()
+        coordinator.drafts[draftKey] = store.draft
         self.store = nil
     }
 

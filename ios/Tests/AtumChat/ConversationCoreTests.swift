@@ -285,6 +285,52 @@ final class ConversationCoreTests: XCTestCase {
         XCTAssertEqual(F.ids(core.snapshot.rows), ["q"], "the store put the text back in the composer")
     }
 
+    // MARK: R19 consent round 2 (F4, F6): sends the consent fence holds
+
+    func testAConsentHeldSendShowsAClockAndGoesOutAgainInTapOrder() {
+        var core = attachedCore([F.mine("q")])
+        core.draft = "first"
+        XCTAssertEqual(core.send(now: now), [.send(text: "first", replyToEventID: nil)])
+        core.holdSend(text: "first", replyToEventID: "$q", now: now)
+        core.holdSend(text: "second", replyToEventID: nil, now: now)
+        let held = core.snapshot.rows.filter { $0.id.hasPrefix(ConversationCore.heldRowPrefix) }
+        XCTAssertEqual(held.map(\.item.body), ["first", "second"], "held, never a bounce")
+        XCTAssertTrue(held.allSatisfy { $0.delivery == .sending })
+        XCTAssertEqual(core.releaseHeldSends(now: now), [.send(text: "first", replyToEventID: "$q"),
+                                                         .send(text: "second", replyToEventID: nil)])
+        XCTAssertEqual(core.pendingSends, [])
+        XCTAssertEqual(core.releaseHeldSends(now: now), [], "nothing twice")
+    }
+
+    func testAReleasedSendHeldAgainKeepsOneRow() {
+        var core = attachedCore([F.mine("q")])
+        core.holdSend(text: "one", replyToEventID: nil, now: now)
+        _ = core.releaseHeldSends(now: now)
+        core.holdSend(text: "one", replyToEventID: nil, now: now)
+        XCTAssertEqual(core.snapshot.rows.filter { $0.id.hasPrefix(ConversationCore.heldRowPrefix) }.count, 1)
+    }
+
+    func testHeldSendsWaitWhileDetached() {
+        var core = attachedCore([F.mine("q")])
+        core.holdSend(text: "one", replyToEventID: nil, now: now)
+        core.detached()
+        XCTAssertEqual(core.releaseHeldSends(now: now), [], "no timeline: still held")
+        XCTAssertEqual(core.attached(now: now), [.send(text: "one", replyToEventID: nil)])
+    }
+
+    func testLeavingReturnsAHeldReplyWithItsTarget() {
+        var core = attachedCore([F.mine("q")])
+        core.holdSend(text: "answer", replyToEventID: "$q", now: now)
+        _ = core.leaving()
+        XCTAssertEqual(core.draft, "answer")
+        XCTAssertEqual(core.replyTarget, "$q", "F6: the reply target comes back with its text")
+        var other = attachedCore([F.mine("q")])
+        other.setReplyTarget("$own")
+        other.holdSend(text: "answer", replyToEventID: "$q", now: now)
+        _ = other.leaving()
+        XCTAssertEqual(other.replyTarget, "$own", "the composer's own target is kept")
+    }
+
     // MARK: Failed sends (B8) and actions (B20, B22)
 
     func testRetryAndDeleteFollowTheFailureKind() {

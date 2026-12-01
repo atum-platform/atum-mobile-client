@@ -74,6 +74,10 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     private var isStopped = false
     /// Requests parked on a rejected token already retried on this timeline.
     private var autoRetried = Set<ChatEventRef>()
+    /// R19 consent round 2 (F2): the owning chat's dispatch fence. A parked
+    /// request is retried only when it admits the room now; a refused one
+    /// stays parked (failed, with "Thử lại") rather than going out.
+    private let parkedRetryAdmits: @Sendable () async -> Bool
     /// Rows hidden by the plaintext rule; the count is logged on change.
     private var hiddenPlaintext = Set<String>()
     /// The identity probe's last line per row, so receipt updates do not
@@ -88,18 +92,22 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     /// at once; nothing here waits for history. `aliases`: the previous
     /// timeline's `echoAliases`.
     static func make(room: Room, mapperRoom: ItemMapperRoom, aliases: [String: String],
-                     calendar: Calendar = .current, threadRootID: String? = nil) async throws -> SDKTimelineSource {
+                     calendar: Calendar = .current, threadRootID: String? = nil,
+                     parkedRetryAdmits: @escaping @Sendable () async -> Bool = { true }) async throws -> SDKTimelineSource {
         if let threadRootID {
             return try await makeThread(room: room, mapperRoom: mapperRoom, aliases: aliases,
-                                        calendar: calendar, rootEventID: threadRootID)
+                                        calendar: calendar, rootEventID: threadRootID,
+                                        parkedRetryAdmits: parkedRetryAdmits)
         }
         let timeline = try await room.timelineWithConfiguration(configuration: configuration)
         return SDKTimelineSource(roomID: mapperRoom.roomID, room: room, timeline: timeline,
-                                 mapper: ItemMapper(room: mapperRoom, aliases: aliases, calendar: calendar))
+                                 mapper: ItemMapper(room: mapperRoom, aliases: aliases, calendar: calendar),
+                                 parkedRetryAdmits: parkedRetryAdmits)
     }
 
     static func makeThread(room: Room, mapperRoom: ItemMapperRoom, aliases: [String: String],
-                           calendar: Calendar, rootEventID: String) async throws -> SDKTimelineSource {
+                           calendar: Calendar, rootEventID: String,
+                           parkedRetryAdmits: @escaping @Sendable () async -> Bool = { true }) async throws -> SDKTimelineSource {
         guard CompanyThreadAttention.isRootID(rootEventID), room.membership() == .joined else {
             throw RoomThreadsFailure.unavailable
         }
@@ -107,7 +115,7 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
             configuration: threadConfiguration(rootEventID: rootEventID))
         return SDKTimelineSource(roomID: mapperRoom.roomID, room: room, timeline: timeline,
                                  mapper: ItemMapper(room: mapperRoom, aliases: aliases, calendar: calendar),
-                                 threadRootID: rootEventID)
+                                 threadRootID: rootEventID, parkedRetryAdmits: parkedRetryAdmits)
     }
 
     /// The SDK already restored this room's state. Unknown still uses the
@@ -128,7 +136,9 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         }
     }
 
-    private init(roomID: String, room: Room, timeline: Timeline, mapper: ItemMapper, threadRootID: String? = nil) {
+    private init(roomID: String, room: Room, timeline: Timeline, mapper: ItemMapper, threadRootID: String? = nil,
+                 parkedRetryAdmits: @escaping @Sendable () async -> Bool = { true }) {
+        self.parkedRetryAdmits = parkedRetryAdmits
         self.roomID = roomID
         self.room = room
         self.timeline = timeline
@@ -273,7 +283,12 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         autoRetried.insert(ref)
         let timeline = timeline
         let roomID = roomID
+        let admits = parkedRetryAdmits
         Task {
+            guard await admits() else {
+                LiveFlowLog.sendQueue(.autoRetry, outcome: "token_parked_consent_held", roomID: roomID)
+                return
+            }
             let retried = (try? await timeline.retrySend(itemId: ref.sdk, target: .event)) ?? false
             LiveFlowLog.sendQueue(.autoRetry, outcome: retried ? "token_parked_retried" : "token_parked_failed",
                                   roomID: roomID)

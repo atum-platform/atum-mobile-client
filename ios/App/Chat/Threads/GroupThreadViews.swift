@@ -204,8 +204,7 @@ struct GroupThreadScreen: View {
                            // REL-B2: a thread in a group an assistant reads
                            // asks first, as the group's own chat does.
                            aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
-                                                                    focusedContext: store.aiConsentContext,
-                                                                    unknownMembersGate: false)
+                                                                    focusedContext: store.aiConsentContext)
                                ? { model.setAIProviderConsent(.allowed) } : nil)
                     .environment(\.chatThreadSummaries,
                                  ChatThreadSummaries(mode: .insideThread(rootID: rootID),
@@ -262,6 +261,10 @@ struct GroupThreadScreen: View {
                 return
             }
             store?.close()
+            let coordinator = coordinator
+            coordinator.unsent.adopt(opened, key: draftKey,
+                                     drafts: { [weak coordinator] in coordinator?.drafts[$0] },
+                                     setDraft: { [weak coordinator, key = draftKey] in coordinator?.drafts[key] = $0 })
             store = opened
             unavailable = false
         } catch {
@@ -299,8 +302,9 @@ struct GroupThreadScreen: View {
 
     private func close() {
         if let store {
-            coordinator.drafts[draftKey] = store.draft
+            // Closing first returns any held send to the draft (F6).
             store.close()
+            coordinator.drafts[draftKey] = store.draft
         }
         store = nil
         // A thread just read or answered changes the list's unread state.

@@ -216,6 +216,9 @@ final class LiveMatrixSession {
     /// Called on the main actor on each return from the background (B30:
     /// agents, apps, Store and wallet refresh then).
     var onForegroundReturn: (() -> Void)?
+    /// R19 consent round 2 (F2): the app's answer to which send queues a
+    /// session start, foreground or sync recovery may wake.
+    var sendQueueWakeScope: (@MainActor (_ readsServer: Bool) async -> SendQueueWakeScope)?
     /// Called once this session's room-list state machine reports that the
     /// first rooms have synced (`RoomListServiceState.settingUp`). The first
     /// run and the app-shortcut projection use it because global account data
@@ -1579,6 +1582,12 @@ final class LiveMatrixSession {
                 refreshDomainReads: { [weak self] in self?.onForegroundReturn?() },
                 transportChanged: { [weak self] state in
                     self?.publishSyncState(state, sessionEpoch: expectedEpoch)
+                },
+                // R19 consent round 2 (F2): a wake resumes only the rooms the
+                // app's consent fence admits; unset, nothing wakes on its own
+                // (each send still wakes its room after the fence).
+                sendQueueWakeScope: { [weak self] readsServer in
+                    await self?.sendQueueWakeScope?(readsServer) ?? .rooms([])
                 }
             )
             self.lifecycle = lifecycle

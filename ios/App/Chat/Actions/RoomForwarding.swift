@@ -116,6 +116,10 @@ final class RoomForwarding {
             guard latest == current else { throw ForwardFailure.sourceChanged }
             let (sourceEncryptedNow, destinationEncryptedNow) = try await validate(destination: destination)
             guard !sourceEncryptedNow, destinationEncryptedNow else { throw ForwardFailure.forbidden }
+            // R19 consent round 2 (F2): the fence admitted this room (in
+            // `validate`), so wake its queue if a session wake left it asleep.
+            // `destination.timeline()` above registered the queue.
+            if !destination.isSendQueueEnabled() { destination.enableSendQueue(enable: true) }
             let parameters = UploadParameters(
                 source: .file(filename: path), caption: current.filename == nil ? nil : current.body,
                 formattedCaption: current.formattedBody.map { FormattedBody(format: .html, body: $0) },

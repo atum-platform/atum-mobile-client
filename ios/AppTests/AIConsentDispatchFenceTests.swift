@@ -2,9 +2,11 @@
 import AtumChat
 import XCTest
 
-/// R19 fix round (REL-B2, guideline 5.1.2(i)): the store asks the dispatch
+/// R19 fix rounds (REL-B2, guideline 5.1.2(i)): the store asks the dispatch
 /// fence with its own context right before a send reaches the SDK. A refused
-/// send goes back to the composer and never reaches the timeline source.
+/// send goes back to the composer whole and never reaches the timeline
+/// source; an undecided room holds the send and retries it; a refusal after
+/// Back keeps the whole item for the room's next composer.
 @MainActor
 final class AIConsentDispatchFenceTests: XCTestCase {
     private let room = "!room:example.test"
@@ -20,7 +22,7 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         var asked = [RoomContext]()
         store.aiConsentDispatch = { context in
             asked.append(context)
-            return false
+            return .restore
         }
         store.draft = "hello"
         store.send()
@@ -36,7 +38,7 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         let source = FenceRecordingSource()
         await store.attach(source: source)
         defer { store.close() }
-        store.aiConsentDispatch = { _ in true }
+        store.aiConsentDispatch = { _ in .admit }
         store.draft = "hello"
         store.send()
         await eventually { await source.sent == ["hello"] }
@@ -61,7 +63,7 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         var asked = [RoomContext]()
         store.aiConsentDispatch = { context in
             asked.append(context)
-            return false
+            return .restore
         }
         store.draft = "hello"
         store.send()
@@ -69,6 +71,122 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         XCTAssertEqual(asked.first?.companyTurnScope, .channel(threadRoot: "$root", binding: binding))
         let sent = await source.sent
         XCTAssertEqual(sent, [])
+    }
+
+    // MARK: R19 consent round 2
+
+    /// F4: members or roster still loading hold the send as my own row; it
+    /// goes out, once, when the fence admits it on a retry.
+    func testAnUndecidedRoomHoldsTheSendAndRetriesItNeverBouncing() async {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .group, ownUserID: own)))
+        let source = FenceRecordingSource()
+        await store.attach(source: source)
+        defer { store.close() }
+        let answer = FenceAnswer(.hold)
+        store.aiConsentDispatch = { _ in answer.value }
+        store.draft = "hello"
+        store.send()
+        await eventually { store.snapshot.rows.contains { $0.id.hasPrefix(ConversationCore.heldRowPrefix) } }
+        XCTAssertEqual(store.draft, "", "held, not bounced into the composer")
+        let held = await source.sent
+        XCTAssertEqual(held, [])
+        answer.value = .admit
+        store.retryHeldDispatch()
+        await eventually { await source.sent == ["hello"] }
+        store.retryHeldDispatch()
+        try? await Task.sleep(for: .milliseconds(50))
+        let sent = await source.sent
+        XCTAssertEqual(sent, ["hello"], "never twice")
+    }
+
+    /// F4: a later send never overtakes one still held.
+    func testALaterSendWaitsBehindAHeldOne() async {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .group, ownUserID: own)))
+        let source = FenceRecordingSource()
+        await store.attach(source: source)
+        defer { store.close() }
+        let answer = FenceAnswer(.hold)
+        store.aiConsentDispatch = { _ in answer.value }
+        store.draft = "one"
+        store.send()
+        await eventually { store.snapshot.rows.contains { $0.id.hasPrefix(ConversationCore.heldRowPrefix) } }
+        answer.value = .admit
+        store.draft = "two"
+        store.send()
+        await eventually {
+            store.snapshot.rows.filter { $0.id.hasPrefix(ConversationCore.heldRowPrefix) }.count == 2
+        }
+        store.retryHeldDispatch()
+        await eventually { await source.sent == ["one", "two"] }
+    }
+
+    /// F6: a refused reply comes back with its target.
+    func testARefusedReplyComesBackWithItsTarget() async {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .assistant, ownUserID: own,
+                                                                 agentUserIDs: [agent])))
+        let source = FenceRecordingSource()
+        await store.attach(source: source)
+        defer { store.close() }
+        store.aiConsentDispatch = { _ in .restore }
+        store.replyTarget = "$question"
+        store.draft = "answer"
+        store.send()
+        await eventually { store.draft == "answer" }
+        XCTAssertEqual(store.replyTarget, "$question")
+    }
+
+    /// F6: Back before the fence answered: the whole item (text, reply
+    /// target, media and caption) goes to the room's keeper, once.
+    func testARefusalAfterBackKeepsTheWholeItem() async {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .assistant, ownUserID: own,
+                                                                 agentUserIDs: [agent])))
+        let source = FenceRecordingSource()
+        await store.attach(source: source)
+        let gate = FenceAnswer(nil)
+        store.aiConsentDispatch = { _ in
+            while gate.value == nil { try? await Task.sleep(for: .milliseconds(5)) }
+            return gate.value ?? .restore
+        }
+        var kept = [LiveConversationStore.UnsentSend]()
+        store.onUnsentAfterClose = { kept.append($0) }
+        store.replyTarget = "$question"
+        store.draft = "answer"
+        store.send()
+        let photo = OutgoingChatAttachment(id: "a1", kind: .image(width: 1, height: 1, isAnimated: false),
+                                           filePath: "/tmp/a1.jpg", filename: "a1.jpg", mimetype: "image/jpeg",
+                                           byteSize: 1)
+        store.mediaComposer.restore([photo])
+        store.draft = "caption"
+        store.send()
+        store.close()
+        gate.value = .restore
+        await eventually { kept.count == 2 }
+        XCTAssertEqual(kept, [
+            .init(text: "answer", replyToEventID: "$question"),
+            .init(text: "caption", replyToEventID: nil, attachments: [photo]),
+        ])
+        XCTAssertTrue(store.mediaComposer.items.isEmpty, "media restored by the keeper only, not twice")
+        let sent = await source.sent
+        XCTAssertEqual(sent, [])
+    }
+
+    /// F6: a thread's unsent item after Back lands in the thread's draft and
+    /// its next store (reply target and media), or its open store.
+    func testAThreadKeepsItsUnsentItemForItsNextComposer() {
+        var drafts = ["!room#$root": "typed"]
+        let unsent = ThreadUnsentDrafts()
+        let first = LiveConversationStore(info: info(RoomContext(kind: .group, ownUserID: own)))
+        unsent.adopt(first, key: "!room#$root", drafts: { drafts[$0] }, setDraft: { drafts["!room#$root"] = $0 })
+        first.close()
+        first.onUnsentAfterClose?(.init(text: "hello", replyToEventID: "$q"))
+        XCTAssertEqual(drafts["!room#$root"], "typed\nhello")
+        let next = LiveConversationStore(info: info(RoomContext(kind: .group, ownUserID: own)),
+                                         draft: drafts["!room#$root"] ?? "")
+        unsent.adopt(next, key: "!room#$root", drafts: { drafts[$0] }, setDraft: { drafts["!room#$root"] = $0 })
+        XCTAssertEqual(next.replyTarget, "$q")
+        first.onUnsentAfterClose?(.init(text: "late", replyToEventID: nil))
+        XCTAssertTrue(next.draft.contains("late"), "the open thread composer takes it")
+        next.close()
     }
 
     private func eventually(seconds: Double = 2, file: StaticString = #filePath, line: UInt = #line,
@@ -85,6 +203,12 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         ConversationRoomInfo(roomID: room, title: "Room", context: context, knownNames: [:],
                              catalogBotUserIDs: [], languageCode: "en", confirmedMemberUserIDs: [own, agent])
     }
+}
+
+@MainActor
+private final class FenceAnswer {
+    var value: AIProviderConsentDispatch?
+    init(_ value: AIProviderConsentDispatch?) { self.value = value }
 }
 
 private actor FenceRecordingSource: UnreadFlagTimelineSource {
