@@ -78,6 +78,8 @@ public struct AgentsRead: Sendable {
     private static let chatGPTRelayURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/chatgpt-relay")!
     private static let providerConnectionsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/provider-connections")!
     private static let driveAccountURL = DriveContract.accountURL
+    /// REL-DEL: atum.account-deletion/1 native routes (GET status, POST request).
+    private static let accountDeletionURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/account/deletion")!
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -617,6 +619,41 @@ public struct AgentsRead: Sendable {
 
     public func storeCatalog() async throws -> StoreCatalogResponse {
         try await storeRead(StoreCatalogResponse.self, path: "catalog")
+    }
+
+    /// REL-DEL: the deletion status read, raw, for the flow's tolerant reader
+    /// (`AccountDeletionWire`). A 503 means the server has deletion switched
+    /// off. One 401 refresh, as other reads.
+    public func accountDeletionStatus() async throws -> AccountDeletionHTTPReply {
+        try requireActiveTask()
+        let token = try await authorize()
+        try requireActiveTask()
+        var result = try await perform(url: Self.accountDeletionURL, token: token, method: "GET", body: nil,
+                                       maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144)
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token))
+            try requireActiveTask()
+            result = try await perform(url: Self.accountDeletionURL, token: refreshed, method: "GET", body: nil,
+                                       maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144)
+            if result.status == 401 { reportTerminalRejection(refreshed) }
+        }
+        return AccountDeletionHTTPReply(status: result.status, body: result.body)
+    }
+
+    /// REL-DEL: a POST channel bound to the bearer current now. The D1 profile
+    /// recovers a lost answer only for the original bearer and exact body,
+    /// so the channel never refreshes, never reports a 401 (the account is
+    /// fenced once accepted) and keeps this client alive for replays. The
+    /// bearer stays inside the channel.
+    public func accountDeletionSubmission() async throws -> AccountDeletionSubmission {
+        try requireActiveTask()
+        let token = try await authorize()
+        try requireActiveTask()
+        return NativeAccountDeletionSubmission { body in
+            let result = try await self.perform(url: Self.accountDeletionURL, token: token, method: "POST", body: body,
+                                                maximumRequestBodyBytes: 20_480, maximumResponseBodyBytes: 65_536)
+            return AccountDeletionHTTPReply(status: result.status, body: result.body)
+        }
     }
 
     public func wallet() async throws -> WalletResponse {
@@ -2063,7 +2100,8 @@ public struct AgentsRead: Sendable {
                             Self.companiesURL.path, Self.companyCapabilitiesURL.path,
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
-                            Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path]
+                            Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
+                            Self.accountDeletionURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)

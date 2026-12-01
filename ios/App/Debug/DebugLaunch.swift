@@ -120,6 +120,11 @@ enum S6ScriptedScenario: String, CaseIterable {
     case signOutPlain = "signout.plain"
     case signOutSaveKey = "signout.save-key"
     case accountLegal = "account.legal"
+    /// REL-DEL: Settings › Account › Delete account… over a scripted
+    /// deletion service (disclosure, confirm, a scripted fresh sign-in, 202).
+    case accountDeletion = "account.deletion"
+    /// The server has deletion switched off (503): the email request shows.
+    case accountDeletionOff = "account.deletion-off"
     /// Settings › Your devices with two other sessions (one unnamed), and
     /// recovery not set up; the sign-out page is intercepted, never opened.
     case accountDevices = "account.devices"

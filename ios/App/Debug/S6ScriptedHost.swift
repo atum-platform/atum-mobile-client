@@ -111,7 +111,7 @@ struct S6ScriptedHost: View {
             case .storeCheckoutSlow: StoreCommerceScriptedHost(design: design, mode: .slowCheckout)
             case .accountDefault, .accountRestore, .recoveryRejected, .recoveryDone,
                  .accountKey, .signOutPlain, .signOutSaveKey, .accountLegal,
-                 .accountDevices, .accountDevicesFailed:
+                 .accountDevices, .accountDevicesFailed, .accountDeletion, .accountDeletionOff:
                 accountHost
             case .connectionsMixed, .connectionsFailed, .connectionsLands:
                 accountHost
@@ -319,6 +319,13 @@ struct S6ScriptedHost: View {
             saveProfileName: { _ in .saved }
         )
         actions.phoneApprovals = phoneApprovals
+        if scenario == .accountDeletion || scenario == .accountDeletionOff {
+            let off = scenario == .accountDeletionOff
+            actions.accountDeletion = AccountDeletionActions(
+                makeService: { ScriptedAccountDeletionService(switchedOff: off) },
+                signOut: { signedOut = true; return .signedOut },
+                open: { _ in })
+        }
         if scenario.isConnections {
             actions.accountConnections = AccountConnectionsActions(
                 read: { scriptedConnections() },
@@ -351,6 +358,40 @@ struct S6ScriptedHost: View {
             avatarSHA256: String(repeating: "0", count: 64), accentHex: "#F4D35E",
             verification: .official, purchaseRouteID: "purchase", setupComplete: false
         )
+    }
+}
+
+/// REL-DEL scripted deletion service: the frozen contract's shapes, no
+/// network, no browser. The fresh sign-in returns at once.
+@MainActor
+final class ScriptedAccountDeletionService: AccountDeletionService {
+    private let switchedOff: Bool
+    init(switchedOff: Bool) { self.switchedOff = switchedOff }
+
+    func status() async throws -> AccountDeletionHTTPReply {
+        if switchedOff {
+            return AccountDeletionHTTPReply(status: 503, body: Data(
+                #"{"error":"matrix_503","details":{"reason":"deletion_unavailable"}}"#.utf8))
+        }
+        let nonce = String(repeating: "N", count: 43)
+        return AccountDeletionHTTPReply(status: 200, body: Data("""
+            {"state":"none","disclosure":{"protons":{"availableMicroProtons":240000000,"refundEligible":true}},\
+            "blockers":[],"reauthNonce":"\(nonce)","reauthNonceExpiresAt":1791200600000}
+            """.utf8))
+    }
+    func reauthenticate(nonce: String) async throws -> AccountDeletionReauthProof {
+        AccountDeletionReauthProof(idToken: "header.payload.signature") {}
+    }
+    func openSubmission() async throws -> AccountDeletionSubmission { Channel() }
+    func keep(_ receipt: AccountDeletionReceipt) throws {}
+
+    @MainActor final class Channel: AccountDeletionSubmission {
+        func send(_ body: Data) async throws -> AccountDeletionHTTPReply {
+            AccountDeletionHTTPReply(status: 202, body: Data("""
+                {"requestId":"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d","state":"in_progress",\
+                "completesBy":1791286400000,"statusToken":"\(String(repeating: "S", count: 43))"}
+                """.utf8))
+        }
     }
 }
 #endif

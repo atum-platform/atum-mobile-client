@@ -134,6 +134,8 @@ struct AppRoot: View {
                                 onOpenLegal: openLegal,
                                 usageDataEnabled: reporting.usageDataEnabled,
                                 setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
+                // REL-DEL: a signed-out deletion receipt's progress.
+                .accountDeletionReceiptEntry(design: design)
             case .authorizingMatrix, .preparingDevice, .authorizingDomain:
                 S6WelcomeScreen(design: design, presentation: .busy,
                                 onContinue: {}, onOpenLegal: openLegal,
@@ -855,7 +857,13 @@ struct AppRoot: View {
             signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) },
             aiProviderConsent: AccountAIProviderConsent(
                 allowed: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent),
-                set: { model.setAIProviderConsent($0 ? .allowed : .declined) })
+                set: { model.setAIProviderConsent($0 ? .allowed : .declined) }),
+            accountDeletion: AccountDeletionActions(
+                makeService: { model.accountDeletionService() },
+                // The server ended every session at acceptance; the recovery
+                // key belongs to an account that is going away.
+                signOut: { await model.signOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: true) },
+                open: { UIApplication.shared.open($0) })
         )
     }
 

@@ -717,6 +717,41 @@ final class S6SystemUITests: TranscriptUITestCase {
         XCTAssertFalse(element(people, "chat.ai-consent").exists)
     }
 
+    /// REL-DEL (App Store 5.1.1(v)): Settings › Account › Delete account…
+    /// over the scripted deletion service: what is deleted and kept, the
+    /// confirmation, a scripted fresh sign-in, acceptance, then sign-out.
+    /// With the server's switch off, the email request takes over.
+    @MainActor
+    func testU20DeleteAccountInTheApp() {
+        let app = launchS6("account.deletion")
+        XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 15))
+        openSettingsPage("account", in: app)
+        let entry = element(app, "account.delete-account")
+        XCTAssertTrue(scrollSettingsList(to: entry, in: app))
+        entry.tap()
+        XCTAssertTrue(element(app, "account.deletion.row.deleted").waitForExistence(timeout: 10), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "account.deletion.row.retained").exists)
+        XCTAssertTrue(element(app, "account.deletion.balance").exists)
+        keepScreenshot("U-S6-20-deletion-disclosure-light-vi", of: app)
+        let proceed = element(app, "account.deletion.continue")
+        if !proceed.isHittable { app.swipeUp() }
+        proceed.tap()
+        XCTAssertTrue(element(app, "account.deletion.confirm-body").waitForExistence(timeout: 5), boundedHierarchy(app))
+        keepScreenshot("U-S6-20-deletion-confirm-light-vi", of: app)
+        element(app, "account.deletion.confirm").tap()
+        XCTAssertTrue(element(app, "welcome.screen").waitForExistence(timeout: 10),
+                      "acceptance did not sign out: \(boundedHierarchy(app))")
+        app.terminate()
+
+        let off = launchS6("account.deletion-off")
+        XCTAssertTrue(element(off, "account.screen").waitForExistence(timeout: 15))
+        openSettingsPage("account", in: off)
+        let offEntry = element(off, "account.delete-account")
+        XCTAssertTrue(scrollSettingsList(to: offEntry, in: off))
+        offEntry.tap()
+        XCTAssertTrue(element(off, "account.delete-account.sheet").waitForExistence(timeout: 10), boundedHierarchy(off))
+    }
+
     private func launchS6(_ name: String, disablesAnimations: Bool = true,
                           contentSize: String = S6SystemUITests.defaultSize,
                           extra: [String] = []) -> XCUIApplication {
