@@ -458,8 +458,8 @@ final class TimelineController {
     /// B8 "Xóa": the request never went out; nothing is kept on the phone. A
     /// disabled queue is woken afterwards, or what waited behind the aborted
     /// request would stay sending (`SendQueueRules`).
-    func abort(_ ref: ChatEventRef) async throws {
-        try await SendQueueRules.abort(ref, on: source, woke: logWake)
+    func abort(_ ref: ChatEventRef, wakesQueue: Bool = true) async throws {
+        try await SendQueueRules.abort(ref, on: source, wakesQueue: wakesQueue, woke: logWake)
     }
 
     /// B5. The core owns the page slot for search, scrolling and background

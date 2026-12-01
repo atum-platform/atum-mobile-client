@@ -126,9 +126,65 @@ public enum AIProviderConsentSync {
     }
 }
 
+/// What the phone knows of a room's members when the consent rule asks.
+/// An incomplete Matrix member read is `unknown`, never an empty list: an
+/// empty list would read as "no assistant here".
+public enum AIProviderConsentMembership: Equatable, Sendable {
+    /// The SDK's complete member list (the room row's confirmed members, or
+    /// the synchronized read voice notes use as their people-room proof).
+    case known(Set<String>)
+    /// Not read yet, or the read did not cover every member.
+    case unknown
+}
+
 /// Where the choice applies. Pure, so the sign-in, chat, Share and Forward
 /// paths share one rule.
 public enum AIProviderConsentPolicy {
+    /// How long a read of the account's server copy proves the answer for
+    /// assistant sends. Another device can switch the answer off at any
+    /// time, and the SDK has no listener for a custom account-data type, so
+    /// the phone reads the server copy again on foreground, on sync recovery
+    /// and before an assistant send once this has passed.
+    public static let accountProofLifetime: TimeInterval = 120
+
+    /// Whether a server read made at `provenAt` still proves the answer.
+    public static func accountProofIsFresh(provenAt: Date?, now: Date) -> Bool {
+        guard let provenAt else { return false }
+        let age = now.timeIntervalSince(provenAt)
+        return age >= 0 && age < accountProofLifetime
+    }
+
+    /// The membership-aware form of `roomReachesAssistant`. Unknown members
+    /// fail closed for people and group rooms: an assistant may be one of
+    /// them. App bots stay outside the rule either way.
+    public static func roomReachesAssistant(_ context: RoomContext, membership: AIProviderConsentMembership,
+                                            companyAgentUserIDs: Set<String> = []) -> Bool {
+        switch membership {
+        case let .known(members):
+            return roomReachesAssistant(context, memberUserIDs: members, companyAgentUserIDs: companyAgentUserIDs)
+        case .unknown:
+            return context.kind != .appBot
+        }
+    }
+
+    /// Share and Forward destinations: unknown membership is gated until the
+    /// member list is known.
+    public static func gatesRoom(_ context: RoomContext, membership: AIProviderConsentMembership,
+                                 companyAgentUserIDs: Set<String> = [],
+                                 choice: AIProviderConsentChoice?) -> Bool {
+        !allowsAssistantContent(choice)
+            && roomReachesAssistant(context, membership: membership, companyAgentUserIDs: companyAgentUserIDs)
+    }
+
+    /// The dispatch fence (chat send, failed-send retry, queue wake): a room
+    /// no assistant reads always dispatches; one an assistant reads (or may
+    /// read) dispatches only on Allow backed by a fresh read of the account's
+    /// copy, so an Off given on another device stops this one too.
+    public static func admitsDispatch(reachesAssistant: Bool, choice: AIProviderConsentChoice?,
+                                      accountProven: Bool) -> Bool {
+        !reachesAssistant || (allowsAssistantContent(choice) && accountProven)
+    }
+
     /// The one question after sign-in succeeds: only while the account has no
     /// recorded answer, only once the account's copy has been read (or the
     /// read gave up), and never twice in one app session (a dismissal that

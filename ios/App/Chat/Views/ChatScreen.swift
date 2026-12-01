@@ -48,6 +48,11 @@ struct ChatScreen: View {
     /// Reads the app's manifest for the composer's `+` while this app chat is
     /// open, retrying a failed read (desktop `useAppBotComposerActions`).
     var loadAppBotComposerActions: (@MainActor @Sendable () async -> Void)? = nil
+    /// What the `+` manifest read depends on: the room, the app and its
+    /// version, whether the app is ready and still lacks that manifest, and
+    /// whether the account can read it (`LiveAppModel.appComposerReadKey`).
+    /// Nil: no read.
+    var appBotComposerReadKey: AppComposerReadKey? = nil
     var appBotCatalog = AppBotCatalogPresentation.empty
     var onOpenAppBot: @MainActor @Sendable (String) -> Void = { _ in }
     /// A tapped `#atum-board/…` link: Team space → that company → Board (and card).
@@ -393,8 +398,8 @@ struct ChatScreen: View {
                 }
                 .atumDesign(design)
             }
-            .task(id: appBot) {
-                guard appBot != nil else { return }
+            .task(id: appBotComposerReadKey) {
+                guard appBotComposerReadKey?.startsRead == true else { return }
                 await loadAppBotComposerActions?()
             }
             .task(id: appBotProjection) {

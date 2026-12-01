@@ -200,7 +200,13 @@ struct GroupThreadScreen: View {
             } else if let store {
                 ChatScreen(store: store, design: design, mediaAccess: model.groupThreadMediaAccess,
                            loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
-                           thread: chrome)
+                           thread: chrome,
+                           // REL-B2: a thread in a group an assistant reads
+                           // asks first, as the group's own chat does.
+                           aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
+                                                                    focusedContext: store.aiConsentContext,
+                                                                    unknownMembersGate: false)
+                               ? { model.setAIProviderConsent(.allowed) } : nil)
                     .environment(\.chatThreadSummaries,
                                  ChatThreadSummaries(mode: .insideThread(rootID: rootID),
                                                      threads: live?.summaries ?? [:], open: { _ in }))

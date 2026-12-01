@@ -195,6 +195,10 @@ final class LiveConversationStore: ConversationStore {
                        room: Room, matrix: LiveMatrixSession, isCurrent: @MainActor () -> Bool) async throws {
         guard allowsVoiceNoteComposer, let controller, roomIsCurrent?() == true, isCurrent()
         else { throw VoiceNoteMatrixError.unavailable }
+        // REL-B2: a voice note meets the same dispatch fence as text.
+        if let fence = aiConsentDispatch, !(await fence(info.context)) { throw VoiceNoteMatrixError.unavailable }
+        guard self.controller === controller, roomIsCurrent?() == true, isCurrent()
+        else { throw VoiceNoteMatrixError.unavailable }
         try await matrix.sendVoiceNote(note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted) {
             self.allowsVoiceNoteComposer && self.controller === controller
                 && self.roomIsCurrent?() == true && isCurrent()
@@ -428,6 +432,22 @@ final class LiveConversationStore: ConversationStore {
     @ObservationIgnored var onUnsentAfterClose: (@MainActor (String) -> Void)?
     /// One accepted send, for the app's first-message product event.
     @ObservationIgnored var onMessageSent: (@MainActor () -> Void)?
+    /// REL-B2 (R19 fix round), the dispatch fence: asked with this store's
+    /// own context (a focused thread's company binding included) right
+    /// before a send, a failed send's retry or a queue wake reaches the SDK
+    /// (`LiveAppModel.aiConsentAdmitsDispatch`). A refused send goes back to
+    /// the composer; a refused retry does nothing; an abort still removes
+    /// its request but leaves a disabled queue asleep. Nil: no fence
+    /// (scripted hosts).
+    @ObservationIgnored var aiConsentDispatch: (@MainActor (RoomContext) async -> Bool)?
+    /// This store's own room context, for the consent card's gate: a focused
+    /// Team Space thread's company binding lives here, not in the room's.
+    /// Observable through `contextRevision`.
+    var aiConsentContext: RoomContext {
+        _ = contextRevision
+        return info.context
+    }
+    private var contextRevision: UInt64 = 0
 
     #if DEBUG
     /// Scripted hosts replace only the final report transport, after the real
@@ -552,6 +572,7 @@ final class LiveConversationStore: ConversationStore {
                 && updated.context.kind == .appBot)
             || (relevantSenders.map { !$0.isDisjoint(with: changedSenders) } ?? !changedSenders.isEmpty)
         info = updated
+        if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
         if !mappingChanged {
             if scopeChanged {
@@ -592,6 +613,7 @@ final class LiveConversationStore: ConversationStore {
     private func updateCompanyTurnScope(_ scope: RoomContext.CompanyTurnScope) {
         guard info.context.companyTurnScope != scope else { return }
         info.context.companyTurnScope = scope
+        contextRevision &+= 1
         core.updateCompanyTurnScope(scope)
         sync()
         updateTimelinePresentation()
@@ -1156,9 +1178,23 @@ final class LiveConversationStore: ConversationStore {
         case let .toggleReaction(ref, key):
             act("reaction") { try await $0.toggleReaction(ref, key: key) }
         case let .repair(repair):
-            act("retry") { try await $0.repair(repair) }
+            let fence = aiConsentDispatch
+            let context = info.context
+            let roomID = roomID
+            act("retry") { controller in
+                if let fence, !(await fence(context)) {
+                    LiveFlowLog.send(outcome: "retry_consent_held", roomKind: context.kind.rawValue, roomID: roomID)
+                    return
+                }
+                try await controller.repair(repair)
+            }
         case let .abortSend(ref):
-            act("abort") { try await $0.abort(ref) }
+            let fence = aiConsentDispatch
+            let context = info.context
+            act("abort") { controller in
+                let wakes = await fence?(context) ?? true
+                try await controller.abort(ref, wakesQueue: wakes)
+            }
         case let .paginateBackwards(events):
             guard let controller else {
                 run(core.paginationFinished(hitTimelineStart: nil, now: clock()))
@@ -1208,8 +1244,17 @@ final class LiveConversationStore: ConversationStore {
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
+        let fence = aiConsentDispatch
+        let context = info.context
         sendTail = Task { @MainActor [self] in
             await previous?.value
+            // A send whose timeline went away is held for the next one,
+            // where it meets the fence again.
+            if let fence, controller ?? closingController != nil, !(await fence(context)) {
+                LiveFlowLog.send(outcome: "consent_held", roomKind: roomKind, roomID: roomID)
+                sendRefused(text, roomKind: roomKind)
+                return
+            }
             guard let controller = controller ?? closingController else {
                 sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind)
                 return
@@ -1241,8 +1286,15 @@ final class LiveConversationStore: ConversationStore {
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
+        let fence = aiConsentDispatch
+        let context = info.context
         sendTail = Task { @MainActor [self] in
             await previous?.value
+            if let fence, !(await fence(context)) {
+                restoreAttachments(attachments, caption: caption,
+                                   replyToEventID: replyToEventID, outcome: "media_consent_held")
+                return
+            }
             guard let controller = controller ?? closingController else {
                 restoreAttachments(attachments, caption: caption,
                                    replyToEventID: replyToEventID, outcome: "media_no_timeline")

@@ -141,4 +141,23 @@ final class AppComposerActionsTests: XCTestCase {
         XCTAssertFalse(AppComposerActionsPolicy.needsWorkspace(moon, workspace: try workspace(routes: moonRoutes)))
         XCTAssertEqual(AppComposerActionsPolicy.readRetryDelays, [.seconds(3), .seconds(10), .seconds(30)])
     }
+
+    /// R19 fix round: the chat's read restarts when readiness, the manifest
+    /// version or the account's ability to read changes, not only the room.
+    func testTheReadKeyTracksReadinessVersionAndAccount() {
+        let waiting = AppComposerReadKey(roomID: "!moon", slug: "moon", appVersionID: "v1",
+                                         needsWorkspace: false, canRead: false)
+        let ready = AppComposerReadKey(roomID: "!moon", slug: "moon", appVersionID: "v1",
+                                       needsWorkspace: true, canRead: true)
+        let nextVersion = AppComposerReadKey(roomID: "!moon", slug: "moon", appVersionID: "v2",
+                                             needsWorkspace: true, canRead: true)
+        XCTAssertFalse(waiting.startsRead)
+        XCTAssertTrue(ready.startsRead)
+        XCTAssertNotEqual(waiting, ready)
+        XCTAssertNotEqual(ready, nextVersion)
+        XCTAssertFalse(AppComposerReadKey(roomID: "!moon", slug: "moon", appVersionID: "v1",
+                                          needsWorkspace: true, canRead: false).startsRead)
+        XCTAssertFalse(AppComposerReadKey(roomID: "!moon", slug: "moon", appVersionID: "v1",
+                                          needsWorkspace: false, canRead: true).startsRead)
+    }
 }

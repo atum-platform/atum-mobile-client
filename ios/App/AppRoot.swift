@@ -1100,6 +1100,7 @@ struct AppRoot: View {
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
                 loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
+                appBotComposerReadKey: model.appComposerReadKey(roomID: roomID),
                 appBotCatalog: model.appBotCatalogPresentation(),
                 onOpenAppBot: { router.open(app: $0) },
                 // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
@@ -1162,7 +1163,8 @@ struct AppRoot: View {
                 // REL-B2: any chat an assistant reads (its own chat, a group
                 // or team room with an assistant member) asks before anything
                 // reaches it.
-                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID)
+                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext,
+                                                         unknownMembersGate: false)
                     ? { model.setAIProviderConsent(.allowed) } : nil
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,

@@ -115,3 +115,12 @@ gh workflow run ui-tests.yml --ref <pushed branch> \
 2. In ASC, enter the Other Data row and paste the B4 review note.
 3. Ask the Moon and Andy partners not to send purchase prompts to iOS clients
    (residual risk 1 in the B4 doc).
+
+## R19 fix round (2026-12-01)
+
+The consent rule now also covers focused threads, failed-send retries and
+queue wakes, with a dispatch fence on every chat store. Unknown membership
+fails closed (`AIProviderConsentMembership`). Assistant sends need an Allow
+backed by a fresh server read of the account copy (120 s), re-read on
+foreground and sync recovery. Details and trade-offs are in
+`docs/session-log/2026-12-01-r19-consent-fixes.md`.

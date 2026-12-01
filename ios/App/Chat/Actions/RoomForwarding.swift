@@ -25,13 +25,16 @@ final class RoomForwarding {
     private let session: LiveMatrixSession
     private let scope: (LiveMatrixRoomRow, Bool) -> ForwardRoomScope
     private let isCurrent: () -> Bool
+    /// REL-B2 at delivery: the consent fence with the SDK membership proof.
+    private let admits: (String) async -> Bool
     private var inFlight = Set<String>()
     private var receipts = [String: Receipt]()
     private var unconfirmed = Set<String>()
 
     init(source: Room, eventID: String, timeline: Timeline, preview: ForwardContent,
          session: LiveMatrixSession, scope: @escaping (LiveMatrixRoomRow, Bool) -> ForwardRoomScope,
-         isCurrent: @escaping () -> Bool) {
+         isCurrent: @escaping () -> Bool, admits: @escaping (String) async -> Bool = { _ in true }) {
+        self.admits = admits
         self.source = source
         self.eventID = eventID
         self.timeline = timeline
@@ -191,6 +194,9 @@ final class RoomForwarding {
               destination.membership() == .joined, destination.successorRoom() == nil,
               destination.encryptionState() != .encrypted || destinationEncrypted
         else { throw ForwardFailure.forbidden }
+        // REL-B2: the picker's consent check may be older than the room's
+        // members; recheck with proven members right before the send.
+        guard await admits(destination.id()) else { throw ForwardFailure.forbidden }
         try checkSession()
         return (sourceEncrypted, destinationEncrypted)
     }
@@ -240,6 +246,8 @@ extension LiveAppModel {
                                   self?.forwardScope(row, destination: destination) ?? .unavailable
                               }, isCurrent: { [weak self, weak session] in
                                   session != nil && self?.liveMatrix === session && stillCurrent()
+                              }, admits: { [weak self] roomID in
+                                  await self?.aiConsentAdmitsDispatch(roomID: roomID) ?? false
                               })
     }
 

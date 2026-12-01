@@ -293,7 +293,13 @@ struct CompanyThreadDetail: View {
                 ChatScreen(store: store, design: design, teamSpaceChat: true,
                            mediaAccess: mediaAccess,
                            loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
-                           thread: chrome)
+                           thread: chrome,
+                           // REL-B2: the thread's own context carries its
+                           // agent binding, so a bound thread asks first.
+                           aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
+                                                                    focusedContext: store.aiConsentContext,
+                                                                    unknownMembersGate: false)
+                               ? { model.setAIProviderConsent(.allowed) } : nil)
             } else {
                 ProgressView()
             }

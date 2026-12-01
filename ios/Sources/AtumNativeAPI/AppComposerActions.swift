@@ -70,3 +70,26 @@ public enum AppComposerActionsPolicy {
         return workspace
     }
 }
+
+/// R19 fix round: what an app chat's `+` manifest read depends on, as the
+/// chat's task key. The read starts again when any part changes: another
+/// room or app, a new app version, the app becoming ready without that
+/// version's manifest, or the account becoming able to read it.
+public struct AppComposerReadKey: Hashable, Sendable {
+    public let roomID: String
+    public let slug: String
+    public let appVersionID: String
+    public let needsWorkspace: Bool
+    public let canRead: Bool
+
+    public init(roomID: String, slug: String, appVersionID: String, needsWorkspace: Bool, canRead: Bool) {
+        self.roomID = roomID
+        self.slug = slug
+        self.appVersionID = appVersionID
+        self.needsWorkspace = needsWorkspace
+        self.canRead = canRead
+    }
+
+    /// Whether the chat should start the read now.
+    public var startsRead: Bool { needsWorkspace && canRead }
+}

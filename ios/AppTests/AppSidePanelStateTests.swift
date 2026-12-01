@@ -1,3 +1,4 @@
+import AtumChat
 import AtumNativeAPI
 import XCTest
 @testable import AtumMobile
