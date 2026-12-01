@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		203C0D2EB82B572E2B83B29D /* CaptureControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6664FA1C62002DEFEF660342 /* CaptureControllerTests.swift */; };
+		5FCC95974097303ADAF5CF9F /* CaptureQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FA40CD35F57FFB89CFD792C /* CaptureQueueTests.swift */; };
+		6C54984E6CB96F5E65141795 /* CaptureActivityDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63282B24C16AD220D7AB84D7 /* CaptureActivityDriver.swift */; };
+		CC8CDB5961D5E58B5C29CFF3 /* CaptureController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65B4569F7A6C6A41DDDC7877 /* CaptureController.swift */; };
+		E524193883F609F3A98229B7 /* CaptureQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF8DB8C78D533A3FB369BB67 /* CaptureQueue.swift */; };
 		E67F4F242309499F97E81DE1 /* FixtureSignOutKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */; };
 		91C647C6211E2EEDE0438DC8 /* VoiceNoteUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */; };
 		6CA75B2938D3419DC2A09725 /* VoiceNoteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */; };
@@ -497,6 +502,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		63282B24C16AD220D7AB84D7 /* CaptureActivityDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureActivityDriver.swift; sourceTree = "<group>"; };
+		65B4569F7A6C6A41DDDC7877 /* CaptureController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureController.swift; sourceTree = "<group>"; };
+		6664FA1C62002DEFEF660342 /* CaptureControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureControllerTests.swift; sourceTree = "<group>"; };
+		6FA40CD35F57FFB89CFD792C /* CaptureQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureQueueTests.swift; sourceTree = "<group>"; };
+		AF8DB8C78D533A3FB369BB67 /* CaptureQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureQueue.swift; sourceTree = "<group>"; };
 		E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Tests/Support/FixtureSignOutKeychain.swift; sourceTree = "<group>"; };
 		3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteUITests.swift; sourceTree = "<group>"; };
 		ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteViews.swift; sourceTree = "<group>"; };
@@ -964,6 +974,16 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		3AFC528062DD21961A180274 /* Capture */ = {
+			isa = PBXGroup;
+			children = (
+				63282B24C16AD220D7AB84D7 /* CaptureActivityDriver.swift */,
+				65B4569F7A6C6A41DDDC7877 /* CaptureController.swift */,
+				AF8DB8C78D533A3FB369BB67 /* CaptureQueue.swift */,
+			);
+			path = Capture;
+			sourceTree = "<group>";
+		};
 		024A806B413742CED1546150 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -1230,6 +1250,7 @@
 		6D0280FC692E355766730F66 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				3AFC528062DD21961A180274 /* Capture */,
 				4BAF969F9D680A1D3226DEA9 /* OutgoingShareSuggestions.swift */,
 				C44AC41C7BF14DF35AFB05A7 /* ShareIntake.swift */,
 				1AD5F14D26848D4847216983 /* ShareQueueDelivery.swift */,
@@ -1279,6 +1300,8 @@
 		6D4B6DCF77FFBDC9F748D8BC /* AppTests */ = {
 			isa = PBXGroup;
 			children = (
+				6664FA1C62002DEFEF660342 /* CaptureControllerTests.swift */,
+				6FA40CD35F57FFB89CFD792C /* CaptureQueueTests.swift */,
 				960C012E279790C8657A67FD /* AccountAssistantRosterTests.swift */,
 				C1F8F7B7C5CB4FF672CB631D /* AccountConnectionsStateTests.swift */,
 				5E9729D8BA12C9642980EDCB /* AccountDevicesTests.swift */,
@@ -2034,6 +2057,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				203C0D2EB82B572E2B83B29D /* CaptureControllerTests.swift in Sources */,
+				5FCC95974097303ADAF5CF9F /* CaptureQueueTests.swift in Sources */,
 				DF761982CECDF074268BF5A7 /* AccountAssistantRosterTests.swift in Sources */,
 				2007FC449E0AFE362CD18253 /* AccountConnectionsStateTests.swift in Sources */,
 				2D557A723E6DCEBA197D5944 /* AccountDevicesTests.swift in Sources */,
@@ -2168,6 +2193,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				6C54984E6CB96F5E65141795 /* CaptureActivityDriver.swift in Sources */,
+				CC8CDB5961D5E58B5C29CFF3 /* CaptureController.swift in Sources */,
+				E524193883F609F3A98229B7 /* CaptureQueue.swift in Sources */,
 				6C040D7F1F34BD0F1F8FEA86 /* AtumKitAppSupport.swift in Sources */,
 				8583A5B6E96D824C3CB66536 /* OutgoingShareSuggestions.swift in Sources */,
 				9217675CFB964B14B269FECF /* ShareIntake.swift in Sources */,

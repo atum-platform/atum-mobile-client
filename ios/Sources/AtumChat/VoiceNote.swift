@@ -28,13 +28,22 @@ public enum VoiceNoteProvider: String, Codable, CaseIterable, Sendable {
     case deepinfra, elevenlabs, groq, local, mistral, nous, openai, xai
 }
 
+public enum VoiceCaptureFormat {
+    public static let maximumMilliseconds = 600_000
+}
+
 /// The same metadata as desktop's MSC1767 audio object.
 public struct VoiceNoteMetadata: Encodable, Equatable, Sendable {
     public let duration: Int
     public let waveform: [UInt16]
 
     public init?(duration: Int, waveform: [UInt16]) {
-        guard (VoiceNoteFormat.minimumMilliseconds...VoiceNoteFormat.maximumMilliseconds).contains(duration),
+        self.init(duration: duration, waveform: waveform, maximumMilliseconds: VoiceNoteFormat.maximumMilliseconds)
+    }
+
+    public init?(duration: Int, waveform: [UInt16], maximumMilliseconds: Int) {
+        guard duration >= VoiceNoteFormat.minimumMilliseconds,
+              duration <= min(maximumMilliseconds, VoiceCaptureFormat.maximumMilliseconds),
               waveform.count <= VoiceNoteFormat.maximumWaveformSamples,
               waveform.allSatisfy({ $0 <= VoiceNoteFormat.maximumPeak }) else { return nil }
         self.duration = duration
