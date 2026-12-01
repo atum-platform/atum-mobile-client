@@ -63,3 +63,4 @@ see the checks recorded below. Hosted PR CI is the compile and UI evidence.
 - **P3 parity UI test:** asserts the retired `home.filter` is absent instead of skipping.
 - Checks: `swiftc -parse` on the four changed files, public guard. Hosted CI on this head is the compile and UI evidence.
 - Round 2 CI (`0a7763dc`) found two compile errors. `CompanySpaceReads.swift` needed `import AtumChat` for `TeamSpaceBetaGate`. HomeScreen's single modifier chain timed out in the type checker, so it's now three typed properties (`homeCore` → `homeLifecycle` → `homeBody`), with the same modifiers in the same order.
+- Round 3 CI (`470dbad5`) hit a Swift 6.3.3 compiler crash (IRGen of HomeScreen, a reabstraction thunk for `GlobalChatSearchScope` with actor isolation). It came from SRCH1's `Binding(get:set: selectSearchScope)`, which passes a main-actor method reference. The setter is now a plain closure, `{ selectSearchScope($0) }`, with the same behaviour.

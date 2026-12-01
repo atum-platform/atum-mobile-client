@@ -1338,7 +1338,7 @@ struct HomeScreen: View {
     /// S2's scope as a native segmented choice. Choosing clears the field
     /// before anything is typed in the new scope and focuses it.
     private var scopePicker: some View {
-        Picker(selection: Binding(get: { scope }, set: selectSearchScope)) {
+        Picker(selection: Binding(get: { scope }, set: { selectSearchScope($0) })) {
             Text(verbatim: searchWords.text(.plain)).tag(GlobalChatSearchScope.plain)
             Text(verbatim: searchWords.text(.device)).tag(GlobalChatSearchScope.deviceOnly)
         } label: {
