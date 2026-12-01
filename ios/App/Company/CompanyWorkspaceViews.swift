@@ -300,6 +300,11 @@ struct TeamSpaceScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+        // The page's identifier names the page only. Applied outside the
+        // header's `safeAreaBar` it also renamed the header row's container,
+        // so `phone.rootHeader` and the switcher in it left the tree (r19
+        // UI shard 2).
+        .accessibilityIdentifier("teamSpace.screen")
         // P6 (UX audit issue 7, owner decision 4): one header row. The open
         // company's logo leads it and opens the company switcher menu; the
         // page, Board · List and Mine sit in one menu. It replaced the
@@ -483,7 +488,6 @@ struct TeamSpaceScreen: View {
             await setAppIconBadge(presentation.appIconCount)
         }
         .sensoryFeedback(.error, trigger: actionFailure)
-        .accessibilityIdentifier("teamSpace.screen")
     }
 
     private struct AppIconUpdate: Equatable {
