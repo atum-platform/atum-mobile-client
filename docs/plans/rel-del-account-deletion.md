@@ -138,3 +138,5 @@ Branch `feat/rel-del-account-deletion`, from client `origin/main` `7fb0dab3`
   and a native copy review of the ja, zh and zh-Hant text.
 - Next step: the coordinator pushes the branch, runs the hosted checks, and
   fixes anything the first app-target compile reports.
+
+- 1 Dec 12:4x UTC (coordinator): the first hosted lane check (46644971165) failed to compile `MatrixSecurityTests.swift:1438` (switch not exhaustive after `OIDCFlow.Kind.reauthentication` was added). Added the case (XCTFail). Re-checking on hosted CI.
