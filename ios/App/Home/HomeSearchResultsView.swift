@@ -2,11 +2,11 @@ import AtumChat
 import AtumNativeAPI
 import SwiftUI
 
-// ML3 S1/S2/S16 Home views: mockup M1 (`m1-p-results`), desktop #158
-// (`roster-message-results.tsx`), #154 (roster filter) and #190 (search scope
-// inside the roster filter menu). Values come from
-// `HomeSearchController.shown` and `ChatRoomListFilterSession`; these views
-// only draw them.
+// ML3 S1/S2 Home search views: mockup M1 (`m1-p-results`) and desktop #158
+// (`roster-message-results.tsx`). Values come from `HomeSearchController.shown`;
+// these views only draw them. SRCH1 (owner, 1 Dec 2026) removed desktop #190's
+// roster filter funnel from the phone; the search scope now sits in the
+// full-screen search's Messages tab (`HomeChatsSearch.swift`).
 
 /// Search and filter words from the pinned export.
 @MainActor
@@ -17,98 +17,12 @@ struct HomeSearchWords {
         design.text(key.rawValue)
     }
 
-    func filter(_ filter: ChatRoomListFilter) -> String {
-        switch filter {
-        case .all: text(.filterAll)
-        case .unread: text(.filterUnread)
-        case .favourites: text(.filterFavourites)
-        }
-    }
-
     /// The one coverage line; a match day reads as the reader's short date.
     func coverage(_ line: ChatSearchCoverageLine) -> String {
         let locale = Locale(identifier: design.locale)
         return line.text(word: { design.text($0.rawValue, words: $1) }) { milliseconds in
             Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
                 .formatted(.dateTime.day().month(.abbreviated).locale(locale))
-        }
-    }
-}
-
-/// Desktop #190's roster filter (`roster-filter-button.tsx`): one funnel
-/// beside the search field, the same 44 pt glass circle as the plus. Its menu
-/// holds the S16 list filter (All, then only the filters with something to
-/// show) and, wherever private search is offered, "Search in" with Plain
-/// chats and Private · This device: the scope never sits as a raw row on the
-/// roster (owner, 29 Nov). Each group is a native single-choice picker. The
-/// funnel takes its Fill glyph (Kit STYLE §8, a selected state) when a filter
-/// or the private scope is chosen, and says what is chosen as its value.
-struct HomeRosterFilterButton: View {
-    let design: LiveDesign
-    let menu: ChatRoomListFilterMenu
-    let selectFilter: (ChatRoomListFilter) -> Void
-    let selectScope: (GlobalChatSearchScope) -> Void
-    @Environment(\.colorScheme) private var scheme
-    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var words: HomeSearchWords { HomeSearchWords(design: design) }
-
-    var body: some View {
-        Menu {
-            if menu.offersListFilter {
-                Picker(selection: Binding(get: { menu.selection }, set: selectFilter)) {
-                    ForEach([ChatRoomListFilter.all] + menu.choices, id: \.self) { filter in
-                        Label { Text(verbatim: words.filter(filter)) } icon: { Image(atum.symbol(glyph(filter))) }
-                            .tag(filter)
-                    }
-                } label: {
-                    Text(verbatim: words.text(.filterMenu))
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            if let scope = menu.searchScope {
-                Section {
-                    Picker(selection: Binding(get: { scope }, set: selectScope)) {
-                        Label { Text(verbatim: words.text(.plain)) } icon: { Image(atum.symbol(.messageCircle)) }
-                            .tag(GlobalChatSearchScope.plain)
-                        Label { Text(verbatim: words.text(.device)) } icon: { Image(atum.symbol(.lock)) }
-                            .tag(GlobalChatSearchScope.deviceOnly)
-                    } label: {
-                        Text(verbatim: words.text(.searchIn))
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } header: {
-                    Text(verbatim: words.text(.searchIn))
-                }
-            }
-        } label: {
-            // A text style, held to the 44 pt glass circle it sits in (as the plus).
-            Image(atum.symbol(menu.isActive ? .funnelFilled : .funnel))
-                .font(.title3.weight(.light))
-                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(atum.color(.ink, scheme: scheme))
-        .modifier(LiveGlass(design: design, radius: 22))
-        .disabled(!menu.isEnabled)
-        // Desktop dims the unavailable funnel to 45 %.
-        .opacity(menu.isEnabled ? 1 : 0.45)
-        .accessibilityLabel(Text(verbatim: words.text(.filterMenu)))
-        .accessibilityValue(Text(verbatim: menu.chosen(filter: words.filter, device: words.text(.device))
-            .joined(separator: ", ")))
-        .accessibilityIdentifier("home.filter")
-    }
-
-    /// Desktop's menu icons: All a chat circle, Unread the envelope,
-    /// Favourites the star.
-    private func glyph(_ filter: ChatRoomListFilter) -> AtumGlyph {
-        switch filter {
-        case .all: .messageCircle
-        case .unread: .mail
-        case .favourites: .star
         }
     }
 }
