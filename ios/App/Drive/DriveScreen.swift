@@ -77,6 +77,24 @@ struct DriveScreen: View {
     }
 }
 
+/// The root header's "…": plain, ink, on Home's 44 pt glass circle.
+private struct DriveRootMenuGlass: ViewModifier {
+    let design: LiveDesign
+    let enabled: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+            content
+                .buttonStyle(.plain)
+                .foregroundStyle(AtumVisualSystem(design: design).color(.ink, scheme: scheme))
+                .modifier(LiveGlass(design: design, radius: 22))
+        } else {
+            content
+        }
+    }
+}
+
 private struct DriveDirectoryView: View {
     let design: LiveDesign
     @Bindable var router: Router
@@ -91,6 +109,7 @@ private struct DriveDirectoryView: View {
     /// Desktop keeps Recents' order for the visit only (`sortChoice`).
     @State private var recentsSort = DriveSort.recent
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     /// Desktop's view and Group By, kept on this iPhone under desktop's keys;
     /// the folder sort is kept too.
     @AppStorage(DriveLayout.storageKey) private var storedLayout = DriveLayout.icons.rawValue
@@ -122,7 +141,10 @@ private struct DriveDirectoryView: View {
     }
 
     var body: some View {
-        Group {
+        // One container, not a `Group`, so the header bar below attaches
+        // once: a search with no matches, or a layout change, never
+        // rebuilds the field (that would drop the keyboard).
+        ZStack {
             if presentation.items.isEmpty {
                 emptyState
             } else {
@@ -133,19 +155,21 @@ private struct DriveDirectoryView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum?.color(.ground, scheme: scheme).ignoresSafeArea())
         // No drawn title at the root or in a folder (owner, 29 Nov 2026: no
         // screen titles on the phone). The folder's name is spoken only; the
         // native back and the long-press back menu still lead up the path.
         .phoneScreenName(Text(verbatim: route?.current.name ?? copy.title))
-        // The "…" stays mounted on an empty Drive too, so its Settings
-        // entrance is always there; with nothing to arrange it holds only
-        // Settings (review r1).
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { viewMenu }
-        }
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: Text(copy.search))
+        // HDR1 (owner, 1 Dec 2026): at Drive's root, Chats' one header row,
+        // the search beside the "…", instead of a bar over a search drawer.
+        // A folder keeps the system bar for its back button. The "…" stays
+        // mounted on an empty Drive too, so its Settings entrance is always
+        // there; with nothing to arrange it holds only Settings (review r1).
+        .modifier(PhoneHeaderChrome(isRoot: route == nil, query: $query, prompt: copy.search,
+                                    rootHeader: { header }, barItems: {
+                                        ToolbarItem(placement: .topBarTrailing) { viewMenu(inBar: true) }
+                                    }))
         .refreshable { await refresh() }
         .task(id: parentID) {
             if route == nil { await model.start() }
@@ -268,9 +292,20 @@ private struct DriveDirectoryView: View {
         .accessibilityIdentifier("drive.search.scope")
     }
 
+    /// Drive's root header row (`PhoneRootHeader`): the Kit search field and
+    /// the "…" in its 44 pt glass circle.
+    private var header: some View {
+        PhoneRootHeader(design: design, query: $query, prompt: copy.search, label: copy.search,
+                        identifier: "drive.search", focused: $searchFocused) {
+            viewMenu(inBar: false)
+        }
+    }
+
     /// Files-style view options behind one "…": the view, the sort (tap the
-    /// chosen column again to flip it) and Group By.
-    private var viewMenu: some View {
+    /// chosen column again to flip it) and Group By. In a system bar the "…"
+    /// is the bar's bitmap glyph on the bar's glass; in the root header row
+    /// it draws Home's glass circle.
+    private func viewMenu(inBar: Bool) -> some View {
         Menu {
             if !presentation.items.isEmpty { arrangementSections }
             // Desktop's Drive gear (`SETTINGS_ENTRANCES.driveGear`): the same
@@ -286,9 +321,15 @@ private struct DriveDirectoryView: View {
                 .accessibilityIdentifier("drive.settings")
             }
         } label: {
-            (atum?.barIcon(.moreHorizontal) ?? Image("ph.dots-three"))
-                .accessibilityLabel(copy.viewMode)
+            if inBar {
+                (atum?.barIcon(.moreHorizontal) ?? Image("ph.dots-three"))
+                    .accessibilityLabel(copy.viewMode)
+            } else {
+                PhoneRootHeaderGlyph(design: design, glyph: .moreHorizontal)
+                    .accessibilityLabel(copy.viewMode)
+            }
         }
+        .modifier(DriveRootMenuGlass(design: design, enabled: !inBar))
         .accessibilityIdentifier("drive.viewOptions")
     }
 

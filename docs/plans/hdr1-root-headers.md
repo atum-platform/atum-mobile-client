@@ -176,3 +176,10 @@ On the PR, the UI shards that cover this lane are `HomeShellUITests`
 - **Store's search field.** It is now the Kit field, the same as Chats, not the
   system `UISearchBar`. It is visible while the first load runs, so the row
   does not jump when the catalog lands.
+
+## Status
+
+These are local commits on `feat/hdr1-root-headers` and have not been pushed.
+The order is plan, soft edges with the audit, shared header with Home, then
+Discover and Drive. The coordinator pushes to `wip/hdr1` and dispatches the
+lane check above.

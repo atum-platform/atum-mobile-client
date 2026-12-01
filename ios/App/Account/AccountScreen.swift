@@ -228,7 +228,9 @@ struct AccountScreen: View {
                                 showsStore = false
                                 openStoreRoom(roomID)
                             },
-                            commerce: storeCommerce)
+                            commerce: storeCommerce,
+                            // Pushed in Settings: keep the bar and its back.
+                            isRoot: false)
             }
             .alert(copy("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
                    isPresented: $confirmsSignOut) {
