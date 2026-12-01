@@ -2662,7 +2662,8 @@ final class LiveAppModel {
         let generation = assistantLifecycleGeneration
         let accountGeneration = appAccountGeneration
         let unavailableTargets = assistantTurnStopUnavailable[route.agentPrincipal] ?? []
-        return AssistantTurnStopActions(unavailableTargets: unavailableTargets) { [weak self, weak store] intent in
+        return AssistantTurnStopActions(unavailableTargets: unavailableTargets,
+                                        supportsScheduledStop: route.supportsScheduledStop) { [weak self, weak store] intent in
             guard let self, let store, self.conversation === store, self.domainClient === client,
                   self.appAccountGeneration == accountGeneration,
                   self.assistantLifecycleGeneration == generation,

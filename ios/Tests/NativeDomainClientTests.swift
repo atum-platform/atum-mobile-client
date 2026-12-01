@@ -3523,11 +3523,12 @@ extension NativeDomainClientTests {
     }
 
     private func stopAgent(answering: Any? = "cloud", status: String = "active",
-                           matrixUser: Bool = true) throws -> AgentsResponse.Agent {
+                           matrixUser: Bool = true, runtime: String? = "hermes") throws -> AgentsResponse.Agent {
         var record = agentRecord(matrixUser: matrixUser)
         if !matrixUser { record["matrixUser"] = NSNull() }
         record["answering"] = answering
         record["status"] = status
+        record["runtime"] = runtime
         return try NativeAPI.decode(AgentsResponse.Agent.self,
                                     from: JSONSerialization.data(withJSONObject: record))
     }
@@ -4461,6 +4462,23 @@ extension NativeDomainClientTests {
 }
 
 extension NativeDomainClientTests {
+    func testScheduledStopRequiresTheRosterHermesCapabilityButManualStopStillWorks() async throws {
+        let agent = try stopAgent(runtime: nil)
+        let route = try XCTUnwrap(CloudAssistantTurnStop(agent: agent, roomID: stopRoomID, routeAvailable: true))
+        XCTAssertFalse(route.supportsScheduledStop)
+        let api = client(TestAuthorization(first: "stop-fixture-token"))
+        let execution = try XCTUnwrap(ChatScheduleExecution(job: "fixture-job", execution: "run-a"))
+        let schedule = AssistantTurnStopIntent(target: .schedule(execution), requestID: "request")
+        let refused = await route.stop(schedule, using: api)
+        XCTAssertEqual(refused, .failed)
+        XCTAssertTrue(NativeDomainProtocol.state.requests.isEmpty)
+
+        NativeDomainProtocol.state.handler = { _ in .json(self.stopReply("stopped")) }
+        let manual = await route.stop(.init(eventID: stopEventID, requestID: stopRequestID), using: api)
+        XCTAssertEqual(manual, .stopped)
+        XCTAssertEqual(NativeDomainProtocol.state.requests.map { $0.url?.path }, ["/api/matrix/v1/cloud/stop"])
+    }
+
     func testScheduledStopUsesAuthenticatedShellAndReplaysTheExactBodyOn401() async throws {
         let agent = try stopAgent()
         let route = try XCTUnwrap(CloudAssistantTurnStop(agent: agent, roomID: "!fixture:example.test",

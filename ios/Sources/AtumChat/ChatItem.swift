@@ -133,6 +133,8 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// A7/A8). Nil for every other row.
     public var progress: ChatProgress?
     public var companyTurn: CompanyTurnMarker? = nil
+    /// The bound assistant's recognized result status, if this is a notice.
+    public var turnStatus: ChatTurnStatus? = nil
     /// Eligible plain-room URL from a settled text event. Loading is owned
     /// by the open chat and rechecks the SDK room before asking the server.
     public var linkPreviewURL: URL? = nil

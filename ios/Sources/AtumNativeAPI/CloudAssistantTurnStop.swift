@@ -7,6 +7,7 @@ import Foundation
 public struct CloudAssistantTurnStop: Equatable, Sendable {
     public let agentPrincipal: NativeID
     public let roomID: MatrixRoomID
+    public let supportsScheduledStop: Bool
 
     /// `routeAvailable` requires authenticated native-domain access and
     /// an active roster binding. Source refusals are checked at dispatch.
@@ -15,6 +16,7 @@ public struct CloudAssistantTurnStop: Equatable, Sendable {
               let roomID = try? MatrixRoomID(roomID) else { return nil }
         agentPrincipal = agent.principal
         self.roomID = roomID
+        supportsScheduledStop = agent.runsOnHermes
     }
 
     /// The state machine owns the request ID (including retries). A refusal,
@@ -28,6 +30,7 @@ public struct CloudAssistantTurnStop: Equatable, Sendable {
         do {
             switch intent.target {
             case let .schedule(execution):
+                guard supportsScheduledStop else { return .failed }
                 // The authenticated host route checks the owned Hermes
                 // runtime and matches the native execution before interrupting.
                 return try await client.cloudScheduleStop(CloudScheduleStop.Request(
