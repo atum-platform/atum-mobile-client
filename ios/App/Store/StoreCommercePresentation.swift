@@ -1,3 +1,4 @@
+import AtumChat
 import AtumNativeAPI
 import Combine
 import Foundation
@@ -358,7 +359,19 @@ struct StoreShelfPlan: Equatable {
         id == firstHatchID || id == regularHatchID ? [firstHatchID, regularHatchID] : [id]
     }
 
-    let featured: [StoreListing]
+    enum FeaturedRow: Identifiable, Equatable {
+        case app(LiveProductStoreApp)
+        case item(StoreListing)
+
+        var id: String {
+            switch self {
+            case .app(let app): "store.featured.app.\(app.id)"
+            case .item(let listing): "store.featured.\(listing.id)"
+            }
+        }
+    }
+
+    let featured: [FeaturedRow]
     let skills: [StoreListing]
     let assistants: [StoreListing]
     let apps: [LiveProductStoreApp]
@@ -369,17 +382,25 @@ struct StoreShelfPlan: Equatable {
         featured.isEmpty && skills.isEmpty && assistants.isEmpty && apps.isEmpty && pets.isEmpty
     }
 
-    init(items: [LiveProductStoreItem], apps: [LiveProductStoreApp], query: String) {
+    init(items: [LiveProductStoreItem], apps: [LiveProductStoreApp], query: String,
+         canStartApps: Bool, isComingSoon: (LiveProductStoreItem) -> Bool) {
         searching = !StoreSearch.normalized(query).isEmpty
         let listings = Self.listings(items).filter { listing in
             StoreSearch.matches(query, fields: [Self.kindWord(listing.item.kind), listing.item.title,
                                                 listing.item.summary])
         }
-        featured = listings.filter(\.item.featured)
         skills = listings.filter { $0.item.kind == .skill }
         assistants = listings.filter { $0.item.kind == .agent }
         pets = listings.filter { $0.item.kind == .pet }
         self.apps = apps.filter { StoreSearch.matches(query, fields: [$0.slug, $0.title, $0.subtitle ?? ""]) }
+        let featuredApps = StoreFeaturedSelection.apps(self.apps, slug: \.slug, isInChats: \.isInChats) { app in
+            app.isAvailable && (app.roomID != nil || (canStartApps && app.canStartChat))
+        }
+        let featuredItems = [assistants, skills].flatMap { shelf in
+            StoreFeaturedSelection.items(shelf, isFeatured: \.item.featured) { !isComingSoon($0.item) }
+        }
+        let featuredPets = pets.filter { $0.item.featured && !isComingSoon($0.item) }
+        featured = featuredApps.map(FeaturedRow.app) + (featuredItems + featuredPets).map(FeaturedRow.item)
     }
 
     /// Desktop matches the wire kind word, not a localized label.

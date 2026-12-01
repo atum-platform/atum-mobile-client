@@ -8787,7 +8787,10 @@ final class LiveAppModel {
                     needs: item.needs, install: item.install
                 )
             }
-        let apps = Self.storeListedApps(appsRead.value?.apps ?? [])
+        let catalogApps = appsRead.value?.apps ?? []
+        let shortcutAppIDs = Set(MobileAppRosterPolicy.entries(from: catalogApps, shortcuts: appShortcuts)
+            .map { $0.app.appID })
+        let apps = Self.storeListedApps(catalogApps)
             .map { app in
                 let choice = app.bot.flatMap {
                     botChatChoice(forBot: $0.userID.rawValue, appID: app.appID.rawValue)
@@ -8814,7 +8817,8 @@ final class LiveAppModel {
                     verification: verification,
                     roomID: roomID,
                     canStartChat: canStartChat,
-                    slug: app.app
+                    slug: app.app,
+                    isInChats: app.link.state == .linked || shortcutAppIDs.contains(app.appID)
                 )
             }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {
