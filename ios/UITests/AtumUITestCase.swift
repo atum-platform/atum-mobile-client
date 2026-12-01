@@ -72,11 +72,15 @@ class AtumUITestCase: XCTestCase {
         XCTAssertTrue(outer.contains(inner), "\(inner) is not inside \(container.frame)", file: file, line: line)
     }
 
-    /// Keeps a screenshot in the result bundle; the extraction step copies it
-    /// into .
+    /// Keeps a screenshot in the result bundle for later extraction.
     @MainActor
     func keepScreenshot(_ name: String, of app: XCUIApplication) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        keepScreenshot(name, screenshot: app.screenshot())
+    }
+
+    @MainActor
+    func keepScreenshot(_ name: String, screenshot: XCUIScreenshot) {
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

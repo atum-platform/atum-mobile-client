@@ -19,6 +19,9 @@ import UIKit
 /// `-AtumScriptedConnectionGlyph` shows B30's glyph, as when sync is offline
 /// (no sync runs here); the live root sets it from the session's lifecycle.
 struct ScriptedChatHost: View {
+    private static let appStoreCapture = ProcessInfo.processInfo.arguments
+        .contains(AtumLaunchArguments.scriptedAppStoreFlag)
+
     let script: ScriptedScript
 
     @State private var store: LiveConversationStore
@@ -90,7 +93,16 @@ struct ScriptedChatHost: View {
         _scriptedModelDestinations = State(initialValue: Self.subscriptionDemo == nil
             ? Self.modelDestinations() : Self.subscriptionDestinations())
         _scriptedPresentation = State(initialValue: Self.presentation())
-        _scriptedRoutines = State(initialValue: Self.routines())
+        if Self.appStoreCapture {
+            let routine = Self.routine(
+                title: AssistantRoutineWords.text(.routineSuggestBrief, locale: design.locale),
+                instruction: AssistantRoutineWords.text(.routineSuggestBriefInstruction, locale: design.locale),
+                timezone: TimeZone.current.identifier
+            )
+            _scriptedRoutines = State(initialValue: Self.routines(rows: [routine]))
+        } else {
+            _scriptedRoutines = State(initialValue: Self.routines())
+        }
         let joining = script.name == ScriptedScenario.botMoonRoomJoin.rawValue
             || script.name == ScriptedScenario.botMoonRoomJoinFails.rawValue
         _scriptedOpeningPhase = State(initialValue: joining ? .joining : nil)
@@ -614,7 +626,7 @@ struct ScriptedChatHost: View {
             accentHex: fallback,
             verification: .official,
             purchaseRouteID: "purchase",
-            setupComplete: false
+            setupComplete: Self.appStoreCapture
         )
     }
 
@@ -701,14 +713,15 @@ struct ScriptedChatHost: View {
                                    isAssistant: false, isCurrentUser: true)]
         }
         guard script.context.kind == .group else { return [] }
-        let userIDs = [ScriptedCast.me, ScriptedCast.huy, ScriptedCast.lan, ScriptedCast.quan]
+        let userIDs = [ScriptedCast.me, ScriptedCast.huy] + (Self.appStoreCapture
+            ? [ScriptedCast.hoa, ScriptedCast.atum] : [ScriptedCast.lan, ScriptedCast.quan])
         return userIDs.map { userID in
             ChatInfoMember(userID: userID,
                            name: userID == ScriptedCast.me
                                ? "Minh"
                                : script.names[userID] ?? userID,
                            matrixAvatarURI: Self.scriptedPhotoURI(userID),
-                           isAssistant: false,
+                           isAssistant: script.context.agentUserIDs.contains(userID),
                            isCurrentUser: userID == ScriptedCast.me)
         }
     }
