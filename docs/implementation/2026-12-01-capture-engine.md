@@ -17,3 +17,5 @@ The round-two decision removed the lock probe and the `authenticated` field from
 - `python3 scripts/public_guard.py --base origin/main --head HEAD` exited 0 on implementation commit `12bc2744`. `git diff --check` and the Xcode project plist check passed.
 - Generated project entries came from XcodeGen 2.46.0. The lane retains only its added references to preserve the baseline project entries. Assembly should regenerate from the combined source configuration.
 - Hosted app execution and the physical Action button, locked recording, and memory checks remain part of integration and device acceptance.
+
+- 1 Dec 12:5x UTC (coordinator): hosted lane check 46630028899 (Xcode 26.6) failed in `CaptureActivityDriver.swift:66,72`: ActivityKit `Activity` is not Sendable, so main-actor calls to its async `update`/`end` were rejected. These now go through a nonisolated static hop with an `@unchecked Sendable` call box. Local Xcode 27 does not reproduce the error; the hosted re-check is the evidence.
