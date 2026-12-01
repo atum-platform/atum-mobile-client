@@ -185,11 +185,15 @@ final class ChatInfoUITests: TranscriptUITestCase {
         let screen = app.windows.firstMatch.frame
         for _ in 0..<10 where !(personality.exists && personality.isHittable
                                 && personality.frame.maxY <= screen.maxY - 40) { scrollCardList(app) }
-        XCTAssertTrue(personality.waitForExistence(timeout: 5)); personality.tap()
+        XCTAssertTrue(personality.waitForExistence(timeout: 5))
+        let rowFrame = personality.frame
+        personality.tap()
         // The row opens the About editor on the personality, which takes
         // focus by itself; tap only if it has not yet.
         let field = element(app, "assistant.card.personality.field")
-        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        XCTAssertTrue(field.waitForExistence(timeout: 3),
+                      "no About editor after the Personality tap: row \(rowFrame), enabled \(personality.isEnabled)\n"
+                      + boundedHierarchy(app))
         _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
         for _ in 0..<3 where !app.keyboards.firstMatch.exists {
             field.tap()
