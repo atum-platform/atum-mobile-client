@@ -1737,6 +1737,11 @@ struct HomeSearchField: View {
                     Self.endEditing()
                 }
                 .focused(focused)
+                // A tap gives the field the keyboard, but inside a root
+                // `safeAreaBar` the focus binding did not follow: Team Space
+                // kept its switcher and menus with the keyboard up and no
+                // Cancel (r19 hosted, TeamSpaceDailyUITests). The tap sets it.
+                .simultaneousGesture(TapGesture().onEnded { focused.wrappedValue = true })
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
