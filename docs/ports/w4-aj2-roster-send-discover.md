@@ -1,5 +1,10 @@
 # W4-AJ2: search scope in the roster filter, an always-visible Send, Discover
 
+> **Superseded in part by SRCH1 (owner, 1 Dec 2026).** The roster filter funnel
+> and its S16 list filter are gone from the phone. The search scope now sits in
+> the full-screen search's Messages tab. See `docs/plans/srch1-chats-search.md`.
+> The Send and Discover rows below are unaffected.
+
 Desktop #190 parity, three rows of `parity-190-20261129.md`: "Search scope in the
 roster filter", "Send arrow and voice" (the arrow only) and "Discover settings,
 billing and rename" (the rename only). Branch `feat/w4-aj2-roster-send-discover`
