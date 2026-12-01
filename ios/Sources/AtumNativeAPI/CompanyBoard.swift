@@ -640,18 +640,25 @@ public protocol CompanyBoardAPI: AnyObject {
 public enum CompanyBoardTime {
     private static func formatter(fractional: Bool) -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = fractional ? [.withInternetDateTime, .withFractionalSeconds] : [.withInternetDateTime]
+        formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         return formatter
     }
 
     /// A UTC RFC 3339 instant (`…Z`, optional fraction), else a contract violation.
+    /// The fraction may have 1–9 digits (the platform's Postgres instants carry 6), which
+    /// `ISO8601DateFormatter` does not parse reliably, so it is read separately.
     static func instant(_ value: String) throws -> Date {
-        guard value.hasSuffix("Z"), value.count <= 40,
-              let date = formatter(fractional: value.contains(".")).date(from: value) else {
+        guard value.hasSuffix("Z"), value.count <= 40 else { throw ContractViolation.invalidValue }
+        let parts = value.dropLast().split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let base = formatter(fractional: false).date(from: String(parts[0]) + "Z") else {
             throw ContractViolation.invalidValue
         }
-        return date
+        guard parts.count == 2 else { return base }
+        let digits = parts[1]
+        guard (1...9).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let fraction = Double("0." + digits) else { throw ContractViolation.invalidValue }
+        return base.addingTimeInterval(fraction)
     }
 
     /// The last moment of a due day in its zone (a date is due through its whole day).

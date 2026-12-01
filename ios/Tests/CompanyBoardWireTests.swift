@@ -57,6 +57,18 @@ final class CompanyBoardWireTests: XCTestCase {
                              "only Suggested is unaccepted")
     }
 
+    func testInstantsTakeAnyFractionTheContractAllows() throws {
+        let whole = try CompanyBoardTime.instant("2026-12-01T08:30:00Z")
+        XCTAssertEqual(try CompanyBoardTime.instant("2026-12-01T08:30:00.5Z").timeIntervalSince(whole), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(try CompanyBoardTime.instant("2026-12-01T08:30:00.123456Z").timeIntervalSince(whole), 0.123456,
+                       accuracy: 1e-6, "Postgres microseconds")
+        XCTAssertNoThrow(try CompanyBoardTime.instant("2026-12-01T08:30:00.123456789Z"))
+        for bad in ["2026-12-01T08:30:00", "2026-12-01T08:30:00.Z", "2026-12-01T08:30:00.1234567890Z",
+                    "2026-12-01T08:30:00+07:00", "2026-12-01T08:30:00.12aZ"] {
+            XCTAssertThrowsError(try CompanyBoardTime.instant(bad), bad)
+        }
+    }
+
     func testAPageNeedsTheFixedColumnsAndUniqueCards() throws {
         let page = try Fixture.decodePage([Fixture.Card()], next: "abc_1")
         XCTAssertEqual(page.boardID, Fixture.board)
