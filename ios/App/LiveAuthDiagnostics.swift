@@ -279,6 +279,8 @@ enum LiveFlowLog {
         /// Owner decision 2026-10-19: the once-per-sign-in `POST /assistant`
         /// that reports the disclosure version shown on the sign-in screen.
         case cloudPlacement = "cloud_placement"
+        /// REL-B2: the third-party AI answer (`allowed` or `declined`), local only.
+        case aiProviderConsent = "ai_provider_consent"
     }
 
     /// Send-queue health. Outcomes are closed failure classes or reasons.
