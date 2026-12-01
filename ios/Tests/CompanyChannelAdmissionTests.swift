@@ -262,6 +262,25 @@ final class CompanyChannelAdmissionTests: XCTestCase {
         XCTAssertTrue(change.admittedRoomIDs.isEmpty)
     }
 
+    func testTheAdmittedDirectoryReplacesTheCompanysChannelClaims() throws {
+        var rooms = CompanyRoomDirectory()
+        let company = try NativeID(F.company)
+        let both = try NativeAPI.decode(CompanyAdmittedChannelDirectory.self, from: F.directory([
+            F.snapshot(),
+            F.snapshot(channel: F.channel(id: F.general, name: "general", visibility: "public", systemKey: "default"),
+                       room: #"{"state":"ready","roomId":"!general:example.test"}"#),
+        ]))
+        XCTAssertTrue(rooms.replaceAdmitted(both, companyID: company).isEmpty)
+        XCTAssertTrue(rooms.isCompanyChannel("!design:example.test"), "a private channel is a company room for its members")
+        let generalOnly = try NativeAPI.decode(CompanyAdmittedChannelDirectory.self, from: F.directory([
+            F.snapshot(channel: F.channel(id: F.general, name: "general", visibility: "public", systemKey: "default"),
+                       room: #"{"state":"ready","roomId":"!general:example.test"}"#),
+        ]))
+        XCTAssertEqual(rooms.replaceAdmitted(generalOnly, companyID: company), ["!design:example.test"])
+        XCTAssertFalse(rooms.isCompanyChannel("!design:example.test"), "removed: shown nowhere")
+        XCTAssertEqual(rooms.roomIDs(companyID: F.company), ["!general:example.test"])
+    }
+
     // MARK: Browse
 
     func testBrowseShowsUnjoinedChannelsByDefaultAndArchivedSeparately() throws {

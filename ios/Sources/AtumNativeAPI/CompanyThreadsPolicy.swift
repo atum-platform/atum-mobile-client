@@ -169,6 +169,29 @@ public enum CompanyThreads {
     public static let roomMaximum = 100
     /// The company list keeps at most this many (desktop `MATRIX_COMPANY_THREADS_MAX`).
     public static let companyMaximum = 200
+    /// Team Space wave 1: how many pages of one room's server thread list a read
+    /// may take so older followed threads come back (bounded by `roomMaximum`).
+    public static let catchUpPages = 4
+    /// At most this many automatic follows are written per room per read.
+    public static let autoFollowWritesPerRead = 5
+
+    /// Team Space wave 1 (Mattermost: you automatically follow threads you
+    /// start, reply to or are mentioned in, and that follow is kept on the
+    /// server so it settles on every device). The roots the automatic rule
+    /// follows that carry no explicit choice yet, newest first, at most
+    /// `autoFollowWritesPerRead`. Writing them as explicit follows keeps the
+    /// thread followed after the mention leaves the newest page; an explicit
+    /// unfollow still wins and is never overwritten.
+    public static func automaticFollowsToKeep(_ threads: [CompanyThread],
+                                              attention: CompanyThreadAttention) -> [String] {
+        let roots = sorted(threads)
+            .filter { $0.followed && CompanyThreadAttention.isRootID($0.root.eventID) }
+            .map(\.root.eventID)
+            .filter { !attention.followed.contains($0) && !attention.unfollowed.contains($0) }
+        var seen = Set<String>()
+        return Array(roots.filter { seen.insert($0).inserted }
+            .prefix(min(autoFollowWritesPerRead, max(0, CompanyThreadAttention.maximum - attention.followed.count))))
+    }
 
     /// Projects one room's server thread list onto the desktop's rows. The
     /// unread state and mentions come from the homeserver's notification list

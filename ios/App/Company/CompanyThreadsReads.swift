@@ -193,14 +193,28 @@ extension LiveAppModel {
         // Every room failing is a failed read; one room failing hides only its threads.
         guard read.contains(where: { $0.1 != nil }) else { return nil }
         var threads = [CompanyThread]()
+        var keep = [(roomID: String, rootID: String)]()
         for (roomID, roots) in read {
             guard let roots else { continue }
             let attention = await liveMatrix.companyThreadAttention(roomID: roomID)
-            threads += CompanyThreads.project(
+            let projected = CompanyThreads.project(
                 roomID: roomID,
                 roots: roots.map { (root: $0.root, latest: $0.latest, replyCount: $0.replyCount) },
                 attention: attention,
                 activity: activity.filter { $0.roomID == roomID })
+            threads += projected
+            keep += CompanyThreads.automaticFollowsToKeep(projected, attention: attention)
+                .map { (roomID: roomID, rootID: $0) }
+        }
+        // Wave 1: a thread you took part in or were mentioned in stays followed on
+        // every device (Mattermost auto-follow). Written after the read, never in its way.
+        if !keep.isEmpty {
+            Task { @MainActor [weak self] in
+                for entry in keep {
+                    guard let self, self.offersCompanyThreads(roomID: entry.roomID) else { continue }
+                    _ = await self.setCompanyThreadFollow(roomID: entry.roomID, rootID: entry.rootID, followed: true)
+                }
+            }
         }
         return threads
     }

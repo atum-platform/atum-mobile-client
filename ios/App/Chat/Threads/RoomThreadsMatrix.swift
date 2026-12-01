@@ -137,8 +137,11 @@ private final class RoomThreadListListener: ThreadListEntriesListener {
 }
 
 extension LiveMatrixSession {
-    /// The room's threads, newest first, from one page of the server's thread
-    /// list. Nil when the room is not on this session or the server refused.
+    /// The room's threads, newest first. Team Space wave 1: the list catches up
+    /// (Mattermost's Threads screen pages older threads): up to
+    /// `CompanyThreads.catchUpPages` pages of the server's thread list, stopping
+    /// as soon as a page adds nothing. Nil when the room is not on this session
+    /// or the first page was refused; a later page failing keeps what was read.
     func companyThreadRoots(roomID: String, ownUserID: String) async -> [CompanyThreadRoot]? {
         guard (try? runtime.requireCurrent()) != nil, let room = try? room(id: roomID) else { return nil }
         let service = room.threadListService()
@@ -146,6 +149,14 @@ extension LiveMatrixSession {
             try await service.paginate()
         } catch {
             return nil
+        }
+        var count = service.items().count
+        for _ in 1..<CompanyThreads.catchUpPages {
+            guard count < CompanyThreads.roomMaximum, (try? runtime.requireCurrent()) != nil else { break }
+            do { try await service.paginate() } catch { break }
+            let next = service.items().count
+            guard next > count else { break }
+            count = next
         }
         guard (try? runtime.requireCurrent()) != nil else { return nil }
         return service.items().map { Self.threadRoot($0, ownUserID: ownUserID) }

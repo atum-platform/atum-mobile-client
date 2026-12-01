@@ -64,6 +64,35 @@ public struct CompanyRoomDirectory: Equatable, Sendable {
         roomsByCompany.removeAll()
     }
 
+    /// Channel admission on (wire 1.4, Team Space wave 1): the admitted
+    /// directory is the whole truth for one company's channel rooms. Unlike the
+    /// 1.1 absorb, a room the platform no longer admits this person to loses its
+    /// claim (Mattermost: a removed member's channel leaves the sidebar), so it
+    /// is shown nowhere (sidebar, threads, activity, search). Returns the rooms
+    /// whose claim ended, for the caller to close.
+    @discardableResult
+    public mutating func replaceAdmitted(_ directory: CompanyAdmittedChannelDirectory,
+                                         companyID: NativeID) -> Set<String> {
+        let company = companyID.rawValue
+        let previous = roomsByCompany[company] ?? []
+        var current = Set<String>()
+        for snapshot in directory.channels where snapshot.channel.companyId == companyID {
+            guard snapshot.selfAdmission.state == .active, let roomID = snapshot.readyRoomID else { continue }
+            claimsByRoom[roomID] = CompanyRoomClaim(companyID: company,
+                                                    channelID: snapshot.channel.id.rawValue,
+                                                    displayName: snapshot.channel.displayName,
+                                                    isDefault: snapshot.channel.isDefault,
+                                                    roomID: roomID)
+            current.insert(roomID)
+        }
+        let revoked = previous.subtracting(current)
+        for roomID in revoked where claimsByRoom[roomID]?.companyID == company {
+            claimsByRoom.removeValue(forKey: roomID)
+        }
+        roomsByCompany[company] = current
+        return revoked
+    }
+
     public func claim(roomID: String) -> CompanyRoomClaim? { claimsByRoom[roomID] }
 
     public func isCompanyChannel(_ roomID: String) -> Bool { claimsByRoom[roomID] != nil }
