@@ -84,8 +84,17 @@ Full position, tables and the review-note sentence:
 
 ## Verification
 
-See the Verification section of the commit for the `swift test` and
-public_guard results. No local Xcode build, per the lane brief: the hosted
+- `swift test --cache-path /Volumes/AtumTestFlight/spm/cache --filter
+  "AIProviderConsentTests|AIProviderConsentScopeTests|IAPPositionTests|LinkPolicyTests|AppPanelPagesTests|AppOnboardingTests|AppBotPolicyTests|ShareQueueTests"`:
+  76 tests, 0 failures. That is 45 in AtumChatTests (Scope 13, Consent 7,
+  IAP 6, LinkPolicy 6, AppBotPolicy 13) and 31 in AtumDesignTests
+  (AppOnboarding 6, AppPanelPages 5, ShareQueue 20). All SwiftPM targets
+  compile.
+- `xcrun swiftc -parse` on every changed app file: OK.
+- `python3 -m unittest tests.test_ios_project_sources`: 6 OK. design_lint:
+  OK. `git diff --check`: OK.
+- `python3 scripts/public_guard.py --base origin/main --head HEAD`: exit 0.
+- No local Xcode build, per the lane brief: the hosted
 lane check is the type check for app-target code (`AppContentBrowser`,
 `AppRoot`, `LiveAppModel`).
 
