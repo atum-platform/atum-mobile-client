@@ -131,4 +131,29 @@ Copy gaps, for the next desktop export (no wording was invented in shipped local
 
 ## Verification
 
-See below.
+| Check | Result |
+| --- | --- |
+| `python3 scripts/design_lint.py` | Passed (`OK (561 baseline findings in 43 files)`). New spacing and padding use `kit.space`. |
+| `xcrun swiftc -parse` on every changed and new Swift file | Passed (syntax only, no type check). |
+| `git diff --check` | Passed. |
+| `plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj` | Passed. The three new files were added by hand with XcodeGen's deterministic IDs, because a fresh `xcodegen generate` would rewrite the hand-maintained project wholesale. |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` (run alone, not piped) | Exit 0: `PASS: 50 new commits`. |
+| Local Debug compile and tests | **Not run.** `sysctl vm.swapusage` showed 786 MB and then 581 MB free, under the lane's 1.5 GB floor. Nothing has type-checked yet, so the hosted lane check below is the first compile. |
+| UI tests (`HomeChatsSearchUITests`, updated `HomeShellUITests` / `HomeSearchM1CaptureUITests`) | **Not run locally.** They run in the pull request's `ui-tests.yml` shards. |
+
+Hosted lane check for the coordinator (`docs/ci-lane-check.md`), after pushing this branch as `wip/srch1-chats-search`:
+
+```sh
+gh workflow run lane-check.yml --ref main \
+  -f ref=wip/srch1-chats-search \
+  -f app_tests="HomeChatsSearchPolicyTests HomeSearchControllerTests HomeGlobalSearchPolicyTests KitGlyphTests" \
+  -f swift_filter="ChatRoomListFilterTests|ChatSearchResultsPresentationTests|GlobalChatSearchTests"
+```
+
+Live checks still open, on device:
+
+- Open, type and switch tabs on a real account, in light and dark, at L and AX5.
+- Back from a chat opened in search returns to the search.
+- Close restores the roster's scroll position.
+- The root tab bar hides and returns.
+- The private scope on Messages starts and stops backfill.
