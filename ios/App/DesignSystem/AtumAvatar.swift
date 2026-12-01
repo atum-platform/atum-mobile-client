@@ -49,6 +49,7 @@ struct AtumAvatar: View {
     @Environment(\.atumKit) private var kit
     @Environment(\.colorScheme) private var scheme
     @Environment(\.atumAvatarBrandInset) private var brandInset
+    @Environment(\.atumAvatarSurface) private var surface
 
     init(kind: AtumAvatarKind, name: String, art: AtumAvatarArt? = nil,
          mark: AgentMark? = nil, placeholder: Placeholder = .monogram, size: CGFloat) {
@@ -68,7 +69,8 @@ struct AtumAvatar: View {
                     .frame(width: size, height: size)
                     .clipShape(shape)
                     .overlay {
-                        if AvatarShapePolicy.frame(for: kind) == .squircle {
+                        // The hairline edge is an app tile's (a white icon on the page), never a person's.
+                        if kind == .app {
                             shape.strokeBorder(kit.color(.line, scheme: scheme), lineWidth: 0.5)
                         }
                     }
@@ -83,7 +85,14 @@ struct AtumAvatar: View {
     /// the bound is explicit.
     private var size: CGFloat { Self.cappedPointSize(base: baseSize, scaled: scaledSize) }
 
-    private var shape: RoundedRectangle { Self.shape(for: kind, size: size) }
+    private var shape: RoundedRectangle { Self.shape(for: kind, size: size, surface: surface) }
+
+    /// The same mask on a surface: Team Space draws every face as the app squircle.
+    static func shape(for kind: AtumAvatarKind, size: CGFloat, surface: AvatarSurface) -> RoundedRectangle {
+        RoundedRectangle(
+            cornerRadius: CGFloat(AvatarShapePolicy.cornerRadius(for: kind, side: Double(size), surface: surface)),
+            style: AvatarShapePolicy.frame(for: kind, surface: surface) == .circle ? .circular : .continuous)
+    }
 
     /// The outer mask for a face of `kind` (`AvatarShapePolicy`): a true
     /// circle (circular corners at half the side) or the continuous app tile.
@@ -180,6 +189,9 @@ extension EnvironmentValues {
     /// desktop's chat-list rows pass `inset` (`roster-conversations.tsx`).
     /// Set only by Home's chat-list rows; every other face keeps 70%.
     @Entry var atumAvatarBrandInset: Bool = false
+    /// Team Space (owner, 2026-12-01): every face inside it is the app squircle,
+    /// as in Slack. Set at the Team Space roots; personal chats keep `.personal`.
+    @Entry var atumAvatarSurface: AvatarSurface = .personal
 }
 
 /// A decoded avatar thumbnail and, when its artwork is a cut-out (a disc or

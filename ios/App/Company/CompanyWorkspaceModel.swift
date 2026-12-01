@@ -198,6 +198,8 @@ final class CompanyWorkspaceModel {
     /// Set by the root: the production client, the Matrix presence the
     /// convergence asks about, and the existing chat's join.
     @ObservationIgnored var clientProvider: () -> CompanyWorkspaceAPI? = { nil }
+    /// The same client's company board routes (`CompanyBoardAPI`).
+    @ObservationIgnored var boardProvider: () -> CompanyBoardAPI? = { nil }
     /// Read-only private-CoS discovery and views, using the same account client.
     @ObservationIgnored var privateCosProvider: () -> CompanyPrivateCosAPI? = { nil }
     /// Existing Matrix room content, never a new untranslated label.

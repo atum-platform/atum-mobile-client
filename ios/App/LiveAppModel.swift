@@ -5179,6 +5179,7 @@ final class LiveAppModel {
         guard !companyConfigured else { return }
         companyConfigured = true
         companyWorkspace.clientProvider = { [weak self] in self?.domainClient }
+        companyWorkspace.boardProvider = { [weak self] in self?.domainClient }
         companyWorkspace.privateCosProvider = { [weak self] in self?.domainClient }
         companyWorkspace.privateCosRoomTitle = { [weak self] roomID in
             self?.liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.displayName

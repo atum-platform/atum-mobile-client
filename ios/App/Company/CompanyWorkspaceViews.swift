@@ -109,6 +109,8 @@ struct TeamSpaceActions {
     var invites: CompanyInviteActions?
     /// The board link was applied (its company's Board page shows, with its card).
     var clearBoardLink: ((CompanyBoardLinkRequest) -> Void)?
+    /// The company board's client (`NativeDomainClient+Board.swift`); nil keeps the Board page unavailable.
+    var boardClient: CompanyBoardAPI?
     /// The Threads row and its company list (TS-6b); nil keeps the row undrawn.
     var threads: CompanyThreadsActions?
     /// Header search's company message search (W4-E7); nil keeps the row and the
@@ -209,6 +211,13 @@ struct TeamSpaceScreen: View {
             })
     }
 
+    /// The board's viewer: their member and whether they manage the company (owners are
+    /// admins on the 1.1 wire). Unknown until the member snapshot is read.
+    private var boardViewer: CompanyBoardViewer {
+        let me = presentation.workspace?.members.first(where: \.isSelf)
+        return CompanyBoardViewer(memberRef: me?.id, manages: me?.isAdmin)
+    }
+
     /// The viewer's own member in the open company (desktop `viewerMemberRef`).
     private var viewerMemberRef: String? {
         presentation.workspace?.members.first(where: \.isSelf)?.id
@@ -291,7 +300,11 @@ struct TeamSpaceScreen: View {
                 emptyState
             } else if presentation.workspace != nil, page.wrappedValue == .board {
                 CompanyBoardPage(design: design, companyID: presentation.workspace?.id ?? "",
-                                 selectedCardID: boardCard)
+                                 selectedCardID: boardCard, preference: boardPreference.wrappedValue,
+                                 viewer: boardViewer, members: presentation.workspace?.members ?? [],
+                                 channels: presentation.workspace?.channels ?? [],
+                                 client: actions.boardClient, openThread: actions.threads?.open,
+                                 loadMatrixThumbnail: actions.loadMatrixThumbnail)
             } else {
                 list
             }
