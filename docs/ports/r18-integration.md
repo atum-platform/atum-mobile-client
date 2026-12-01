@@ -62,3 +62,4 @@ see the checks recorded below. Hosted PR CI is the compile and UI evidence.
 - **P2 Back from search:** `openingFromSearch` is set by every in-app open from search. While it's set, the router's dismisses (staging, then opening) don't end the search, so Back returns to it. It clears on the Chats root or when search ends. Notification-routed chats still end the search.
 - **P3 parity UI test:** asserts the retired `home.filter` is absent instead of skipping.
 - Checks: `swiftc -parse` on the four changed files, public guard. Hosted CI on this head is the compile and UI evidence.
+- Round 2 CI (`0a7763dc`) found two compile errors. `CompanySpaceReads.swift` needed `import AtumChat` for `TeamSpaceBetaGate`. HomeScreen's single modifier chain timed out in the type checker, so it's now three typed properties (`homeCore` → `homeLifecycle` → `homeBody`), with the same modifiers in the same order.

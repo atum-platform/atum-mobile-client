@@ -549,7 +549,8 @@ struct HomeScreen: View {
             .protonTopUpSheet(design: design, isPresented: $protonTopUpPresented)
     }
 
-    @ViewBuilder private var homeBody: some View {
+    // Split into three typed steps so the compiler checks each chain on its own.
+    @ViewBuilder private var homeCore: some View {
         ZStack {
             // One container, not a `Group`: the bar below must attach once.
             ZStack {
@@ -618,6 +619,10 @@ struct HomeScreen: View {
                 Color.clear.onAppear { founderDraftPresented = false }
             }
         }
+    }
+
+    private var homeLifecycle: some View {
+        homeCore
         .task(id: presentation.state) {
             showsDelayedLoadingMark = false
             guard presentation.state == .loading, presentation.rows.isEmpty else { return }
@@ -695,6 +700,10 @@ struct HomeScreen: View {
         .onChange(of: searchTab) { old, new in
             searchTabChanged(from: old, to: new)
         }
+    }
+
+    private var homeBody: some View {
+        homeLifecycle
         .confirmationDialog(pendingExit.map { exitText($0.action, delete: "src.matrix.chat-copy.copies.deleteChatTitle",
                                                         leave: "src.matrix.chat-copy.copies.leaveTitle") } ?? "",
                             isPresented: Binding(get: { pendingExit != nil },
