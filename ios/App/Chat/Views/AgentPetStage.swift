@@ -655,7 +655,7 @@ private struct AgentPetLane: View {
             if openingActions { openActions() }
         case let .settle(x):
             driver.drop(at: x, facingRight: held.facingRight)
-            withAnimation(reduceMotion ? nil : .easeIn(duration: PetCarry.fallSeconds(lift: held.lift))) {
+            withAnimation(reduceMotion ? nil : Motion.fall(duration: PetCarry.fallSeconds(lift: held.lift))) {
                 carry = nil
             }
         }
