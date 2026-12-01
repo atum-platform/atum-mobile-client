@@ -111,8 +111,14 @@ struct AccountSettingsDetail: View {
             }
         }
         .atumSheet(isPresented: $deletesAccount) {
-            DeleteAccountRequestSheet(design: design, accountID: presentation.matrixUserID) {
-                deletesAccount = false
+            if let deletion = actions.accountDeletion {
+                AccountDeletionSheet(design: design, accountID: presentation.matrixUserID, actions: deletion) {
+                    deletesAccount = false
+                }
+            } else {
+                DeleteAccountRequestSheet(design: design, accountID: presentation.matrixUserID) {
+                    deletesAccount = false
+                }
             }
         }
         .task(id: section) {

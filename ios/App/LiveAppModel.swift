@@ -6534,11 +6534,46 @@ final class LiveAppModel {
             .signIn(clients: clients, metadata: metadata, transport: transport, revocations: oidcRevocations)
     }
 
-    private func makeMASPresenter() throws -> MASWebAuthPresenter {
+    private func makeMASPresenter(flows: OIDCFlows = OIDCFlows()) throws -> MASWebAuthPresenter {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let anchor = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow,
               anchor.isKeyWindow else { throw OIDCFailure.browserUnavailable }
-        return MASWebAuthPresenter(anchor: anchor, flows: OIDCFlows())
+        return MASWebAuthPresenter(anchor: anchor, flows: flows)
+    }
+
+    /// REL-DEL: the live deletion service for the signed-in account, or nil
+    /// (no domain client yet) so Settings offers the email request instead.
+    /// The fresh sign-in uses the client the bearer was issued to: the
+    /// combined Matrix client, or the separate domain client.
+    func accountDeletionService() -> AccountDeletionService? {
+        guard case .signedIn = stage, let domainClient, let current = context else { return nil }
+        let clientID: String
+        if current.runtime.ticket.usesCombinedGrant {
+            clientID = MASProduction.combinedMatrixClientID
+        } else {
+            guard let domain = (try? clients ?? MASProduction.clients())?.domain else { return nil }
+            clientID = domain
+        }
+        let transport = transport, revocations = oidcRevocations, known = metadata
+        return LiveAccountDeletionService(domain: domainClient) { [weak self] nonce in
+            guard let self else { throw AccountDeletionReauthFailure.failed }
+            let metadata: MASMetadata
+            if let known { metadata = known } else {
+                do { metadata = try await MASProduction.metadata(using: transport) }
+                catch { throw AccountDeletionReauthFailure.failed }
+            }
+            let flows = OIDCFlows()
+            let presenter: MASWebAuthPresenter
+            do { presenter = try self.makeMASPresenter(flows: flows) }
+            catch { throw AccountDeletionReauthFailure.failed }
+            let reauth = AccountDeletionReauthentication(
+                clientID: clientID, metadata: metadata, transport: transport, revocations: revocations, flows: flows
+            ) { flow in
+                do { return try await presenter.authorize(flow, ephemeral: true) }
+                catch MASWebAuthFailure.cancelled { throw AccountDeletionReauthFailure.cancelled }
+            }
+            return try await reauth.proof(nonce: nonce)
+        }
     }
 
     private func replayPendingOIDCRevocations() {
