@@ -178,7 +178,7 @@
       "spacing": 3
     },
     "ios/App/Home/HomeScreen.swift": {
-      "padding": 51,
+      "padding": 50,
       "spacing": 36,
       "radius": 2,
       "animation": 1
