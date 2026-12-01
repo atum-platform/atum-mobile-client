@@ -102,14 +102,17 @@ enum BoardFixture {
     }
 
     static func pageJSON(_ cards: [Card], company: String = BoardFixture.company, next: String? = nil,
+                         revision: Int = 9,
                          columns: String = #"["suggested","to_do","in_progress","blocked","done"]"#) -> String {
-        #"{"schemaVersion":1,"board":{"schemaVersion":1,"companyId":"\#(company)","boardId":"\#(board)","revision":9,"columns":\#(columns)},"cards":[\#(cards.map(cardJSON).joined(separator: ","))],"nextCursor":\#(next.map { "\"\($0)\"" } ?? "null")}"#
+        #"{"schemaVersion":1,"board":{"schemaVersion":1,"companyId":"\#(company)","boardId":"\#(board)","revision":\#(revision),"columns":\#(columns)},"cards":[\#(cards.map(cardJSON).joined(separator: ","))],"nextCursor":\#(next.map { "\"\($0)\"" } ?? "null")}"#
     }
 
-    static func activityJSON(card: String = BoardFixture.cardA, company: String = BoardFixture.company) -> String {
+    static func activityJSON(card: String = BoardFixture.cardA, company: String = BoardFixture.company,
+                             eventID: String = BoardFixture.event, at: String = "2026-12-01T09:00:00Z",
+                             next: String? = nil) -> String {
         let change = #"{"field":"status","before":{"field":"status","value":"to_do"},"after":{"field":"status","value":"done"},"provenance":{}}"#
-        let event = #"{"schemaVersion":1,"eventId":"\#(event)","companyId":"\#(company)","boardId":"\#(board)","cardId":"\#(card)","cardRevision":4,"requestId":"\#(request)","operation":"patch","origin":"human","actor":\#(actor("human")),"sourceCitations":[{"kind":"board_event","eventId":"\#(event)","at":"2026-12-01T09:00:00Z"}],"changes":[\#(change)],"compensatesEventId":null,"completionAuthority":null,"undo":{"state":"unavailable","reason":"superseded"},"at":"2026-12-01T09:00:00Z"}"#
-        return #"{"schemaVersion":1,"cardId":"\#(card)","events":[\#(event)],"nextCursor":null}"#
+        let event = #"{"schemaVersion":1,"eventId":"\#(eventID)","companyId":"\#(company)","boardId":"\#(board)","cardId":"\#(card)","cardRevision":4,"requestId":"\#(request)","operation":"patch","origin":"human","actor":\#(actor("human")),"sourceCitations":[{"kind":"board_event","eventId":"\#(eventID)","at":"\#(at)"}],"changes":[\#(change)],"compensatesEventId":null,"completionAuthority":null,"undo":{"state":"unavailable","reason":"superseded"},"at":"\#(at)"}"#
+        return #"{"schemaVersion":1,"cardId":"\#(card)","events":[\#(event)],"nextCursor":\#(next.map { "\"\($0)\"" } ?? "null")}"#
     }
 
     static func appliedJSON(_ card: Card) -> String {
@@ -124,7 +127,13 @@ enum BoardFixture {
         try NativeAPI.decode(CompanyBoardCard.self, from: Data(cardJSON(card).utf8))
     }
 
-    static func decodePage(_ cards: [Card], next: String? = nil) throws -> CompanyBoardListPage {
-        try NativeAPI.decode(CompanyBoardListPage.self, from: Data(pageJSON(cards, next: next).utf8))
+    static func decodePage(_ cards: [Card], next: String? = nil, revision: Int = 9) throws -> CompanyBoardListPage {
+        try NativeAPI.decode(CompanyBoardListPage.self, from: Data(pageJSON(cards, next: next, revision: revision).utf8))
+    }
+
+    static func decodeActivity(card: String = BoardFixture.cardA, eventID: String = BoardFixture.event,
+                               at: String = "2026-12-01T09:00:00Z", next: String? = nil) throws -> CompanyBoardActivityPage {
+        try NativeAPI.decode(CompanyBoardActivityPage.self,
+                             from: Data(activityJSON(card: card, eventID: eventID, at: at, next: next).utf8))
     }
 }

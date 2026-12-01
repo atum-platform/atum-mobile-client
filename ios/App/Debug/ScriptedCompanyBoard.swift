@@ -86,7 +86,8 @@ final class ScriptedCompanyBoard: CompanyBoardAPI {
         return try NativeAPI.decode(CompanyBoardCard.self, from: Data(Self.json(card).utf8))
     }
 
-    func companyBoardActivity(companyID: String, cardID: String) async throws -> CompanyBoardActivityPage {
+    func companyBoardActivity(companyID: String, cardID: String,
+                              cursor: String?) async throws -> CompanyBoardActivityPage {
         guard let card = cards.first(where: { $0.id == cardID }) else { throw CompanyBoardFailure.missing }
         let created = Self.event(card: card, operation: "create", origin: card.origin, revision: 1,
                                  at: "2026-11-28T03:10:00Z", suffix: "1")

@@ -10,7 +10,7 @@ import Foundation
 // Routes used (base `https://api.atumplatform.com/api/matrix/v1`):
 //   GET  /companies/{id}/board?due=all&includeArchived=false&limit=100[&cursor][&ownerMemberRef]
 //   GET  /companies/{id}/board/cards/{cardId}
-//   GET  /companies/{id}/board/cards/{cardId}/activity?limit=100      (1.1 only)
+//   GET  /companies/{id}/board/cards/{cardId}/activity?limit=100[&cursor]  (1.1 only)
 //   POST /companies/{id}/board/commands                                (patch status/owners, accept)
 //
 // Not called: create, title/description/due/priority edits, checklist and
@@ -49,10 +49,11 @@ extension NativeDomainClient: CompanyBoardAPI {
         return card
     }
 
-    public func companyBoardActivity(companyID: String, cardID: String) async throws -> CompanyBoardActivityPage {
+    public func companyBoardActivity(companyID: String, cardID: String,
+                                     cursor: String?) async throws -> CompanyBoardActivityPage {
         // History exists only in 1.1; there is no fallback.
         let answer = try await boardCall(companyID: companyID,
-                                         route: .activity(cardID: try boardID(cardID), cursor: nil),
+                                         route: .activity(cardID: try boardID(cardID), cursor: cursor),
                                          profile: .v1_1, body: nil, fallback: false)
         guard answer.status == 200 else { throw CompanyBoardFailure(status: answer.status) }
         let page = try boardDecode(CompanyBoardActivityPage.self, answer.body)

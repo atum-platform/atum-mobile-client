@@ -195,12 +195,15 @@ final class CompanyBoardPolicyTests: XCTestCase {
         let unowned = try Fixture.decodeCard()
         XCTAssertEqual(CompanyBoardPolicy.statusChoices(for: unowned, viewer: member), [.inProgress, .blocked])
         XCTAssertEqual(CompanyBoardPolicy.statusChoices(for: unowned, viewer: admin), [.inProgress, .blocked, .done])
-        XCTAssertEqual(CompanyBoardPolicy.statusChoices(for: unowned, viewer: CompanyBoardViewer(memberRef: Fixture.me, manages: nil)),
-                       [.inProgress, .blocked, .done], "an unknown role is left to the platform")
+        let unknown = CompanyBoardViewer(memberRef: Fixture.me, manages: nil)
+        XCTAssertEqual(CompanyBoardPolicy.statusChoices(for: unowned, viewer: unknown), [.inProgress, .blocked],
+                       "an unknown role is not owner/admin authority: Done waits for the member snapshot")
         var owned = Fixture.Card()
         owned.owners = [Fixture.me]
         owned.primary = Fixture.me
         XCTAssertTrue(CompanyBoardPolicy.statusChoices(for: try Fixture.decodeCard(owned), viewer: member).contains(.done))
+        XCTAssertTrue(CompanyBoardPolicy.statusChoices(for: try Fixture.decodeCard(owned), viewer: unknown).contains(.done),
+                      "the card itself confirms its assignee")
         XCTAssertEqual(CompanyBoardPolicy.change(moving: unowned, to: .done), .status(.done))
         var readOnly = Fixture.Card()
         readOnly.canEdit = false
@@ -233,6 +236,21 @@ final class CompanyBoardPolicyTests: XCTestCase {
         full.owners = (0..<20).map { String(format: "%043d", $0) }
         XCTAssertFalse(CompanyBoardPolicy.canAssignSelf(try Fixture.decodeCard(full), viewer: admin))
         XCTAssertFalse(CompanyBoardPolicy.canAssignSelf(unowned, viewer: CompanyBoardViewer(memberRef: nil, manages: true)))
+
+        let unknown = CompanyBoardViewer(memberRef: Fixture.me, manages: nil)
+        XCTAssertFalse(CompanyBoardPolicy.canAssignSelf(card, viewer: unknown),
+                       "joining another owner is the confirmed manager override only")
+        XCTAssertTrue(CompanyBoardPolicy.canAssignSelf(unowned, viewer: unknown), "claiming an unowned card is any member's")
+    }
+
+    func testAttachmentMetadataStaysHiddenUntilThePlatformSaysItIsAudienceSafe() throws {
+        var card = Fixture.Card()
+        card.attachments = "[" + Fixture.attachment() + "]"
+        let decoded = try Fixture.decodeCard(card)
+        XCTAssertEqual(decoded.attachments?.count, 1, "the wire still decodes them")
+        XCTAssertEqual(CompanyBoardPolicy.visibleAttachments(decoded, features: .current), [])
+        XCTAssertEqual(CompanyBoardPolicy.visibleAttachments(decoded, features: CompanyBoardFeatures(attachmentMetadata: true))
+            .map(\.name), ["Plan.pdf"])
     }
 
     func testColumnsKeepBoardOrderAndHideAnEmptySuggested() throws {

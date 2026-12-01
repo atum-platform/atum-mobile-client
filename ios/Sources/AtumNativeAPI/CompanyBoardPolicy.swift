@@ -7,9 +7,28 @@ import Foundation
 // `company-board.tsx` `move` and `matrix-company-board-ownership.ts`). The
 // platform still decides: a refused command is shown as refused.
 
+/// What the platform has said the phone's board may show beyond the 1.1 card.
+///
+/// `attachmentMetadata`: file names and sizes on a card. OFF until the platform
+/// advertises an audience-safe attachment projection (review round 2, P1-3: a
+/// company-wide card can carry a channel file's metadata to members outside that
+/// channel). No wire field carries it yet; the capability answer that adds it
+/// sets this, and nothing else changes on the phone.
+public struct CompanyBoardFeatures: Equatable, Sendable {
+    public let attachmentMetadata: Bool
+
+    public init(attachmentMetadata: Bool = false) {
+        self.attachmentMetadata = attachmentMetadata
+    }
+
+    /// What the phone shows today.
+    public static let current = CompanyBoardFeatures()
+}
+
 /// The viewer of a board: their member ref in the company and whether they
-/// manage it (owner or admin). `manages == nil` is not known yet; like the
-/// desktop, the phone then leaves the decision to the platform.
+/// manage it (owner or admin). `manages == nil` is not known yet: the phone then
+/// offers only what the card itself grants (review round 2), never manager-only
+/// choices.
 public struct CompanyBoardViewer: Equatable, Sendable {
     public let memberRef: String?
     public let manages: Bool?
@@ -41,7 +60,10 @@ public enum CompanyBoardPolicy {
             return card.canAccept ? [.toDo, .inProgress, .blocked] : []
         }
         guard card.canEdit else { return [] }
-        let mayComplete = viewer.manages != false
+        // Confirmed authority only (review round 2): an unknown role is not an
+        // owner/admin, so Done waits for the member snapshot unless the viewer
+        // is one of the card's owners (its assignees), which the card itself says.
+        let mayComplete = viewer.manages == true
             || (viewer.memberRef.map(card.owners.contains) ?? false)
         return CompanyBoardStatus.allCases.filter { status in
             status != .suggested && status != card.status && (status != .done || mayComplete)
@@ -60,7 +82,17 @@ public enum CompanyBoardPolicy {
     public static func canAssignSelf(_ card: CompanyBoardCard, viewer: CompanyBoardViewer) -> Bool {
         guard let me = viewer.memberRef, card.canEdit, !card.archived, !card.owners.contains(me),
               card.owners.count < maximumOwners else { return false }
-        return viewer.manages != false || card.owners.isEmpty
+        // Joining other owners is the confirmed owner/admin override; an unknown role
+        // may only claim a card nobody owns, as any member may.
+        return viewer.manages == true || card.owners.isEmpty
+    }
+
+    /// The card's attachments the phone may show: none until the platform
+    /// advertises that it projects attachment metadata only to each file's own
+    /// audience (`CompanyBoardFeatures.attachmentMetadata`).
+    public static func visibleAttachments(_ card: CompanyBoardCard,
+                                          features: CompanyBoardFeatures) -> [CompanyBoardAttachment] {
+        features.attachmentMetadata ? (card.attachments ?? []) : []
     }
 
     /// The whole ownership change for "Assign to me": the viewer joins the

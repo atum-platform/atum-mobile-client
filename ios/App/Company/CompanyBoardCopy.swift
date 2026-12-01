@@ -104,11 +104,21 @@ struct CompanyBoardCopy {
     func notice(_ notice: CompanyBoardStore.Notice) -> String {
         switch notice {
         case .changed: changed
+        // Changed elsewhere, and the latest version could not be read: the card is not up to date.
+        case .changedUnread: stale
         case .offline: editNotSaved
         case .failed(.limited): rateLimited
         case .failed: actionFailed
         }
     }
+
+    /// Try again helps when the edit's answer was lost or the latest card could not be read.
+    func noticeRetries(_ notice: CompanyBoardStore.Notice) -> Bool {
+        notice == .offline || notice == .changedUnread
+    }
+
+    /// Exported desktop word: continues a list past what is shown (board pages, older history).
+    var showMore: String { design.text("shared.matrix-agent-desk-copy.matrixAgentDeskCopy.more") }
 
     // MARK: Formatting
 

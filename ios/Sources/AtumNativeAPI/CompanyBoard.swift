@@ -508,6 +508,11 @@ public enum CompanyBoardFailure: Error, Equatable, Sendable {
     /// Too many requests; try again later.
     case limited
 
+    /// A definitive answer that this viewer may not see it (403/404, or a refused
+    /// sign-in): what it names is removed, never kept for offline reading. Every
+    /// other failure is transient and leaves what is shown in place.
+    public var isRefusal: Bool { self == .denied || self == .missing }
+
     /// The Shell's board errors by status (`company-board-native.ts` `failure`).
     init(status: Int) {
         switch status {
@@ -630,7 +635,8 @@ public protocol CompanyBoardAPI: AnyObject {
                           profile: CompanyBoardProfile) async throws -> (CompanyBoardListPage, CompanyBoardProfile)
     func companyBoardCard(companyID: String, cardID: String,
                           profile: CompanyBoardProfile) async throws -> CompanyBoardCard
-    func companyBoardActivity(companyID: String, cardID: String) async throws -> CompanyBoardActivityPage
+    /// One page of a card's history (`1.1`), newest first; `cursor` continues to older events.
+    func companyBoardActivity(companyID: String, cardID: String, cursor: String?) async throws -> CompanyBoardActivityPage
     func companyBoardCommand(companyID: String, command: CompanyBoardCommand,
                              profile: CompanyBoardProfile) async throws -> CompanyBoardCommandOutcome
 }

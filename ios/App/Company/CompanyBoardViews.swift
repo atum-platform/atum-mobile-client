@@ -26,6 +26,8 @@ struct CompanyBoardPage: View {
     /// Opens a channel room with a thread on top (the card's discussion).
     let openThread: ((_ roomID: String, _ rootEventID: String) -> Void)?
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+    /// What the platform has said the board may show; attachments stay hidden until it says so.
+    var features = CompanyBoardFeatures.current
 
     @State private var store: CompanyBoardStore?
     @State private var storeKey: StoreKey?
@@ -36,9 +38,13 @@ struct CompanyBoardPage: View {
         let client: ObjectIdentifier
     }
 
+    /// A new filter or a change in who the viewer is in the company (member,
+    /// role) reads the board again, and with it the open card.
     private struct LoadKey: Hashable {
         let store: StoreKey?
         let owner: String?
+        let viewer: String?
+        let manages: Bool?
     }
 
     private var key: StoreKey? {
@@ -61,7 +67,8 @@ struct CompanyBoardPage: View {
             }
         }
         // One store per company and client; a new account or company starts afresh.
-        .task(id: LoadKey(store: key, owner: preference.ownerMemberRef)) {
+        .task(id: LoadKey(store: key, owner: preference.ownerMemberRef, viewer: viewer.memberRef,
+                          manages: viewer.manages)) {
             guard let client, let key else {
                 store = nil
                 storeKey = nil
@@ -71,21 +78,30 @@ struct CompanyBoardPage: View {
                 store = CompanyBoardStore(companyID: companyID, api: client)
                 storeKey = key
             }
+            store?.focusedCardID = selectedCardID
             await store?.load(ownerMemberRef: preference.ownerMemberRef)
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, let store else { return }
             Task { await store.load(ownerMemberRef: preference.ownerMemberRef) }
         }
-        // A linked card the list does not show is read on its own; one that is not there closes.
-        .task(id: "\(selectedCardID ?? "")|\(store?.phase == .loaded)") {
+        // The open card is the one linked card the store keeps and re-reads with each board read.
+        .onChange(of: selectedCardID) { _, id in store?.focusedCardID = id }
+        // A card the platform refused closes; its details are gone from the store.
+        .onChange(of: store?.refused) { _, refused in
+            if let id = selectedCardID, refused?.contains(id) == true { selectedCardID = nil }
+        }
+        // A linked card the list does not show is read on its own. A refusal closes the
+        // link; a read that did not finish keeps it for the next board read.
+        .task(id: "\(selectedCardID ?? "")|\(store?.snapshot ?? 0)") {
             guard let id = selectedCardID, let store, store.phase == .loaded, store.card(id) == nil else { return }
-            if await store.refreshCard(id) == false, selectedCardID == id { selectedCardID = nil }
+            if await store.refreshCard(id) == .refused, selectedCardID == id { selectedCardID = nil }
         }
         .sheet(item: sheetSelection) { selection in
             if let store {
                 CompanyBoardCardSheet(design: design, store: store, cardID: selection.id, viewer: viewer,
-                                      members: members, channels: channels, openThread: openThread,
+                                      members: members, channels: channels, features: features,
+                                      openThread: openThread,
                                       loadMatrixThumbnail: loadMatrixThumbnail,
                                       close: { selectedCardID = nil })
                     .environment(\.atumAvatarSurface, .teamSpace)
@@ -165,10 +181,20 @@ private struct CompanyBoardContent: View {
             } else if let notice = store.notice, selectedCardID.flatMap(store.card) == nil {
                 // On the board while no card's details are up (a card that left the board closes them).
                 CompanyBoardNotice(design: design, text: copy.notice(notice),
-                                   action: notice == .offline ? copy.retry : nil) {
+                                   action: copy.noticeRetries(notice) ? copy.retry : nil) {
                     Task { await store.retryPending() }
                 }
                 .accessibilityIdentifier("company.board.notice")
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // A board past one read's page cap says so and continues on request.
+            if store.hasMore && !store.cards.isEmpty {
+                Button(copy.showMore) { Task { await store.loadMore() } }
+                    .font(atum.kit.font(.callout).weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: atum.kit.phoneControlHeight(.regular))
+                    .background(atum.kitColor(.fillQuiet, scheme: scheme))
+                    .accessibilityIdentifier("company.board.more")
             }
         }
     }
@@ -432,6 +458,7 @@ struct CompanyBoardCardSheet: View {
     let viewer: CompanyBoardViewer
     let members: [CompanyMemberRow]
     let channels: [CompanyChannelRow]
+    let features: CompanyBoardFeatures
     let openThread: ((_ roomID: String, _ rootEventID: String) -> Void)?
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     let close: () -> Void
@@ -496,7 +523,7 @@ struct CompanyBoardCardSheet: View {
             if let notice = store.notice, store.noticeCardID == card.id {
                 Section {
                     CompanyBoardNotice(design: design, text: copy.notice(notice),
-                                       action: notice == .offline ? copy.retry : nil) {
+                                       action: copy.noticeRetries(notice) ? copy.retry : nil) {
                         Task { await store.retryPending() }
                     }
                     .listRowInsets(EdgeInsets())
@@ -529,7 +556,9 @@ struct CompanyBoardCardSheet: View {
                 }
                 .accessibilityIdentifier("company.board.card.checklist")
             }
-            if let attachments = card.attachments, !attachments.isEmpty {
+            // Hidden until the platform advertises an audience-safe attachment projection.
+            if case let attachments = CompanyBoardPolicy.visibleAttachments(card, features: features),
+               !attachments.isEmpty {
                 Section {
                     ForEach(attachments) { file in
                         Label {
@@ -643,7 +672,7 @@ struct CompanyBoardCardSheet: View {
         switch store.activity[cardID] {
         case .unsupported:
             EmptyView()
-        case let .loaded(events):
+        case let .loaded(events, more):
             Section {
                 if events.isEmpty {
                     Text(verbatim: copy.activityEmpty).foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -651,11 +680,21 @@ struct CompanyBoardCardSheet: View {
                     ForEach(activityExpanded ? events : Array(events.prefix(1))) { event in
                         activityRow(event)
                     }
-                    if events.count > 1 {
-                        Button(activityExpanded ? copy.showLessActivity : copy.showAllActivity(events.count)) {
-                            activityExpanded.toggle()
+                    if !activityExpanded {
+                        // "Show all N" only when N is all of it; with older events still on the server, "Show more".
+                        if events.count > 1 || more {
+                            Button(more ? copy.showMore : copy.showAllActivity(events.count)) {
+                                activityExpanded = true
+                            }
+                            .accessibilityIdentifier("company.board.card.activity.toggle")
                         }
-                        .accessibilityIdentifier("company.board.card.activity.toggle")
+                    } else {
+                        if more {
+                            Button(copy.showMore) { Task { await store.loadMoreActivity(cardID) } }
+                                .accessibilityIdentifier("company.board.card.activity.more")
+                        }
+                        Button(copy.showLessActivity) { activityExpanded = false }
+                            .accessibilityIdentifier("company.board.card.activity.toggle")
                     }
                 }
             } header: { sectionLabel(copy.activity) }

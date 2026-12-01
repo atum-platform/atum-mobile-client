@@ -106,7 +106,7 @@ import XCTest
         XCTAssertEqual(card.id, Fixture.cardA)
         XCTAssertEqual(BoardRouteProtocol.requests.last?.url?.path,
                        "/api/matrix/v1/companies/" + Fixture.company + "/board/cards/" + Fixture.cardA)
-        let history = try await client().companyBoardActivity(companyID: Fixture.company, cardID: Fixture.cardA)
+        let history = try await client().companyBoardActivity(companyID: Fixture.company, cardID: Fixture.cardA, cursor: nil)
         XCTAssertEqual(history.events.count, 1)
         let request = try XCTUnwrap(BoardRouteProtocol.requests.last)
         XCTAssertEqual(request.url?.path,
