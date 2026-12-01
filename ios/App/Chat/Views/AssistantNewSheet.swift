@@ -155,11 +155,12 @@ struct AssistantNewSheet: View {
                     Text(copy(AssistantCardCopyKey.nameField.rawValue))
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
-                        // Pending export: `roster-create-copy.makeYourOwn`
-                        // ("Make your own"); the nearest exported key stands in.
-                        Text(copy("src.matrix.roster-create-copy.copies.createAssistant"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        // Desktop `agent-roster.tsx`: "Make your own" in the
+                        // shelf's section label style (`LISTING_SECTION`:
+                        // caption, semibold, muted), the same as "Ready to
+                        // hire" above it, over the name field's own label.
+                        Text(copy("src.matrix.roster-create-copy.copies.makeYourOwn"))
+                            .fontWeight(.semibold)
                             .accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier("home.newAssistant.own")
                         Text(copy(AssistantCardCopyKey.nameField.rawValue))
@@ -261,6 +262,7 @@ struct AssistantNewSheet: View {
             }
         } header: {
             Text(copy(ListingHireCopy.readyToHire))
+                .fontWeight(.semibold)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("home.newAssistant.readyToHire")
         }

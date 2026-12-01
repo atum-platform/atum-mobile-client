@@ -408,6 +408,11 @@ struct ChatComposer: View {
             .disabled(!enabled)
             .opacity(enabled ? 1 : Self.disabledStopOpacity)
             .accessibilityLabel(ChatCopy.text(design, ChatCopy.Key.stopTurn))
+            // Desktop's tooltip on the disabled Stop when no exact target is
+            // known: the pointer tooltip (`help`) and VoiceOver's hint.
+            .modifier(StopTargetUnavailableHint(text: !enabled && turnStop.targetUnavailable
+                                                ? ChatCopy.text(design, ChatCopy.Key.stopTargetUnavailable)
+                                                : nil))
             .accessibilityIdentifier(Self.stopID)
             .chatMotionTransition(ChatMotion.controlSwap)
         case .stopping:
@@ -1241,5 +1246,18 @@ private extension View {
         } else {
             buttonStyle(.plain)
         }
+    }
+}
+
+/// The disabled Stop's "Stop target unavailable" (desktop `title`), when it applies.
+private struct StopTargetUnavailableHint: ViewModifier {
+    let text: String?
+
+    // Unconditional, so the control keeps its identity (and its swap
+    // transition) when the hint comes or goes; an empty hint says nothing.
+    func body(content: Content) -> some View {
+        content
+            .help(Text(verbatim: text ?? ""))
+            .accessibilityHint(Text(verbatim: text ?? ""))
     }
 }

@@ -230,6 +230,13 @@ public struct AssistantTurnStop: Equatable, Sendable {
         return unavailableSchedule || clearedSchedule != nil
     }
 
+    /// A scheduled run is working but names no exact job and execution:
+    /// Stop shows, disabled (desktop `matrixStopRoute` → `unavailable`, whose
+    /// control carries the "Stop target unavailable" tooltip).
+    public var targetUnavailable: Bool {
+        selection == nil && clearedSchedule == nil && unavailableSchedule
+    }
+
     public static let scheduledRetryDelay: Duration = .seconds(15)
     /// Desktop `MATRIX_STOP_SETTLE_MS`: how long an unconfirmed Stop keeps
     /// saying "Stopping…".

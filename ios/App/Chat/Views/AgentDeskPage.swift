@@ -278,12 +278,21 @@ struct AgentDeskPage: View {
         .listRowBackground(rowBackground)
     }
 
-    /// Behind More: its routines, then the card's settings.
+    /// Behind More: its routines, then the card's settings. A truncated
+    /// read ends with desktop's quiet "+N more" line (`moreRoutines`).
     @ViewBuilder private var moreSections: some View {
-        if let jobs = model.jobs, !jobs.isEmpty {
+        let more = AgentDeskPolicy.moreRoutines(truncated: model.routinesTruncated,
+                                                remaining: model.routinesRemaining)
+        if let jobs = model.jobs, !jobs.isEmpty || more != nil {
             Section {
                 ForEach(jobs) { job in
                     routineRow(job)
+                }
+                if let more {
+                    Text(verbatim: design.text(more.key, arguments: [.number(more.count)]))
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        .accessibilityIdentifier("desk.moreRoutines")
                 }
             } header: {
                 Text(copy("routines"))

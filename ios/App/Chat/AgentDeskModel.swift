@@ -25,6 +25,10 @@ final class AgentDeskModel {
     private enum ScheduleState { case confirmed, unconfirmed, refreshAvailable }
 
     private(set) var jobs: [HostAgentDesk.Job]?
+    /// The host listed only some routines (`truncated`), and how many it
+    /// left out when it says (`remaining`).
+    private(set) var routinesTruncated = false
+    private(set) var routinesRemaining: Int64?
     private(set) var problem: Problem?
     /// Nothing is confirmed until a host read lands, so a failed entry read also offers Refresh.
     private var scheduleState: ScheduleState = .unconfirmed
@@ -167,6 +171,8 @@ final class AgentDeskModel {
             do {
                 guard let schedule = try await read(), !Task.isCancelled else { return }
                 jobs = schedule.jobs
+                routinesTruncated = schedule.truncated
+                routinesRemaining = schedule.remaining
                 scheduleState = .confirmed
                 if clearingProblem { problem = nil }
                 return

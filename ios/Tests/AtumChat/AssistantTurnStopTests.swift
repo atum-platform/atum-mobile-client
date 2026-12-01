@@ -420,6 +420,20 @@ extension AssistantTurnStopTests {
         unresolved.observe(.init(unanswered: "$q1", working: true, hasScheduledWork: true))
         XCTAssertEqual(unresolved.control, .stop(enabled: false), "no exact target: a disabled Stop")
         XCTAssertTrue(unresolved.presentsScheduledStop)
+        XCTAssertTrue(unresolved.targetUnavailable, "the disabled Stop says its target is unavailable")
+        XCTAssertFalse(stop.targetUnavailable, "an exact run is a known target")
+    }
+
+    /// W4-UI-B: only a scheduled run with no exact target reads "Stop target
+    /// unavailable"; a confirmed or settled turn's disabled Stop does not.
+    func testOnlyAnUnresolvedScheduledRunIsATargetUnavailable() throws {
+        var turn = AssistantTurnStop()
+        turn.observe(.init(unanswered: "$q1", working: true))
+        let intent = try XCTUnwrap(turn.beginStop(newRequestID: "r1"))
+        turn.resolve(.stopped, for: intent)
+        XCTAssertEqual(turn.control, .stop(enabled: false))
+        XCTAssertFalse(turn.targetUnavailable)
+        XCTAssertFalse(AssistantTurnStop().targetUnavailable)
     }
 
     func testAScheduledStoppedBandClearsWhenAnUnresolvedRunAppears() throws {
