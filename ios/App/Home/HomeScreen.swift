@@ -501,13 +501,14 @@ struct HomeScreen: View {
     /// ML3: Home's one search per live session (`GlobalChatSearch`); it owns
     /// the field's text, scope, every source query and the shown results.
     @State private var search: HomeSearchController?
-    /// S16: All / Unread / Favourites over the existing sections.
-    @State private var filterSession = ChatRoomListFilterSession()
-    @State private var filterScroll = HomeFilterScrollRequest()
-    @State private var rowVisibility = HomeRowVisibility()
     @State private var openingHitID: ChatSearchEventTarget?
-    /// While the top search field has focus (or a query), the face and the
-    /// pencil step aside for Cancel.
+    /// SRCH1: the full-screen search covers Chats (owner, 1 Dec 2026).
+    @State private var searchPresented = false
+    @State private var searchTab = HomeChatsSearchTab.chats
+    /// Sections opened with "See all", by `HomeChatsSearchSection.key(in:)`.
+    @State private var searchExpanded = Set<String>()
+    /// Rooms opened from search, most recent first (this Home only).
+    @State private var searchOpened = [String]()
     @FocusState private var searchFocused: Bool
     @State private var accountArt: AtumAvatarArt?
     @State private var startChatPresented = false
@@ -545,38 +546,45 @@ struct HomeScreen: View {
     }
 
     @ViewBuilder private var homeBody: some View {
-        // One container, not a `Group`: the bar below must attach once, so
-        // switching between the roster and the no-results page never
-        // rebuilds the header (that would drop the field's keyboard).
         ZStack {
-            if presentation.rows.isEmpty {
-                emptyContent
-            } else if showsNoResults {
-                noSearchResults
-            } else {
-                roster
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // HDR1: the header is a system bar over the roster, not a row above
-        // it, so the rows scroll beneath it under the system soft scroll
-        // edge (`atumDesign`) instead of stopping at a straight cut.
-        .safeAreaBar(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                header
-                if presentation.showsDomainReauthentication {
-                    HomeDomainReauthenticationCard(
-                        design: design,
-                        busy: presentation.domainReauthenticationBusy,
-                        action: actions.reauthenticateDomain
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+            // One container, not a `Group`: the bar below must attach once.
+            ZStack {
+                if presentation.rows.isEmpty {
+                    emptyContent
+                } else {
+                    roster
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // HDR1: the header is a system bar over the roster, not a row above
+            // it, so the rows scroll beneath it under the system soft scroll
+            // edge (`atumDesign`) instead of stopping at a straight cut.
+            .safeAreaBar(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    header
+                    if presentation.showsDomainReauthentication {
+                        HomeDomainReauthenticationCard(
+                            design: design,
+                            busy: presentation.domainReauthenticationBusy,
+                            action: actions.reauthenticateDomain
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                    }
+                }
+            }
+            // The roster keeps its scroll place under the search, unread.
+            .accessibilityHidden(searchPresented)
+            if searchPresented {
+                searchScreen
+                    .transition(.opacity)
+            }
         }
+        .motion(.quick, value: searchPresented)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        // The search is full screen: the root tab bar steps aside for its own.
+        .toolbarVisibility(searchPresented ? .hidden : .automatic, for: .tabBar)
         .sheet(isPresented: $startChatPresented) {
             HomeStartChatSheet(design: design,
                                rows: presentation.rows,
@@ -674,6 +682,15 @@ struct HomeScreen: View {
         .onChange(of: dismissPresentationRequest) { _, _ in
             pendingDeleteRoomID = nil
             startChatPresented = false
+            // A routed chat (a notification) returns to Chats, not to an old search.
+            if searchPresented { endSearch() }
+        }
+        // A new query starts with every section collapsed again.
+        .onChange(of: query) { _, _ in searchExpanded = [] }
+        .onChange(of: searchTab) { old, new in
+            if let scope = search.flatMap({ HomeChatsSearchPolicy.scopeAfterLeaving(old, to: new, scope: $0.scope) }) {
+                search?.select(scope)
+            }
         }
         .confirmationDialog(pendingExit.map { exitText($0.action, delete: "src.matrix.chat-copy.copies.deleteChatTitle",
                                                         leave: "src.matrix.chat-copy.copies.leaveTitle") } ?? "",
@@ -775,21 +792,15 @@ struct HomeScreen: View {
     }
     /// Home's one header row, in place of a navigation bar and its title (no
     /// screen titles on the phone, owner 29 Nov 2026; no bell, desktop
-    /// 783600a7: the account face carries what waits). Left to right (desktop
-    /// keeps the search at the top centre): the account face (44 circle) leading, the Kit search
-    /// field in the middle, the roster filter's glass funnel (44) beside it,
-    /// the glass plus (44) trailing. While searching, Cancel replaces the face
-    /// and the plus; the funnel stays. At accessibility sizes the face and plus
-    /// sit on their own row above the field and the funnel.
-    ///
-    /// The field is one stable child of its row in every state: only the
-    /// controls around it come and go. Rebuilding it on focus (an `if` that
-    /// swapped whole rows) dropped the keyboard the moment the field was
-    /// tapped (HomeShellUITests' search test caught it on the simulator).
+    /// 783600a7: the account face carries what waits). Left to right: the
+    /// account face (44 circle), the Kit search capsule, the glass plus (44).
+    /// SRCH1 (owner, 1 Dec 2026): the roster filter funnel is gone, and the
+    /// capsule opens the full-screen search instead of searching in place.
+    /// At accessibility sizes the face and plus sit on their own row above it.
     private var header: some View {
         let accessible = dynamicTypeSize.isAccessibilitySize
         return VStack(spacing: 8) {
-            if accessible && !searching {
+            if accessible {
                 HStack(spacing: 10) {
                     accountButton
                     Spacer(minLength: 0)
@@ -797,22 +808,9 @@ struct HomeScreen: View {
                 }
             }
             HStack(spacing: 10) {
-                if !accessible && !searching { accountButton }
-                searchField
-                // Desktop #190: search, then the roster filter, then the
-                // plus. It stays beside the field while searching, so the
-                // private scope is chosen there before typing.
-                filterButton
-                if searching {
-                    Button(copy(.cancel)) { endSearch() }
-                        .buttonStyle(.plain)
-                        .font(.body)
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("home.search.cancel")
-                } else if !accessible {
-                    createButton
-                }
+                if !accessible { accountButton }
+                searchTrigger
+                if !accessible { createButton }
             }
         }
         .phoneRootHeaderInsets(atum.kit)
@@ -820,36 +818,30 @@ struct HomeScreen: View {
         // over the scrolled roster. The system scroll edge fades the rows.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
-        .motion(.quick, value: searching)
     }
 
-    private var searching: Bool { searchFocused || !query.isEmpty || scope == .deviceOnly }
-
-    /// S2 and S16 in desktop #190's one funnel menu: the list filter while
-    /// not searching (search looks through every chat), and "Search in"
-    /// whenever this session offers private search, with or without rows.
-    private var filterMenu: ChatRoomListFilterMenu {
-        ChatRoomListFilterMenu(selection: filterSession.effective(in: availableFilters),
-                               available: availableFilters,
-                               offersListFilter: !searching && !presentation.rows.isEmpty,
-                               searchScope: search?.offersDeviceScope == true ? scope : nil)
-    }
-
-    private var filterButton: some View {
-        HomeRosterFilterButton(design: design, menu: filterMenu, selectFilter: selectFilter,
-                               selectScope: selectSearchScope)
-    }
-
-    /// The controller clears the field before anything is typed in the new
-    /// scope (#119's `select`, which also fences the old scope's input). The
-    /// new scope is then searched by typing, so the field takes focus after
-    /// either change. Without it, Plain chats after a submitted private
-    /// search (field unfocused, query cleared) would end the search session
-    /// (review r1).
-    private func selectSearchScope(_ next: GlobalChatSearchScope) {
-        guard let search else { return }
-        search.select(next)
-        searchFocused = true
+    /// The Kit search capsule as a button: the magnifier and "Search", spoken
+    /// as "Search everything" (desktop's aria-label). It opens the search.
+    private var searchTrigger: some View {
+        Button(action: beginSearch) {
+            HStack(spacing: atum.kit.space(.s2)) {
+                Image(atum.symbol(.search))
+                    .font(.callout.weight(.light))
+                    .accessibilityHidden(true)
+                Text(verbatim: copy(.searchPlaceholder))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.body)
+            .foregroundStyle(atum.color(.muted, scheme: scheme))
+            .padding(.horizontal, atum.kit.space(.s3))
+            .frame(maxWidth: .infinity, minHeight: atum.kit.phoneControlHeight(.regular))
+            .background(atum.kitColor(.fillQuiet, scheme: scheme), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(copy(.search))
+        .accessibilityIdentifier("home.search.open")
     }
 
     /// The field's text belongs to the search controller (its input token
@@ -861,16 +853,28 @@ struct HomeScreen: View {
     /// never filters the roster or Team Space channels.
     private var rosterQuery: String { scope == .plain ? query : "" }
 
-    private var searchField: some View {
-        HomeSearchField(query: search?.text ?? .constant(""),
-                        prompt: scope == .deviceOnly ? searchWords.text(.phonePrivatePlaceholder)
-                            : copy(.searchPlaceholder),
-                        label: copy(.search), focused: $searchFocused)
+    private func beginSearch() {
+        searchTab = .chats
+        searchExpanded = []
+        searchPresented = true
     }
 
+    /// Close (X): the controller goes back to plain with the field cleared
+    /// and device work stopped; the next search opens on Chats.
     private func endSearch() {
         search?.dismiss()
         searchFocused = false
+        searchPresented = false
+        searchExpanded = []
+    }
+
+    /// The controller clears the field before anything is typed in the new
+    /// scope (#119's `select`, which also fences the old scope's input), and
+    /// the field takes focus so the new scope is searched by typing.
+    private func selectSearchScope(_ next: GlobalChatSearchScope) {
+        guard let search else { return }
+        search.select(next)
+        searchFocused = true
     }
 
     private var searchWords: HomeSearchWords { HomeSearchWords(design: design) }
@@ -926,48 +930,16 @@ struct HomeScreen: View {
         actions.hasCreationActions || presentation.rows.contains { !$0.isInvitation && $0.canOpen }
     }
 
-    /// The roster's own matches. The device-only scope shows no roster.
+    /// The roster, without the old rooms an upgrade replaced. SRCH1 took
+    /// the S16 list filter out with the funnel (owner, 1 Dec 2026): the
+    /// roster is always every chat, and search lives in its own screen.
     private var filteredRows: [HomeRow] {
-        guard scope == .plain else { return [] }
-        let locale = Locale(identifier: design.locale)
-        let needle = HomeSearch.normalize(rosterQuery, locale: locale)
-        guard !needle.isEmpty else {
-            let hidden = presentation.hiddenUpgradePredecessors
-            return hidden.isEmpty ? presentation.rows : presentation.rows.filter { !hidden.contains($0.roomID) }
-        }
-        return presentation.rows.filter {
-            HomeSearch.normalize($0.name, locale: locale).contains(needle)
-                || PersonHandleText.matches($0.handle, needle: needle)
-        }
+        let hidden = presentation.hiddenUpgradePredecessors
+        return hidden.isEmpty ? presentation.rows : presentation.rows.filter { !hidden.contains($0.roomID) }
     }
 
-    /// The assistant and chat sections, each in its existing order. While
-    /// not searching the S16 filter applies section by section; search
-    /// always looks through every chat (Element X hides its filters too).
-    private var rosterSections: [ChatRoomListSection<HomeRow>] {
-        let sections = [ChatRoomListSection(id: "assistants", rows: filteredRows.filter { $0.kind.isAssistant }),
-                        ChatRoomListSection(id: "chats", rows: filteredRows.filter { !$0.kind.isAssistant })]
-        guard !searching else { return sections }
-        return filterSession.sections(sections, available: availableFilters, row: \.filterRow)
-    }
-
-    private var assistantRows: [HomeRow] { rosterSections[0].rows }
-    private var chatRows: [HomeRow] { rosterSections[1].rows }
-
-    // MARK: S16 list filters
-
-    /// Computed on the unfiltered roster, before any text, so a filter with
-    /// nothing in it is unavailable and a stale choice reads as All.
-    private var availableFilters: [ChatRoomListFilter] {
-        ChatRoomListFilter.available(in: presentation.rows.map(\.filterRow))
-    }
-
-    private func selectFilter(_ filter: ChatRoomListFilter) {
-        let order = presentation.rows.filter(\.kind.isAssistant) + presentation.rows.filter { !$0.kind.isAssistant }
-        let anchor = rowVisibility.first(in: order.map(\.id))
-        let scroll = filterSession.select(filter, available: availableFilters, visibleAnchor: anchor)
-        filterScroll = HomeFilterScrollRequest(token: filterScroll.token &+ 1, scroll: scroll)
-    }
+    private var assistantRows: [HomeRow] { filteredRows.filter { $0.kind.isAssistant } }
+    private var chatRows: [HomeRow] { filteredRows.filter { !$0.kind.isAssistant } }
 
     /// An active agent whose room has not arrived yet. Its row appears once,
     /// requests a roster/sync refresh, and asks again on every foreground
@@ -991,27 +963,13 @@ struct HomeScreen: View {
                             .id(topID)
                     }
 
-                    // Desktop draws the search's People, Channels, Messages
-                    // and Files above the roster's own matches
-                    // (`data-matrix-global-search-results`).
-                    globalResults(isTop: !presentation.showsNotificationPrompt, now: clock.date)
                     section(copy(.assistants), id: "assistants", rows: assistantRows, now: clock.date,
-                            isTop: !presentation.showsNotificationPrompt && !showsGlobalResults)
+                            isTop: !presentation.showsNotificationPrompt)
                     // Desktop parity: the roster labels its second block
                     // "Chats" too. Without it apps and people read as more
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
                     section(copy(.chats), id: "chats", rows: chatRows, now: clock.date,
-                            isTop: !presentation.showsNotificationPrompt && !showsGlobalResults
-                                && assistantRows.isEmpty)
-                    // M1: one quiet coverage line at the foot of a finished search.
-                    if let coverage = search?.shown.coverage {
-                        HomeSearchCoverageLine(design: design, line: coverage)
-                            .padding(.vertical, atum.kit.space(.s4))
-                            .listRowInsets(EdgeInsets(top: 0, leading: atum.kit.space(.s5), bottom: 0,
-                                                      trailing: atum.kit.space(.s5)))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
+                            isTop: !presentation.showsNotificationPrompt && assistantRows.isEmpty)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -1032,18 +990,6 @@ struct HomeScreen: View {
                         proxy.scrollTo(topID, anchor: .top)
                     } else {
                         withAnimation { proxy.scrollTo(topID, anchor: .top) }
-                    }
-                }
-                // S16: a filter starts at its top; All returns to the row
-                // that was at the top of the unfiltered list.
-                .onChange(of: filterScroll) { _, request in
-                    // After the filtered rows have been laid out.
-                    DispatchQueue.main.async {
-                        switch request.scroll {
-                        case .none: break
-                        case .top: proxy.scrollTo(topID, anchor: .top)
-                        case let .restore(rowID): proxy.scrollTo(rowID, anchor: .top)
-                        }
                     }
                 }
             }
@@ -1079,7 +1025,7 @@ struct HomeScreen: View {
         }
     }
 
-    private func rowButton(_ row: HomeRow, now: Date) -> some View {
+    private func rowButton(_ row: HomeRow, now: Date, fromSearch: Bool = false) -> some View {
         decoratedRow(Button {
             guard row.canOpen else { return }
             if row.isInvitation, let joinInvitation = actions.joinInvitation {
@@ -1096,27 +1042,25 @@ struct HomeScreen: View {
             } else if row.isFounderDraft {
                 founderDraftPresented = true
             } else {
+                if fromSearch { recordOpenedFromSearch(row.roomID) }
                 actions.openRoom(row.roomID)
             }
         } label: {
-            rowView(row, now: now)
+            rowView(row, now: now, searching: fromSearch)
         }
         .disabled(!row.canOpen || (row.isInvitation && joiningRoomID != nil)), row: row)
     }
 
-    private func rowView(_ row: HomeRow, now: Date) -> some View {
+    private func rowView(_ row: HomeRow, now: Date, searching: Bool) -> some View {
         HomeRowView(design: design, row: row, now: now,
                     loadMatrixThumbnail: actions.loadMatrixThumbnail,
                     isJoining: joiningRoomID == row.roomID,
-                    isSearching: !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    isSearching: searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .requestingHandles(row.partnerUserID.map { [$0] } ?? [], from: actions.handles)
     }
 
     private func decoratedRow<Content: View>(_ content: Content, row: HomeRow) -> some View {
         content
-        // S16's All anchor: which rows are on screen, without redrawing.
-        .onAppear { rowVisibility.visible.insert(row.id) }
-        .onDisappear { rowVisibility.visible.remove(row.id) }
         .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
         .listRowBackground(Color.clear)
         .listRowSeparatorTint(atum.color(.frame, scheme: scheme))
@@ -1197,7 +1141,7 @@ struct HomeScreen: View {
         }
     }
 
-    // MARK: Home search (desktop roster global search; ML3 S1/S2, mockup M1)
+    // MARK: SRCH1 full-screen search (ML3 S1/S2 engine, mockup M1 results)
 
     private var shown: HomeSearchShown { search?.shown ?? .empty }
 
@@ -1217,108 +1161,270 @@ struct HomeScreen: View {
     /// query until every source has answered, debounce included.
     private var globalSearching: Bool { search?.isPending ?? false }
 
-    private var globalSections: [HomeGlobalSearchSection] {
-        HomeGlobalSearchPolicy.sections(people: shownPeople.count, channels: shownChannels.count,
-                                        messages: shown.messages.count, files: shown.files.count)
+    private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var searchLocale: Locale { Locale(identifier: design.locale) }
+
+    /// The search layer over Chats: the field and its close button at the
+    /// top, the selected tab's results, and the floating tab bar the results
+    /// scroll under. Opening a chat pushes it over the search, so Back comes
+    /// back here; Close returns to the roster where it was.
+    private var searchScreen: some View {
+        VStack(spacing: 0) {
+            searchHeaderRow
+            TimelineView(.periodic(from: .now, by: 60)) { clock in
+                List {
+                    switch searchTab {
+                    case .chats: chatsTab(now: clock.date)
+                    case .assistants, .apps: rosterTab(searchTab, now: clock.date)
+                    case .messages: messagesTab(now: clock.date)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.immediately)
+                .background(atum.color(.ground, scheme: scheme))
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    HomeChatsSearchTabBar(design: design, tabs: HomeChatsSearchTab.allCases,
+                                          selection: $searchTab, title: tabTitle)
+                }
+                .accessibilityIdentifier("home.list")
+            }
+        }
+        .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+        // After the layer is in the hierarchy, so the field can take focus.
+        .onAppear { DispatchQueue.main.async { searchFocused = true } }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home.search.screen")
     }
 
-    /// While searching or showing anything found, the list stays instead of
-    /// "No results" (desktop: `!externalSearching && totalResultCount === 0`).
-    private var showsGlobalResults: Bool { globalSearching || !globalSections.isEmpty }
+    /// The Kit search field and the glass close button (44) beside it.
+    private var searchHeaderRow: some View {
+        HStack(spacing: atum.kit.space(.s2)) {
+            HomeSearchField(query: search?.text ?? .constant(""),
+                            prompt: scope == .deviceOnly ? searchWords.text(.phonePrivatePlaceholder)
+                                : copy(.searchPlaceholder),
+                            label: copy(.search), focused: $searchFocused)
+            Button(action: endSearch) {
+                // A text style, held to the 44 pt glass circle it sits in (as the plus).
+                Image(atum.symbol(.close))
+                    .font(.title3.weight(.light))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(atum.color(.ink, scheme: scheme))
+            .modifier(LiveGlass(design: design, radius: 22))
+            .accessibilityLabel(copy(.closeSearch))
+            .accessibilityIdentifier("home.search.close")
+        }
+        .padding(.horizontal, atum.kit.space(.s4))
+        .padding(.top, 2)
+        .padding(.bottom, atum.kit.space(.s2))
+        .background(atum.color(.ground, scheme: scheme))
+    }
 
-    /// Plain: desktop's rule, the roster's own matches included. Device: only
-    /// once a private search has finished with nothing (M1 decision 6).
-    private var showsNoResults: Bool {
-        switch scope {
-        case .plain:
-            HomeGlobalSearchPolicy.showsNoResults(searching: globalSearching, globalCount: globalSections.count,
-                                                  rosterCount: filteredRows.count)
-        case .deviceOnly:
-            !globalSearching && shown.coverage != nil && shown.messages.isEmpty
+    private func tabTitle(_ tab: HomeChatsSearchTab) -> String {
+        switch tab {
+        case .chats: copy(.chats)
+        case .assistants: copy(.assistants)
+        case .apps: copy(.apps)
+        case .messages: copy(.messages)
         }
     }
 
-    /// The whole global search block, top to bottom: "Searching…", then
-    /// People, Channels, Messages and Files. The first thing drawn is the
-    /// list's top, so a scroll-to-top lands on it.
-    @ViewBuilder private func globalResults(isTop: Bool, now: Date) -> some View {
+    /// Chats. Empty field: the faces row (favourites, then recent activity)
+    /// and Recent chats. Typing: the roster's matches, then People and
+    /// Channels and teams (desktop's global search block), each collapsed to
+    /// three with "See all" when more than one has something.
+    @ViewBuilder private func chatsTab(now: Date) -> some View {
+        if !hasQuery {
+            let faces = HomeChatsSearchPolicy.faces(filteredRows)
+            if !faces.isEmpty {
+                HomeChatsSearchFaces(design: design, rows: faces,
+                                     loadMatrixThumbnail: actions.loadMatrixThumbnail, open: openFace)
+                    .padding(.vertical, atum.kit.space(.s2))
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            let recents = HomeChatsSearchPolicy.recents(filteredRows, opened: searchOpened,
+                                                        excluding: Set(faces.map(\.id)))
+            rosterSection(copy(.recentChats), section: .recent, rows: recents, collapses: false, now: now)
+        } else {
+            searchingLine
+            let matches = HomeChatsSearchPolicy.matches(filteredRows, query: rosterQuery, locale: searchLocale)
+            let people = shownPeople
+            let channels = shownChannels
+            let collapses = HomeChatsSearchPolicy.collapses(
+                sectionCount: [matches.count, people.count, channels.count].filter { $0 > 0 }.count)
+            rosterSection(copy(.chats), section: .chats, rows: matches, collapses: collapses, now: now)
+            peopleResults(people, collapses: collapses)
+            channelResults(channels, collapses: collapses)
+            if !globalSearching, matches.isEmpty, people.isEmpty, channels.isEmpty {
+                noResultsRow(coverage: nil)
+            }
+        }
+    }
+
+    /// Assistants or Apps: every one while the field is empty (an app not
+    /// started yet included), the roster's matches while typing.
+    @ViewBuilder private func rosterTab(_ tab: HomeChatsSearchTab, now: Date) -> some View {
+        let all = HomeChatsSearchPolicy.rows(filteredRows, in: tab)
+        let rows = hasQuery ? HomeChatsSearchPolicy.matches(all, query: rosterQuery, locale: searchLocale) : all
+        rosterSection(tabTitle(tab), section: tab == .apps ? .apps : .assistants, rows: rows,
+                      collapses: false, now: now)
+        if hasQuery, rows.isEmpty { noResultsRow(coverage: nil) }
+    }
+
+    /// Messages: the Plain chats / Private · This device scope (it lived in
+    /// the funnel until SRCH1) on top, then hits grouped by chat, Files, and
+    /// the one coverage line of a finished search.
+    @ViewBuilder private func messagesTab(now: Date) -> some View {
+        if search?.offersDeviceScope == true { scopePicker }
+        if hasQuery {
+            searchingLine
+            let files = shown.files
+            let collapses = HomeChatsSearchPolicy.collapses(
+                sectionCount: [shown.messages.count, files.count].filter { $0 > 0 }.count)
+            messageResults(collapses: collapses, now: now)
+            eventResults(.files, results: files, collapses: collapses)
+            if let coverage = shown.coverage {
+                if shown.messages.isEmpty, files.isEmpty {
+                    noResultsRow(coverage: coverage)
+                } else {
+                    HomeSearchCoverageLine(design: design, line: coverage)
+                        .padding(.vertical, atum.kit.space(.s4))
+                        .listRowInsets(EdgeInsets(top: 0, leading: atum.kit.space(.s5), bottom: 0,
+                                                  trailing: atum.kit.space(.s5)))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
+        }
+    }
+
+    /// S2's scope as a native segmented choice. Choosing clears the field
+    /// before anything is typed in the new scope and focuses it.
+    private var scopePicker: some View {
+        Picker(selection: Binding(get: { scope }, set: selectSearchScope)) {
+            Text(verbatim: searchWords.text(.plain)).tag(GlobalChatSearchScope.plain)
+            Text(verbatim: searchWords.text(.device)).tag(GlobalChatSearchScope.deviceOnly)
+        } label: {
+            Text(verbatim: searchWords.text(.searchIn))
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("home.search.scope")
+        .padding(.vertical, atum.kit.space(.s2))
+        .listRowInsets(EdgeInsets(top: 0, leading: atum.kit.space(.s4), bottom: 0, trailing: atum.kit.space(.s4)))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private var searchingLine: some View {
         if globalSearching {
             Text(verbatim: copy(.searching))
                 .font(.footnote)
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, isTop ? 6 : 12)
+                .padding(.top, atum.kit.space(.s2))
                 .accessibilityIdentifier("home.people.searching")
-                .id(isTop ? topID : "home.people.searching")
                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
         }
-        let sections = globalSections
-        let firstIsTop = isTop && !globalSearching
-        ForEach(sections, id: \.self) { section in
-            let headerIsTop = firstIsTop && section == sections.first
-            switch section {
-            case .people: peopleResults(headerIsTop: headerIsTop)
-            case .channels: channelResults(headerIsTop: headerIsTop)
-            case .messages: messageResults(headerIsTop: headerIsTop, now: now)
-            case .files: eventResults(.files, results: shown.files, headerIsTop: headerIsTop)
+    }
+
+    /// The items a section draws now and whether it offers "See all".
+    private func visibleItems<Item>(_ items: [Item], section: HomeChatsSearchSection,
+                                    collapses: Bool) -> (shown: [Item], seeAll: Bool) {
+        HomeChatsSearchPolicy.visible(items, collapses: collapses,
+                                      expanded: searchExpanded.contains(section.key(in: searchTab)))
+    }
+
+    private func sectionHeader(_ title: String, section: HomeChatsSearchSection, seeAll: Bool) -> some View {
+        let key = section.key(in: searchTab)
+        var expand: (() -> Void)?
+        if seeAll { expand = { _ = searchExpanded.insert(key) } }
+        return HomeChatsSearchSectionHeader(design: design, title: title, id: section.rawValue,
+                                            seeAllTitle: seeAll ? copy(.seeAll) : nil, seeAll: expand)
+            .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 16))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private func rosterSection(_ title: String, section: HomeChatsSearchSection, rows: [HomeRow],
+                                            collapses: Bool, now: Date) -> some View {
+        if !rows.isEmpty {
+            let visible = visibleItems(rows, section: section, collapses: collapses)
+            sectionHeader(title, section: section, seeAll: visible.seeAll)
+            ForEach(visible.shown) { row in
+                rowButton(row, now: now, fromSearch: true)
             }
         }
     }
 
-    private func searchHeader(_ title: String, id: String, isTop: Bool) -> some View {
-        Text(verbatim: title)
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(atum.color(.muted, scheme: scheme))
-            .textCase(nil)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, isTop ? 6 : 12)
-            .padding(.bottom, 2)
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("home.section.\(id)")
-            .id(isTop ? topID : "home.header.\(id)")
-            .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+    private func openFace(_ row: HomeRow) {
+        recordOpenedFromSearch(row.roomID)
+        actions.openRoom(row.roomID)
     }
 
-    @ViewBuilder private func channelResults(headerIsTop: Bool) -> some View {
-        searchHeader(copy(.channels), id: "channels", isTop: headerIsTop)
-        ForEach(shownChannels) { channel in
-            // Desktop selects the room; a Team Space room opens in Team Space.
-            Button { actions.openRoom(channel.roomID) } label: {
-                HomeSearchChannelRow(design: design, channel: channel)
+    private func recordOpenedFromSearch(_ roomID: String) {
+        searchOpened = HomeChatsSearchPolicy.recordOpened(roomID, in: searchOpened)
+    }
+
+    /// A result that opened outside Chats (a Team Space channel or company
+    /// message) ends the search; a chat pushed over it leaves it for Back.
+    private func searchOpenSettled() {
+        if router.selectedTab != .home { endSearch() }
+    }
+
+    @ViewBuilder private func channelResults(_ channels: [HomeSearchChannel], collapses: Bool) -> some View {
+        if !channels.isEmpty {
+            let visible = visibleItems(channels, section: .channels, collapses: collapses)
+            sectionHeader(copy(.channels), section: .channels, seeAll: visible.seeAll)
+            ForEach(visible.shown) { channel in
+                // Desktop selects the room; a Team Space room opens in Team Space.
+                Button {
+                    actions.openRoom(channel.roomID)
+                    searchOpenSettled()
+                } label: {
+                    HomeSearchChannelRow(design: design, channel: channel)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.channels.\(channel.roomID)")
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("home.channels.\(channel.roomID)")
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
         }
     }
 
     /// M1: Messages, one card per chat, newest hit first; personal, company
     /// and device hits share one shape. The roster's name and face win.
-    @ViewBuilder private func messageResults(headerIsTop: Bool, now: Date) -> some View {
-        searchHeader(copy(.messages), id: "messages", isTop: headerIsTop)
-        ForEach(shown.messages) { group in
-            let row = presentation.rows.first { $0.roomID == group.roomID && !$0.isInvitation }
-            let name = row?.name ?? group.hits.first?.roomName ?? ""
-            HomeMessageGroupCard(design: design, group: group, roomName: name, query: query,
-                                 time: { HomeTimeText.text(date: Date(timeIntervalSince1970: TimeInterval($0) / 1000),
-                                                           now: now, design: design) },
-                                 disabled: openingHitID != nil, open: openHit) {
-                if let row {
-                    HomeAvatar(row: row, size: 24, loadMatrixThumbnail: actions.loadMatrixThumbnail)
-                } else {
-                    AtumAvatar(kind: .group, name: name, size: 24)
+    @ViewBuilder private func messageResults(collapses: Bool, now: Date) -> some View {
+        if !shown.messages.isEmpty {
+            let visible = visibleItems(shown.messages, section: .messages, collapses: collapses)
+            sectionHeader(copy(.messages), section: .messages, seeAll: visible.seeAll)
+            ForEach(visible.shown) { group in
+                let row = presentation.rows.first { $0.roomID == group.roomID && !$0.isInvitation }
+                let name = row?.name ?? group.hits.first?.roomName ?? ""
+                HomeMessageGroupCard(design: design, group: group, roomName: name, query: query,
+                                     time: { HomeTimeText.text(date: Date(timeIntervalSince1970: TimeInterval($0) / 1000),
+                                                               now: now, design: design) },
+                                     disabled: openingHitID != nil, open: openHit) {
+                    if let row {
+                        HomeAvatar(row: row, size: 24, loadMatrixThumbnail: actions.loadMatrixThumbnail)
+                    } else {
+                        AtumAvatar(kind: .group, name: name, size: 24)
+                    }
                 }
+                .listRowInsets(EdgeInsets(top: atum.kit.space(.s1), leading: atum.kit.space(.s4),
+                                          bottom: atum.kit.space(.s1), trailing: atum.kit.space(.s4)))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            .listRowInsets(EdgeInsets(top: atum.kit.space(.s1), leading: atum.kit.space(.s4),
-                                      bottom: atum.kit.space(.s1), trailing: atum.kit.space(.s4)))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
         }
     }
 
@@ -1342,7 +1448,10 @@ struct HomeScreen: View {
                 opened = false
             }
             openingHitID = nil
-            if !opened, search.isCurrent(generation) {
+            if opened {
+                recordOpenedFromSearch(hit.target.roomID)
+                searchOpenSettled()
+            } else if search.isCurrent(generation) {
                 actionFailure &+= 1
                 AccessibilityNotification.Announcement(copy(.errorGeneric)).post()
             }
@@ -1350,18 +1459,22 @@ struct HomeScreen: View {
     }
 
     @ViewBuilder private func eventResults(_ section: HomeGlobalSearchSection, results: [CompanySearchResult],
-                                           headerIsTop: Bool) -> some View {
-        searchHeader(copy(section == .files ? .files : .messages), id: section.rawValue, isTop: headerIsTop)
-        ForEach(results) { result in
-            Button { openResult(result) } label: {
-                HomeSearchEventRow(design: design, result: result, section: section)
+                                           collapses: Bool) -> some View {
+        if !results.isEmpty {
+            let kind: HomeChatsSearchSection = section == .files ? .files : .messages
+            let visible = visibleItems(results, section: kind, collapses: collapses)
+            sectionHeader(copy(section == .files ? .files : .messages), section: kind, seeAll: visible.seeAll)
+            ForEach(visible.shown) { result in
+                Button { openResult(result) } label: {
+                    HomeSearchEventRow(design: design, result: result, section: section)
+                }
+                .buttonStyle(.plain)
+                .disabled(openingResultID != nil)
+                .accessibilityIdentifier("home.\(section.rawValue).\(result.eventID)")
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            .buttonStyle(.plain)
-            .disabled(openingResultID != nil)
-            .accessibilityIdentifier("home.\(section.rawValue).\(result.eventID)")
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
         }
     }
 
@@ -1375,18 +1488,20 @@ struct HomeScreen: View {
         Task { @MainActor in
             let opened = await global.open(result, navigation) { search.isCurrent(generation) }
             openingResultID = nil
-            if !opened, search.isCurrent(generation) {
+            if opened {
+                searchOpenSettled()
+            } else if search.isCurrent(generation) {
                 actionFailure &+= 1
                 AccessibilityNotification.Announcement(copy(.errorGeneric)).post()
             }
         }
     }
 
-    @ViewBuilder private func peopleResults(headerIsTop: Bool) -> some View {
-        let people = shownPeople
+    @ViewBuilder private func peopleResults(_ people: [HomeGroupCandidate], collapses: Bool) -> some View {
         if !people.isEmpty {
-            searchHeader(copy(.people), id: "people", isTop: headerIsTop)
-            ForEach(people) { person in
+            let visible = visibleItems(people, section: .people, collapses: collapses)
+            sectionHeader(copy(.people), section: .people, seeAll: visible.seeAll)
+            ForEach(visible.shown) { person in
                 Button { openPerson(person) } label: {
                     HomeDiscoveryPersonRow(design: design, person: person,
                                            load: actions.peopleDiscovery?.loadMatrixThumbnail,
@@ -1414,6 +1529,7 @@ struct HomeScreen: View {
             let result = await discovery.open(person.id)
             openingPersonID = nil
             if case let .openRoom(roomID) = result {
+                recordOpenedFromSearch(roomID)
                 actions.openRoom(roomID)
             } else {
                 actionFailure &+= 1
@@ -1424,17 +1540,21 @@ struct HomeScreen: View {
 
     /// M1 decision 6: one line, one hint, and the coverage line again so the
     /// person knows what was searched.
-    private var noSearchResults: some View {
+    private func noResultsRow(coverage: ChatSearchCoverageLine?) -> some View {
         ContentUnavailableView {
             Label(copy(.emptySearch), image: atum.symbol(.search))
         } description: {
             Text(copy(.emptySearchHint))
         } actions: {
-            if let coverage = shown.coverage {
+            if let coverage {
                 HomeSearchCoverageLine(design: design, line: coverage)
             }
         }
         .foregroundStyle(atum.color(.soft, scheme: scheme))
+        .padding(.top, atum.kit.space(.s6))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .accessibilityIdentifier("home.search.empty")
     }
 
     private func copy(_ key: HomeCopyKey, _ arguments: [AtumCopy.Argument] = []) -> String {
@@ -1470,24 +1590,6 @@ enum HomePeopleSearchPolicy {
             person.kind == .person && !hasDirectChat(person.id) && seen.insert(person.id).inserted
         }
     }
-}
-
-/// S16: which roster rows are on screen, for the All anchor. A plain
-/// reference so a row appearing during a scroll redraws nothing.
-@MainActor
-final class HomeRowVisibility {
-    var visible = Set<String>()
-
-    /// The first row, in list order, that is on screen now.
-    func first(in order: [String]) -> String? {
-        order.first(where: visible.contains)
-    }
-}
-
-/// One S16 scroll after a filter change; the token makes a repeat distinct.
-struct HomeFilterScrollRequest: Equatable {
-    var token = 0
-    var scroll: ChatRoomListFilterSession.Scroll = .none
 }
 
 extension HomeRow {
@@ -3306,6 +3408,12 @@ private enum HomeCopyKey: String {
     case channels = "desktop.atum.roster.channels"
     case messages = "desktop.atum.roster.messages"
     case files = "desktop.atum.roster.files"
+    /// SRCH1's full-screen search: its Apps tab, Recent chats, See all and
+    /// the close button's spoken name, all from the pinned export.
+    case apps = "desktop.atum.roster.apps"
+    case recentChats = "src.matrix.group-picker-copy.copies.recent"
+    case seeAll = "src.matrix.person-info-copy.copy.seeAll"
+    case closeSearch = "src.matrix.chat-search-copy.copies.close"
     case loadFailed = "desktop.atum.roster.loadFailed"
     case retry = "src.matrix.chat-copy.copies.retry"
     case offline = "src.matrix.chat-copy.copies.errorOffline"
