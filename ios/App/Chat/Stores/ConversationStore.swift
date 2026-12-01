@@ -207,6 +207,14 @@ final class LiveConversationStore: ConversationStore {
     /// The room's agent or bot users; the environment uses it for faces and
     /// the transient-line rule.
     private(set) var agentUserIDs: Set<String>
+    /// Desktop `matrixLatestAnswerFallback(messages, roomAgent.userId)`
+    /// (`app.tsx` :4142): the fallback that answered the room's assistant's
+    /// latest reply, for the composer chip's warning. Nil in a room without
+    /// exactly one assistant, and once a later reply came from the plan.
+    var latestAnswerFallback: ChatSubscriptionFallback? {
+        guard agentUserIDs.count == 1 else { return nil }
+        return ChatSubscriptionFallback.latestAnswer(snapshot.rows.lazy.map(\.item), agent: agentUserIDs.first)
+    }
     /// The owner's activity switch (§9.1); changes while the chat is open.
     private(set) var shareActivity: Bool
 

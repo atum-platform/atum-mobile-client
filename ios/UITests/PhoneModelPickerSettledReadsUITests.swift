@@ -7,7 +7,9 @@ import XCTest
 ///
 /// - A failed ChatGPT relay read shows its own line with Try again; the saved
 ///   ChatGPT row alone carries the failed words, ChatGPT gets no Work hand-off,
-///   the other sources settle quietly and Claude's Work models hand off to the Mac.
+///   the other sources settle quietly, and Claude's Work models are listed
+///   read-only, each saying why in desktop's words (`planReadReason`), with no
+///   "Works in Work for now" line (desktop docs/work-subscriptions.md:139).
 /// - A failed destination readback shows its own line with Try again above
 ///   the models; Atum's line-up and the ChatGPT catalog stay visible but
 ///   read-only and unchecked.
@@ -20,20 +22,23 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
         let modelsFailed: String
         let destinationFailed: String
         let retry: String
+        let modelsUnavailable: String
+        /// Never shown on a relay plan any more (relay-honest r2).
         let inWork: String
-        let needsMac: String
     }
 
-    /// The pinned words each line must show (`model-picker-copy.ts`, `connections/copy.ts`).
+    /// The pinned words each line must show (`model-picker-copy.ts`, `mobile-copy.ts`).
     private static let words: [String: Words] = [
         "en": Words(modelsFailed: "Couldn’t load this connection’s models.",
                     destinationFailed: "Couldn’t choose this model for this assistant right now.",
-                    retry: "Try again", inWork: "Works in Work for now",
-                    needsMac: "Open Atum on your Mac to connect."),
+                    retry: "Try again",
+                    modelsUnavailable: "Couldn’t reach this assistant’s connections. Check Connections and try again.",
+                    inWork: "Works in Work for now"),
         "vi": Words(modelsFailed: "Chưa tải được danh sách mô hình của kết nối này.",
                     destinationFailed: "Chưa chọn được mô hình cho trợ lý này lúc này.",
-                    retry: "Thử lại", inWork: "Hiện chỉ dùng trong Work",
-                    needsMac: "Mở Atum trên máy Mac để kết nối."),
+                    retry: "Thử lại",
+                    modelsUnavailable: "Chưa kết nối được tới các kết nối của trợ lý. Bạn kiểm tra Kết nối rồi thử lại nhé.",
+                    inWork: "Hiện chỉ dùng trong Work"),
     ]
 
     private var locale: String { ProcessInfo.processInfo.environment["ATUM_PICKER_LOCALE"] == "en" ? "en" : "vi" }
@@ -45,7 +50,7 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
     }
 
     @MainActor
-    func testAFailedChatGPTReadShowsItsLineAndTryAgainAndClaudeHandsOffToTheMac() {
+    func testAFailedChatGPTReadShowsItsLineAndTryAgainAndClaudeSaysWhyItIsReadOnly() {
         let expected = Self.words[locale]!
         let app = openPicker(reads: "chatgpt-failed")
 
@@ -68,20 +73,19 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
         retry.tap()
         XCTAssertTrue(element(app, "phone.model.status.chatGPT.retry").waitForExistence(timeout: Self.waitSeconds))
 
-        // Claude reports Work models on the Mac: read-only, with the hand-off.
-        let handoff = reveal(app, "phone.model.handoff.claude-plan.open")
-        XCTAssertTrue(handoff.label.contains(expected.inWork), handoff.label)
-        XCTAssertTrue(element(app, "phone.model.handoff.claude-plan.model.claude-sonnet-5-5").exists)
+        // Claude reports Work models on the Mac. This picker has no Work read,
+        // so each row is read-only and says why in desktop's `planReadReason`
+        // words (`model-picker.tsx` :458, :1278); desktop draws no "Works in
+        // Work for now" line on a relay plan (docs/work-subscriptions.md:139).
+        let claude = reveal(app, "phone.model.handoff.claude-plan.model.claude-sonnet-5-5")
+        XCTAssertTrue(claude.label.contains(expected.modelsUnavailable), claude.label)
+        XCTAssertFalse(element(app, "phone.model.handoff.claude-plan.open").exists, "the hand-off line is retired")
+        let inWork = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", expected.inWork)).firstMatch
+        XCTAssertFalse(inWork.exists, "\"\(expected.inWork)\" must not show on a relay plan")
         // The ChatGPT line stands for ChatGPT: no hand-off lists its models a second time.
         XCTAssertFalse(element(app, "phone.model.handoff.openai-codex").exists, "ChatGPT hand-off beside its line")
-        XCTAssertFalse(element(app, "phone.model.handoff.openai-codex.open").exists, "ChatGPT hand-off beside its line")
-        keepEvidence("work-handoff-\(tag)", of: app)
-        handoff.tap()
-        let needsMac = element(app, "connections.sheet.needs-mac")
-        XCTAssertTrue(needsMac.waitForExistence(timeout: Self.waitSeconds), "the hand-off sheet did not open")
-        XCTAssertEqual(needsMac.label, expected.needsMac)
-        XCTAssertFalse(element(app, "connections.sheet.done").exists, "a hand-off must not read as just connected")
-        keepEvidence("work-handoff-sheet-\(tag)", of: app)
+        keepEvidence("work-plan-read-only-\(tag)", of: app)
     }
 
     @MainActor
@@ -111,10 +115,28 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
         keepEvidence("destination-failed-catalog-\(tag)", of: app)
     }
 
+    /// relay-honest r3: a saved Claude plan whose one reported model is the
+    /// saved row, with the Work read failed. No hand-off row is left, yet the
+    /// Claude section still says why (desktop draws a note with zero rows,
+    /// `model-picker-sections.ts` :196).
+    @MainActor
+    func testAFailedWorkReadStillWarnsWhenTheSavedRowTakesThePlansOnlyModel() {
+        // Desktop `relay.greyed.unavailable` (`relay-view.ts`: a failed plan read, `agentPlans` null).
+        let unavailable = locale == "en" ? "Plan unavailable. Connect this Mac to Atum Work."
+                                         : "Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work."
+        let app = openPicker(reads: "work-failed,claude-one-model", work: "claude:claude-sonnet-5-5")
+        let note = reveal(app, "phone.model.handoff.claude-plan.note")
+        XCTAssertTrue(note.exists, "the Claude section lost its warning")
+        XCTAssertEqual(note.label, unavailable)
+        XCTAssertFalse(element(app, "phone.model.handoff.claude-plan.model.claude-sonnet-5-5").exists,
+                       "the saved model is listed once, as the Work row")
+        keepEvidence("work-failed-saved-plan-\(tag)", of: app)
+    }
+
     // MARK: Helpers
 
     @MainActor
-    private func openPicker(reads: String) -> XCUIApplication {
+    private func openPicker(reads: String, work: String? = nil) -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment
         let english = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         let vietnamese = ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN"]
@@ -126,6 +148,7 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
             + ["-UIPreferredContentSizeCategoryName", size]
             + ["-AtumScriptedSubscriptions", "ready", "-AtumScriptedConnections", "work",
                "-AtumScriptedPickerReads", reads]
+            + (work.map { ["-AtumScriptedWork", $0] } ?? [])
         app.launch()
         XCTAssertTrue(element(app, AccessibilityID.transcript).waitForExistence(timeout: 15), "no transcript")
         let chip = element(app, AccessibilityID.composerModel)
