@@ -28,7 +28,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testChipAndPickerNameTheWorkModelAndAPickWritesOnlyWork() {
-        let app = launch()
+        let app = launchPicker()
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
@@ -65,7 +65,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testAnExplicitCloudPickIsTheOnlyWriteThatClearsWork() {
-        let app = launch()
+        let app = launchPicker()
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
@@ -88,7 +88,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testCardModelRowNamesTheWorkModelWithoutWriting() {
-        let app = launch()
+        let app = launchPicker()
         let title = element(app, "chat.title")
         XCTAssertTrue(title.waitForExistence(timeout: 15)); title.tap()
         let model = app.buttons.matching(identifier: "assistant.card.model").firstMatch
@@ -110,7 +110,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
     /// Air is on and lists Sonnet; the Mac mini is off and alone lists Opus.
     @MainActor
     func testWorkRowsNameTheirMacsAndAModelWithEveryMacOffWaits() {
-        let app = launch(language: "en", saved: "none", pickerReads: "macs-mixed")
+        let app = launchPicker(language: "en", saved: "none", pickerReads: "macs-mixed")
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         chip.tap()
@@ -127,9 +127,13 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     // MARK: Helpers
 
+    /// Not named `launch`: with every parameter defaulted, `launch()` is
+    /// ambiguous with `AtumUITestCase.launch(_ scenario: = nil)`, and Swift
+    /// picked the base one (no scenario, no scripted work) once W4-UI-A gave
+    /// this helper defaults, so three tests ran the live app (r19 hosted).
     @MainActor
-    private func launch(language: String = "vi", saved: String = "claude:claude-opus-5-5",
-                        pickerReads: String? = nil) -> XCUIApplication {
+    private func launchPicker(language: String = "vi", saved: String = "claude:claude-opus-5-5",
+                              pickerReads: String? = nil) -> XCUIApplication {
         let size = ProcessInfo.processInfo.environment["ATUM_PICKER_AX"] == "1"
             ? "UICTContentSizeCategoryAccessibilityXL" : "UICTContentSizeCategoryL"
         let app = XCUIApplication()
