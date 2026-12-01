@@ -106,7 +106,6 @@ private struct DriveDirectoryView: View {
     /// Desktop keeps Recents' order for the visit only (`sortChoice`).
     @State private var recentsSort = DriveSort.recent
     @State private var query = ""
-    @FocusState private var searchFocused: Bool
     /// Desktop's view and Group By, kept on this iPhone under desktop's keys;
     /// the folder sort is kept too.
     @AppStorage(DriveLayout.storageKey) private var storedLayout = DriveLayout.icons.rawValue
@@ -293,7 +292,7 @@ private struct DriveDirectoryView: View {
     /// the "…" in its 44 pt glass circle.
     private var header: some View {
         PhoneRootHeader(design: design, query: $query, prompt: copy.search, label: copy.search,
-                        identifier: "drive.search", focused: $searchFocused) {
+                        identifier: "drive.search") {
             viewMenu(inBar: false)
         }
     }

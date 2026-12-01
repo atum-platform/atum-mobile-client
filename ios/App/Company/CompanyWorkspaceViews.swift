@@ -151,8 +151,6 @@ struct TeamSpaceScreen: View {
     /// The open card per company (desktop `selectedCardId` in the company's space preferences).
     @State private var boardCards = [String: String]()
     @State private var query = ""
-    /// The root header's search field (SMALL1).
-    @FocusState private var searchFocused: Bool
     /// A channel being opened and a failed open, held with its company (W4-E7).
     @State private var channelOpen = CompanyChannelOpenState()
     /// Company message search asked from the header box; a new ask is a new sheet.
@@ -798,7 +796,7 @@ struct TeamSpaceScreen: View {
         if showsHeader {
             if headerSearches {
                 PhoneRootHeader(design: design, query: $query, prompt: searchPrompt, label: searchPrompt,
-                                identifier: "company.search", focused: $searchFocused,
+                                identifier: "company.search",
                                 submit: { openMessageSearch() }) {
                     headerLeading
                 } trailing: {

@@ -50,7 +50,6 @@ struct StoreScreen: View {
     @State private var showsPurchased = false
     @State private var opensPurchasedAfterDetail = false
     @State private var query = ""
-    @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.showsConnectionGlyph) private var showsConnectionGlyph
 
@@ -193,8 +192,7 @@ struct StoreScreen: View {
     /// root's own control, the balance (P6's trailing order, kept).
     private var header: some View {
         PhoneRootHeader(design: design, query: $query, prompt: copy(StoreShelfCopyKey.search),
-                        label: copy(StoreShelfCopyKey.search), identifier: "store.search",
-                        focused: $searchFocused) {
+                        label: copy(StoreShelfCopyKey.search), identifier: "store.search") {
             if showsConnectionGlyph {
                 ConnectionGlyph(design: design)
                     .frame(width: 44, height: 44)

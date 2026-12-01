@@ -363,7 +363,6 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     let label: String
     /// The field's accessibility identifier; Clear and Cancel extend it.
     let identifier: String
-    var focused: FocusState<Bool>.Binding
     /// What Return does before editing ends (Team Space: company message
     /// search); nil only ends editing.
     var submit: (() -> Void)?
@@ -372,20 +371,25 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
+    /// The field's focus lives here, in the bar's own view tree. Owned by the
+    /// screen under the root `safeAreaBar`, the binding never turned true
+    /// when the field took the keyboard (Team Space kept its switcher and
+    /// menus with no Cancel, r19 hosted); the bar hosts its content apart
+    /// from the screen. No caller reads or sets the focus from outside.
+    @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var searching: Bool { focused.wrappedValue || !query.isEmpty }
+    private var searching: Bool { focused || !query.isEmpty }
 
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
-         focused: FocusState<Bool>.Binding, submit: (() -> Void)? = nil,
+         submit: (() -> Void)? = nil,
          @ViewBuilder leading: @escaping () -> Leading, @ViewBuilder trailing: @escaping () -> Trailing) {
         self.design = design
         _query = query
         self.prompt = prompt
         self.label = label
         self.identifier = identifier
-        self.focused = focused
         self.submit = submit
         self.leading = leading
         self.trailing = trailing
@@ -399,12 +403,12 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
             if !searching {
                 leading()
             }
-            HomeSearchField(query: $query, prompt: prompt, label: label, focused: focused,
+            HomeSearchField(query: $query, prompt: prompt, label: label, focused: $focused,
                             identifier: identifier, submit: submit)
             if searching {
                 Button(design.text("src.matrix.chat-copy.copies.cancel")) {
                     query = ""
-                    focused.wrappedValue = false
+                    focused = false
                     // Inside the root `safeAreaBar` the focus binding alone
                     // left the field first responder: the keyboard stayed
                     // up, and the next tap ("…") handed focus back, swapping
@@ -436,10 +440,10 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
 extension PhoneRootHeader where Leading == EmptyView {
     /// A root header with nothing before the field (Discover, Drive).
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
-         focused: FocusState<Bool>.Binding, submit: (() -> Void)? = nil,
+         submit: (() -> Void)? = nil,
          @ViewBuilder trailing: @escaping () -> Trailing) {
         self.init(design: design, query: query, prompt: prompt, label: label, identifier: identifier,
-                  focused: focused, submit: submit, leading: { EmptyView() }, trailing: trailing)
+                  submit: submit, leading: { EmptyView() }, trailing: trailing)
     }
 }
 
