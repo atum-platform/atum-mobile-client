@@ -509,6 +509,10 @@ struct HomeScreen: View {
     @State private var searchExpanded = Set<String>()
     /// Rooms opened from search, most recent first (this Home only).
     @State private var searchOpened = [String]()
+    /// Set when a result opens from search, so the router's dismisses for that
+    /// open (staging, then opening) keep the search for Back (review r1 P2).
+    /// Cleared when Back returns to the Chats root or the search ends.
+    @State private var openingFromSearch = false
     @FocusState private var searchFocused: Bool
     @State private var accountArt: AtumAvatarArt?
     @State private var startChatPresented = false
@@ -679,8 +683,12 @@ struct HomeScreen: View {
         .onChange(of: dismissPresentationRequest) { _, _ in
             pendingDeleteRoomID = nil
             startChatPresented = false
-            // A routed chat (a notification) returns to Chats, not to an old search.
-            if searchPresented { endSearch() }
+            // A chat pushed from search keeps the search for Back; a routed chat
+            // (a notification) returns to Chats, not to an old search.
+            if searchPresented && !openingFromSearch { endSearch() }
+        }
+        .onChange(of: router.homeRoomID) { _, roomID in
+            if roomID == nil { openingFromSearch = false }
         }
         // A new query starts with every section collapsed again.
         .onChange(of: query) { _, _ in searchExpanded = [] }
@@ -874,6 +882,7 @@ struct HomeScreen: View {
     }
 
     private func endSearch() {
+        openingFromSearch = false
         search?.dismiss()
         searchFocused = false
         searchPresented = false
@@ -1383,6 +1392,7 @@ struct HomeScreen: View {
     }
 
     private func recordOpenedFromSearch(_ roomID: String) {
+        openingFromSearch = searchPresented
         searchOpened = HomeChatsSearchPolicy.recordOpened(roomID, in: searchOpened)
     }
 

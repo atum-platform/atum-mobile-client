@@ -123,7 +123,9 @@ extension LiveAppModel {
     /// the room list's order. "You" and the Chief of Staff are left out, as
     /// desktop leaves out `isCompanyPrivateCosClaim` rooms.
     func homeSearchChannels() -> [HomeSearchChannel] {
-        guard let liveMatrix else { return [] }
+        // REL-B1: Team Space is hidden without beta features, so its rooms
+        // never surface through Chats search either.
+        guard !TeamSpaceBetaGate(betaFeatures: betaFeatures).isHidden, let liveMatrix else { return [] }
         return liveMatrix.rooms.compactMap { row in
             guard companyWorkspace.isCompanyChannel(row.roomID)
                 || companyWorkspace.conversations.claim(roomID: row.roomID) != nil else { return nil }
@@ -134,7 +136,8 @@ extension LiveAppModel {
     /// Directory targets only. The service asks companies with at least one
     /// eligible room using current SDK membership and encryption.
     func homeSearchTargets() -> [String: [CompanySearchTarget]] {
-        guard liveMatrix != nil else { return [:] }
+        // REL-B1: no company messages, files or device-index rooms without beta features.
+        guard !TeamSpaceBetaGate(betaFeatures: betaFeatures).isHidden, liveMatrix != nil else { return [:] }
         let companies = Set(companyWorkspace.channelsByCompany.keys)
             .union(companyWorkspace.conversations.directories.keys)
         var result = [String: [CompanySearchTarget]]()

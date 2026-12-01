@@ -53,3 +53,12 @@ see the checks recorded below. Hosted PR CI is the compile and UI evidence.
   REL-B2's first run failed downloading the YbridOpus/YbridOgg binaries
   (HTTP 618, a hosted network fault). SRCH1's first run predated its
   `import AtumChat` fix (`7ed459ed`). Both were re-run at 03:11 UTC.
+
+## Coordinator round 2 (1 Dec, after review r1 FIX on `4361a66a`)
+
+- Merged the fixed lane heads: SRCH1 `98dc51a4` (HomeScreen closures split so the modifier chain type-checks) and REL-B2 `25c7a158` (duplicate `@MainActor` removed). The CI on `4361a66a` was cancelled; it could not compile.
+- **P1 search leak:** `homeSearchChannels()` and `homeSearchTargets()` return nothing while `TeamSpaceBetaGate` hides Team Space. Chats search shows no Team Space channels, company messages, company files or company device-index rooms to non-beta accounts. Retained hits drop through the existing eligibility checks.
+- **P1 Featured test:** expectations follow FEAT1's slot fill (public `[skill/owned]`; beta `[agent/b, skill/a, skill/owned]`).
+- **P2 Back from search:** `openingFromSearch` is set by every in-app open from search. While it's set, the router's dismisses (staging, then opening) don't end the search, so Back returns to it. It clears on the Chats root or when search ends. Notification-routed chats still end the search.
+- **P3 parity UI test:** asserts the retired `home.filter` is absent instead of skipping.
+- Checks: `swiftc -parse` on the four changed files, public guard. Hosted CI on this head is the compile and UI evidence.

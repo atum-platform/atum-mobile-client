@@ -367,7 +367,8 @@ final class StoreCommercePresentationTests: XCTestCase {
         }
         let plan = StoreShelfPlan(items: items, apps: [], query: "", listed: publicListed,
                                   canStartApps: true) { _ in false }
-        XCTAssertEqual(plan.featured.map(\.id), [])
+        // FEAT1 fills spare Featured slots with available unfeatured listings.
+        XCTAssertEqual(plan.featured.map(\.id), ["store.featured.skill/owned"])
         XCTAssertEqual(plan.skills.map(\.id), ["skill/owned"])
         XCTAssertEqual(plan.assistants.map(\.id), [])
         XCTAssertEqual(plan.pets.map(\.id), ["pet/c"])
@@ -379,7 +380,8 @@ final class StoreCommercePresentationTests: XCTestCase {
         XCTAssertTrue(onlyHidden.isEmpty)
 
         let beta = StoreShelfPlan(items: items, apps: [], query: "", canStartApps: true) { _ in false }
-        XCTAssertEqual(beta.featured.map(\.id), ["store.featured.agent/b", "store.featured.skill/a"])
+        XCTAssertEqual(beta.featured.map(\.id),
+                       ["store.featured.agent/b", "store.featured.skill/a", "store.featured.skill/owned"])
         XCTAssertEqual(beta.skills.map(\.id), ["skill/a", "skill/owned"])
         XCTAssertEqual(beta.assistants.map(\.id), ["agent/b"])
     }
