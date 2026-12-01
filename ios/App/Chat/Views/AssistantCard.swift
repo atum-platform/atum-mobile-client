@@ -929,22 +929,18 @@ struct AssistantCard: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.horizontal, kit.space(.s4))
             }
-            if let onOpenStore {
+            if let onOpenStore, betaFeatures {
                 // Desktop #145 (`skills-popover.tsx`): the assistant's skills
-                // stay listed; without beta features "Find more skills" is
-                // greyed, disabled and ends in "Coming soon".
+                // stay listed. REL-B1: without beta features there is no
+                // "Find more skills" row (the Skills shelf would only say
+                // "Coming soon").
                 Button { onOpenStore(.skills) } label: {
                     HStack(spacing: kit.space(.s2)) {
                         Text(copy.text(.findSkills))
                         Spacer(minLength: kit.space(.s2))
-                        if betaFeatures {
-                            Image(atum.symbol(.arrowUpRight))
-                                .foregroundStyle(atum.color(.muted, scheme: scheme))
-                                .accessibilityHidden(true)
-                        } else {
-                            Text(design.text("desktop.surfaces.comingSoon"))
-                                .font(.footnote)
-                        }
+                        Image(atum.symbol(.arrowUpRight))
+                            .foregroundStyle(atum.color(.muted, scheme: scheme))
+                            .accessibilityHidden(true)
                     }
                     .frame(minHeight: 44)
                     .padding(.horizontal, kit.space(.s4))
@@ -952,13 +948,8 @@ struct AssistantCard: View {
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
-                // Desktop `disabled:opacity-50`, read as "Find more skills: Coming soon".
-                .opacity(betaFeatures ? 1 : 0.5)
-                .disabled(!betaFeatures)
-                .accessibilityLabel(betaFeatures ? copy.text(.findSkills)
-                    : copy.text(.findSkills) + ": " + design.text("desktop.surfaces.comingSoon"))
-                .accessibilityIdentifier(betaFeatures ? "assistant.card.skills.find"
-                                                      : "assistant.card.skills.find.soon")
+                .accessibilityLabel(copy.text(.findSkills))
+                .accessibilityIdentifier("assistant.card.skills.find")
             }
         }
     }

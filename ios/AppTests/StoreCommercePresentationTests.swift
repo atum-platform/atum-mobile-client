@@ -302,6 +302,51 @@ final class StoreCommercePresentationTests: XCTestCase {
         XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: false) { _ in false }, [])
     }
 
+    /// REL-B1: without beta features a row that would read "Coming soon" is
+    /// not listed; every other row is. Beta accounts list every row.
+    func testWithoutBetaComingSoonRowsAreNotListed() {
+        XCTAssertFalse(StoreBetaGate.listsRow(.comingSoon, betaFeatures: false))
+        for status in [StoreItemRow.Status.price, .owned, .pending] {
+            XCTAssertTrue(StoreBetaGate.listsRow(status, betaFeatures: false), "\(status)")
+            XCTAssertTrue(StoreBetaGate.listsRow(status, betaFeatures: true), "beta \(status)")
+        }
+    }
+
+    /// REL-B1: the plan drops unlisted rows from every shelf, Featured and
+    /// search included, and is empty when nothing is left. Without a filter
+    /// it is unchanged.
+    func testShelfPlanDropsUnlistedHiresAndSkillsEverywhere() {
+        let items = [item("skill/a", .skill, featured: true), item("agent/b", .agent, featured: true),
+                     item("pet/c", .pet), item("skill/owned", .skill)]
+        // A public account: unowned hires and skills are Coming soon, so unlisted.
+        let publicListed: (LiveProductStoreItem) -> Bool = { item in
+            let owned = item.id == "skill/owned"
+            let status = StoreBetaGate.rowStatus(.price, kind: item.kind, betaFeatures: false, owned: owned)
+            return StoreBetaGate.listsRow(status, betaFeatures: false)
+        }
+        let plan = StoreShelfPlan(items: items, apps: [], query: "", listed: publicListed)
+        XCTAssertEqual(plan.featured.map(\.id), [])
+        XCTAssertEqual(plan.skills.map(\.id), ["skill/owned"])
+        XCTAssertEqual(plan.assistants.map(\.id), [])
+        XCTAssertEqual(plan.pets.map(\.id), ["pet/c"])
+        let search = StoreShelfPlan(items: items, apps: [], query: "skill/a", listed: publicListed)
+        XCTAssertTrue(search.isEmpty, "a hidden skill is found by search")
+        let onlyHidden = StoreShelfPlan(items: [item("agent/b", .agent)], apps: [], query: "", listed: publicListed)
+        XCTAssertTrue(onlyHidden.isEmpty)
+
+        let beta = StoreShelfPlan(items: items, apps: [], query: "")
+        XCTAssertEqual(beta.featured.map(\.id), ["skill/a", "agent/b"])
+        XCTAssertEqual(beta.skills.map(\.id), ["skill/a", "skill/owned"])
+        XCTAssertEqual(beta.assistants.map(\.id), ["agent/b"])
+    }
+
+    /// REL-B1: the New assistant sheet has no Ready to hire shelf without
+    /// beta features; with them it lists every listing.
+    func testHireShelfNeedsBetaFeatures() {
+        XCTAssertEqual(StoreBetaGate.hireShelf(["researcher", "writer"], betaFeatures: false), [])
+        XCTAssertEqual(StoreBetaGate.hireShelf(["researcher", "writer"], betaFeatures: true), ["researcher", "writer"])
+    }
+
     #if DEBUG
     @MainActor func testRevokingBetaAfterReviewPreventsAnIntentAndDispatch() async throws {
         let journal = ScriptedStoreJournal()

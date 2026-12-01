@@ -29,34 +29,40 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
         return target.exists && target.isHittable
     }
 
-    /// W4-Z3, desktop #132: an account without beta features keeps the tab,
-    /// subdued and named "Team space · Coming soon" with no mark, and its page
-    /// is Coming soon with "This place is not ready yet.", never the workspace.
+    /// REL-B1 (App Store 1.0): an account without beta features has no Team
+    /// Space tab. A route to Team Space (`-AtumDebugTeamSpace` selects it as
+    /// a link would) stays on Chats; no "Coming soon" page or workspace shows.
     @MainActor
-    func testWithoutBetaFeaturesTeamSpaceIsComingSoon() {
+    func testWithoutBetaFeaturesTeamSpaceTabIsAbsent() {
         let app = XCUIApplication()
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
             + ["-AtumDebugTeamSpace", "-AtumScriptedBetaFeatures", "NO"] + probeArguments + Self.vietnamese
         app.launch()
-        XCTAssertTrue(element(app, "teamSpace.comingSoon").waitForExistence(timeout: 15), boundedHierarchy(app))
-        XCTAssertTrue(app.staticTexts["Sắp có"].exists, boundedHierarchy(app))
-        XCTAssertTrue(app.staticTexts["Chỗ này chưa sẵn sàng."].exists, boundedHierarchy(app))
+        let chats = app.buttons.matching(identifier: "phone.tab.chats").firstMatch
+        XCTAssertTrue(chats.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(waitFor(5) { chats.isSelected }, "a Team Space route left Chats")
+        XCTAssertTrue(app.buttons.matching(identifier: "phone.tab.store").firstMatch.exists)
+        XCTAssertFalse(app.buttons.matching(identifier: "phone.tab.team_space").firstMatch.exists,
+                       "a Team Space tab without beta features")
+        XCTAssertFalse(app.tabBars.buttons["Không gian nhóm · Sắp có"].exists)
+        XCTAssertFalse(element(app, "teamSpace.comingSoon").exists)
         XCTAssertFalse(element(app, "teamSpace.screen").exists)
         XCTAssertFalse(element(app, "company.channels").exists)
+        XCTAssertFalse(app.staticTexts["Chỗ này chưa sẵn sàng."].exists)
+    }
 
+    /// REL-B1: with beta features the Team Space tab is unchanged.
+    @MainActor
+    func testWithBetaFeaturesTeamSpaceTabIsPresent() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AtumDebugTeamSpace"] + probeArguments + Self.vietnamese
+        app.launch()
         let tab = app.buttons.matching(identifier: "phone.tab.team_space").firstMatch
-        XCTAssertTrue(tab.exists)
-        XCTAssertEqual(tab.label, "Không gian nhóm · Sắp có")
-        XCTAssertFalse((tab.value as? String ?? "").contains("Nhắc đến bạn"), "a gated tab has no mark")
-
-        // Chats and back: the tab still opens only the Coming soon page.
-        let chats = app.buttons.matching(identifier: "phone.tab.chats").firstMatch
-        chats.tap()
-        XCTAssertTrue(waitFor(5) { chats.isSelected })
-        tab.tap()
+        XCTAssertTrue(tab.waitForExistence(timeout: 15), boundedHierarchy(app))
         XCTAssertTrue(waitFor(5) { tab.isSelected })
-        XCTAssertTrue(element(app, "teamSpace.comingSoon").waitForExistence(timeout: 5))
-        XCTAssertFalse(element(app, "teamSpace.screen").exists)
+        XCTAssertEqual(tab.label, "Không gian nhóm")
+        XCTAssertFalse(element(app, "teamSpace.comingSoon").exists)
     }
 
     @MainActor

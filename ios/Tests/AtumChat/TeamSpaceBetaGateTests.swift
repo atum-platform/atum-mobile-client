@@ -1,19 +1,19 @@
 import AtumChat
 import XCTest
 
-/// Desktop #132 (`app.test.tsx` "without beta features greys Team space as
-/// \"Coming soon\" and never opens a company channel").
+/// REL-B1: without beta features Team Space is hidden (no tab, no page), and
+/// no route opens a company room. Beta accounts are unchanged.
 final class TeamSpaceBetaGateTests: XCTestCase {
     func testFlagChoosesTheGate() {
         XCTAssertEqual(TeamSpaceBetaGate(betaFeatures: true), .open)
-        XCTAssertEqual(TeamSpaceBetaGate(betaFeatures: false), .comingSoon)
-        XCTAssertFalse(TeamSpaceBetaGate.open.isComingSoon)
-        XCTAssertTrue(TeamSpaceBetaGate.comingSoon.isComingSoon)
+        XCTAssertEqual(TeamSpaceBetaGate(betaFeatures: false), .hidden)
+        XCTAssertFalse(TeamSpaceBetaGate.open.isHidden)
+        XCTAssertTrue(TeamSpaceBetaGate.hidden.isHidden)
     }
 
-    func testGatedTabCarriesNoMark() {
-        XCTAssertEqual(TeamSpaceBetaGate.comingSoon.tabBadge(.mention(3)), .none)
-        XCTAssertEqual(TeamSpaceBetaGate.comingSoon.tabBadge(.dot), .none)
+    func testHiddenTabCarriesNoMark() {
+        XCTAssertEqual(TeamSpaceBetaGate.hidden.tabBadge(.mention(3)), .none)
+        XCTAssertEqual(TeamSpaceBetaGate.hidden.tabBadge(.dot), .none)
     }
 
     func testBetaAccountTabIsUnchanged() {
@@ -21,18 +21,18 @@ final class TeamSpaceBetaGateTests: XCTestCase {
         XCTAssertEqual(TeamSpaceBetaGate.open.tabBadge(.none), .none)
     }
 
-    func testTeamSpaceRoutesLandOnComingSoonOnlyWhenGated() {
-        // Notifications, room links and selected company rooms: the same page, never the room.
-        XCTAssertEqual(TeamSpaceBetaGate.comingSoon.landing(routesToTeamSpace: true), .comingSoon)
+    func testTeamSpaceRoutesOpenNothingOnlyWhenHidden() {
+        // Notifications, room links and selected company rooms: never the room.
+        XCTAssertEqual(TeamSpaceBetaGate.hidden.landing(routesToTeamSpace: true), .hidden)
         // Personal chats (and the assistants Settings opens) still open.
-        XCTAssertEqual(TeamSpaceBetaGate.comingSoon.landing(routesToTeamSpace: false), .room)
+        XCTAssertEqual(TeamSpaceBetaGate.hidden.landing(routesToTeamSpace: false), .room)
         XCTAssertEqual(TeamSpaceBetaGate.open.landing(routesToTeamSpace: true), .room)
         XCTAssertEqual(TeamSpaceBetaGate.open.landing(routesToTeamSpace: false), .room)
     }
 
     func testClosingTheGateClosesAnOpenTeamSpaceRoom() {
-        XCTAssertTrue(TeamSpaceBetaGate.comingSoon.closesOpenRoom(teamSpaceRoomID: "!launch:atum.test"))
-        XCTAssertFalse(TeamSpaceBetaGate.comingSoon.closesOpenRoom(teamSpaceRoomID: nil))
+        XCTAssertTrue(TeamSpaceBetaGate.hidden.closesOpenRoom(teamSpaceRoomID: "!launch:atum.test"))
+        XCTAssertFalse(TeamSpaceBetaGate.hidden.closesOpenRoom(teamSpaceRoomID: nil))
         XCTAssertFalse(TeamSpaceBetaGate.open.closesOpenRoom(teamSpaceRoomID: "!launch:atum.test"))
     }
 }
