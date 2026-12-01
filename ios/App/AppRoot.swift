@@ -163,9 +163,13 @@ struct AppRoot: View {
                     // REL-B2: the third-party AI question, once per account,
                     // only after sign-in has succeeded and the launch cover is
                     // gone. It never gates the shell: both answers close it.
+                    // Finalize (c): it waits for the account's copy (Matrix
+                    // account data), so an answer given on another device is
+                    // never asked again; after 8 s the device cache decides.
                     let asksAIConsent = !coversLaunch && AIProviderConsentPolicy.promptsAfterSignIn(
                         model.aiProviderConsent,
-                        dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID)
+                        dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID,
+                        accountRecordSettled: model.aiProviderConsentSettled)
                     product(account)
                         // ML5: another own device's emoji request, as one quiet banner.
                         .deviceVerificationRequests(
@@ -174,6 +178,11 @@ struct AppRoot: View {
                         .accessibilityHidden(coversLaunch)
                         .overlay {
                             if coversLaunch { S6BootWait(design: design) }
+                        }
+                        .task(id: account.matrixUserID) {
+                            try? await Task.sleep(for: .seconds(8))
+                            guard !Task.isCancelled else { return }
+                            model.settleAIProviderConsent()
                         }
                         .sheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
                             // Closed without an answer: wait for the next launch.
@@ -248,7 +257,10 @@ struct AppRoot: View {
             get: { model.appContentPage },
             set: { if $0 == nil { model.dismissAppContent() } }
         )) { page in
-            SafariView(url: page.url).ignoresSafeArea()
+            // REL-B4: a third-party app's own page, in the browser that never
+            // reaches a checkout (`LinkPolicy.appContentDecision`).
+            AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
+                .ignoresSafeArea()
         }
         .sheet(item: Binding(
             get: { model.appOnboarding },
@@ -1138,9 +1150,11 @@ struct AppRoot: View {
                 agentScreen: model.agentScreenEntry(roomID: roomID),
                 headerSeed: model.chatHeaderSeed(roomID: roomID),
                 transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic,
-                // REL-B2: an assistant chat asks before anything reaches it.
-                aiConsentAllow: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent)
-                    ? nil : { model.setAIProviderConsent(.allowed) }
+                // REL-B2: any chat an assistant reads (its own chat, a group
+                // or team room with an assistant member) asks before anything
+                // reaches it.
+                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID)
+                    ? { model.setAIProviderConsent(.allowed) } : nil
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))

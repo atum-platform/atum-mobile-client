@@ -104,14 +104,17 @@ final class AppPanelPagesTests: XCTestCase {
         XCTAssertEqual(menu.map(\.glyph), ["books", "book-2", "hearts"])
     }
 
-    /// Every declared session page opens, as on desktop, except commerce pages
-    /// (the app's purchase route and `AppOnboardingPolicy.commerceRouteIDs`).
+    /// Every declared session page opens, as on desktop. REL-B4: commerce
+    /// pages (the app's purchase route and `LinkPolicy.commerceRouteIDs`)
+    /// are not drawn at all.
     func testDeclaredSessionPagesOpenExceptCommerce() throws {
         let value = try workspace(routes: moonRoutes)
         let pages = AppPanelPagesPolicy.pages(value, app: try app())
         XCTAssertEqual(pages.filter(\.opens).map(\.id), ["library", "readings", "match"])
         let withShop = try workspace(routes: moonRoutes + [route("pricing", "Pricing")])
-        XCTAssertFalse(AppPanelPagesPolicy.pages(withShop, app: try app()).first { $0.id == "pricing" }?.opens ?? true)
+        XCTAssertNil(AppPanelPagesPolicy.pages(withShop, app: try app()).first { $0.id == "pricing" })
+        let withTopUp = try workspace(routes: moonRoutes + [route("top_up", "Top up"), route("upgrade", "Upgrade")])
+        XCTAssertEqual(AppPanelPagesPolicy.pages(withTopUp, app: try app()).map(\.id), ["library", "readings", "match"])
         XCTAssertTrue(AppPanelPagesPolicy.pages(value, app: try app(consent: "required")).allSatisfy { !$0.opens })
         let noLaunch = try workspace(routes: moonRoutes.map { $0.replacingOccurrences(of: "required", with: "none") },
                                      launch: "null")

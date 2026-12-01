@@ -2,6 +2,7 @@ import AtumChat
 import Observation
 import SafariServices
 import SwiftUI
+import WebKit
 
 /// Every link tap in a chat lands here (B17, §4.2 item 6, §4.5): `LinkPolicy`
 /// decides; allowed pages open in `SFSafariViewController` inside the app;
@@ -45,11 +46,22 @@ final class ChatLinkRouter {
             return
         }
         switch LinkPolicy.decision(for: text) {
-        case let .openInApp(url): presented = Page(url: url)
+        case let .openInApp(url):
+            // REL-B4: in a third-party app's chat (Moon, Andy) a link to the
+            // app's own checkout or pricing page is held like a payment host.
+            if isAppChat, LinkPolicy.appContentDecision(for: url) == .block {
+                showsHeld = true
+            } else {
+                presented = Page(url: url)
+            }
         case .hold: showsHeld = true
         case .refuse: break
         }
     }
+
+    /// REL-B4: the routed chat is a third-party app's, so its links open in
+    /// `AppContentBrowser` and its commerce paths are held.
+    var isAppChat: Bool { routedStore?.kind == .appBot }
 }
 
 /// `SFSafariViewController` for SwiftUI: content links and app routes stay in
@@ -66,4 +78,98 @@ struct SafariView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+}
+
+/// REL-B4 (App Store 3.1.1 / 3.1.3(b), owner decision 1 Dec 2026): a
+/// third-party Atum app's own pages (Moon, Andy or any catalog app: a signed
+/// route launch, a panel page, the app's terms). `SFSafariViewController`
+/// cannot refuse a navigation, and an app's page may link to its own web
+/// checkout, so these pages open in a `WKWebView` whose every navigation,
+/// redirect and new window passes `LinkPolicy.appContentDecision`: payment
+/// hosts and commerce paths (top-up, pricing, checkout, billing…) are
+/// cancelled silently, with no words about buying elsewhere (3.1.1
+/// anti-steering), and no page can hand off to another app or Safari. The
+/// store is non-persistent: each signed launch is its own session, as before.
+/// Message links and Atum's own legal pages keep `SafariView`.
+struct AppContentBrowser: View {
+    let url: URL
+    let design: LiveDesign
+    let close: () -> Void
+
+    @State private var title = ""
+
+    var body: some View {
+        NavigationStack {
+            AppContentWebView(url: url, title: $title)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: close) {
+                            AtumVisualSystem(design: design).barIcon(.close)
+                        }
+                        .accessibilityLabel(design.text("shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.close"))
+                        .accessibilityIdentifier("app-content.close")
+                    }
+                }
+        }
+        .accessibilityIdentifier("app-content.browser")
+    }
+}
+
+private struct AppContentWebView: UIViewRepresentable {
+    let url: URL
+    @Binding var title: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(title: $title) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
+        view.allowsLinkPreview = false
+        if LinkPolicy.appContentDecision(for: url) == .allow {
+            view.load(URLRequest(url: url))
+        }
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private let title: Binding<String>
+
+        init(title: Binding<String>) { self.title = title }
+
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let target = navigationAction.request.url,
+                  LinkPolicy.appContentDecision(for: target) == .allow else {
+                LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+                return .cancel
+            }
+            return .allow
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            title.wrappedValue = webView.title ?? ""
+        }
+
+        /// A new window (`target=_blank`, `window.open`) opens in this page,
+        /// through the same decision; nothing leaves for Safari.
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let target = navigationAction.request.url, LinkPolicy.appContentDecision(for: target) == .allow {
+                webView.load(URLRequest(url: target))
+            } else {
+                LiveFlowLog.session(.appContent, outcome: "navigation_blocked")
+            }
+            return nil
+        }
+    }
 }

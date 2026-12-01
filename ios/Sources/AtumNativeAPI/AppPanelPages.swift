@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 
 /// `atum.app-panel/1`: the pages an app declares for its side panel, the
@@ -155,12 +156,20 @@ public enum AppPanelPagesPolicy {
         } else {
             declared = menu.map { ($0, $0.icon) }
         }
+        // REL-B4 (App Store 3.1.1 / 3.1.3(b)): a page that sells or prices
+        // digital goods is not drawn on iPhone at all, not even disabled.
         return declared
             .filter { $0.0.id != app.bot?.openRouteID }
+            .filter { !isCommerce($0.0.id, app: app) }
             .map { route, glyph in
                 Page(id: route.id, label: route.label, glyph: glyph,
                      opens: opens(route, workspace: workspace, app: app))
             }
+    }
+
+    /// The app's catalog purchase route, or any commerce route ID.
+    static func isCommerce(_ routeID: String, app: AppDescriptor) -> Bool {
+        LinkPolicy.holdsAppRoute(routeID, purchaseRouteID: app.bot?.purchaseRouteID)
     }
 
     /// The phone opens a page through the same signed launch the composer's

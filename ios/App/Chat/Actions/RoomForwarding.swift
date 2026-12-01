@@ -245,6 +245,12 @@ extension LiveAppModel {
 
     private func forwardScope(_ row: LiveMatrixRoomRow, destination: Bool) -> ForwardRoomScope {
         guard row.hasCreateState, row.legacyAppBotMove == nil else { return .unavailable }
+        // REL-B4/B2 finalize (b): no forwarding into any room an assistant
+        // reads (a group or team room with an assistant member) until Allow.
+        if destination, !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent),
+           aiConsentGatesRoom(roomID: row.roomID) {
+            return .unavailable
+        }
         switch companyWorkspace.roomClassification(row.roomID) {
         case .company(let claim):
             if destination {

@@ -37,6 +37,9 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     /// processing, so a scripted assistant chat shows the question in the
     /// composer's place. Allow is logged to `ai-consent.txt`.
     public static let scriptedAIConsentDeclinedFlag = "-AtumScriptedAIConsentDeclined"
+    /// REL-B4/B2 finalize: a scripted group or person chat has one of the
+    /// account's assistants as a member, so the consent gate applies there too.
+    public static let scriptedAssistantMemberFlag = "-AtumScriptedAssistantMember"
 
     public var disablesAnimations: Bool
     public var scriptedScenario: ScriptedScenario?

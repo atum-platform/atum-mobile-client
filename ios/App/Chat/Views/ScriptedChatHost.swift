@@ -29,6 +29,20 @@ struct ScriptedChatHost: View {
     /// without Allow, so an assistant chat shows the question for the composer.
     @State private var scriptedAIConsentAllowed = !ProcessInfo.processInfo.arguments
         .contains(AtumLaunchArguments.scriptedAIConsentDeclinedFlag)
+
+    /// REL-B4/B2 finalize: whether an assistant reads the scripted room, by
+    /// the live rule (`AIProviderConsentPolicy.roomReachesAssistant`). An
+    /// assistant chat always; a group only with `-AtumScriptedAssistantMember`.
+    private var scriptedRoomReachesAssistant: Bool {
+        var context = script.context
+        var members = context.agentUserIDs.union([context.ownUserID])
+        if ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedAssistantMemberFlag) {
+            let agent = "@scripted-assistant:atum.invalid"
+            context.knownAgentUserIDs = (context.knownAgentUserIDs ?? context.agentUserIDs).union([agent])
+            members.insert(agent)
+        }
+        return AIProviderConsentPolicy.roomReachesAssistant(context, memberUserIDs: members)
+    }
     /// S3: the scripted room's notification mode (inherited All at first).
     @State private var scriptedNotifications = ScriptedRoomNotifications()
     @State private var infoLowPriority = false
@@ -474,7 +488,9 @@ struct ScriptedChatHost: View {
                             agentScreen: ScriptedAgentScreen.entry(scenario: script.name),
                             headerSeed: headerSeed,
                             // REL-B2 (`-AtumScriptedAIConsentDeclined`): Allow is logged to `ai-consent.txt`.
-                            aiConsentAllow: scriptedAIConsentAllowed ? nil : {
+                            // REL-B4/B2 finalize: the same room rule as the live app
+                            // (`-AtumScriptedAssistantMember` puts an assistant in a group).
+                            aiConsentAllow: scriptedAIConsentAllowed || !scriptedRoomReachesAssistant ? nil : {
                                 scriptedAIConsentAllowed = true
                                 UITestProbe.append("allowed", to: "ai-consent.txt")
                             }

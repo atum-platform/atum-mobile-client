@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 import Security
 
@@ -26,17 +27,14 @@ public enum AppOnboardingPolicy {
 
     /// Pages that sell or price digital goods stay off the phone: App Store
     /// guideline 3.1.1 routes those through In-App Purchase (Protons, Store).
-    static let commerceRouteIDs: Set<String> = [
-        "top-up", "topup", "purchase", "purchases", "buy", "pricing", "plans", "upgrade",
-        "checkout", "billing", "payment", "payments", "subscribe", "subscription", "wallet",
-    ]
+    /// One list for every gate (REL-B4): `LinkPolicy.commerceRouteIDs`.
+    static var commerceRouteIDs: Set<String> { LinkPolicy.commerceRouteIDs }
 
     /// Any page the app declares opens, as on desktop (owner decision 11 Nov),
     /// except commerce pages. The platform stays authoritative: its launch
     /// refuses a route the app version doesn't declare (`app_launch_route_unknown`).
     public static func allowsLaunch(slug: String, routeID: String) -> Bool {
-        let id = routeID.lowercased()
-        return !slug.isEmpty && !id.isEmpty && !commerceRouteIDs.contains(id)
+        !slug.isEmpty && !routeID.isEmpty && !LinkPolicy.isCommerceRoute(routeID)
     }
 
     public static func allowsComposerRoute(slug: String, routeID: String) -> Bool {
