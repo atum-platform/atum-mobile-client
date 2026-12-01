@@ -115,7 +115,10 @@ final class VoiceNoteUITests: TranscriptUITestCase {
         XCTAssertTrue(send.isEnabled)
         XCTAssertLessThan(discard.frame.maxX, play.frame.minX)
         XCTAssertLessThan(play.frame.maxX, send.frame.minX)
-        XCTAssertEqual(send.frame.width, send.frame.height, accuracy: 0.5, "Send is the round button")
+        // The round ink circle sits in a wider hit target (VoiceNoteViews.inkCircle:
+        // circle tall, target wide), so the accessibility frame is not square.
+        XCTAssertGreaterThanOrEqual(send.frame.width, 44 - 0.5, "Send keeps a 44 pt hit target")
+        XCTAssertLessThanOrEqual(send.frame.height, send.frame.width + 0.5, "Send is the round button inside its target")
         keepScreenshot("r17-vn2-review", of: app)
 
         play.tap()
