@@ -246,13 +246,38 @@ public enum AccountDeletionReauthFailure: Error, Equatable {
 /// the same bytes (D1 profile), so neither is ever refreshed or rebuilt.
 @MainActor public protocol AccountDeletionSubmission: AnyObject {
     func send(_ body: Data) async throws -> AccountDeletionHTTPReply
+    /// The bearer this channel presents, for replay custody across relaunch
+    /// (`AccountDeletionPendingRequest`). Nil: the channel can't be resumed
+    /// once this flow is gone (a test or scripted channel).
+    var replayBearer: String? { get }
+}
+
+public extension AccountDeletionSubmission {
+    var replayBearer: String? { nil }
 }
 
 /// `NativeDomainClient.accountDeletionSubmission()`'s channel.
 @MainActor final class NativeAccountDeletionSubmission: AccountDeletionSubmission {
     private let sendBody: @MainActor (Data) async throws -> AccountDeletionHTTPReply
-    init(_ sendBody: @escaping @MainActor (Data) async throws -> AccountDeletionHTTPReply) { self.sendBody = sendBody }
+    let replayBearer: String?
+    init(bearer: String?, _ sendBody: @escaping @MainActor (Data) async throws -> AccountDeletionHTTPReply) {
+        replayBearer = bearer
+        self.sendBody = sendBody
+    }
     func send(_ body: Data) async throws -> AccountDeletionHTTPReply { try await sendBody(body) }
+}
+
+/// A channel rebuilt from custody: the stored bearer and bytes, sent by the
+/// signed-out replay client.
+@MainActor final class AccountDeletionStoredSubmission: AccountDeletionSubmission {
+    private let request: AccountDeletionPendingRequest
+    private let replay: AccountDeletionPendingReplay.Send
+    init(_ request: AccountDeletionPendingRequest, replay: @escaping AccountDeletionPendingReplay.Send) {
+        self.request = request
+        self.replay = replay
+    }
+    var replayBearer: String? { request.bearer }
+    func send(_ body: Data) async throws -> AccountDeletionHTTPReply { try await replay(request) }
 }
 
 /// The live wiring: the native domain client, the ephemeral MAS sign-in,
@@ -265,30 +290,67 @@ public enum AccountDeletionReauthFailure: Error, Equatable {
     func keep(_ receipt: AccountDeletionReceipt) throws
 }
 
-/// Drives `AccountDeletionStep`. Holds the only copy of the pending body and
-/// its submission channel, so "Try again" after an ambiguous answer resends
-/// exactly what was sent.
+/// Drives `AccountDeletionStep`. Holds the pending body and its submission
+/// channel, so "Try again" after an ambiguous answer resends exactly what was
+/// sent. Fix round r19: the same bearer and bytes also go to `custody`
+/// before the first send, so closing the sheet or relaunching never loses
+/// the only way to learn whether a fenced account's request landed. The
+/// sheet for the same account resumes at `unconfirmed`, and the signed-out
+/// welcome screen offers the replay too (`AccountDeletionPendingReplay`).
 @MainActor public final class AccountDeletionFlow {
     public private(set) var step: AccountDeletionStep = .loading {
         didSet { if step != oldValue { onChange?(step) } }
     }
     public var onChange: ((AccountDeletionStep) -> Void)?
     private let service: AccountDeletionService
+    private let custody: AccountDeletionPendingCustody?
+    private let accountID: String?
+    private let replay: AccountDeletionPendingReplay.Send
+    private let now: () -> Date
     private let makeKey: () -> String
     private var pending: (body: Data, channel: AccountDeletionSubmission)?
     private var busy = false
 
-    public init(service: AccountDeletionService, makeKey: @escaping () -> String = { UUID().uuidString.lowercased() }) {
+    /// `custody` and `accountID` (the Matrix user ID) together turn on replay
+    /// custody; without both, a lost answer is replayable only while this
+    /// flow lives, as before.
+    public init(service: AccountDeletionService,
+                custody: AccountDeletionPendingCustody? = nil,
+                accountID: String? = nil,
+                replay: @escaping AccountDeletionPendingReplay.Send = AccountDeletionReplayClient.send,
+                now: @escaping () -> Date = { Date() },
+                makeKey: @escaping () -> String = { UUID().uuidString.lowercased() }) {
         self.service = service
+        self.custody = custody
+        self.accountID = accountID.flatMap { $0.isEmpty ? nil : $0 }
+        self.replay = replay
+        self.now = now
         self.makeKey = makeKey
     }
 
     /// Reads the status. Called when the sheet opens and on "Try again".
+    /// A request in custody for this account comes first: the sheet
+    /// resumes at `unconfirmed` with its replay, without a status read (a
+    /// fenced account's bearer can no longer read it).
     public func load() async {
         guard !busy else { return }
+        if resumeFromCustody() { return }
         busy = true; defer { busy = false }
         step = .loading
         step = await readStatus().map(Self.landing) ?? step
+    }
+
+    private func resumeFromCustody() -> Bool {
+        guard pending == nil, let custody, let accountID, let stored = custody.load() else { return false }
+        if stored.isExpired(at: now()) {
+            custody.remove()
+            return false
+        }
+        // Another account's request stays for the welcome screen.
+        guard stored.accountID == accountID else { return false }
+        pending = (stored.body, AccountDeletionStoredSubmission(stored, replay: replay))
+        step = .unconfirmed
+        return true
     }
 
     /// Disclosure → confirm.
@@ -331,6 +393,13 @@ public enum AccountDeletionReauthFailure: Error, Equatable {
             return
         }
         pending = (body, channel)
+        // Custody before the first byte leaves: the answer may be lost.
+        // A Keychain failure leaves the in-memory replay as before.
+        if let custody, let accountID, let bearer = channel.replayBearer,
+           let request = AccountDeletionPendingRequest(bearer: bearer, body: body, accountID: accountID,
+                                                       savedAt: now()) {
+            try? custody.save(request)
+        }
         await send()
         // The extra grant goes once the request has been sent (§3.2). A
         // replay needs only the ID token, which is already in the body.
@@ -355,22 +424,24 @@ public enum AccountDeletionReauthFailure: Error, Equatable {
         let reply: AccountDeletionHTTPReply
         do { reply = try await pending.channel.send(pending.body) }
         catch { step = .unconfirmed; return }
-        if reply.status == 202 {
-            guard let receipt = AccountDeletionWire.receipt(reply.body) else { step = .unconfirmed; return }
+        switch AccountDeletionPendingReplay.outcome(reply) {
+        case let .accepted(receipt):
             // Custody can fail (a locked Keychain). The request stands either
             // way; the person then asks privacy@ for progress (deletionContact).
             try? service.keep(receipt)
+            custody?.remove()
             self.pending = nil
             step = .accepted(receipt)
-            return
-        }
-        if let refusal = AccountDeletionWire.refusal(reply) {
+        case let .refused(refusal):
             // Only a rate limit keeps the body: waiting and resending it is safe.
-            if refusal != .rateLimited { self.pending = nil }
+            if refusal != .rateLimited {
+                custody?.remove()
+                self.pending = nil
+            }
             step = .refused(refusal)
-            return
+        case .unconfirmed:
+            step = .unconfirmed
         }
-        step = .unconfirmed
     }
 
     /// Nil leaves `step` set to the failure it already assigned.
@@ -395,6 +466,140 @@ public enum AccountDeletionReauthFailure: Error, Equatable {
         case .blocked: return .blocked(overview)
         case .inProgress, .completed: return .alreadyRequested
         }
+    }
+}
+
+// MARK: - Replay custody (fix round r19)
+
+/// A sent deletion request whose answer may have been lost: the exact bytes
+/// and the bearer they went out on, which the server needs together to
+/// answer a replay once it has fenced the account (contract §3.4, D1
+/// profile). Kept in the Keychain (`AccountDeletionPendingKeychain`) from
+/// before the first send until a definite answer, so closing the sheet or
+/// relaunching keeps the way to a receipt. Never logged.
+public struct AccountDeletionPendingRequest: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+    let bearer: String
+    let body: Data
+    /// The Matrix user ID the request is for: the signed-in sheet resumes
+    /// only its own account's request.
+    public let accountID: String
+    /// When it was put in custody.
+    public let savedAt: Date
+
+    /// Past the server's 30-day deadline (`completesBy`) the answer can't
+    /// matter any more: the account is gone or the request never landed.
+    public static let maximumAge: TimeInterval = 30 * 24 * 60 * 60
+    static let maximumBodyBytes = 20_480
+    static let maximumBearerBytes = 8_192
+
+    public init?(bearer: String, body: Data, accountID: String, savedAt: Date) {
+        guard !bearer.isEmpty, bearer.utf8.count <= Self.maximumBearerBytes,
+              !bearer.contains(where: { $0.isWhitespace || $0.isNewline }),
+              !body.isEmpty, body.count <= Self.maximumBodyBytes,
+              !accountID.isEmpty, accountID.utf8.count <= 512 else { return nil }
+        self.bearer = bearer; self.body = body; self.accountID = accountID; self.savedAt = savedAt
+    }
+
+    public func isExpired(at date: Date) -> Bool {
+        date.timeIntervalSince(savedAt) > Self.maximumAge
+    }
+
+    public var description: String { "AccountDeletionPendingRequest(<bearer and body withheld>)" }
+    public var debugDescription: String { description }
+}
+
+/// Where the pending request lives. `AccountDeletionPendingKeychain` on the
+/// phone; tests use memory.
+public protocol AccountDeletionPendingCustody: Sendable {
+    func save(_ request: AccountDeletionPendingRequest) throws
+    /// Nil when there is none or it can't be read; never throws, so a
+    /// damaged item can't stop the welcome screen or the sheet.
+    func load() -> AccountDeletionPendingRequest?
+    func remove()
+}
+
+/// Replays a request from custody without a session (the account may be
+/// fenced and the app signed out), and settles custody by the answer: a
+/// receipt is kept and the request dropped; a definite refusal drops it; an
+/// ambiguous answer or a rate limit keeps it for another try.
+@MainActor public final class AccountDeletionPendingReplay {
+    public typealias Send = @MainActor (AccountDeletionPendingRequest) async throws -> AccountDeletionHTTPReply
+
+    public enum Outcome: Sendable, Equatable {
+        case accepted(AccountDeletionReceipt)
+        case refused(AccountDeletionRefusal)
+        case unconfirmed
+    }
+
+    private let custody: AccountDeletionPendingCustody
+    private let keepReceipt: (AccountDeletionReceipt) throws -> Void
+    private let send: Send
+
+    public init(custody: AccountDeletionPendingCustody,
+                keepReceipt: @escaping (AccountDeletionReceipt) throws -> Void,
+                send: @escaping Send = AccountDeletionReplayClient.send) {
+        self.custody = custody
+        self.keepReceipt = keepReceipt
+        self.send = send
+    }
+
+    public func replay(_ request: AccountDeletionPendingRequest) async -> Outcome {
+        let reply: AccountDeletionHTTPReply
+        do { reply = try await send(request) }
+        catch { return .unconfirmed }
+        let outcome = Self.outcome(reply)
+        switch outcome {
+        case let .accepted(receipt):
+            try? keepReceipt(receipt)
+            custody.remove()
+        case .refused(.rateLimited), .unconfirmed: break
+        case .refused: custody.remove()
+        }
+        return outcome
+    }
+
+    /// One answer to the deletion request, read the same way by the sheet's
+    /// flow and the signed-out replay.
+    public static func outcome(_ reply: AccountDeletionHTTPReply) -> Outcome {
+        if reply.status == 202 {
+            return AccountDeletionWire.receipt(reply.body).map(Outcome.accepted) ?? .unconfirmed
+        }
+        return AccountDeletionWire.refusal(reply).map(Outcome.refused) ?? .unconfirmed
+    }
+}
+
+/// The signed-out replay's one POST: the stored bearer and bytes to the
+/// fixed deletion route, cookie-free, redirect-refusing and bounded, like
+/// `AccountDeletionProgressClient`. Nothing else is ever sent with it.
+public enum AccountDeletionReplayClient {
+    static let url = URL(string: "https://api.atumplatform.com/api/matrix/v1/account/deletion")!
+    static let maximumResponseBytes = 65_536
+
+    static func request(for pending: AccountDeletionPendingRequest) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.httpBody = pending.body
+        request.setValue("Bearer " + pending.bearer, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpShouldHandleCookies = false
+        return request
+    }
+
+    @MainActor
+    public static func send(_ pending: AccountDeletionPendingRequest) async throws -> AccountDeletionHTTPReply {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.httpShouldSetCookies = false
+        let refuser = AccountDeletionProgressClient.RedirectRefuser()
+        let session = URLSession(configuration: configuration, delegate: refuser, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request(for: pending))
+        guard let http = response as? HTTPURLResponse, data.count <= maximumResponseBytes else {
+            throw URLError(.badServerResponse)
+        }
+        return AccountDeletionHTTPReply(status: http.statusCode, body: data)
     }
 }
 
@@ -453,7 +658,7 @@ public enum AccountDeletionProgressClient {
         }
     }
 
-    private final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
+    final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest) async -> URLRequest? { nil }
     }

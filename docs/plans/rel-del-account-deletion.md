@@ -61,6 +61,28 @@ Branch `feat/rel-del-account-deletion`, from client `origin/main` `7fb0dab3`
   read shows "unconfirmed", and Try again **replays the same bytes on the same
   bearer**: `AccountDeletionSubmission` captures the bearer once and never
   refreshes it.
+- **Replay custody (fix round r19, Sol review of `dadc7f85`).** The sheet
+  used to hold the only copy of the bearer and the exact request bytes. If
+  the server fenced the account and the answer was lost, closing the sheet or
+  relaunching left no receipt and no way to recover in the app. Now, before
+  the first byte is sent, `AccountDeletionFlow` stores the bearer, the body,
+  the Matrix user ID and the time in `AccountDeletionPendingKeychain`
+  (`com.atum.mobile.account-deletion.pending`). This follows the receipt's
+  pattern: the item stays on this device, is readable after first unlock,
+  never syncs, and isn't purged by local sign-out. The item is removed on
+  any definite answer (`202` → receipt; any refusal except a rate limit).
+  After 30 days it is ignored and dropped.
+  - Settings › Account › Delete account… for the same account resumes at
+    "unconfirmed" without a status read, and Try again replays the stored
+    request.
+  - Signed out, the welcome screen's "Account deletion" entry offers the
+    same replay (`AccountDeletionReplaySheet` → `AccountDeletionPendingReplay`
+    → `AccountDeletionReplayClient`: one bounded, cookie-free,
+    redirect-refusing POST). An accepted replay turns into the receipt's
+    progress sheet.
+  - Nothing here gates sign-in: the entry sits above the welcome screen,
+    and Continue and sign-out work as before.
+  - Another account's request is never resumed in the signed-in sheet.
 - **Grant hygiene.** The extra reauthentication grant is revoked through the
   durable `OIDCRevocationJournal` once the request has been sent, and also on
   any failure after the token was issued.
