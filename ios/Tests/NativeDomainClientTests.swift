@@ -1028,12 +1028,12 @@ import AtumChat
             return "synthetic-model-token"
         }, protocolClasses: [NativeDomainProtocol.self])
 
-        var putRevisions: [Int] = []
+        var putRevisions: [Int64] = []
         var putModels: [String] = []
         NativeDomainProtocol.state.handler = { request in
             if request.httpMethod == "GET" { return .json(try! self.managedModelDestinationsBody(revision: 4)) }
             let body = try! JSONSerialization.jsonObject(with: XCTUnwrap(self.body(of: request))) as! [String: Any]
-            putRevisions.append(try! XCTUnwrap(body["expectedRevision"] as? Int))
+            putRevisions.append(try! XCTUnwrap(body["expectedRevision"] as? Int64))
             putModels.append(try! XCTUnwrap((body["choice"] as? [String: Any])?["model"] as? String))
             if putRevisions.count == 1 {
                 return .init(status: 409, chunks: [

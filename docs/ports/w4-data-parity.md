@@ -28,8 +28,9 @@ The package tests cover legacy and null fallback, a spendable zero, a reduced ba
 
 ## r17 follow-up verification
 
-- The SwiftPM runs use `/Volumes/AtumTestFlight/w4-b-spm/build`. Initial runs stalled during module scanning or compiler file I/O. The retry uses the native engine, one job, disabled indexing, and a temporary compiler module cache. Package results are pending at this checkpoint.
+- The SwiftPM runs use `/Volumes/AtumTestFlight/w4-b-spm/build`. A temporary compiler module cache, the native engine, one job, and disabled indexing let the build move past the initial disk stalls. The test build caught the consent tests' old callback arity and the new race test's revision type. Both are corrected and the package rerun is in progress.
 - The edited app files passed `swiftc -parse`. `python3 -m unittest tests.test_ios_project_sources` passed all six checks.
+- Direct smoke checks passed for additive wallet fields and the roster's self-redaction and ordinary-deletion cases.
 - The hosted app build and live Matrix and wallet verification remain with the assembly lane. The local verification uses SwiftPM.
 
 ## Prior port verification
