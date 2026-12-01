@@ -22,6 +22,8 @@ struct CompanyInviteActions {
     let preview: (CompanyInviteLinkToken) async -> CompanyInviteJoinState
     let redeem: (CompanyInviteLinkToken, NativeID, CompanyInviteLinkPreview) async -> CompanyInviteJoinState
     let createChannel: (_ companyID: String, _ name: String) async -> CompanyChannelCreateResult
+    /// Wave 1: one email invitation (wire 1.9); nil keeps email invitations off.
+    var inviteEmail: ((_ companyID: String, _ email: String) async -> CompanyInviteOutcome)? = nil
 }
 
 /// The words for a refused company call, shared by the sheets below.
@@ -83,12 +85,19 @@ struct CompanyInviteSheet: View {
     private var team: TeamSpaceCopy { TeamSpaceCopy(design: design) }
     private var copy: CompanyCopy { CompanyCopy(design: design) }
     private var handle: String? { CompanyInviteQuery.handle(query) }
+    /// A complete address this person may invite by email (desktop's email row, wire 1.9).
+    private var email: String? {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard handle == nil, abilities.inviteEmail, actions.inviteEmail != nil,
+              CompanyInviteQuery.isEmail(text) else { return nil }
+        return text
+    }
     private var standing: CompanyInviteStanding { actions.standing(companyID, handle) }
 
     /// What the field says when no row can be drawn for it.
     private var emptyLine: String? {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard handle == nil, text.count >= 2 else { return nil }
+        guard handle == nil, email == nil, text.count >= 2 else { return nil }
         // An address, where email invitations are off: the link is the way in.
         if CompanyInviteQuery.isEmail(text), abilities.inviteLink { return team.inviteEmailOff }
         return team.peopleNoMatch
@@ -106,7 +115,10 @@ struct CompanyInviteSheet: View {
                     .autocorrectionDisabled()
                     .keyboardType(.default)
                     .submitLabel(.send)
-                    .onSubmit { if let handle, standing == .none, rows[handle] == nil { add(handle) } }
+                    .onSubmit {
+                        if let handle, standing == .none, rows[handle] == nil { add(handle) }
+                        else if let email, rows[email.lowercased()] == nil { invite(email: email) }
+                    }
                     .onChange(of: query) { _, _ in status = nil }
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("company.invite.search")
@@ -114,6 +126,8 @@ struct CompanyInviteSheet: View {
 
                 if let handle {
                     Section { candidate(handle) }
+                } else if let email {
+                    Section { emailCandidate(email) }
                 } else if let emptyLine {
                     Section {
                         Text(verbatim: emptyLine)
@@ -216,6 +230,61 @@ struct CompanyInviteSheet: View {
             .buttonStyle(.borderedProminent)
             .tint(atum.color(.actionStrong, scheme: scheme))
             .accessibilityIdentifier("company.invite.add." + handle)
+        }
+    }
+
+    /// The typed address as one row: "Invite {email}", then "Invitation sent". The
+    /// answer is the same whether or not the address has an account (privacy).
+    private func emailCandidate(_ email: String) -> some View {
+        let key = email.lowercased()
+        return HStack(spacing: 12) {
+            Image(atum.symbol(.mail))
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .frame(width: 36, height: 36)
+                .accessibilityHidden(true)
+            Text(verbatim: team.inviteEmailRow(email))
+                .font(.body)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+            Spacer(minLength: 8)
+            switch rows[key] {
+            case .sending:
+                ProgressView().accessibilityLabel(Text(verbatim: team.working))
+            case .invited:
+                Image(atum.symbol(.check)).foregroundStyle(atum.color(.soft, scheme: scheme))
+            default:
+                Button { invite(email: email) } label: {
+                    Text(verbatim: team.inviteInvite)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(atum.color(.onInk, scheme: scheme))
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(atum.color(.actionStrong, scheme: scheme))
+                .accessibilityIdentifier("company.invite.email.send")
+            }
+        }
+        .frame(minHeight: 52)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("company.invite.email")
+    }
+
+    private func invite(email: String) {
+        let key = email.lowercased()
+        guard rows[key] != .sending, let send = actions.inviteEmail else { return }
+        rows[key] = .sending
+        status = nil
+        Task { @MainActor in
+            let outcome = await send(companyID, email)
+            switch outcome {
+            case .invited:
+                rows[key] = .invited
+                status = (team.inviteEmailInvited(email), false)
+            default:
+                rows[key] = .failed
+                status = (CompanyInviteText.failure(outcome, method: abilities.method, team: team, copy: copy), true)
+            }
         }
     }
 

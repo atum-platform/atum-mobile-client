@@ -62,13 +62,17 @@ public struct CompanyInviteAbilities: Equatable, Sendable {
     public var inviteLink: Bool
     /// Revoking a link stays with owners and admins.
     public var revokeInviteLink: Bool
+    /// Inviting one email address (wire 1.9), only when the install says email
+    /// creation is ready (desktop `companyAbilities.inviteEmail`).
+    public var inviteEmail: Bool
 
     public init(invite: Bool = false, method: CompanyInviteMethod = .legacy, inviteLink: Bool = false,
-                revokeInviteLink: Bool = false) {
+                revokeInviteLink: Bool = false, inviteEmail: Bool = false) {
         self.invite = invite
         self.method = method
         self.inviteLink = inviteLink
         self.revokeInviteLink = revokeInviteLink
+        self.inviteEmail = inviteEmail
     }
 
     public static let none = CompanyInviteAbilities()
@@ -84,7 +88,8 @@ public struct CompanyInviteAbilities: Equatable, Sendable {
         let admin = profile.admin
         let link = readiness.map { admin && $0.inviteLink == .ready } ?? admin
         return CompanyInviteAbilities(invite: true, method: admin ? .admin : .legacy,
-                                      inviteLink: link, revokeInviteLink: admin)
+                                      inviteLink: link, revokeInviteLink: admin,
+                                      inviteEmail: admin && readiness?.emailCreation == .ready)
     }
 }
 
@@ -98,6 +103,8 @@ public struct CompanyInviteReadiness: Decodable, Equatable, Sendable {
 
     public let directoryInvite: String
     public let inviteLink: LinkState
+    /// Whether this install creates email invitations (wire 1.9).
+    public let emailCreation: LinkState
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
@@ -107,11 +114,11 @@ public struct CompanyInviteReadiness: Decodable, Equatable, Sendable {
         directoryInvite = try c.string("directoryInvite", minimum: 1, maximum: 16)
         guard ["ready", "inactive"].contains(directoryInvite) else { throw ContractViolation.invalidValue }
         guard ["delivery_unavailable", "inactive", "not_configured"].contains(try c.value("emailInvite", as: String.self)),
-              ["ready", "inactive", "not_configured"].contains(try c.value("emailCreation", as: String.self)),
               try c.value("emailDelivery", as: String.self) == "not_implemented",
               ["active", "verification_required"].contains(try c.value("emailAutoClaim", as: String.self))
         else { throw ContractViolation.invalidValue }
         inviteLink = try c.value("inviteLink")
+        emailCreation = try c.value("emailCreation")
     }
 }
 

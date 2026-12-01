@@ -21,6 +21,9 @@ struct CompanyChannelActions {
     var loadFacts: ((String) async -> CompanyChannelFacts?)?
     /// The room's pinned messages, in the room's order.
     var loadPinned: ((String) async -> [CompanyPinnedRow]?)?
+    /// Team Space wave 1 (channel admission on): members, add people, edit,
+    /// leave, archive and restore. Nil keeps the legacy chrome described above.
+    var admission: TeamSpaceChannelHooks? = nil
 }
 
 /// The channel's name with its "#", and the topic under it when the room has one.
@@ -117,11 +120,27 @@ struct CompanyChannelMenu: View {
     let setMuted: ((String, Bool) -> Void)?
     /// TS-6b "Open threads" (desktop `onThreads`, the menu's first entry); nil hides it.
     var openThreads: (() -> Void)? = nil
+    /// Wave 1: Members, Add people and Edit channel (Mattermost's channel header
+    /// menu); Leave, Archive and Restore stay in Channel info, as in Mattermost mobile.
+    var admission: TeamSpaceChannelHooks? = nil
+    var loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
     let openDetails: () -> Void
+
+    private enum Sheet: String, Identifiable {
+        case members, add, edit
+        var id: String { rawValue }
+    }
+
+    @State private var sheet: Sheet?
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var team: TeamSpaceCopy { TeamSpaceCopy(design: design) }
     private var company: CompanyCopy { CompanyCopy(design: design) }
+
+    private var abilities: CompanyChannelAbilities {
+        guard let admission, let snapshot = admission.snapshot else { return .none }
+        return admission.store.abilities(companyID: admission.companyID, snapshot: snapshot)
+    }
 
     var body: some View {
         Menu {
@@ -137,6 +156,24 @@ struct CompanyChannelMenu: View {
                 Label { Text(verbatim: team.channelDetails) } icon: { Image(atum.symbol(.hash)) }
             }
             .accessibilityIdentifier("chat.company.details")
+            if admission?.snapshot != nil {
+                Button { sheet = .members } label: {
+                    Label { Text(verbatim: team.channelMembersMenu) } icon: { Image(atum.symbol(.users)) }
+                }
+                .accessibilityIdentifier("chat.company.members")
+                if abilities.addPeople {
+                    Button { sheet = .add } label: {
+                        Label { Text(verbatim: team.addPeople) } icon: { Image(atum.symbol(.plus)) }
+                    }
+                    .accessibilityIdentifier("chat.company.addPeople")
+                }
+                if abilities.edit {
+                    Button { sheet = .edit } label: {
+                        Label { Text(verbatim: team.editChannel) } icon: { Image(atum.symbol(.pencil)) }
+                    }
+                    .accessibilityIdentifier("chat.company.edit")
+                }
+            }
             Divider()
             if let setPinned {
                 Button { setPinned(info.roomID, !info.isPinned) } label: {
@@ -159,6 +196,30 @@ struct CompanyChannelMenu: View {
         }
         .accessibilityLabel(Text(verbatim: ChatCopy.text(design, .infoOpen)))
         .accessibilityIdentifier("chat.company.menu")
+        .sheet(item: $sheet) { sheet in
+            if let admission {
+                NavigationStack {
+                    switch sheet {
+                    case .members:
+                        TeamSpaceChannelMembersView(design: design, hooks: admission,
+                                                    loadMatrixThumbnail: loadMatrixThumbnail)
+                    case .add:
+                        TeamSpaceAddChannelPeopleView(design: design, hooks: admission,
+                                                      loadMatrixThumbnail: loadMatrixThumbnail)
+                    case .edit:
+                        TeamSpaceChannelSettingsView(design: design, hooks: admission)
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { self.sheet = nil } label: { atum.barIcon(.close) }
+                            .accessibilityLabel(design.text("desktop.common.close"))
+                    }
+                }
+                .environment(\.atumAvatarSurface, .teamSpace)
+                .atumDesign(visual: atum)
+            }
+        }
     }
 }
 
@@ -227,7 +288,12 @@ struct CompanyChannelInfoSection: View {
     private var copy: CompanyCopy { CompanyCopy(design: design) }
 
     private var topic: String? {
-        info.topic.flatMap { value in
+        // Wave 1: the platform's header is the authority while channel admission is on.
+        if let header = actions?.admission?.snapshot?.channel.topic {
+            let line = header.trimmingCharacters(in: .whitespacesAndNewlines)
+            return line.isEmpty ? nil : line
+        }
+        return info.topic.flatMap { value in
             let line = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return line.isEmpty ? nil : line
         } ?? (company.isDefaultChannel ? team.defaultChannelPurpose : nil)
@@ -237,9 +303,21 @@ struct CompanyChannelInfoSection: View {
         VStack(alignment: .leading, spacing: 12) {
             group(title: team.channelDetails, id: "info.company.details") {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: "# " + company.channelName)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    HStack(spacing: 4) {
+                        TeamSpaceChannelGlyph(design: design,
+                                              visibility: actions?.admission?.snapshot?.channel.visibility ?? .public)
+                        Text(verbatim: company.channelName)
+                    }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    // Wave 1: the platform's purpose (Mattermost "Purpose"), above the header.
+                    if let purpose = actions?.admission?.snapshot?.channel.purpose, !purpose.isEmpty {
+                        Text(verbatim: purpose)
+                            .font(.subheadline)
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("info.company.purpose")
+                    }
                     if let topic {
                         Text(verbatim: topic)
                             .font(.subheadline)
@@ -276,6 +354,20 @@ struct CompanyChannelInfoSection: View {
             .background(atum.color(.cell, scheme: scheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .padding(.horizontal, 16)
 
+            if let admission = actions?.admission {
+                // Wave 1: the channel's own people and controls (Mattermost `channel_info`).
+                TeamSpaceChannelAdmissionSection(design: design, hooks: admission,
+                                                 loadMatrixThumbnail: loadMatrixThumbnail)
+            } else {
+                legacyRoster
+            }
+        }
+        .task(id: info.roomID) { pinnedCount = await actions?.loadFacts?(info.roomID)?.pinnedCount }
+    }
+
+    /// The 1.1 wire: a channel's people are the company roster.
+    private var legacyRoster: some View {
+        VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: company.notice)
                 .font(.footnote)
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
@@ -302,7 +394,6 @@ struct CompanyChannelInfoSection: View {
                 }
             }
         }
-        .task(id: info.roomID) { pinnedCount = await actions?.loadFacts?(info.roomID)?.pinnedCount }
     }
 
     private func group(title: String, id: String, @ViewBuilder content: () -> some View) -> some View {

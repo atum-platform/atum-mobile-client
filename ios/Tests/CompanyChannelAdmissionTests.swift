@@ -281,6 +281,32 @@ final class CompanyChannelAdmissionTests: XCTestCase {
         XCTAssertEqual(rooms.roomIDs(companyID: F.company), ["!general:example.test"])
     }
 
+    // MARK: Email invitations
+
+    func testEmailInvitesAreOfferedOnlyWhenTheInstallCreatesThemAndTeamAdminIsOn() throws {
+        func readiness(_ creation: String) throws -> CompanyInviteReadiness {
+            let json = #"{"schemaVersion":1,"directoryInvite":"ready","emailInvite":"delivery_unavailable","emailCreation":""#
+                + creation
+                + #"","emailDelivery":"not_implemented","inviteLink":"ready","emailAutoClaim":"active"}"#
+            return try NativeAPI.decode(CompanyInviteReadiness.self, from: Data(json.utf8))
+        }
+        let admin = CompanyTeamSpaceProfile(admin: true, channels: true, rooms: true)
+        XCTAssertTrue(CompanyInviteAbilities.resolve(profile: admin, viewerIsAdmin: true,
+                                                     readiness: try readiness("ready")).inviteEmail)
+        XCTAssertFalse(CompanyInviteAbilities.resolve(profile: admin, viewerIsAdmin: true,
+                                                      readiness: try readiness("not_configured")).inviteEmail)
+        XCTAssertFalse(CompanyInviteAbilities.resolve(profile: .legacy, viewerIsAdmin: true,
+                                                      readiness: try readiness("ready")).inviteEmail)
+        XCTAssertFalse(CompanyInviteAbilities.resolve(profile: admin, viewerIsAdmin: true, readiness: nil).inviteEmail)
+    }
+
+    func testAnEmailRequestIsTrimmedAndItsLocaleIsOneThePlatformSends() throws {
+        let id = try NativeID("00000000-0000-4000-8000-00000000beef")
+        XCTAssertEqual(CompanyEmailInvitationCreateRequest(requestId: id, email: " colleague@example.com ", locale: "ja")?.locale, "en")
+        XCTAssertEqual(CompanyEmailInvitationCreateRequest(requestId: id, email: "colleague@example.com", locale: "vi")?.email, "colleague@example.com")
+        XCTAssertNil(CompanyEmailInvitationCreateRequest(requestId: id, email: "not an address", locale: "en"))
+    }
+
     // MARK: Browse
 
     func testBrowseShowsUnjoinedChannelsByDefaultAndArchivedSeparately() throws {

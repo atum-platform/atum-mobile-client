@@ -209,3 +209,35 @@ extension CompanyWorkspaceModel {
         }
     }
 }
+
+// MARK: Team Space wave 1: channel admission hooks and email invitations
+
+extension CompanyWorkspaceModel {
+    /// A channel's wave 1 controls (members, add people, edit, leave, archive,
+    /// restore); nil while channel admission is off or the room is not an admitted channel.
+    func channelHooks(roomID: String, openRoom: @escaping (String) -> Void,
+                      onExit: @escaping () -> Void) -> TeamSpaceChannelHooks? {
+        guard let admitted = channelAdmission.snapshot(roomID: roomID) else { return nil }
+        let companyID = admitted.companyID
+        return TeamSpaceChannelHooks(store: channelAdmission, companyID: companyID,
+                                     channelID: admitted.snapshot.channel.id.rawValue,
+                                     roster: { [weak self] in self?.members(companyID: companyID) ?? [] },
+                                     openRoom: openRoom, onExit: onExit)
+    }
+
+    /// Browse channels and the admission-aware create on Workplace; nil while channel admission is off.
+    var channelListHooks: TeamSpaceChannelListHooks? {
+        guard teamSpaceProfile.channels, channelAdmissionProvider() != nil else { return nil }
+        return TeamSpaceChannelListHooks(
+            store: channelAdmission,
+            roster: { [weak self] in self?.members(companyID: $0) ?? [] },
+            canCreate: { [weak self] in self?.channelCreationAllowed(companyID: $0) ?? false })
+    }
+
+    /// One email invitation (wire 1.9), when this person may send one here.
+    func inviteByEmail(companyID: String, email: String) async -> CompanyInviteOutcome {
+        guard inviteAbilities(companyID: companyID).inviteEmail else { return .refused(.denied, reason: nil) }
+        return await channelAdmission.inviteByEmail(companyID: companyID, email: email,
+                                                    locale: copy?.design.locale ?? "en")
+    }
+}

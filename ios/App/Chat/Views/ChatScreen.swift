@@ -323,13 +323,18 @@ struct ChatScreen: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         CompanyChannelMenu(design: design, info: info,
                                            setPinned: infoActions.setPinned, setMuted: infoActions.setMuted,
-                                           openThreads: openThreads.map { open in { () -> Void in open(nil) } }) {
+                                           openThreads: openThreads.map { open in { () -> Void in open(nil) } },
+                                           admission: infoActions.companyChannel?.admission,
+                                           loadMatrixThumbnail: loadMatrixThumbnail) {
                             openPanel()
                         }
                     }
                 }
             }
             .toolbarVisibility(.hidden, for: .tabBar)
+            // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
+            .environment(\.atumAvatarSurface,
+                         info?.company != nil || conversationChat != nil ? .teamSpace : .personal)
             .environment(\.chatTheme, theme)
             .atumDesign(design)
             .environment(\.chatActions, actions)
