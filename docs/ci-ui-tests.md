@@ -811,3 +811,7 @@ and reinstalling the app allowed a warm-up launch.
 ## Shards select test classes, not files (1 Dec 2026)
 
 The planner used to pass each `*UITests.swift` file name as `-only-testing:AtumMobileUITests/<name>`. A file whose classes are named differently therefore ran nothing, silently: `ComposerAndMenuUITests.swift` holds `ComposerUITests`, `MessageMenuUITests`, `TurnStopUITests` and `PhoneModelPickerVisualsUITests`, and `AccountConnectionsPickerUITests` and `ExpiredSessionUITests` sat in files with other names. The planner now reads every `class <Name>UITests:` declaration from files that aren't local-only. `LOCAL_ONLY` still excludes whole files by stem. `HOSTED_TESTS` also runs REL-B2's consent regressions (`S6SystemUITests/testU18…`, `testU19…`), because that file is local-only.
+
+## Package resolution retries (1 Dec 2026)
+
+Hosted runs intermittently failed with `badResponseStatusCode(618)` when downloading the SDK's binary targets (YbridOpus, YbridOgg) from GitHub releases, usually when many runs started at once. Public CI keeps no shared caches, so `lane-check.yml` and `public-client.yml` now resolve packages with up to three attempts (30 s, then 60 s back-off) before building or testing.

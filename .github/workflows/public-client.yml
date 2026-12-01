@@ -47,7 +47,12 @@ jobs:
         working-directory: ios
         run: |
           swift package dump-package > /tmp/atum-package.json
-          swift package resolve
+          # Binary-target downloads intermittently answer 618 under load.
+          for attempt in 1 2 3; do
+            swift package resolve && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
       - name: Parse native project
         run: plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj
 
