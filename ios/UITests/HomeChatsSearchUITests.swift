@@ -127,8 +127,12 @@ final class HomeChatsSearchUITests: TranscriptUITestCase {
         XCTAssertTrue(element(app, "home.search.faces").exists, "nothing chosen: the faces row")
         XCTAssertFalse(element(app, "home.filter").exists, "no header filter button came back")
 
+        // The search layer's rows only: the covered roster's rows stay in the
+        // tree under the search with the same labels (r18 shard 3), so a
+        // label query alone found the roster's read "Chị Mai" (r19 shard 2).
         func chat(_ name: String) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.search.row.' AND label BEGINSWITH %@",
+                                             name)).firstMatch
         }
 
         // Unread: the chats with unread activity, nothing read.
