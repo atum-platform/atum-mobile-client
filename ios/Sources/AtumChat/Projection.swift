@@ -11,7 +11,7 @@ public struct ProjectionOptions: Equatable, Sendable {
     /// B7 in S1: "Đã xem" (the readers' faces) on each message of mine a
     /// receipt names (`Delivery.marks(for:context:)`); no Sent tick (desktop
     /// #89). Off: the S1a clock and warning only.
-    public var marksSentAndSeen: Bool
+    public var marksSeen: Bool
     /// B16 in S1: the sender line only at the start of a run (5-minute gap,
     /// day boundary, divider; `Grouping`). Off: the S1a rule, a sender line
     /// wherever the sender changes.
@@ -21,12 +21,12 @@ public struct ProjectionOptions: Equatable, Sendable {
     public var noAnswerAfter: TimeInterval?
 
     public init(showsDayDividers: Bool, showsReadMarker: Bool, showsTimelineStart: Bool,
-                marksSentAndSeen: Bool = false, groupsRuns: Bool = false,
+                marksSeen: Bool = false, groupsRuns: Bool = false,
                 noAnswerAfter: TimeInterval? = nil) {
         self.showsDayDividers = showsDayDividers
         self.showsReadMarker = showsReadMarker
         self.showsTimelineStart = showsTimelineStart
-        self.marksSentAndSeen = marksSentAndSeen
+        self.marksSeen = marksSeen
         self.groupsRuns = groupsRuns
         self.noAnswerAfter = noAnswerAfter
     }
@@ -38,7 +38,7 @@ public struct ProjectionOptions: Equatable, Sendable {
     /// The first build (S1): every virtual item, Seen, runs, and the
     /// 2-minute no-answer line in assistant rooms.
     public static let s1 = ProjectionOptions(showsDayDividers: true, showsReadMarker: true,
-                                             showsTimelineStart: true, marksSentAndSeen: true,
+                                             showsTimelineStart: true, marksSeen: true,
                                              groupsRuns: true, noAnswerAfter: Delivery.noAnswerAfter)
 }
 
@@ -140,8 +140,8 @@ public enum Projection {
     ///   (last), carrying the live line when present or the typing atom alone.
     /// - Per row: the sender line (B16: on a sender change in S1a, at the
     ///   start of a run with `groupsRuns`), the quote flag judged after hiding
-    ///   (B21), the delivery mark (B7: S1a, or Sent and Seen with
-    ///   `marksSentAndSeen`), the no-answer flag (B10, with `noAnswerAfter`
+    ///   (B21), the delivery mark (B7: S1a, or Seen with `marksSeen`;
+    ///   no Sent tick, desktop #89), the no-answer flag (B10, with `noAnswerAfter`
     ///   and `now`), the run layout (B16, `ChatRow.grouping`, always) and the
     ///   quote details (B21, `ChatRow.replyDetails`, from `replyDetails` by
     ///   item ID).
@@ -208,7 +208,7 @@ public enum Projection {
 
         let latestIndex = visible.lastIndex(where: { $0.kind.isEventContent })
         // B7 and B10 read the whole buffer: receipts on hidden rows count.
-        let marks = options.marksSentAndSeen ? Delivery.marks(for: items, context: context) : nil
+        let marks = options.marksSeen ? Delivery.marks(for: items, context: context) : nil
         // B10: a real typing signal is the room saying an answer is coming;
         // the quiet line waits until it ends, never sits beside the dots.
         let personalAssistant = context.kind == .assistant && !context.companyView

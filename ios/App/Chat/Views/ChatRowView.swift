@@ -272,14 +272,16 @@ enum ChatRowText {
 
     /// B7: the delivery mark in words; nil when it shows nothing. A settled,
     /// unread message says nothing here (desktop #89: no "Sent" receipt);
-    /// "Đã xem" is the faces' state.
+    /// the read state is the faces' own label, said the same way here as
+    /// desktop's `MatrixSendState` `aria-label` and `ReaderAvatarMarks`:
+    /// "Đã xem" in my assistant's chat, "Đã xem · N" in every other room.
     static func delivery(_ mark: DeliveryMark, kind: RoomKind, copy: ChatCopy) -> String? {
         switch mark {
         case .none: nil
         case .sending: copy.text(.pending)
         case .failed: copy.text(.notSent)
         case let .seen(readerCount):
-            kind == .group && readerCount > 0 ? copy.text(.seenBy, .number(Int64(readerCount))) : copy.text(.seen)
+            kind == .assistant ? copy.text(.seen) : copy.text(.seenBy, .number(Int64(max(readerCount, 1))))
         }
     }
 

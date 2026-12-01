@@ -10,3 +10,4 @@ the baseline for the lanes below.
  Applies the interim, status, Company binding and scheduled Stop rules. No conflicts.
 2. `feat/w4-data-parity` (`40485a31`). Adds the dispatch fence, roster redaction lookback and wallet projection. No conflicts.
 3. `feat/w4-d-repin-wave4-catchup` (`b814ad50`). Imports the Wave 4 copy and switches the app panel to pinned strings. No conflicts.
+4. `feat/read1-one-read-signal` (`deb69f79`). Keeps reader avatars as the read indicator and removes the duplicate checkmarks. No conflicts.
