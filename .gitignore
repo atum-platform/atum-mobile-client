@@ -42,6 +42,8 @@ venv/
 **/DerivedData/
 **/build/
 **/release/
+# Release documentation is public and tracked (build output stays ignored).
+!docs/release/
 *.app/
 *.dmg
 *.ipa
