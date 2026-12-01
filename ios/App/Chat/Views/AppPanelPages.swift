@@ -20,61 +20,15 @@ struct AppPanelActions {
     let launch: @MainActor (String) async -> URL?
 }
 
-/// The panel's words. The app-copy keys are in the pinned export; desktop's
-/// `panelCopy` table in `panel.tsx` is not (PENDING-COPY, `AppPanelPendingCopy`).
+/// The panel's words from the pinned desktop export.
 enum AppPanelCopy {
     static let connect = "src.matrix.app-copy.matrixAppCopy.connect"
     static let unavailable = "src.matrix.app-copy.matrixAppCopy.unavailable"
     static let retry = "src.matrix.app-copy.matrixAppCopy.retry"
     static let loading = "src.matrix.app-copy.matrixAppCopy.loading"
-    // PENDING-COPY: src.matrix.app-bots.panel.panelCopy.openIn
-    static let openIn = "src.matrix.app-bots.panel.panelCopy.openIn"
-    // PENDING-COPY: src.matrix.app-bots.panel.panelCopy.noScreens
-    static let noScreens = "src.matrix.app-bots.panel.panelCopy.noScreens"
-    // PENDING-COPY: src.matrix.app-bots.panel.panelCopy.failed
-    static let failed = "src.matrix.app-bots.panel.panelCopy.failed"
-
-    /// The export first, so the next repin replaces a pending value with no
-    /// wording change; then the desktop's own table.
-    @MainActor
-    static func text(_ design: LiveDesign, _ key: String, _ argument: String? = nil) -> String {
-        if design.copy.contains(key) {
-            let arguments: [AtumCopy.Argument] = argument.map { [AtumCopy.Argument.text($0)] } ?? []
-            return design.text(key, arguments: arguments)
-        }
-        let table = AppPanelPendingCopy.tables[key]
-        let value = table?[design.locale] ?? table?["en"] ?? key
-        return argument.map { value.replacingOccurrences(of: "{0}", with: $0) } ?? value
-    }
-}
-
-// Verbatim from atum-desktop 583ae946 `apps/desktop/src/matrix/app-bots/panel.tsx:41-92`
-// (`panelCopy`). PENDING-COPY: none of these keys is in the pinned design export yet
-// (listed in docs/ports/app-side-panel-pages.md). `{0}` is the app's name. Never hand-edit.
-enum AppPanelPendingCopy {
-    static let tables: [String: [String: String]] = [
-        "src.matrix.app-bots.panel.panelCopy.openIn": [
-            "en": "Open in {0}",
-            "vi": "Mở trong {0}",
-            "ja": "{0} で開く",
-            "zh": "在 {0} 中打开",
-            "zh-Hant": "在 {0} 中開啟",
-        ],
-        "src.matrix.app-bots.panel.panelCopy.noScreens": [
-            "en": "This app has no screens yet.",
-            "vi": "Ứng dụng này chưa có màn hình nào.",
-            "ja": "このアプリにはまだ画面がありません。",
-            "zh": "此应用还没有任何界面。",
-            "zh-Hant": "此應用程式還沒有任何畫面。",
-        ],
-        "src.matrix.app-bots.panel.panelCopy.failed": [
-            "en": "Couldn’t open this page.",
-            "vi": "Không mở được trang này.",
-            "ja": "このページを開けませんでした。",
-            "zh": "无法打开此页面。",
-            "zh-Hant": "無法開啟此頁面。",
-        ],
-    ]
+    static let openIn = "src.matrix.app-bots.panel-copy.panelCopy.openIn"
+    static let noScreens = "src.matrix.app-bots.panel-copy.panelCopy.noScreens"
+    static let failed = "src.matrix.app-bots.panel-copy.panelCopy.failed"
 }
 
 /// A page's glyph: desktop `lib/atum-app-surface-icons.ts` maps a manifest or
@@ -139,7 +93,7 @@ struct AppPanelPagesSection: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 20)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(AppPanelCopy.text(design, AppPanelCopy.openIn, appName))
+        .accessibilityLabel(design.text(AppPanelCopy.openIn, arguments: [.text(appName)]))
         .accessibilityIdentifier("info.app.pages")
         .task(id: attempt) {
             let read = await actions.refresh()
@@ -184,7 +138,7 @@ struct AppPanelPagesSection: View {
             .accessibilityLabel(design.text(AppPanelCopy.loading))
             .accessibilityIdentifier("info.app.loading")
         case .empty:
-            Text(AppPanelCopy.text(design, AppPanelCopy.noScreens))
+            Text(design.text(AppPanelCopy.noScreens))
                 .font(.callout)
                 .foregroundStyle(atum.kitColor(.ink3, scheme: scheme))
                 .multilineTextAlignment(.center)
@@ -246,7 +200,7 @@ struct AppPanelPageView: View {
     var body: some View {
         Group {
             if failed {
-                AtumNotice(glyph: .alertCircle, title: AppPanelCopy.text(design, AppPanelCopy.failed)) {
+                AtumNotice(glyph: .alertCircle, title: design.text(AppPanelCopy.failed)) {
                     Button(design.text(AppPanelCopy.retry)) {
                         failed = false
                         attempt &+= 1
