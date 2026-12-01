@@ -133,6 +133,13 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// A7/A8). Nil for every other row.
     public var progress: ChatProgress?
     public var companyTurn: CompanyTurnMarker? = nil
+    /// The agent's fallback notice (agent-turns/1.7, `ChatSubscriptionFallback`)
+    /// on the empty `m.notice` itself. Such an item is never a row of its own:
+    /// the projection folds it onto the answer it replies to.
+    public var subscriptionFallback: ChatSubscriptionFallback? = nil
+    /// Set by the projection on the answer a fallback notice names; the row
+    /// draws one faint "Answered with a fallback" line under it.
+    public var answeredByFallback: ChatSubscriptionFallback? = nil
     /// Eligible plain-room URL from a settled text event. Loading is owned
     /// by the open chat and rechecks the SDK room before asking the server.
     public var linkPreviewURL: URL? = nil

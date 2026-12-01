@@ -37,6 +37,9 @@ struct PhoneModelPickerList: View {
         /// The pick in flight.
         let saving: WorkModelSelection?
         let select: (WorkModelSelection) -> Void
+        /// Desktop `planReadReason` for the plans Work reports while this
+        /// read has not settled; nil once it has (`workPlanReadReason`).
+        var planReadReason: PhoneModelPickerProjection.Row.Unavailable? = nil
     }
 
     let design: LiveDesign
@@ -181,7 +184,7 @@ struct PhoneModelPickerList: View {
                     providerHeader(section)
                 }
             }
-            if sections.isEmpty, work != nil || shownHandoffs.isEmpty || browsing {
+            if sections.isEmpty, drawnHandoffs.isEmpty || browsing {
                 Section { emptyState }
             }
             if !shownProviderStatuses.isEmpty, !browsing {
@@ -189,8 +192,8 @@ struct PhoneModelPickerList: View {
                     ForEach(shownProviderStatuses) { statusRow($0) }
                 }
             }
-            if work == nil, !browsing {
-                ForEach(shownHandoffs) { handoffSection($0) }
+            if let handoffReason, !browsing {
+                ForEach(drawnHandoffs) { handoffSection($0, reason: handoffReason) }
             }
             if let options = displayedThinking {
                 optionsSection(options)
@@ -633,6 +636,26 @@ struct PhoneModelPickerList: View {
         return handoffs.filter { $0.plan != .codex }
     }
 
+    /// Why the reported plans are read-only here (desktop `planReadReason`):
+    /// a picker with no Work read says the connections could not be reached;
+    /// one with a Work read says loading or the same, until it settles.
+    private var handoffReason: PhoneModelPickerProjection.Row.Unavailable? {
+        work.map(\.planReadReason) ?? PhoneModelPickerProjection.workPlanReadReason(readsWork: false,
+                                                                                    eligibility: nil)
+    }
+
+    /// The hand-off groups drawn under `handoffReason`, without a model a Work
+    /// row already lists (a saved choice outside a pending read).
+    private var drawnHandoffs: [PhoneModelPickerProjection.WorkPlanHandoff] {
+        guard handoffReason != nil else { return [] }
+        let listed = Set((work?.rows ?? []).map { $0.id.plan.rawValue + "\u{0}" + $0.id.model })
+        return shownHandoffs.compactMap { handoff -> PhoneModelPickerProjection.WorkPlanHandoff? in
+            let models = handoff.models.filter { !listed.contains(handoff.plan.rawValue + "\u{0}" + $0.id) }
+            guard !models.isEmpty else { return nil }
+            return PhoneModelPickerProjection.WorkPlanHandoff(plan: handoff.plan, models: models)
+        }
+    }
+
     private var shownProviderStatuses: [PhoneModelPickerStatus] {
         guard catalog.work.contains(where: { $0.id.plan == .codex }) else { return providerStatuses }
         return providerStatuses.filter { $0.source != .chatGPT }
@@ -761,23 +784,35 @@ struct PhoneModelPickerList: View {
     /// read-only, under T3's provider header, then one hand-off line. On a
     /// device without Work the sheet says to open Atum on the Mac, which is
     /// all the phone can offer. It never grants consent itself.
-    private func handoffSection(_ handoff: PhoneModelPickerProjection.WorkPlanHandoff) -> some View {
+    private func handoffSection(_ handoff: PhoneModelPickerProjection.WorkPlanHandoff,
+                                reason readReason: PhoneModelPickerProjection.Row.Unavailable) -> some View {
         let planName = copy.text(.planAccount, [.text(handoff.plan.productName)])
         let reason = AccountConnectionsWords.text(AccountConnectionsCopy.pickerInWork, design: design)
+        // Desktop draws each relay pick disabled with `planReadReason` as its
+        // reason (`model-picker.tsx` :458, :1278); the same words sit under
+        // each model's name here, as a subscription row's reason does.
+        let rowReason = copy.unavailable(readReason)
         let handoffID = "phone.model.handoff." + handoff.plan.pickerID
         return Section {
             ForEach(handoff.models.filter { SubscriptionModelListing.isListed($0.id, plan: handoff.plan) },
                     id: \.id) { model in
                 let name = ModelDisplayName.name(model: model.id, displayName: model.displayName)
-                Text(verbatim: name)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
-                    .listRowBackground(atum.color(.cell, scheme: scheme))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(name + ", " + reason)
-                    .accessibilityIdentifier(handoffID + ".model." + model.id)
+                VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
+                    Text(verbatim: name)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .lineLimit(1)
+                    Text(verbatim: rowReason)
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(handoffID + ".model." + model.id + ".reason")
+                }
+                .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
+                .listRowBackground(atum.color(.cell, scheme: scheme))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(name + ", " + rowReason)
+                .accessibilityIdentifier(handoffID + ".model." + model.id)
             }
             Button {
                 connecting = AccountPlanConnectRequest(plan: handoff.plan, handoff: true)

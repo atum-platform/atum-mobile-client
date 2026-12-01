@@ -1,0 +1,140 @@
+import Foundation
+import XCTest
+@testable import AtumChat
+
+/// agent-turns/1.7 `subscription_fallback` (desktop
+/// `shared/matrix-subscription-fallback.ts` and its tests): the strict notice
+/// parser, the fold that hides the notice and marks its answer, and the words.
+/// Synthetic values only.
+final class SubscriptionFallbackTests: XCTestCase {
+    private func content(body: Any = "", msgtype: Any = "m.notice", replyTo: Any? = "$answer",
+                         descriptor: Any? = nil,
+                         args: [String: Any] = ["plan": "chatgpt", "reason": "offline",
+                                                "servedBy": "atum-everyday"]) -> [String: Any] {
+        var content: [String: Any] = ["msgtype": msgtype, "body": body]
+        if let replyTo { content["m.relates_to"] = ["m.in_reply_to": ["event_id": replyTo]] }
+        content["io.atum.presentation"] = descriptor ?? ["version": 1, "code": "subscription_fallback", "args": args]
+        return content
+    }
+
+    private func json(_ object: [String: Any]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    func testAValidNoticeParsesFromContentOrAFullEvent() {
+        let expected = ChatSubscriptionFallback(plan: .chatGPT, reason: .offline, servedBy: "atum-everyday")
+        XCTAssertEqual(ChatSubscriptionFallback.parse(content: content()), expected)
+        XCTAssertEqual(ChatSubscriptionFallback.parse(json: json(["sender": F.agent, "content": content()])), expected)
+        XCTAssertEqual(ChatSubscriptionFallback.parse(content: content(args: [
+            "plan": "opencode_go", "reason": "rate_limited", "servedBy": "atum/hard-1.5"])),
+                       ChatSubscriptionFallback(plan: .openCodeGo, reason: .rateLimited, servedBy: "atum/hard-1.5"))
+        XCTAssertEqual(ChatSubscriptionFallback.parse(content: content(args: [
+            "plan": "claude", "reason": "timeout", "servedBy": "a"]))?.plan, .claude)
+    }
+
+    func testAnythingElseIsNotOne() {
+        let base: [String: Any] = ["plan": "chatgpt", "reason": "offline", "servedBy": "atum-everyday"]
+        func with(_ key: String, _ value: Any) -> [String: Any] { var args = base; args[key] = value; return args }
+        let rejected: [[String: Any]] = [
+            content(body: "Answered with a fallback"),          // authored text
+            content(body: NSNull()),
+            content(msgtype: "m.text"),
+            content(replyTo: nil),                               // replies to nothing
+            content(replyTo: "answer"),                          // not an event ID
+            content(replyTo: "$ with space"),
+            content(replyTo: 7),
+            content(descriptor: ["version": 2, "code": "subscription_fallback", "args": base]),
+            content(descriptor: ["version": "1", "code": "subscription_fallback", "args": base]),
+            content(descriptor: ["version": true, "code": "subscription_fallback", "args": base]),
+            content(descriptor: ["version": 1, "code": "google_route_switched", "args": base]),
+            content(descriptor: ["version": 1, "code": "subscription_fallback", "args": base, "extra": 1]),
+            content(descriptor: ["version": 1, "code": "subscription_fallback", "args": "x"]),
+            content(args: with("plan", "gemini")),
+            content(args: with("reason", "quota")),              // an unknown reason is not one
+            content(args: with("reason", 3)),
+            content(args: with("servedBy", "")),
+            content(args: with("servedBy", "-leading")),
+            content(args: with("servedBy", "has space")),
+            content(args: with("servedBy", String(repeating: "a", count: 201))),
+            content(args: with("price", "1 VND")),               // an extra key, even a price
+        ]
+        for (index, value) in rejected.enumerated() {
+            XCTAssertNil(ChatSubscriptionFallback.parse(content: value), "case \(index)")
+        }
+        XCTAssertNil(ChatSubscriptionFallback.parse(json: nil))
+        XCTAssertNil(ChatSubscriptionFallback.parse(json: "not json"))
+        XCTAssertNil(ChatSubscriptionFallback.parse(json: json(["content": "x"])))
+        XCTAssertNotNil(ChatSubscriptionFallback.parse(content: content(args: with("servedBy",
+                                                                                   String(repeating: "a", count: 200)))))
+    }
+
+    func testEveryReasonReadsAsOneOfFourPhrases() {
+        let why = Dictionary(uniqueKeysWithValues: ChatSubscriptionFallback.Reason.allCases.map {
+            ($0, ChatSubscriptionFallback(plan: .chatGPT, reason: $0, servedBy: "m").why)
+        })
+        XCTAssertEqual(why, [.offline: .offline, .rateLimited: .limit, .timeout: .slow,
+                             .consentOff: .other, .switchOff: .other, .refused: .other,
+                             .grantInvalid: .other, .unattended: .other])
+    }
+
+    func testTheWordsAreTheDesktopsAndNeverNameTheModel() {
+        let fallback = ChatSubscriptionFallback(plan: .openCodeGo, reason: .timeout, servedBy: "secret-alias")
+        let words = RelayTurnLine.answeredByFallback(fallback)
+        XCTAssertEqual(words.line.key, "src.matrix.model-picker-copy.COPY.fallbackAnswer")
+        XCTAssertEqual(words.line.arguments, [])
+        XCTAssertEqual(words.why.key, "src.matrix.model-picker-copy.COPY.fallbackWhy.slow")
+        XCTAssertEqual(words.why.arguments, [.text("OpenCode Go")])
+        XCTAssertEqual(ChatSubscriptionFallback.Plan.allCases.map(\.productName),
+                       ["ChatGPT", "Claude", "Antigravity", "OpenCode Go"])
+    }
+
+    // MARK: The fold
+
+    private func fallbackNotice(_ id: String, from sender: String, replyTo: String?,
+                                reason: ChatSubscriptionFallback.Reason = .offline) -> ChatItem {
+        var item = F.notice(id, from: sender, "", replyTo: replyTo)
+        item.subscriptionFallback = ChatSubscriptionFallback(plan: .chatGPT, reason: reason, servedBy: "m")
+        return item
+    }
+
+    func testTheNoticeIsNeverARowAndMarksTheAnswerItRepliesTo() {
+        let question = F.mine("q")
+        let answer = F.text("a", from: F.agent, replyTo: "$q")
+        let notice = fallbackNotice("n", from: F.agent, replyTo: "$a")
+        let folded = ChatSubscriptionFallback.fold([question, answer, notice])
+        XCTAssertEqual(folded.map(\.id), ["q", "a"])
+        XCTAssertEqual(folded[1].answeredByFallback?.reason, .offline)
+        XCTAssertNil(folded[0].answeredByFallback)
+
+        let rows = Projection.rows([question, answer, notice], context: F.assistantRoom(), options: .s1)
+        XCTAssertFalse(rows.contains { $0.item.id == "n" }, "the empty notice drew a row")
+        XCTAssertEqual(rows.first { $0.item.id == "a" }?.item.answeredByFallback?.plan, .chatGPT)
+    }
+
+    func testANoticeFromAnotherSenderOrForAnAnswerOutOfViewMarksNothing() {
+        let answer = F.text("a", from: F.agent)
+        // Someone else's notice naming the agent's answer is hidden but marks nothing.
+        let stranger = fallbackNotice("s", from: F.other, replyTo: "$a")
+        var folded = ChatSubscriptionFallback.fold([answer, stranger])
+        XCTAssertEqual(folded.map(\.id), ["a"])
+        XCTAssertNil(folded[0].answeredByFallback)
+        // An answer not in view: the notice shows nothing at all.
+        folded = ChatSubscriptionFallback.fold([F.mine("q"), fallbackNotice("n", from: F.agent, replyTo: "$gone")])
+        XCTAssertEqual(folded.map(\.id), ["q"])
+        XCTAssertNil(folded[0].answeredByFallback)
+    }
+
+    func testMyOwnItemsAreNeverReadAsOrMarkedByANotice() {
+        let mine = F.mine("q")
+        var ownNotice = fallbackNotice("own", from: F.me, replyTo: "$q")
+        ownNotice.isOwn = true
+        let folded = ChatSubscriptionFallback.fold([mine, ownNotice])
+        XCTAssertEqual(folded.map(\.id), ["q", "own"], "an own item is never folded")
+        XCTAssertNil(folded[0].answeredByFallback)
+    }
+
+    func testWithoutANoticeTheItemsAreUnchanged() {
+        let items = [F.mine("q"), F.text("a", from: F.agent, replyTo: "$q"), F.notice("x", from: F.agent)]
+        XCTAssertEqual(ChatSubscriptionFallback.fold(items), items)
+    }
+}

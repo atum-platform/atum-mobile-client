@@ -106,6 +106,12 @@ struct MessageBubbleRow: View {
                 // Chat parity S4 (M2): the thread summary under a root in an
                 // eligible group, on the root's side; nothing elsewhere.
                 ThreadSummaryAttachment(row: row, leading: avatarSlot)
+                // agent-turns/1.7: the answer a fallback model gave says so,
+                // in one faint line under it (desktop `SubscriptionFallbackLine`).
+                if let fallback = row.item.answeredByFallback, !row.item.isRedacted {
+                    SubscriptionFallbackLine(fallback: fallback, rowID: row.id)
+                        .padding(.leading, avatarSlot)
+                }
                 if DeliveryLine.shows(row, flat: false) {
                     DeliveryLine(row: row, kind: kind)
                         .padding(.leading, avatarSlot)
@@ -155,6 +161,9 @@ struct MessageBubbleRow: View {
                 LinkPreviewAttachment(row: row)
                 if !row.item.reactions.isEmpty {
                     ReactionChips(row: row, trailing: false)
+                }
+                if let fallback = row.item.answeredByFallback, !row.item.isRedacted {
+                    SubscriptionFallbackLine(fallback: fallback, rowID: row.id)
                 }
                 if DeliveryLine.shows(row, flat: true) {
                     DeliveryLine(row: row, kind: kind)

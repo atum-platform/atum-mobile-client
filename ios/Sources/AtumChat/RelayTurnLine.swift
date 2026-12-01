@@ -5,11 +5,18 @@ import Foundation
 /// `workRelayUsageText`, `relay-view.ts` `WorkRelayTurnChrome`; wave 4, 4b).
 /// UI chrome, never a message of the assistant and never a cost.
 ///
-/// Pure words only. The desktop builds a turn's chrome from its Mac's own gate
-/// (`electron/work/surface/relay.ts`: the gate's room status and the receipts
-/// in its local ledger), which no platform route serves to a phone yet. Until
-/// one does, the phone has no chrome to map and draws no relay line, as the
-/// desktop draws none without Work (docs/ports/w4-e6-connections.md).
+/// Pure words only. The desktop builds most of a turn's chrome from its Mac's
+/// own gate (`electron/work/surface/relay.ts`: the gate's room status and the
+/// receipts in its local ledger), which no platform route serves to a phone
+/// yet; the phone draws none of those held/stopped/late lines, as the desktop
+/// draws none without Work (docs/ports/w4-e6-connections.md).
+///
+/// The fallback is the exception: the cloud agent posts it into the room
+/// itself (agent-turns/1.7 `subscription_fallback`, `ChatSubscriptionFallback`),
+/// so the phone reads it like the desktop does and draws
+/// `RelayTurnLine.answeredByFallback` under the answer (desktop
+/// `subscription-fallback-line.tsx`). Without a gate the desktop draws that
+/// same line, never `relay.fallback`, which needs the Mac's receipt.
 public enum RelayTurnChrome: Equatable, Sendable {
     public enum FallbackReason: String, Equatable, Sendable {
         case macOff = "mac_off", consentOff = "consent_off", switchOff = "switch_off", limit, other
@@ -99,6 +106,16 @@ public enum RelayTurnLine {
         case .limit: Phrase("src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.limit", [.text(plan)])
         case .other: Phrase("src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.other", [.text(plan)])
         }
+    }
+
+    /// The faint line under an answer a fallback model gave, and its reason
+    /// (desktop `SubscriptionFallbackLine`: `fallbackAnswer`, with
+    /// `fallbackWhy[MATRIX_FALLBACK_WHY[reason]](plan)` as its tip). Never
+    /// the model that answered, a cost or a price.
+    public static func answeredByFallback(_ fallback: ChatSubscriptionFallback) -> (line: Phrase, why: Phrase) {
+        (Phrase("src.matrix.model-picker-copy.COPY.fallbackAnswer"),
+         Phrase("src.matrix.model-picker-copy.COPY.fallbackWhy." + fallback.why.rawValue,
+                [.text(fallback.plan.productName)]))
     }
 
     /// The plan's usage (desktop `workRelayUsage`): used percent with its

@@ -17,6 +17,24 @@ public enum PhoneModelPickerProjection {
         }
     }
 
+    /// Why a plan Work reports on a Mac is listed read-only, in desktop's
+    /// words (`model-picker.tsx` `planReadReason`, drawn on every relay pick's
+    /// row while the agent's plans are not read): nil once this picker's Work
+    /// read settled, so its own rows stand for the plans and no hand-off is
+    /// drawn; `.loading` ("Loading models…") while that read is pending; and
+    /// `.notReady` ("Couldn't reach this assistant's connections. Check
+    /// Connections and try again.") once it failed, or on a picker with no
+    /// Work read at all, as desktop says without `readAgentPlans`.
+    public static func workPlanReadReason(readsWork: Bool,
+                                          eligibility: PhoneModelPickerReadState?) -> Row.Unavailable? {
+        guard readsWork else { return .notReady }
+        switch eligibility {
+        case .ready?: return nil
+        case .failed?: return .notReady
+        case .loading?, .unavailable?, nil: return .loading
+        }
+    }
+
     public struct WorkRow: Equatable, Sendable, Identifiable {
         public let id: WorkModelSelection
         public let displayName: String

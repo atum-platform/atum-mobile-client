@@ -179,7 +179,9 @@ public enum Projection {
                 && (context.workingLineSenderID == nil || item.sender == context.workingLineSenderID)
                 && item.threadRoot == nil
         }
-        var visible = shownItems.filter { item in
+        // agent-turns/1.7: a fallback notice is never a row; it marks the
+        // answer it replies to (desktop `matrixFoldSubscriptionFallbacks`).
+        var visible = ChatSubscriptionFallback.fold(shownItems).filter { item in
             if context.showsGroupThreads, item.isGroupThreadReply { return false }
             // Every transient event leaves the transcript, including older live
             // lines from legacy publishers. Only the selected line feeds the footer.
