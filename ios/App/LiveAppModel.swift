@@ -2598,7 +2598,7 @@ final class LiveAppModel {
             ),
             makeWorkSelection: { [weak self] in
                 guard let self, current() else { return nil }
-                let calls = WorkSelectionCalls(client: client, didSave: { [weak self] in
+                let calls = WorkSelectionCalls(client: client, readsMachines: true, didSave: { [weak self] in
                     guard current() else { return }
                     self?.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
                 })
@@ -3164,7 +3164,20 @@ final class LiveAppModel {
             isCurrent: current,
             read: { try? await client?.accountConnections() },
             readReadiness: { await client?.workPlanReadiness() ?? .unavailable },
-            makePoll: { Self.accountPlanPoll(client: client, isCurrent: current) }
+            makePoll: { Self.accountPlanPoll(client: client, isCurrent: current) },
+            readConsent: { plan in
+                guard let client, current() else { return nil }
+                return try? await client.workPlanConsent(plan: plan, isCurrent: current)
+            },
+            revokeConsent: { plan in
+                guard let client, current() else { return false }
+                do {
+                    try await client.revokeWorkPlanConsent(plan: plan, isCurrent: current)
+                    return true
+                } catch {
+                    return false
+                }
+            }
         )
     }
 

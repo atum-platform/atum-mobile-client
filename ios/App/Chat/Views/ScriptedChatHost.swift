@@ -966,7 +966,25 @@ struct ScriptedChatHost: View {
                 UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)",
                                    to: "model-choice.txt")
                 return .saved(ScriptedChatHost.scriptedWork)
+            },
+            readMachines: { plan, isCurrent in
+                guard isCurrent() else { throw ScriptedReadFailure() }
+                return Self.scriptedWorkMachines(plan)
             })
+    }
+
+    /// `-AtumScriptedPickerReads macs-mixed` (W4-UI-A plan cues): the Claude
+    /// plan's Macs, synthetic. The MacBook Air is on and lists Sonnet; the
+    /// Mac mini is off and alone lists Opus, so Opus waits with "Your Macs
+    /// are off". Without the flag no Mac is known and every row is choosable.
+    private static func scriptedWorkMachines(_ plan: AccountPlan) -> [WorkPlanMachine] {
+        guard pickerReads.contains("macs-mixed"), plan == .claude else { return [] }
+        return [
+            WorkPlanMachine(id: try! NativeID("33333333-3333-4333-8333-33333333abcd"), plan: .claude,
+                            name: "MacBook Air", online: true, models: ["claude-sonnet-5-5"]),
+            WorkPlanMachine(id: try! NativeID("44444444-4444-4444-8444-44444444abcd"), plan: .claude,
+                            name: "Mac mini", online: false, models: ["claude-opus-5-5"]),
+        ]
     }
 
     private static let scriptedClaudeModels = [

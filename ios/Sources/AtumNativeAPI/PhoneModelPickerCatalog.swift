@@ -81,10 +81,15 @@ public enum PhoneModelPickerCatalog {
         }
 
         public init(work row: PhoneModelPickerProjection.WorkRow) {
+            self.init(work: row, subtitle: "")
+        }
+
+        /// `subtitle`: why a Work row waits (desktop `macsOff`), in the caller's words.
+        public init(work row: PhoneModelPickerProjection.WorkRow, subtitle: String) {
             payload = .work(row)
             key = "work\u{0}" + row.id.plan.rawValue + "\u{0}" + row.id.model
             label = row.displayName
-            subtitle = ""
+            self.subtitle = subtitle
             model = row.id.model
             providerKey = row.connectionID
             favoriteKey = row.connectionID + ":" + row.id.model

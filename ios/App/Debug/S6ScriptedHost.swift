@@ -84,6 +84,8 @@ struct S6ScriptedHost: View {
     @State private var openedDeviceSignOut: URL?
     @State private var phoneApprovals: PhoneApprovalSettingsModel?
     @State private var connectionReads = ScriptedReadCounter()
+    /// `connections.in-use`: Stop using ran (the scripted consent is off).
+    @State private var consentRevoked = ScriptedReadCounter()
 
     var body: some View {
         Group {
@@ -113,7 +115,7 @@ struct S6ScriptedHost: View {
                  .accountKey, .signOutPlain, .signOutSaveKey, .accountLegal,
                  .accountDevices, .accountDevicesFailed:
                 accountHost
-            case .connectionsMixed, .connectionsFailed, .connectionsLands:
+            case .connectionsMixed, .connectionsFailed, .connectionsLands, .connectionsInUse:
                 accountHost
             case .consentFirstRun:
                 ScriptedConsentFirstRunHost(design: design)
@@ -330,6 +332,13 @@ struct S6ScriptedHost: View {
                                         return scriptedReadiness()
                                     },
                                     readRegistry: { scriptedConnections() })
+                },
+                readConsent: { plan in
+                    scenario == .connectionsInUse && plan == .codex && consentRevoked.count == 0
+                },
+                revokeConsent: { _ in
+                    consentRevoked.count += 1
+                    return true
                 }
             )
         }

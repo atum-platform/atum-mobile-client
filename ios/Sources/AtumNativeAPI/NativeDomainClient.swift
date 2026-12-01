@@ -1386,6 +1386,34 @@ public struct AgentsRead: Sendable {
         return try snapshot.machines(for: plan, now: .now)
     }
 
+    /// Whether the owner's assistants use this plan now: the account consent
+    /// in the same owner read as the Mac facts (desktop `readPlanConsent`).
+    public func workPlanConsent(
+        plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
+    ) async throws -> Bool {
+        let request = try JSONEncoder().encode(WorkPlanMachinesReadRequest(provider: plan.rawValue))
+        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return try decode(WorkPlanMachinesSnapshot.self, data: answer).consentOn(for: plan)
+    }
+
+    /// Stop using (desktop `revokePlanConsent`): revokes the account consent
+    /// for one plan on every Mac. Only the platform's `off` record for that
+    /// plan returns; anything else throws, so the row is read again.
+    public func revokeWorkPlanConsent(
+        plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
+    ) async throws {
+        let request = try JSONEncoder().encode(WorkPlanConsentRevokeRequest(provider: plan.rawValue))
+        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        let record = try decode(WorkPlanConsentRecord.self, data: answer)
+        guard record.provider == plan, record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
+    }
+
     /// A single compare-and-swap. The picker owns the eligibility and retry
     /// decision and can withdraw it even while authorization is pending.
     public func setWorkSelection(

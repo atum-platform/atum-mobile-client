@@ -61,6 +61,9 @@ struct PhoneModelPickerList: View {
     /// signed out): each gets "Use your {Plan} plan" and one Connect, which
     /// opens the connect sheet (desktop `AccountPlanConnectState`).
     let planConnects: [AccountPlan]
+    /// The plans among them that need the owner to sign in again (the
+    /// registry's `needs_attention`). ChatGPT's says so in desktop's words.
+    let planSignInAgain: Set<AccountPlan>
     /// Makes the connect sheet's registry poll when it opens (bound to that
     /// account session; it never rotates the grant).
     let makeConnectionsPoll: AccountPlanPollFactory?
@@ -123,6 +126,7 @@ struct PhoneModelPickerList: View {
          selectEffort: @escaping (ManagedModelEffort) -> Void = { _ in },
          switchBack: (() -> Void)? = nil,
          planConnects: [AccountPlan] = [],
+         planSignInAgain: Set<AccountPlan> = [],
          makeConnectionsPoll: AccountPlanPollFactory? = nil,
          onConnectionsChanged: @escaping @MainActor (AccountConnections) -> Void = { _ in },
          destinationStatus: PhoneModelPickerStatus? = nil,
@@ -151,6 +155,7 @@ struct PhoneModelPickerList: View {
         self.selectEffort = selectEffort
         self.switchBack = switchBack
         self.planConnects = planConnects
+        self.planSignInAgain = planSignInAgain
         self.makeConnectionsPoll = makeConnectionsPoll
         self.onConnectionsChanged = onConnectionsChanged
         self.select = select
@@ -255,6 +260,12 @@ struct PhoneModelPickerList: View {
         account?.accountConnections.map(AccountConnectionsView.pickerConnectPlans) ?? []
     }
 
+    /// The plans the registry says need signing in again.
+    static func planSignInAgain(_ account: PhoneSubscriptionAccount?) -> Set<AccountPlan> {
+        guard let registry = account?.accountConnections else { return [] }
+        return Set(AccountConnectionsView.planRows(registry).filter { $0.state == .needsAttention }.map(\.plan))
+    }
+
     // MARK: The catalog (T3 `buildThreadSettingsCatalogItems`)
 
     private var catalog: (rows: [Row], work: [PhoneModelPickerProjection.WorkRow]) {
@@ -268,7 +279,7 @@ struct PhoneModelPickerList: View {
         let catalog = self.catalog
         let cloud = catalog.rows.map { Entry(row: $0, label: shownName($0), subtitle: subtitle($0)) }
         guard work != nil else { return cloud }
-        return cloud + catalog.work.map(Entry.init(work:))
+        return cloud + catalog.work.map { Entry(work: $0, subtitle: $0.macsOff ? copy.text(.macsOff) : "") }
     }
 
     private var groups: [PhoneModelPickerCatalog.ProviderGroup] {
@@ -401,7 +412,8 @@ struct PhoneModelPickerList: View {
             }
             .buttonStyle(.plain)
             .disabled(entry.isDisabled || committing)
-            .accessibilityLabel([entry.label, entry.subtitle].filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityLabel([entry.label, entry.subtitle, machinesLine(entry)]
+                .filter { !$0.isEmpty }.joined(separator: ", "))
             .accessibilityValue(entry.isApplied ? copy.text(.current) : "")
             .accessibilityAddTraits(displayed ? .isSelected : [])
             .accessibilityIdentifier(rowID(entry))
@@ -477,6 +489,17 @@ struct PhoneModelPickerList: View {
         case let .cloud(row): "phone.model.row.\(row.accessibilityID)"
         case let .work(row): "phone.model.work." + row.id.plan.pickerID + ".model." + row.id.model
         }
+    }
+
+    /// Desktop `pickerMachinesLine`: a Work row's Macs, "MacBook Air is on ·
+    /// Mac mini is off", in its label (desktop puts it in the row's label and
+    /// tooltip; the phone has no tooltip, so VoiceOver reads it).
+    private func machinesLine(_ entry: Entry) -> String {
+        guard case let .work(row) = entry.payload else { return "" }
+        return row.machines.map { machine in
+            let name = machine.name ?? copy.text(.aMac)
+            return copy.text(machine.online ? .machineOn : .machineOff, [.text(name)])
+        }.joined(separator: " · ")
     }
 
     /// An Atum row whose offer has not named its model yet reads "Loading
@@ -753,7 +776,7 @@ struct PhoneModelPickerList: View {
         case .destination: nil
         case .chatGPT: label(for: .chatGPTPlan)
         case .openCodeGo: label(for: .opencodeGo)
-        case .accountConnections: AccountConnectionsWords.text(AccountConnectionsCopy.subscriptions, design: design)
+        case .accountConnections: AccountConnectionsWords.text(AccountConnectionsCopy.aiPlans, design: design)
         }
     }
 
@@ -823,12 +846,22 @@ struct PhoneModelPickerList: View {
     private var planConnectSection: some View {
         Section {
             ForEach(planConnects, id: \.self) { plan in
-                let label = Text(verbatim: AccountConnectionsWords.text(AccountConnectionsCopy.pickerUse(plan),
-                                                                        design: design))
-                    .font(.body)
-                    .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Desktop's ChatGPT note when its plan needs signing in
+                // again (`subscriptionNote`, `COPY.chatgptSignedOut`).
+                let signedOut = plan == .codex && planSignInAgain.contains(plan)
+                let label = VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
+                    Text(verbatim: AccountConnectionsWords.text(AccountConnectionsCopy.pickerUse(plan), design: design))
+                        .font(.body)
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    if signedOut {
+                        Text(verbatim: copy.text(.chatgptSignedOut))
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .accessibilityIdentifier("phone.model.plan." + plan.pickerID + ".signed-out")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
                 let connect = Button(AccountConnectionsWords.text(AccountConnectionsCopy.connect, design: design)) {
                     connecting = AccountPlanConnectRequest(plan: plan, wasSignedOut: true)
                 }
@@ -952,12 +985,16 @@ struct PhoneModelPickerList: View {
             Picker(selection: $filter.provider) {
                 Text(verbatim: copy.text(.allProviders)).tag(String?.none)
                 ForEach(groups) { group in
-                    Text(verbatim: group.label).tag(String?.some(group.key))
+                    Text(verbatim: sourceLabel(group)).tag(String?.some(group.key))
                 }
             } label: {
                 Text(verbatim: copy.text(.provider))
             }
             .pickerStyle(.menu)
+            // Desktop names its source rail "Model families" for assistive
+            // tech only (`model-picker-filter.tsx` aria-label); T3's visible
+            // "Provider" stays.
+            .accessibilityLabel(copy.text(.modelSources))
             .accessibilityIdentifier("phone.model.filter.provider")
         } label: {
             Image(atum.symbol(filter.isActive ? .funnelFilled : .funnel))
@@ -967,6 +1004,16 @@ struct PhoneModelPickerList: View {
         }
         .accessibilityLabel(filterLabel)
         .accessibilityIdentifier("phone.model.filter")
+    }
+
+    /// Desktop's rail tooltip: a signed-out source keeps its place and says
+    /// "{Source} · Sign in again" (`model-picker-filter.tsx`).
+    private func sourceLabel(_ group: PhoneModelPickerCatalog.ProviderGroup) -> String {
+        let signedOut = !group.entries.isEmpty && group.entries.allSatisfy { entry in
+            guard case let .cloud(row) = entry.payload else { return false }
+            return row.unavailable == .signedOut
+        }
+        return signedOut ? group.label + " · " + copy.text(.signInAgain) : group.label
     }
 
     private var filterLabel: String {

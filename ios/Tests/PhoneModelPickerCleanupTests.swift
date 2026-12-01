@@ -349,6 +349,48 @@ import XCTest
             write: { _, _, _, _ in .conflict }), isCurrent: { true })
     }
 
+    /// Desktop `bf9d4732`: a plan row carries the Macs that list its model (a
+    /// Mac that lists none serves the whole plan). With Macs known and every
+    /// one off, the row waits and cannot be chosen; a failed Mac read keeps
+    /// the row choosable.
+    func testWorkRowsCarryTheirMacsAndWaitWhileEveryMacIsOff() async throws {
+        let plans: [[String: Any]] = [["plan": "claude", "status": "selectable", "models": [
+            ["id": "claude-sonnet-5-5", "displayName": "Claude Sonnet 5.5"],
+            ["id": "claude-opus-5-5", "displayName": "Claude Opus 5.5"],
+            ["id": "claude-haiku-5-5", "displayName": "Claude Haiku 5.5"],
+        ]]]
+        let eligible = try decode(WorkPlanEligibilitySnapshot.self, ["plans": plans])
+        let air = WorkPlanMachine(id: try NativeID("33333333-3333-4333-8333-33333333abcd"), plan: .claude,
+                                  name: "MacBook Air", online: true, models: ["claude-sonnet-5-5"])
+        let mini = WorkPlanMachine(id: try NativeID("44444444-4444-4444-8444-44444444abcd"), plan: .claude,
+                                   name: nil, online: false, models: ["claude-opus-5-5", "claude-sonnet-5-5"])
+        var machinesFail = false
+        var asked: [AccountPlan] = []
+        let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent, calls: WorkSelectionCalls(
+            read: { _, _ in .init(revision: 2, selection: nil) },
+            readEligibility: { _, _ in eligible },
+            write: { _, _, _, _ in .conflict },
+            readMachines: { plan, _ in
+                asked.append(plan)
+                if machinesFail { throw ContractViolation.invalidValue }
+                return [air, mini]
+            }), isCurrent: { true })
+        await picker.reload()
+        XCTAssertEqual(asked, [.claude])
+        let rows = PhoneModelPickerProjection.workRows(state: picker.value)
+        XCTAssertEqual(rows.map(\.id.model), ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"])
+        XCTAssertEqual(rows.map { $0.machines.map(\.id) }, [[air.id, mini.id], [mini.id], []])
+        XCTAssertEqual(rows.map(\.macsOff), [false, true, false])
+        XCTAssertEqual(rows.map(\.selectable), [true, false, true])
+        let entries = rows.map { PhoneModelPickerCatalog.Entry(work: $0, subtitle: $0.macsOff ? "off" : "") }
+        XCTAssertEqual(entries.map(\.isDisabled), [false, true, false])
+        XCTAssertEqual(entries.map(\.subtitle), ["", "off", ""])
+
+        machinesFail = true
+        await picker.reload()
+        XCTAssertTrue(PhoneModelPickerProjection.workRows(state: picker.value).allSatisfy(\.selectable))
+    }
+
     func testWorkRowsDropTheLongContextAliasesEvenWhenSaved() async throws {
         let saved = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6-sol-900k"))
         let picker = try codexPicker(models: [
