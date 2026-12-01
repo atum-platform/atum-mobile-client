@@ -56,3 +56,4 @@ Lane check 46574660027 failed to compile when the app forwarded the Swift 5 pack
 `NativeDispatchGate` now declares `@Sendable` explicitly in the Swift 5 package. The offer, destination and subscription writers forward the same main-actor check, which the transport evaluates after authorization so a superseded retry cannot send.
 
 The extracted app save wiring passed Swift 6 strict-concurrency type-checking against the package. The focused SwiftPM run passed 233 tests, including the authorization supersession regression and the Work and pet gate tests.
+- 1 Dec (coordinator, r3): lane check 46578881640 then failed on exclusivity (`LiveAppModel.swift:3258`, a non-escaping gate parameter passed to a non-escaping function parameter). The gate is now `@escaping NativeDispatchGate` in both `write` closure types (`ModelChoice.save` and `saveAssistantDestinationChoice`); it was already an escaping local. Focused SwiftPM: 166 tests, 0 failures.

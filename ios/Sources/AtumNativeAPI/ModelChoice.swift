@@ -81,7 +81,7 @@ public enum ManagedModelPickerChoice: Equatable, Sendable {
                      refreshAfterSecondConflict: Bool, isCurrent: @escaping NativeDispatchGate,
                      fetch: () async throws -> Snapshot, isSelectionCurrent: @escaping NativeDispatchGate = { true },
                      revalidate: (() async -> Bool)? = nil,
-                     write: @MainActor (Snapshot, NativeID, NativeDispatchGate) async throws -> Snapshot) async -> SaveResult {
+                     write: @MainActor (Snapshot, NativeID, @escaping NativeDispatchGate) async throws -> Snapshot) async -> SaveResult {
         guard isSelectionCurrent() else { return .cancelled }
         guard isCurrent(), !Task.isCancelled else { return .failed }
         latestIntent += 1
