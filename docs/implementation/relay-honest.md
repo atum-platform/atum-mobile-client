@@ -190,3 +190,14 @@ Hosted lane check:
 - `swift_filter`: `SubscriptionFallbackTests|ConversationCoreTests|ReadPolicyTests|ProjectionTests|ProjectionS1Tests|PhoneModelPickerPlanReadReasonTests|AtumTurnMarkersTests`
 - `app_tests`: `S2StateTests RelayHonestCopyTests PhoneModelPickerCopyTests`
 - UI (`ui-tests.yml`, `only`): `PhoneModelPickerSettledReadsUITests PhoneModelPickerWorkUITests`
+
+### CI fix: pending copy keys (coordinator, 1 Dec)
+
+PR #134's `client` check failed `test_copy_keys_in_pin`: the desktop export
+pinned in `ios/Vendor/AtumDesign` does not carry
+`mobileScreensCopy.relay.greyed.unavailable` or
+`mobileScreensCopy.relay.chipGreyed.unavailable` yet. `PhoneModelPickerCopy`
+already reads both behind `design.copy.contains` with desktop's own words as
+the fallback, so both keys join the test's `PENDING` set. Remove them once the
+desktop export carries them and the phone re-pins. Verified with
+`python3 -m unittest tests.test_copy_keys_in_pin` (8 tests pass).
