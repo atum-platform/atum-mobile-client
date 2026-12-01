@@ -280,3 +280,4 @@ These gaps were found:
    store it with the account.
 6. **App Store Connect label:** add Other Data › Other Data Types (linked, App
    Functionality), as the audit's §4 says.
+- 1 Dec (coordinator): lane check 46566692479 failed on a duplicate `@MainActor` on `testU18…` (`S6SystemUITests.swift:661`). Removed the extra attribute.

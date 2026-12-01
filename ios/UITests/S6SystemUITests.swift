@@ -652,7 +652,6 @@ final class S6SystemUITests: TranscriptUITestCase {
         requestRunner("appearance light")
     }
 
-    @MainActor
     /// REL-B6 and REL-B2: the welcome carries the usage-data switch (on for a
     /// fresh install, and it turns off); the third-party AI question comes
     /// only after sign-in succeeds; Not now keeps the signed-in app with its
