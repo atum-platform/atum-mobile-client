@@ -25,8 +25,9 @@ that replies to the answer and carries `io.atum.presentation`
 
 `servedBy` is display correlation only and is never drawn (the retired moniker
 cannot leak through it). No price, cost, VND or paid/bonus split is shown.
-Desktop does not treat the notice in roster previews or unread counts, so the
-phone does not either.
+Desktop does not treat the notice in roster previews or unread counts. Round 3
+(below) departs from that on the phone only where the SDK forces it: the
+receipt moves onto the hidden notice, and the roster preview steps back past it.
 
 ## Part 2: the model picker's unreachable plans
 
@@ -152,3 +153,40 @@ Hosted lane check:
 ## Coordinator fix (lane check 46682026675)
 
 `SubscriptionFallbackLine.swift`: `hitSlop` lives on `ReaderAvatarMarks` (DeliveryLine.swift:183), not `DeliveryLine`. Renamed the reference; no behaviour change.
+
+## Round 3 (fix/relay-honest-r3, 1 Dec)
+
+Cross-family review of `02af888e`: FIX-THEN-SHIP. Desktop source of truth
+unchanged (`atum-desktop` main `1675822c`).
+
+| Finding | Fix |
+| --- | --- |
+| P1a: a delayed fallback notice left the chat unread. The fold dropped it from the rows, so `ReadPolicy`'s newest event stayed the answer, while the pinned Matrix SDK counts the notice as unread (matrix-rust-sdk `read_receipts.rs` L673-716 at rev `97a1589b`, per the review). | `ChatSubscriptionFallback.fold` now runs after the projection's row filter and leaves the notice's event ID on the event row before it (`ChatItem.foldedNoticeEventID`, never drawn). `ReadPolicy.latestSettledEventID` returns it when that row is the newest, so `ConversationCore.readStep` sees a new latest event and sends the receipt (`.markReadPrivate` lands on the SDK's latest event, the notice; `.markMainRead` names it). Tests: `ConversationCoreTests.testADelayedFallbackNoticeIsReadThoughItDrawsNoRow` (answer read, notice arrives, receipt and fully-read move to `$n`), `SubscriptionFallbackTests.testTheFoldedNoticeStaysTheReadReceiptTarget`. |
+| P1b: a failed Work read could show no picker warning when a saved plan's only model was the saved row (`drawnHandoffs` dropped a plan with no model left). | `drawnHandoffs` keeps the plan's section with zero rows; the section draws `relayNote` (failed read: `relay.greyed.unavailable`), or, while the read is pending, the `planReadReason` once as `phone.model.handoff.<plan>.reason`. Mirrors desktop's zero-row note (`model-picker-sections.ts` :196). Scripted `-AtumScriptedPickerReads work-failed,claude-one-model` with `-AtumScriptedWork claude:claude-sonnet-5-5`; UI test `PhoneModelPickerSettledReadsUITests.testAFailedWorkReadStillWarnsWhenTheSavedRowTakesThePlansOnlyModel`. |
+| P1c: the chip warning's reason was only in the VoiceOver label. | Desktop draws the danger glyph and puts the words in a hover tip (`model-picker.tsx` :2842 `<Tip label={chipWarning}>`). The phone's glyph is now its own button (`composer.model.glyph`) that opens the same words in a popover (`composer.model.warning`), as the fallback line does; the rest of the chip still opens the picker, and VoiceOver keeps the words in the chip's label (the glyph is hidden from it). Same pinned words; no desktop copy changed. |
+| P2: the roster preview could show the empty notice instead of the answer. | `rosterPreview` reads the cached timeline also for someone else's empty `m.notice`; a candidate whose raw content `ChatSubscriptionFallback.parse` accepts is `fallbackNotice`, and the existing cleared-working-line lookback (`replacingClearedWorkingLine`) steps back past it to the answer. An empty notice without the descriptor, or my own, is left as it was. Test: `S2StateTests.testRosterPreviewStepsBackPastATrustedFallbackNotice`. |
+| Nit: reply-ID whitespace | `isEventID` uses ECMAScript `\s` (Zs, TAB, LF, VT, FF, CR, NBSP, U+FEFF, U+2028, U+2029), not Unicode `White_Space` (U+0085 is accepted, as desktop's `/u` regex does). Test: `testTheReplyIDFollowsECMAScriptWhitespace`. |
+| Nit: `isOne` | Replaced by the shared `jsonInteger` (`AtumTurnMarkers.swift`). |
+
+The roster's trust is the strict parse plus "not my own event": the roster has
+no room context naming the agent. A spoofed notice from another member can only
+hide itself from the second line; it never draws anything.
+
+### Platform follow-up (out of scope)
+
+Desktop disables relay models when every reporting Mac is offline. The phone's
+Work eligibility response carries no per-model or per-machine status, so the
+phone cannot do the same; the platform needs to add machine reachability to
+the eligibility read before the picker can grey those rows.
+
+### Verification (round 3)
+
+Swap was 9.97 GB used, so no `swift test` or `xcodebuild` ran locally.
+`swiftc -emit-module` of `AtumChat` and `swiftc -typecheck` of
+`SubscriptionFallbackTests` and `ConversationCoreTests` (+ fixtures) passed;
+every changed App, AppTests and UITests file passes `swiftc -parse`.
+Hosted lane check:
+
+- `swift_filter`: `SubscriptionFallbackTests|ConversationCoreTests|ReadPolicyTests|ProjectionTests|ProjectionS1Tests|PhoneModelPickerPlanReadReasonTests|AtumTurnMarkersTests`
+- `app_tests`: `S2StateTests RelayHonestCopyTests PhoneModelPickerCopyTests`
+- UI (`ui-tests.yml`, `only`): `PhoneModelPickerSettledReadsUITests PhoneModelPickerWorkUITests`

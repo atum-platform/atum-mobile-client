@@ -181,7 +181,9 @@ public enum Projection {
         }
         // agent-turns/1.7: a fallback notice is never a row; it marks the
         // answer it replies to (desktop `matrixFoldSubscriptionFallbacks`).
-        var visible = ChatSubscriptionFallback.fold(shownItems).filter { item in
+        // Folded after the filter so the notice's event ID lands on a row that
+        // stays, for the read receipt (`ChatItem.foldedNoticeEventID`).
+        var visible = ChatSubscriptionFallback.fold(shownItems.filter { item in
             if context.showsGroupThreads, item.isGroupThreadReply { return false }
             // Every transient event leaves the transcript, including older live
             // lines from legacy publishers. Only the selected line feeds the footer.
@@ -195,7 +197,7 @@ public enum Projection {
             case .notice: return true
             case .message, .image, .file, .placeholder: return true
             }
-        }
+        })
         // Two items can share a display ID for a moment (an echo and its
         // remote copy, or two dividers of one day while the SDK moves them;
         // `DisplayIdentityTable`): the first stays, so a view never sees one

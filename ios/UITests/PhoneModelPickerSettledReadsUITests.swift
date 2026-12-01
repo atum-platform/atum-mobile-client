@@ -115,10 +115,28 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
         keepEvidence("destination-failed-catalog-\(tag)", of: app)
     }
 
+    /// relay-honest r3: a saved Claude plan whose one reported model is the
+    /// saved row, with the Work read failed. No hand-off row is left, yet the
+    /// Claude section still says why (desktop draws a note with zero rows,
+    /// `model-picker-sections.ts` :196).
+    @MainActor
+    func testAFailedWorkReadStillWarnsWhenTheSavedRowTakesThePlansOnlyModel() {
+        // Desktop `relay.greyed.unavailable` (`relay-view.ts`: a failed plan read, `agentPlans` null).
+        let unavailable = locale == "en" ? "Plan unavailable. Connect this Mac to Atum Work."
+                                         : "Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work."
+        let app = openPicker(reads: "work-failed,claude-one-model", work: "claude:claude-sonnet-5-5")
+        let note = reveal(app, "phone.model.handoff.claude-plan.note")
+        XCTAssertTrue(note.exists, "the Claude section lost its warning")
+        XCTAssertEqual(note.label, unavailable)
+        XCTAssertFalse(element(app, "phone.model.handoff.claude-plan.model.claude-sonnet-5-5").exists,
+                       "the saved model is listed once, as the Work row")
+        keepEvidence("work-failed-saved-plan-\(tag)", of: app)
+    }
+
     // MARK: Helpers
 
     @MainActor
-    private func openPicker(reads: String) -> XCUIApplication {
+    private func openPicker(reads: String, work: String? = nil) -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment
         let english = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         let vietnamese = ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN"]
@@ -130,6 +148,7 @@ final class PhoneModelPickerSettledReadsUITests: WS3UITestCase {
             + ["-UIPreferredContentSizeCategoryName", size]
             + ["-AtumScriptedSubscriptions", "ready", "-AtumScriptedConnections", "work",
                "-AtumScriptedPickerReads", reads]
+            + (work.map { ["-AtumScriptedWork", $0] } ?? [])
         app.launch()
         XCTAssertTrue(element(app, AccessibilityID.transcript).waitForExistence(timeout: 15), "no transcript")
         let chip = element(app, AccessibilityID.composerModel)

@@ -658,13 +658,15 @@ struct PhoneModelPickerList: View {
     /// The reported plans drawn read-only: every one while the read is
     /// pending or absent (`handoffReason`), and once it settled only those it
     /// greys (`relayGreyed`), without a model a Work row already lists (a
-    /// saved choice outside a pending read).
+    /// saved choice outside a pending read). A plan left with no model still
+    /// keeps its section for the note: desktop draws a section's note with
+    /// zero rows (`model-picker-sections.ts` :196, `subscriptionNoteShown`),
+    /// so a saved plan whose only model is the saved row still says why.
     private var drawnHandoffs: [PhoneModelPickerProjection.WorkPlanHandoff] {
         let listed = Set((work?.rows ?? []).map { $0.id.plan.rawValue + "\u{0}" + $0.id.model })
         return shownHandoffs.compactMap { handoff -> PhoneModelPickerProjection.WorkPlanHandoff? in
             guard handoffReason != nil || relayGreyed(handoff.plan) != nil else { return nil }
             let models = handoff.models.filter { !listed.contains(handoff.plan.rawValue + "\u{0}" + $0.id) }
-            guard !models.isEmpty else { return nil }
             return PhoneModelPickerProjection.WorkPlanHandoff(plan: handoff.plan, models: models)
         }
     }
@@ -808,9 +810,9 @@ struct PhoneModelPickerList: View {
         let rowReason = handoffReason.map { copy.unavailable($0) }
         let greyed = relayGreyed(handoff.plan)
         let handoffID = "phone.model.handoff." + handoff.plan.pickerID
+        let models = handoff.models.filter { SubscriptionModelListing.isListed($0.id, plan: handoff.plan) }
         return Section {
-            ForEach(handoff.models.filter { SubscriptionModelListing.isListed($0.id, plan: handoff.plan) },
-                    id: \.id) { model in
+            ForEach(models, id: \.id) { model in
                 let name = ModelDisplayName.name(model: model.id, displayName: model.displayName)
                 VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
                     Text(verbatim: name)
@@ -833,6 +835,17 @@ struct PhoneModelPickerList: View {
             }
             if let greyed {
                 relayNoteRow(handoff.plan, greyed: greyed, id: handoffID + ".note")
+            } else if models.isEmpty, let rowReason {
+                // No row is left to carry the reason under its name: the
+                // section says it once, as desktop's zero-row note does.
+                Text(verbatim: rowReason)
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular),
+                           alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .listRowBackground(atum.color(.cell, scheme: scheme))
+                    .accessibilityIdentifier(handoffID + ".reason")
             }
         } header: {
             HStack(spacing: design.kit.space(.s2)) {

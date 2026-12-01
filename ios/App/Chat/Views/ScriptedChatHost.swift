@@ -955,7 +955,9 @@ struct ScriptedChatHost: View {
                 return scriptedWorkSnapshot
             },
             readEligibility: { _, isCurrent in
-                guard isCurrent(), Self.workDemo != nil else { throw ScriptedReadFailure() }
+                guard isCurrent(), Self.workDemo != nil, !Self.pickerReads.contains("work-failed") else {
+                    throw ScriptedReadFailure()
+                }
                 return Self.scriptedWorkEligibility
             },
             write: { _, selection, revision, isCurrent in
@@ -991,7 +993,10 @@ struct ScriptedChatHost: View {
 
     /// `-AtumScriptedPickerReads chatgpt-failed,destination-failed` (W4-X2):
     /// the picker's ChatGPT relay read throws, and/or its destination readback
-    /// fails, so the settled status lines and Try again show. Synthetic.
+    /// fails, so the settled status lines and Try again show. `work-failed`
+    /// (relay-honest r3): the Work plan read throws; `claude-one-model`: the
+    /// registry reports Claude Sonnet only, so a saved Sonnet takes the plan's
+    /// one model. Synthetic.
     static let pickerReadsFlag = "-AtumScriptedPickerReads"
     private static let pickerReads: Set<String> = {
         let arguments = ProcessInfo.processInfo.arguments
@@ -1107,7 +1112,8 @@ struct ScriptedChatHost: View {
                                       "displayName": "MacBook Pro", "status": "connected",
                                       "observedAt": 1_760_000_000_000]] : [],
              "models": !connected ? []
-                 : id == "claude" ? scriptedClaudeModels
+                 : id == "claude" ? (pickerReads.contains("claude-one-model")
+                     ? Array(scriptedClaudeModels.prefix(1)) : scriptedClaudeModels)
                  : [["id": "gpt-6.1", "displayName": "GPT-6.1"]],
              "reach": connected ? reach : none]
         }

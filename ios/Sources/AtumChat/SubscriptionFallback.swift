@@ -79,7 +79,7 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
               let eventID = reply["event_id"] as? String, isEventID(eventID),
               let descriptor = content[presentationKey] as? [String: Any],
               Set(descriptor.keys) == ["version", "code", "args"],
-              isOne(descriptor["version"]),
+              jsonInteger(descriptor["version"]) == 1, // `version === 1`: a number, never a boolean or string
               descriptor["code"] as? String == "subscription_fallback",
               let args = descriptor["args"] as? [String: Any],
               Set(args.keys) == ["plan", "reason", "servedBy"],
@@ -101,7 +101,17 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
     static func isEventID(_ value: String) -> Bool {
         let scalars = Array(value.unicodeScalars)
         guard scalars.first == "$", (2...255).contains(scalars.count) else { return false }
-        return !scalars.dropFirst().contains { $0.properties.isWhitespace }
+        return !scalars.dropFirst().contains(where: isECMAScriptWhitespace)
+    }
+
+    /// ECMAScript `\s` (WhiteSpace and LineTerminator): Unicode `Zs`, tab,
+    /// vertical tab, form feed, NBSP, ZWNBSP (U+FEFF), LF, CR, U+2028, U+2029.
+    /// Unlike Unicode `White_Space`, U+0085 is not one and U+FEFF is.
+    static func isECMAScriptWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x09...0x0D, 0x20, 0xA0, 0xFEFF, 0x2028, 0x2029: true
+        default: scalar.properties.generalCategory == .spaceSeparator
+        }
     }
 
     private static func isAlnum(_ scalar: Unicode.Scalar) -> Bool {
@@ -111,11 +121,6 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
         }
     }
 
-    /// `version === 1`: a JSON number, never a boolean or a string.
-    private static func isOne(_ value: Any?) -> Bool {
-        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return false }
-        return number.doubleValue == 1
-    }
 
     /// Desktop `matrixLatestAnswerFallback` (`matrix-subscription-fallback.ts`
     /// :201), for the composer chip: the fallback that answered `agent`'s
@@ -158,6 +163,12 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
     /// row of its own. Each one marks the answer it replies to (same sender,
     /// already in view), which draws the line; a notice whose answer is not in
     /// view shows nothing. Order is kept; my own items are never read as one.
+    ///
+    /// The notice is still a timeline event the Matrix SDK counts as unread
+    /// (matrix-rust-sdk `read_receipts.rs`, the pinned revision), so its event
+    /// ID stays on the nearest event row before it
+    /// (`ChatItem.foldedNoticeEventID`) for `ReadPolicy` to aim the receipt
+    /// at, though it never draws a row.
     public static func fold(_ items: [ChatItem]) -> [ChatItem] {
         var notices: [String: ChatSubscriptionFallback] = [:]
         for item in items where !item.isOwn {
@@ -166,13 +177,25 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
             }
         }
         guard items.contains(where: { !$0.isOwn && $0.subscriptionFallback != nil }) else { return items }
-        return items.compactMap { item in
-            if item.isOwn { return item }
-            if item.subscriptionFallback != nil { return nil }
-            guard let eventID = item.eventID, let fallback = notices[item.sender + "\n" + eventID] else { return item }
+        var folded: [ChatItem] = []
+        folded.reserveCapacity(items.count)
+        for item in items {
+            if item.isOwn { folded.append(item); continue }
+            if item.subscriptionFallback != nil {
+                if let eventID = item.eventID,
+                   let host = folded.lastIndex(where: { $0.kind.isEventContent }) {
+                    folded[host].foldedNoticeEventID = eventID
+                }
+                continue
+            }
+            guard let eventID = item.eventID, let fallback = notices[item.sender + "\n" + eventID] else {
+                folded.append(item)
+                continue
+            }
             var answered = item
             answered.answeredByFallback = fallback
-            return answered
+            folded.append(answered)
         }
+        return folded
     }
 }

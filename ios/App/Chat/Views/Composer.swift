@@ -703,6 +703,8 @@ private struct ComposerModelChoiceButton: View {
     /// has run out. Until then a Work assistant's chip pulses, unnamed.
     @State private var workReadLanded = false
     @State private var workGraceOver = false
+    /// The chip warning's words are open in their popover.
+    @State private var showsWarning = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -728,57 +730,61 @@ private struct ComposerModelChoiceButton: View {
         // small chevron, in a 44 pt control with a 12 pt corner.
         let summary = held ? nil : PhoneModelPickerCatalog.chipSummary(
             PhoneModelPickerProjection.chipEffort(shown, offer: snapshot))
-        Button { presented = true } label: {
-            HStack(spacing: design.kit.space(.s2)) {
-                if warning != nil {
-                    ProviderMark(design: design, art: .template(asset: atum.symbol(.alertCircle),
-                                                                color: atum.color(.danger, scheme: scheme)))
-                } else if case let .work(face)? = shown {
-                    AccountPlanMark(design: design, plan: face.plan, size: 16)
-                } else if case let .cloud(face)? = shown {
-                    ProviderMark(design: design, art: ProviderMark.art(source: face.source,
-                                                                        connectionLabel: face.connectionLabel),
-                                 size: 16)
-                }
-                if held {
-                    startupBar
-                } else if let shown {
-                    Text(verbatim: shown.name)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .lineLimit(1)
-                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
-                        .layoutPriority(1)
-                    // At accessibility sizes the name keeps the room: the level
-                    // is not drawn there, and VoiceOver still reads it as the value.
-                    if let summary, !dynamicTypeSize.isAccessibilitySize {
-                        Text(verbatim: summary)
-                            .font(.caption)
-                            .foregroundStyle(atum.color(.muted, scheme: scheme))
-                            .lineLimit(1)
+        HStack(spacing: design.kit.space(.s2)) {
+            if let warning { warningGlyph(warning) }
+            Button { presented = true } label: {
+                HStack(spacing: design.kit.space(.s2)) {
+                    if warning != nil {
+                        EmptyView() // the glyph is `warningGlyph`, outside this button
+                    } else if case let .work(face)? = shown {
+                        AccountPlanMark(design: design, plan: face.plan, size: 16)
+                    } else if case let .cloud(face)? = shown {
+                        ProviderMark(design: design, art: ProviderMark.art(source: face.source,
+                                                                            connectionLabel: face.connectionLabel),
+                                     size: 16)
                     }
-                } else {
-                    Image(atum.symbol(.globe)).accessibilityHidden(true)
+                    if held {
+                        startupBar
+                    } else if let shown {
+                        Text(verbatim: shown.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .lineLimit(1)
+                            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.6 : 0.85)
+                            .layoutPriority(1)
+                        // At accessibility sizes the name keeps the room: the level
+                        // is not drawn there, and VoiceOver still reads it as the value.
+                        if let summary, !dynamicTypeSize.isAccessibilitySize {
+                            Text(verbatim: summary)
+                                .font(.caption)
+                                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Image(atum.symbol(.globe)).accessibilityHidden(true)
+                    }
+                    Image(atum.symbol(.chevronDown))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .accessibilityHidden(true)
                 }
-                Image(atum.symbol(.chevronDown))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    .accessibilityHidden(true)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+                // With a warning the glyph's own button holds the leading inset.
+                .padding(.leading, warning == nil ? design.kit.space(.s2) : 0)
+                .padding(.trailing, design.kit.space(.s2))
+                .frame(minHeight: design.kit.phoneControlHeight(.regular))
+                .contentShape(RoundedRectangle(cornerRadius: design.kit.radius(.lg) - 2, style: .continuous)) // design-lint: allow: T3 rounded-xl (12 pt)
             }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(atum.color(.soft, scheme: scheme))
-            .padding(.horizontal, design.kit.space(.s2))
-            .frame(minHeight: design.kit.phoneControlHeight(.regular))
-            .contentShape(RoundedRectangle(cornerRadius: design.kit.radius(.lg) - 2, style: .continuous)) // design-lint: allow: T3 rounded-xl (12 pt)
+            .buttonStyle(.plain)
+            .accessibilityLabel(warning.map { "\(label) · \($0)" } ?? label)
+            // T3 reads the reasoning summary after the name (`ComposerModelControl.tsx:56-64`);
+            // as the value, VoiceOver reads it in the same place.
+            .accessibilityValue(summary ?? "")
+            // The hold has no words of its own: the label is the picker's name
+            // alone (desktop `aria-label={copy.modelPicker}`).
+            .accessibilityIdentifier(AccessibilityID.composerModel)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(warning.map { "\(label) · \($0)" } ?? label)
-        // T3 reads the reasoning summary after the name (`ComposerModelControl.tsx:56-64`);
-        // as the value, VoiceOver reads it in the same place.
-        .accessibilityValue(summary ?? "")
-        // The hold has no words of its own: the label is the picker's name
-        // alone (desktop `aria-label={copy.modelPicker}`).
-        .accessibilityIdentifier(AccessibilityID.composerModel)
         #if DEBUG
         .onChange(of: held, initial: true) { _, now in
             UITestProbe.append("chip.startup \(now ? "held" : "released")", to: "model-chip.txt")
@@ -824,6 +830,34 @@ private struct ComposerModelChoiceButton: View {
         .task { if isVisible { await read() } }
         .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
         .onDisappear { readLifetime.retire() }
+    }
+
+    /// Desktop `chipWarning` (`model-picker.tsx` :2842-2872): the danger
+    /// glyph on the chip, its words in a hover tip. The phone has no hover:
+    /// tapping the glyph shows the same words in a popover, as the fallback
+    /// line under an answer does (`SubscriptionFallbackLine`); the rest of the
+    /// chip still opens the picker. VoiceOver already hears the words in the
+    /// chip's label, so the glyph is not a second element.
+    private func warningGlyph(_ warning: String) -> some View {
+        Button { showsWarning = true } label: {
+            ProviderMark(design: design, art: .template(asset: atum.symbol(.alertCircle),
+                                                        color: atum.color(.danger, scheme: scheme)))
+                .padding(.leading, design.kit.space(.s2))
+                .frame(minHeight: design.kit.phoneControlHeight(.regular))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showsWarning, arrowEdge: .bottom) {
+            Text(verbatim: warning)
+                .font(.footnote)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .padding(.horizontal, design.kit.space(.s3))
+                .padding(.vertical, design.kit.space(.s2))
+                .presentationCompactAdaptation(.popover)
+                .accessibilityIdentifier(AccessibilityID.composerModel + ".warning")
+        }
+        .accessibilityHidden(true)
+        .accessibilityIdentifier(AccessibilityID.composerModel + ".glyph")
     }
 
     private func read() async {

@@ -68,6 +68,19 @@ final class SubscriptionFallbackTests: XCTestCase {
                                                                                    String(repeating: "a", count: 200)))))
     }
 
+    /// Desktop's `^\$[^\s]{1,254}$`: ECMAScript whitespace, not Unicode's.
+    func testTheReplyIDFollowsECMAScriptWhitespace() {
+        for space in ["\u{09}", "\u{0B}", "\u{0C}", "\u{0A}", "\u{0D}", "\u{20}", "\u{A0}", "\u{1680}",
+                      "\u{2003}", "\u{202F}", "\u{3000}", "\u{FEFF}", "\u{2028}", "\u{2029}"] {
+            XCTAssertFalse(ChatSubscriptionFallback.isEventID("$a" + space + "b"), "U+\(space.unicodeScalars.first!.value)")
+        }
+        // Unicode White_Space but not ECMAScript `\s`: desktop accepts it.
+        XCTAssertTrue(ChatSubscriptionFallback.isEventID("$a\u{85}b"))
+        XCTAssertTrue(ChatSubscriptionFallback.isEventID("$abc:server"))
+        XCTAssertNotNil(ChatSubscriptionFallback.parse(content: content(replyTo: "$a\u{85}b")))
+        XCTAssertNil(ChatSubscriptionFallback.parse(content: content(replyTo: "$a\u{FEFF}b")))
+    }
+
     func testEveryReasonReadsAsOneOfFourPhrases() {
         let why = Dictionary(uniqueKeysWithValues: ChatSubscriptionFallback.Reason.allCases.map {
             ($0, ChatSubscriptionFallback(plan: .chatGPT, reason: $0, servedBy: "m").why)
@@ -109,6 +122,25 @@ final class SubscriptionFallbackTests: XCTestCase {
         let rows = Projection.rows([question, answer, notice], context: F.assistantRoom(), options: .s1)
         XCTAssertFalse(rows.contains { $0.item.id == "n" }, "the empty notice drew a row")
         XCTAssertEqual(rows.first { $0.item.id == "a" }?.item.answeredByFallback?.plan, .chatGPT)
+    }
+
+    func testTheFoldedNoticeStaysTheReadReceiptTarget() {
+        let question = F.mine("q")
+        let answer = F.text("a", from: F.agent, replyTo: "$q")
+        let notice = fallbackNotice("n", from: F.agent, replyTo: "$a")
+        // Answer read, then the notice arrives: the newest settled event is the notice.
+        XCTAssertEqual(ReadPolicy.latestSettledEventID(in: ChatSubscriptionFallback.fold([question, answer])), "$a")
+        let folded = ChatSubscriptionFallback.fold([question, answer, notice])
+        XCTAssertEqual(folded.map(\.id), ["q", "a"], "still no row")
+        XCTAssertEqual(folded[1].foldedNoticeEventID, "$n")
+        XCTAssertEqual(ReadPolicy.latestSettledEventID(in: folded), "$n")
+        let rows = Projection.rows([question, answer, notice], context: F.assistantRoom(), options: .s1)
+        XCTAssertEqual(ReadPolicy.latestSettledEventID(in: rows.map(\.item)), "$n")
+        // A newer settled row is the target again; an echo on its way is not.
+        XCTAssertEqual(ReadPolicy.latestSettledEventID(in: ChatSubscriptionFallback.fold(
+            [question, answer, notice, F.text("b", from: F.agent)])), "$b")
+        XCTAssertEqual(ReadPolicy.latestSettledEventID(in: ChatSubscriptionFallback.fold(
+            [question, answer, F.echo("e"), notice])), "$n")
     }
 
     func testANoticeFromAnotherSenderOrForAnAnswerOutOfViewMarksNothing() {

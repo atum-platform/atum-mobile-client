@@ -140,6 +140,10 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// Set by the projection on the answer a fallback notice names; the row
     /// draws one faint "Answered with a fallback" line under it.
     public var answeredByFallback: ChatSubscriptionFallback? = nil
+    /// Set by the projection on the event row just before a folded fallback
+    /// notice: the notice's own event ID. Never drawn; `ReadPolicy` aims the
+    /// read receipt at it, since the SDK counts the hidden notice as unread.
+    public var foldedNoticeEventID: String? = nil
     /// Eligible plain-room URL from a settled text event. Loading is owned
     /// by the open chat and rechecks the SDK room before asking the server.
     public var linkPreviewURL: URL? = nil
