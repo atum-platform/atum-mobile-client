@@ -13,7 +13,7 @@ class AtumUITestCase: XCTestCase {
     /// §2.10: frame checks allow 4 pt.
     static let framePoints: CGFloat = 4
     /// §2.10: `waitForExistence(timeout: 2)`.
-    static let waitSeconds: TimeInterval = 2
+    class var waitSeconds: TimeInterval { 2 }
 
     override func setUp() {
         super.setUp()

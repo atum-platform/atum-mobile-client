@@ -15,6 +15,12 @@ import XCTest
 /// element read as sender, time, content and delivery (B16), so a row's
 /// words are matched with CONTAINS on its label.
 class WS3UITestCase: AtumUITestCase {
+    /// The composer and menu classes ran on the build Mac until r19, where 2 s
+    /// was ample. Hosted runners open a held menu in over 2 s (run
+    /// 46738167338: a 1.2 s hold's menu missed the wait). A pass is no
+    /// slower; only a failing wait is.
+    override class var waitSeconds: TimeInterval { 6 }
+
     static let connectionGlyphFlag = "-AtumScriptedConnectionGlyph"
     /// The app language is Vietnamese (the development language), at the
     /// default text size whatever the simulator was left at.
