@@ -113,13 +113,39 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(AccountConnectionsView.planRows(nil).map(\.plan), [.codex, .claude, .antigravity])
     }
 
-    func testNeedsAttentionSortsAfterConnectedAndOffersConnect() throws {
+    /// Desktop's AI plans order (`accountPlanUse` rank): a last-seen plan is
+    /// ready, so it sits above a plan that needs signing in again.
+    func testNeedsAttentionSortsAfterReadyPlansAndOffersConnect() throws {
         let value = try registry(mutated(#""provider":"codex","custody":"device","status":"connected""#,
                                          #""provider":"codex","custody":"device","status":"needs_attention""#))
         let rows = AccountConnectionsView.planRows(value)
-        XCTAssertEqual(rows.map(\.state), [.needsAttention, .stale, .notConnected])
-        XCTAssertEqual(rows.map(\.offersConnect), [true, false, true])
-        XCTAssertEqual(AccountConnectionsView.line(rows[0]), .needsAttention)
+        XCTAssertEqual(rows.map(\.state), [.stale, .needsAttention, .notConnected])
+        XCTAssertEqual(rows.map(\.offersConnect), [false, true, true])
+        XCTAssertEqual(rows.map(\.isReady), [true, false, false])
+        XCTAssertEqual(AccountConnectionsView.line(rows[1]), .needsAttention)
+    }
+
+    /// The owner's account consent rides on the Mac-facts read; only a record
+    /// for the plan that was asked about counts.
+    func testThePlanConsentReadsOnOnlyForItsOwnPlan() throws {
+        func snapshot(_ state: String, provider: String = "claude") throws -> WorkPlanMachinesSnapshot {
+            try JSONDecoder().decode(WorkPlanMachinesSnapshot.self, from: Data("""
+                {"issuedAt":1,"consent":{"provider":"\(provider)","state":"\(state)","agents":"all","devices":[],
+                 "alsoWhenScheduled":true,"revision":3},"facts":[]}
+                """.utf8))
+        }
+        XCTAssertTrue(try snapshot("on").consentOn(for: .claude))
+        XCTAssertFalse(try snapshot("off").consentOn(for: .claude))
+        XCTAssertThrowsError(try snapshot("on").consentOn(for: .codex))
+        XCTAssertThrowsError(try snapshot("maybe"))
+        let revoked = try JSONDecoder().decode(WorkPlanConsentRecord.self, from: Data("""
+            {"provider":"antigravity","state":"off","agents":[],"devices":[],"alsoWhenScheduled":false,"revision":4}
+            """.utf8))
+        XCTAssertEqual(revoked.provider, .antigravity)
+        XCTAssertEqual(revoked.state, .off)
+        let body = try JSONEncoder().encode(WorkPlanConsentRevokeRequest(provider: "antigravity"))
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: body) as? [String: String],
+                       ["operation": "work_consent_revoke", "provider": "antigravity"])
     }
 
     func testEachMacIsNamedByItsOwnNameNeverThisMac() throws {
@@ -189,9 +215,11 @@ final class AccountConnectionsTests: XCTestCase {
         var phrases = lines.map(AccountConnectionsCopy.line)
         for plan in AccountPlan.allCases {
             phrases += [AccountConnectionsCopy.sheetTitle(plan), AccountConnectionsCopy.done(plan),
+                        AccountConnectionsCopy.inUse(plan),
                         AccountConnectionsCopy.pickerUse(plan)]
         }
-        phrases += [AccountConnectionsCopy.subscriptions, AccountConnectionsCopy.dataAndTools,
+        phrases += [AccountConnectionsCopy.aiPlans, AccountConnectionsCopy.dataAndTools,
+                    AccountConnectionsCopy.needsRenew, AccountConnectionsCopy.stopUsing,
                     AccountConnectionsCopy.inCloud, AccountConnectionsCopy.connect,
                     AccountConnectionsCopy.ownerChatsTitle, AccountConnectionsCopy.ownerChatsLine,
                     AccountConnectionsCopy.homeToolsLine, AccountConnectionsCopy.needsMac,
@@ -220,6 +248,15 @@ final class AccountConnectionsTests: XCTestCase {
         XCTAssertEqual(try text(copy, AccountConnectionsCopy.done(.codex), "en"), "ChatGPT is connected")
         XCTAssertEqual(try text(copy, AccountConnectionsCopy.pickerUse(.antigravity), "vi"), "Dùng gói Antigravity của bạn")
         XCTAssertEqual(try text(copy, AccountConnectionsCopy.needsMac, "en"), "Open Atum on your Mac to connect.")
+        // Wave 4 catch-up (desktop `connections-section.tsx`): the headings and the in-use row.
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.aiPlans, "en"), "AI plans")
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.aiPlans, "vi"), "Gói AI")
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.dataAndTools, "en"), "Apps & data")
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.dataAndTools, "vi"), "Ứng dụng và dữ liệu")
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.line(.needsRenew), "en"), "Connect again")
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.inUse(.codex), "en"), "ChatGPT · your assistants use it")
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.inUse(.claude), "vi"), "Claude · trợ lý đang sử dụng")
+        XCTAssertEqual(try text(copy, AccountConnectionsCopy.stopUsing, "vi"), "Ngừng dùng")
     }
 
     func testAPlanKeyTakesOnlyTheChoiceItWasExportedFor() throws {

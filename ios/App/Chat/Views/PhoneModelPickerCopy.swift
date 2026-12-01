@@ -20,6 +20,15 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case modelsLoading = "src.matrix.model-picker-copy.COPY.modelsLoading"
     case modelsRetry = "src.matrix.model-picker-copy.COPY.modelsRetry"
     case modelsSignedOut = "src.matrix.model-picker-copy.COPY.modelsSignedOut"
+    // Plan cues (wave 4 catch-up, desktop `model-picker-copy.ts`): ChatGPT's
+    // sign-in note, a signed-out source in the filter, and a Work row's Macs.
+    case chatgptSignedOut = "src.matrix.model-picker-copy.COPY.chatgptSignedOut"
+    case signInAgain = "src.matrix.model-picker-copy.COPY.signInAgain"
+    case modelSources = "src.matrix.model-picker-copy.COPY.modelSources"
+    case macsOff = "src.matrix.model-picker-copy.COPY.macsOff"
+    case machineOn = "src.matrix.model-picker-copy.COPY.machineOn"
+    case machineOff = "src.matrix.model-picker-copy.COPY.machineOff"
+    case aMac = "src.matrix.model-picker-copy.COPY.aMac"
     case modelsUnavailable = "src.matrix.model-picker-copy.COPY.modelsUnavailable"
     case noMatches = "src.matrix.model-picker-copy.COPY.noMatches"
     case noModels = "src.matrix.model-picker-copy.COPY.noModels"

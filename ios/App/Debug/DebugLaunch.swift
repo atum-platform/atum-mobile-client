@@ -151,6 +151,9 @@ enum S6ScriptedScenario: String, CaseIterable {
     case connectionsFailed = "connections.failed"
     /// Antigravity lands on a Mac while its connect sheet is open.
     case connectionsLands = "connections.lands"
+    /// The mixed registry with the owner's assistants using ChatGPT (account
+    /// consent on): its row reads "in use" with Stop using, which turns it off.
+    case connectionsInUse = "connections.in-use"
 
     /// REL-B2/B6 first run over a per-launch consent store: the real welcome
     /// (with its usage-data switch), a scripted sign-in, then the real

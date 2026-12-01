@@ -344,6 +344,7 @@ struct PhoneConversationModelPicker: View {
                         if let model = thinking?.model { chooseEffort(level, shownModel: model) }
                     },
                     planConnects: PhoneModelPickerList.planConnects(account),
+                    planSignInAgain: PhoneModelPickerList.planSignInAgain(account),
                     makeConnectionsPoll: destinations?.subscriptions?.makeConnectionsPoll,
                     onConnectionsChanged: { registry in
                         if destinations?.subscriptions?.read.isCurrent() == true { accountState.landed(registry) }
@@ -817,6 +818,7 @@ struct PhoneModelDestinationsPicker: View {
                     savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     planConnects: PhoneModelPickerList.planConnects(account),
+                    planSignInAgain: PhoneModelPickerList.planSignInAgain(account),
                     makeConnectionsPoll: actions.subscriptions?.makeConnectionsPoll,
                     onConnectionsChanged: { registry in
                         if actions.subscriptions?.read.isCurrent() == true { accountState.landed(registry) }

@@ -88,10 +88,15 @@ public enum PhoneModelPickerCatalog {
         }
 
         public init(work row: PhoneModelPickerProjection.WorkRow) {
+            self.init(work: row, subtitle: "")
+        }
+
+        /// `subtitle`: why a Work row waits (desktop `macsOff`), in the caller's words.
+        public init(work row: PhoneModelPickerProjection.WorkRow, subtitle: String) {
             payload = .work(row)
             key = "work\u{0}" + row.id.plan.rawValue + "\u{0}" + row.id.model
             label = row.displayName
-            subtitle = ""
+            self.subtitle = subtitle
             model = row.id.model
             providerKey = row.connectionID
             favoriteKey = row.connectionID + ":" + row.id.model
@@ -100,9 +105,9 @@ public enum PhoneModelPickerCatalog {
             isUnavailable = !row.selectable && !row.selected
             isDisabled = !row.selectable && !row.selected
             isComingSoon = false
-            // `workRows` adds an unselectable row only for the saved selection
-            // its catalog no longer lists.
-            isSavedChoice = row.selected || !row.selectable
+            // A saved model omitted by the catalog stays visible. Catalogued
+            // models whose Macs are off have their own availability rule.
+            isSavedChoice = row.selected || (!row.selectable && !row.macsOff)
         }
     }
 
@@ -131,10 +136,13 @@ public enum PhoneModelPickerCatalog {
     /// SMALL1 (coordinator decision, 1 Dec 2026; App Store 2.1/2.3): the
     /// picker lists only models a person can choose. An announced model
     /// ("Coming soon") and a model marked unavailable are not listed, for
-    /// every account. The account's own saved choice stays, so the picker
-    /// still shows what the chip names and why it cannot answer now.
+    /// every account. Keep the saved choice and Work models temporarily
+    /// waiting for their Macs, so the picker can explain their live state.
     public static func listed(_ entries: [Entry]) -> [Entry] {
-        entries.filter { !$0.isComingSoon && (!$0.isUnavailable || $0.isSavedChoice) }
+        entries.filter { entry in
+            if case let .work(row) = entry.payload, row.macsOff { return true }
+            return !entry.isComingSoon && (!entry.isUnavailable || entry.isSavedChoice)
+        }
     }
 
     /// `favoritesFirst` (`thread-settings-sheet-state.ts:8-18`): starred models
