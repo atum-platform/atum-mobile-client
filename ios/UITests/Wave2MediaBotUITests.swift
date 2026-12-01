@@ -103,12 +103,37 @@ final class Wave2MediaBotUITests: TranscriptUITestCase {
     @MainActor
     func testLeavingChatCancelsAFileDownload() {
         let app = launchWave2(.chatMediaFiles,
-                              extra: [AtumLaunchArguments.scriptedSlowFileDownloadFlag])
-        let file = app.descendants(matching: .any)
-            .matching(identifier: AccessibilityID.mediaFile(id: "chat.media-files.0001")).firstMatch
-        XCTAssertTrue(file.waitForExistence(timeout: 15))
+                              extra: [AtumLaunchArguments.scriptedSlowFileDownloadFlag] + probeArguments)
+        let timeline = transcript(app)
+        XCTAssertTrue(timeline.waitForExistence(timeout: 15))
+        XCTAssertTrue(latest(app).waitForExistence(timeout: 15))
+        let back = app.navigationBars.buttons["BackButton"]
+        XCTAssertTrue(back.exists)
+        let file = app.buttons[AccessibilityID.mediaFile(id: "chat.media-files.0001")]
+        // The fixture opens at the newest message. Scroll back to the PDF
+        // even if its row already exists behind the navigation bar.
+        let top = visibleTop(app)
+        let bottom = visibleBottom(app)
+        func canTapFile() -> Bool {
+            guard file.exists else { return false }
+            let frame = file.frame
+            return !frame.isEmpty && frame.minY >= top && frame.maxY <= bottom && file.isHittable
+        }
+        for _ in 0..<4 {
+            if canTapFile() { break }
+            timeline.swipeDown(velocity: .slow)
+        }
+        guard canTapFile() else {
+            XCTFail("PDF never scrolled into view: \(boundedHierarchy(app))")
+            return
+        }
         file.tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(waitFor(5) { probeLines("file-download.txt").last?.text == "started" },
+                      "tapping the PDF didn't start the scripted download")
+        back.tap()
+        XCTAssertTrue(waitFor(5) { probeLines("file-download.txt").last?.text == "cancelled" },
+                      "leaving the chat didn't cancel the in-flight download")
+        XCTAssertTrue(timeline.waitForNonExistence(timeout: 5), "Back didn't leave the chat")
         XCTAssertFalse(app.staticTexts["bao-cao.pdf"].waitForExistence(timeout: 3),
                        "Quick Look appeared after the chat was left")
     }

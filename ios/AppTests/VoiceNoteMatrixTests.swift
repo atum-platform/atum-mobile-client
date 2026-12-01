@@ -1,0 +1,172 @@
+import AtumChat
+@testable import AtumMobile
+import MatrixRustSDK
+import XCTest
+
+final class VoiceNoteMatrixTests: XCTestCase {
+    func testAssistantTurnAdmissionMatchesDesktopSelection() throws {
+        let legacy = try XCTUnwrap(assistantRoom("!legacy:test"))
+        let earlier = try XCTUnwrap(assistantRoom("!earlier:test", role: "earlier", main: "!a:test"))
+        let a = try XCTUnwrap(assistantRoom("!a:test", role: "main", at: 10))
+        let b = try XCTUnwrap(assistantRoom("!b:test", role: "main", at: 10))
+        let newer = try XCTUnwrap(assistantRoom("!new:test", role: "main", at: 11, encrypted: true))
+        XCTAssertTrue(legacy.admitsTurn(otherRooms: [earlier]))
+        XCTAssertFalse(earlier.admitsTurn(otherRooms: []))
+        XCTAssertFalse(legacy.admitsTurn(otherRooms: [a]))
+        XCTAssertTrue(a.admitsTurn(otherRooms: [legacy, b]))
+        XCTAssertFalse(b.admitsTurn(otherRooms: [a]))
+        XCTAssertFalse(a.admitsTurn(otherRooms: [newer]))
+        XCTAssertTrue(newer.admitsTurn(otherRooms: [a, b]))
+        XCTAssertTrue(newer.encrypted)
+        XCTAssertFalse(a.encrypted)
+    }
+
+    func testSelectionUsesOnlyValidOwnerMarkersInPrivateRooms() throws {
+        let legacy = try XCTUnwrap(assistantRoom("!legacy:test"))
+        let nonOwner = try XCTUnwrap(assistantRoom("!a:test", role: "main", sender: "@assistant:test"))
+        let badPointer = try XCTUnwrap(assistantRoom("!a:test", role: "main", main: "!other:test"))
+        let badTimestamp = try XCTUnwrap(assistantRoom("!a:test", role: "main", at: -1))
+        XCTAssertTrue(legacy.admitsTurn(otherRooms: [nonOwner, badPointer, badTimestamp]))
+        XCTAssertNil(try assistantRoom("!a:test", role: "main", formerMember: true))
+        XCTAssertNil(try assistantRoom("!a:test", role: "main", assistantMembership: "invite"))
+        let pending = try XCTUnwrap(assistantRoom("!a:test", role: "main", assistantMembership: "invite",
+                                                 allowAssistantInvite: true))
+        XCTAssertFalse(legacy.admitsTurn(otherRooms: [pending]))
+    }
+
+    private func assistantRoom(_ id: String, role: String? = nil, main: String? = nil, at: Int = 1,
+                               sender: String = "@owner:test", encrypted: Bool = false, formerMember: Bool = false,
+                               assistantMembership: String = "join", allowAssistantInvite: Bool = false) throws -> VoiceNoteAssistantRoom? {
+        func event(_ type: String, key: String = "", content: [String: Any]) -> [String: Any] {
+            ["type": type, "state_key": key, "content": content, "sender": sender]
+        }
+        var state = [
+            event("m.room.create", content: ["type": "io.atum.assistant"]),
+            event("m.room.history_visibility", content: ["history_visibility": "joined"]),
+            event("m.room.member", key: "@owner:test", content: ["membership": "join"]),
+            event("m.room.member", key: "@assistant:test", content: ["membership": assistantMembership])
+        ]
+        if let role {
+            state.append(event("io.atum.conversation", content: ["v": 1, "role": role, "main": main ?? id, "at": at]))
+        }
+        if encrypted { state.append(event("m.room.encryption", content: ["algorithm": "m.megolm.v1.aes-sha2"])) }
+        if formerMember { state.append(event("m.room.member", key: "@former:test", content: ["membership": "leave"])) }
+        return try VoiceNoteAssistantRoom(roomID: id, owner: "@owner:test", assistant: "@assistant:test",
+                                          state: JSONSerialization.data(withJSONObject: state),
+                                          allowAssistantInvite: allowAssistantInvite)
+    }
+
+    @MainActor
+    func testFailedPlaintextAttemptAndRetryAfterEncryptionBothUploadCiphertext() async throws {
+        let room = VoiceNoteUploadRoom(.notEncrypted)
+        let note = try voiceNote()
+        var serverEncrypted = false
+        var uploads = [Data]()
+        do {
+            try await VoiceNoteMatrixSend.send(
+                note, provider: nil, room: room, verifiedEncrypted: serverEncrypted,
+                isCurrent: { true }, readEncryption: { serverEncrypted },
+                upload: { bytes in
+                    uploads.append(bytes)
+                    throw URLError(.cannotConnectToHost)
+                }
+            )
+            XCTFail("The first upload must fail")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .cannotConnectToHost)
+        }
+        XCTAssertEqual(uploads.count, 1, "The first upload has no queued retry")
+        XCTAssertEqual(room.sends, 0)
+
+        serverEncrypted = true
+        do {
+            try await VoiceNoteMatrixSend.send(
+                note, provider: nil, room: room, verifiedEncrypted: serverEncrypted,
+                isCurrent: { true }, readEncryption: { serverEncrypted },
+                upload: { bytes in
+                    uploads.append(bytes)
+                    return "mxc://example.test/retry"
+                }
+            )
+            XCTFail("The new encryption event disagrees with the stale SDK cache")
+        } catch VoiceNoteMatrixError.unavailable {
+            XCTAssertEqual(room.sends, 0, "The encrypted file key must stay local on disagreement")
+        }
+
+        XCTAssertEqual(room.encryptionState(), .notEncrypted)
+        XCTAssertEqual(uploads.count, 2)
+        for body in uploads {
+            XCTAssertEqual(body.count, note.bytes.count)
+            XCTAssertNotEqual(body, note.bytes)
+        }
+        XCTAssertNotEqual(uploads.first, uploads.last, "Each attempt uses a new key and IV")
+    }
+
+    @MainActor
+    func testLate404AfterSyncCannotDowngradeVoiceNoteUpload() async throws {
+        let room = VoiceNoteUploadRoom(.unknown)
+        let note = try voiceNote()
+        let (started, startSignal) = AsyncStream<Void>.makeStream()
+        let (responses, respond) = AsyncStream<EncryptionState>.makeStream()
+        defer { respond.finish() }
+        let lookup = Task {
+            XCTAssertEqual(room.encryptionState(), .unknown)
+            startSignal.yield()
+            for await response in responses {
+                room.cached = response
+                break
+            }
+        }
+        var starts = started.makeAsyncIterator()
+        await starts.next()
+        room.cached = .encrypted
+
+        var uploaded: Data?
+        do {
+            try await VoiceNoteMatrixSend.send(
+                note, provider: nil, room: room, verifiedEncrypted: true,
+                isCurrent: { true }, readEncryption: { true },
+                upload: { bytes in
+                    respond.yield(.notEncrypted)
+                    await lookup.value
+                    XCTAssertEqual(room.encryptionState(), .notEncrypted)
+                    uploaded = bytes
+                    return "mxc://example.test/stale"
+                }
+            )
+            XCTFail("The stale 404 must prevent sending the descriptor")
+        } catch VoiceNoteMatrixError.unavailable {
+            XCTAssertEqual(room.sends, 0)
+        }
+        let ciphertext = try XCTUnwrap(uploaded)
+        XCTAssertEqual(ciphertext.count, note.bytes.count)
+        XCTAssertNotEqual(ciphertext, note.bytes)
+    }
+
+    private func voiceNote() throws -> OutgoingVoiceNote {
+        var bytes = Data(repeating: 0, count: 48)
+        bytes.replaceSubrange(0..<4, with: "OggS".utf8)
+        bytes[26] = 1
+        bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [20, 240, 35]))
+        return try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+    }
+}
+
+private final class VoiceNoteUploadRoom: Room, @unchecked Sendable {
+    var cached: EncryptionState
+    private(set) var sends = 0
+
+    init(_ cached: EncryptionState) {
+        self.cached = cached
+        super.init(noHandle: Room.NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
+    override func membership() -> Membership { .joined }
+    override func encryptionState() -> EncryptionState { cached }
+    override func sendRaw(eventType: String, content: String) async throws -> String {
+        sends += 1
+        return "$voice"
+    }
+}

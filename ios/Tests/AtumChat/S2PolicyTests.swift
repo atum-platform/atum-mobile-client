@@ -73,19 +73,17 @@ final class S2PolicyTests: XCTestCase {
             rooms: [
                 room("old-chat", .person, at: now.addingTimeInterval(-86_400 * 30)),
                 room("quiet", .person),
-                room("app:soon", .app(appID: "soon")),
                 room("app:andy", .app(appID: "andy")),
                 room("app:vneid", .app(appID: "vneid")),
                 room("moon", .app(appID: "moon"), at: now),
             ],
-            apps: [.init(id: "soon", rosterOrder: 0, isPresentationOnly: true),
-                   .init(id: "vneid", rosterOrder: 1, conversationRoomID: "app:vneid", hasChat: false),
+            apps: [.init(id: "vneid", rosterOrder: 1, conversationRoomID: "app:vneid", hasChat: false),
                    .init(id: "andy", rosterOrder: 2, conversationRoomID: "app:andy", hasChat: false),
                    .init(id: "moon", rosterOrder: 3, conversationRoomID: "moon")]
         ))
         XCTAssertEqual(projection.chats.map(\.roomID),
-                       ["moon", "old-chat", "quiet", "app:vneid", "app:andy", "app:soon"],
-                       "chats by recency, then apps without a chat, then coming-soon placeholders")
+                       ["moon", "old-chat", "quiet", "app:vneid", "app:andy"],
+                       "chats by recency, then apps without a chat")
     }
 
     func testPinnedAppChatSortsWithPinsAndLowPriorityAppChatSinks() {
@@ -160,7 +158,9 @@ final class S2PolicyTests: XCTestCase {
         XCTAssertEqual(output.chats.first?.kind, .app(appID: "moon", reopensHiddenRoom: true))
     }
 
-    func testPresentationOnlyCatalogAppsKeepOneInertRowWithoutAConversation() {
+    /// Owner, 30 Nov 2026: a catalog app with no conversation (as a
+    /// coming-soon entry has none) draws no placeholder row.
+    func testCatalogAppWithoutAConversationHasNoPlaceholderRow() {
         let output = RosterProjection.project(.init(
             assistants: [],
             rooms: [
@@ -169,24 +169,11 @@ final class S2PolicyTests: XCTestCase {
             ],
             apps: [
                 .init(id: "moon", rosterOrder: 0, conversationRoomID: "!moon"),
-                .init(id: "coming", rosterOrder: 1, isPresentationOnly: true),
+                .init(id: "coming", rosterOrder: 1),
             ]
         ))
 
-        XCTAssertEqual(output.chats.map(\.roomID), ["!moon", "app:coming"],
-                       "a coming-soon entry follows the catalog order with the other app rows")
-        XCTAssertEqual(output.chats.last?.kind,
-                       .app(appID: "coming", reopensHiddenRoom: false),
-                       "presentation-only is a row, never a chosen conversation")
-    }
-
-    func testPresentationOnlyCatalogAppsAreDroppedWithoutTheirProjectedRow() {
-        let output = RosterProjection.project(.init(
-            assistants: [],
-            rooms: [],
-            apps: [.init(id: "coming", rosterOrder: 0, isPresentationOnly: true)]
-        ))
-        XCTAssertTrue(output.chats.isEmpty)
+        XCTAssertEqual(output.chats.map(\.roomID), ["!moon"])
     }
 
     func testPinnedAssistantsWithoutTagOrderKeepServerOrderNotRecency() {

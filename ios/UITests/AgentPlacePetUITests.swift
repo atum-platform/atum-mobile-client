@@ -2,7 +2,7 @@ import AtumChat
 import XCTest
 
 /// W4-AK2: the place icon beside the assistant's name in the chat title, the
-/// Home row and the card, and the companion standing on the composer
+/// Home row and the card, and the companion roaming along the composer
 /// (desktop #190: `agent-place-icon.tsx:127`, `pet/agent-pet.tsx:122`). In
 /// Vietnamese, from the pinned `agent-place-copy` words. Scripted only:
 /// `-AtumScriptedAgentPlace` and `-AtumScriptedAgentPet` stand in for the
@@ -85,9 +85,29 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
         XCTAssertEqual(pet.value as? String, "Gigi")
         let composer = composerField(app)
         XCTAssertTrue(composer.waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertLessThanOrEqual(pet.frame.maxY, composer.frame.minY + Self.framePoints,
-                                 "the companion is not above the composer")
+        let send = app.buttons[AccessibilityID.composerSend]
+        XCTAssertTrue(send.exists)
         keepScreenshot("w4-ak2-pet-gigi", of: app)
+
+        let petFrame = pet.frame
+        let column = transcript(app).frame
+        XCTAssertFalse(petFrame.isEmpty)
+        XCTAssertGreaterThanOrEqual(petFrame.minX, column.minX - Self.framePoints)
+        XCTAssertLessThanOrEqual(petFrame.maxX, column.maxX + Self.framePoints)
+        XCTAssertFalse(petFrame.intersects(send.frame), "Gigi's sprite reaches the Send button")
+
+        // The sprite cell includes transparent padding below her feet. Tap
+        // the field where that cell overlaps it and confirm the field gets focus.
+        let composerFrame = composer.frame
+        let overlap = petFrame.intersection(composerFrame)
+        if overlap.isEmpty {
+            composer.tap()
+        } else {
+            composer.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: overlap.midX - composerFrame.minX, dy: overlap.midY - composerFrame.minY))
+                .tap()
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Gigi blocked the composer field")
         app.terminate()
 
         for state in ["none", "off", "unavailable", "personal"] {
@@ -96,6 +116,42 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
             XCTAssertFalse(element(app, "chat.pet").waitForExistence(timeout: 2), "\(state) drew a companion")
             app.terminate()
         }
+    }
+
+    /// R17: a tap opens desktop's actions (`pet/actions.ts:112`); Hide saves
+    /// the account's binding off and she leaves at once; the card's Show
+    /// companion (desktop `popover.tsx:177`) brings her back.
+    @MainActor
+    func testCompanionHidesFromHerActionsAndShowsAgainFromTheCard() throws {
+        let app = launchChat(ScriptedScenario.chatBubbles.rawValue, extra: [Self.petFlag, "gigi"])
+        let pet = element(app, "chat.pet")
+        XCTAssertTrue(pet.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(pet.isHittable, "she takes a tap")
+        pet.tap()
+        let actions = element(app, "chat.pet.actions")
+        XCTAssertTrue(actions.waitForExistence(timeout: 3), boundedHierarchy(app))
+        for (id, words) in [("chat.pet.wave", "Vẫy tay"), ("chat.pet.sit", "Ngồi"), ("chat.pet.lounge", "Nằm nghỉ"),
+                            ("chat.pet.change", "Đổi thú cưng")] {
+            XCTAssertEqual(app.buttons[id].label, words)
+        }
+        let hide = app.buttons["chat.pet.hide"]
+        XCTAssertEqual(hide.label, "Ẩn")
+        keepScreenshot("r17-pet-actions", of: app)
+        hide.tap()
+        XCTAssertTrue(pet.waitForNonExistence(timeout: 3), "Hide left her on the stage")
+
+        let title = element(app, "chat.title")
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        let visible = element(app, "assistant.card.pet.visible")
+        XCTAssertTrue(visible.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertEqual(visible.label, "Hiện thú cưng")
+        XCTAssertEqual(visible.value as? String, "0")
+        // The switch sits at the row's trailing end.
+        visible.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(waitFor(3) { (visible.value as? String) == "1" }, boundedHierarchy(app))
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(pet.waitForExistence(timeout: 5), "Show companion did not bring her back")
     }
 
     @MainActor

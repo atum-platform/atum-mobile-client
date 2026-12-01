@@ -88,6 +88,72 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
+    func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let client = try await fixtureClient(endpoint: endpoint)
+        let room = try await client.joinRoomById(roomId: "!fixture:example.test")
+        let cached = try await room.latestEncryptionState()
+        XCTAssertEqual(cached, .notEncrypted)
+        // Building the timeline registers the room queue inside the SDK's
+        // Tokio runtime before the synchronous room queue methods access it.
+        // The plain timeline, as in the queue test above: the fixture serves
+        // only the endpoints it needs, and it registers the same room queue.
+        _ = try await room.timeline()
+        XCTAssertTrue(room.isSendQueueEnabled())
+        room.enableSendQueue(enable: false)
+        var bytes = Data(repeating: 0, count: 48)
+        bytes.replaceSubrange(0..<4, with: "OggS".utf8)
+        bytes[26] = 1
+        bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
+        let waveform: [UInt16] = [20, 240, 35]
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: waveform))
+        let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+        try await VoiceNoteMatrixSend.send(
+            note, provider: .groq, room: room, verifiedEncrypted: false,
+            isCurrent: { true }, readEncryption: { false },
+            upload: { try await client.uploadMedia(mimeType: "application/octet-stream", data: $0, progressWatcher: nil) }
+        )
+
+        let content = try XCTUnwrap(server.latestSend)
+        XCTAssertEqual(server.sendCount, 1)
+        XCTAssertFalse(room.isSendQueueEnabled())
+        let uploaded = try XCTUnwrap(server.latestUpload)
+        XCTAssertEqual(uploaded.count, bytes.count)
+        XCTAssertNotEqual(uploaded, bytes)
+        XCTAssertFalse(VoiceNoteFormat.isOggOpus(uploaded))
+        XCTAssertEqual(content["msgtype"] as? String, "m.audio")
+        XCTAssertEqual(content["body"] as? String, note.filename)
+        XCTAssertEqual(content["filename"] as? String, note.filename)
+        XCTAssertNil(content["url"])
+        let file = try XCTUnwrap(content["file"] as? [String: Any])
+        XCTAssertEqual(file["url"] as? String, "mxc://example.test/voice")
+        XCTAssertEqual(file["v"] as? String, "v2")
+        XCTAssertEqual(content["org.matrix.msc3245.voice"] as? [String: String], [:])
+        XCTAssertEqual(content["io.atum.voice_transcription_provider"] as? String, "groq")
+        let audio = try XCTUnwrap(content["org.matrix.msc1767.audio"] as? [String: Any])
+        XCTAssertEqual(audio["duration"] as? Int, 500)
+        XCTAssertEqual(audio["waveform"] as? [Int], waveform.map(Int.init))
+        let info = try XCTUnwrap(content["info"] as? [String: Any])
+        XCTAssertEqual(info["duration"] as? Int, 500)
+        XCTAssertEqual(info["size"] as? Int, bytes.count)
+        XCTAssertEqual(info["mimetype"] as? String, "audio/ogg")
+
+        let readBack = try await room.loadOrFetchEvent(eventId: "$forwarded")
+        guard case let .messageLike(.roomMessage(.audio(voice), _)) = try readBack.content() else {
+            return XCTFail("The voice event should parse as an audio message")
+        }
+        XCTAssertNotNil(voice.voice)
+        XCTAssertEqual(voice.audio?.waveform, waveform)
+        XCTAssertEqual(voice.audio?.duration, 0.5)
+        let downloaded = try await client.getMediaContent(mediaSource: voice.source)
+        XCTAssertEqual(downloaded, bytes)
+        room.enableSendQueue(enable: true)
+        XCTAssertTrue(room.isSendQueueEnabled())
+        try await client.pause()
+    }
+
     func testPinnedSDKReadsBothUpgradeLinksFromSync() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
@@ -183,6 +249,7 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "ChatActionsHomeserver")
     private var sends = [[String: Any]]()
+    private var uploaded: Data?
     private var previews = 0
 
     init() throws {
@@ -191,6 +258,7 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
         listener = try NWListener(using: parameters)
     }
 
+    var latestUpload: Data? { queue.sync { uploaded } }
     var latestSend: [String: Any]? { queue.sync { sends.last } }
     var sendCount: Int { queue.sync { sends.count } }
     var authenticatedPreviews: Int { queue.sync { previews } }
@@ -264,14 +332,31 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
             response = ["versions": ["v1.11", "v1.12"], "unstable_features": ["org.matrix.simplified_msc3575": true]]
         } else if path.contains("/sync"), method == "POST" {
             response = Self.upgradeSync
+        } else if path.split(separator: "?").first?.hasSuffix("/media/config") == true {
+            // Newer SDK pins read the upload limit before uploading media.
+            response = ["m.upload.size": 52_428_800]
         } else if path.contains("/join/") || path.hasSuffix("/join") {
             response = ["room_id": "!fixture:example.test"]
+        } else if path.split(separator: "?").first?.hasSuffix("/upload") == true,
+                  path.contains("/media/"), method == "POST" {
+            uploaded = body
+            response = ["content_uri": "mxc://example.test/voice"]
+        } else if path.contains("/download/"), path.contains("/media/"), let uploaded {
+            reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)
+            return
         } else if path.contains("/send/m.room.message/"), method == "PUT" {
             if let content = try? JSONSerialization.jsonObject(with: body) as? [String: Any] { sends.append(content) }
             response = ["event_id": sends.count == 1 ? "$forwarded" : "$message\(sends.count)"]
         } else if path.contains("/event/"), let content = sends.first {
             response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
                         "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]
+        } else if path.contains("/context/"), let content = sends.first {
+            // Newer SDK pins read a single event back through /context.
+            let event: [String: Any] = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
+                                        "event_id": "$forwarded", "room_id": "!fixture:example.test",
+                                        "origin_server_ts": 1]
+            response = ["event": event, "events_before": [], "events_after": [], "state": [],
+                        "start": "fixture-start", "end": "fixture-end"]
         } else if path.contains("/preview_url?"),
                   headers.contains(where: { $0.lowercased() == "authorization: bearer fixture" }) {
             previews += 1
@@ -284,11 +369,15 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
             response = ["device_keys": [:], "failures": [:]]
         } else {
             status = "404 Not Found"
-            response = ["errcode": "M_NOT_FOUND", "error": "Fixture endpoint unavailable"]
+            response = ["errcode": "M_NOT_FOUND", "error": "Fixture endpoint unavailable: \(method ?? "") \(path)"]
         }
         guard let json = try? JSONSerialization.data(withJSONObject: response) else { connection.cancel(); return }
-        let head = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(json.count)\r\nConnection: close\r\n\r\n"
-        connection.send(content: Data(head.utf8) + json, completion: .contentProcessed { _ in connection.cancel() })
+        reply(connection, status: status, mimeType: "application/json", body: json)
+    }
+
+    private func reply(_ connection: NWConnection, status: String, mimeType: String, body: Data) {
+        let head = "HTTP/1.1 \(status)\r\nContent-Type: \(mimeType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 
     private static var upgradeSync: [String: Any] {

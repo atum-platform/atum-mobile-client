@@ -294,8 +294,8 @@ final class StoreCommerceUITests: TranscriptUITestCase {
     }
 
     /// r16, desktop #191: an app that cannot open dims only its tile and says
-    /// why in place of its subtitle: "Coming soon" for a coming-soon app,
-    /// "Unavailable" ("Chưa bán") otherwise. Light and dark.
+    /// why in place of its subtitle: "Unavailable" ("Chưa bán"). No
+    /// coming-soon app row is drawn (owner, 30 Nov 2026). Light and dark.
     @MainActor
     func testDimmedAppRowsSayWhyInPlaceOfTheirSubtitle() {
         for dark in [false, true] {
@@ -303,12 +303,13 @@ final class StoreCommerceUITests: TranscriptUITestCase {
                                   extra: ["-AtumScriptedDimmedApps", "-atum.appearance", dark ? "dark" : "light"])
             XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
             let list = app.collectionViews.firstMatch
-            for (id, reason) in [("atlas", Self.comingSoon), ("orbit", "Chưa bán")] {
+            for (id, reason) in [("orbit", "Chưa bán")] {
                 let row = element(app, "store.app.\(id)")
                 for _ in 0..<8 where !(row.exists && row.isHittable) { list.swipeUp() }
                 XCTAssertTrue(row.waitForExistence(timeout: 5), id)
                 XCTAssertEqual(row.label, "\(id.capitalized), \(reason)", "\(id) row")
                 XCTAssertFalse(row.label.contains("subtitle"), "\(id) still shows its subtitle")
+                XCTAssertFalse(row.label.contains(Self.comingSoon), "\(id) reads Coming soon")
             }
             keepScreenshot("U-Store-r16-dimmed-apps-\(dark ? "dark" : "light")-vi", of: app)
             app.terminate()

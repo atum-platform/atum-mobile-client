@@ -39,7 +39,7 @@ env:
   QUARANTINE: >-
     ChatKindsUITests/testAccessibilityAuditKinds
     HomeShellUITests/testHomeSearchPeopleAccessibilityAudit
-    ChatInfoUITests/testAssistantComposerThinkingLevelSavesTheCurrentModelWithTheChosenLevel
+    ChatInfoUITests/testAssistantComposerReasoningLevelSavesTheCurrentModelWithTheChosenLevel
     HomeShellUITests/testHomeSearchChannelsMessagesFilesAccessibilityAudit
 jobs:
   plan:

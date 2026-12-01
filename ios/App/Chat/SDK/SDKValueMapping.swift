@@ -100,9 +100,13 @@ extension ChatMedia {
                              mimetype: video.info?.mimetype, filename: video.filename,
                              byteSize: video.info?.size, nativeKind: .video)
         case let .audio(audio):
+            let voice = audio.voice != nil
+            let seconds = voice ? (audio.audio?.duration ?? audio.info?.duration) : nil
+            let duration = seconds.flatMap { Int(exactly: ($0 * 1000).rounded()) }
             return ChatMedia(sourceHandle: audio.source.toJson(), mimetype: audio.info?.mimetype,
                              filename: audio.filename, byteSize: audio.info?.size,
-                             nativeKind: .audio, isVoice: audio.voice != nil)
+                             nativeKind: .audio, isVoice: voice, voiceDurationMilliseconds: duration,
+                             voiceWaveform: voice ? (audio.audio?.waveform ?? []) : [])
         case .emote, .gallery, .notice, .text, .location, .other:
             return nil
         }

@@ -3,24 +3,25 @@ import XCTest
 
 /// Model first paint and catalog coverage, using synthetic scripted data.
 ///
-/// - The picker opens short: each provider's current and top models, the rest
-///   behind "Show all models" (`-AtumScriptedSubscriptions many`). The relay's
-///   long-context alias (`gpt-6.1-900k`) is never listed.
+/// - The picker is T3 Code's (r17): one section per provider with every model
+///   listed, primary providers open, the rest folded with their count, and no
+///   short list (`-AtumScriptedSubscriptions many`). The relay's long-context
+///   alias (`gpt-6.1-900k`) is never listed.
 /// - Atum's models read by their plain names and the Sonnet announcement is disabled.
 /// - A slow offer keeps the last resolved face visible, or a globe on cold open.
 ///
 /// `ATUM_PICKER_AX=1` runs at an accessibility text size; `ATUM_CAPTURE_TAG`
 /// names the captures. Light or dark comes from the simulator.
-final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
+final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
     private var tag: String {
         let environment = ProcessInfo.processInfo.environment
         let appearance = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
         let size = environment["ATUM_PICKER_AX"] == "1" ? "-ax" : ""
-        return (environment["ATUM_CAPTURE_TAG"] ?? "w4af") + "-\(appearance)\(size)"
+        return (environment["ATUM_CAPTURE_TAG"] ?? "r17") + "-\(appearance)\(size)"
     }
 
     @MainActor
-    func testThePickerOpensShortAndShowAllListsTheRest() {
+    func testThePickerListsEveryModelUnderItsProviderAndStagesAPickUntilSave() {
         let app = launch(["-AtumScriptedSubscriptions", "many"])
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
@@ -29,24 +30,33 @@ final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
 
         XCTAssertTrue(element(app, "phone.model.row.nguyet-thuc").waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["GPT-6 Luna"].firstMatch.exists, "Atum's default reads by its plain name")
+        XCTAssertTrue(element(app, "phone.model.section.atum").exists, "Atum's models are one provider section")
         XCTAssertFalse(element(app, "phone.model.row.gpt-6.1-900k").exists, "a size alias is never a model")
-        // ChatGPT: the saved model first, then the catalog's top models.
-        XCTAssertTrue(element(app, "phone.model.row.gpt-6.1").exists)
-        XCTAssertFalse(element(app, "phone.model.row.gpt-5.6-codex").exists, "held back by the short list")
-        let announcement = reveal(app, "phone.model.row.announced-sonnet-5.5")
+        XCTAssertFalse(element(app, "phone.model.show-all").exists, "T3 has no short list")
+        // ChatGPT is a primary provider: every model, in the catalog's order.
+        let savedID = "phone.model.row.gpt-6.1"
+        XCTAssertTrue(reveal(app, savedID).isSelected, "the fixture saved the ChatGPT model")
+        reveal(app, "phone.model.row.gpt-5.6-codex")
+        let announcement = reveal(app, "phone.model.row.announced-sonnet-5.5", swipeUp: false)
         XCTAssertTrue(announcement.label.contains("Sonnet 5.5"))
         XCTAssertFalse(announcement.isEnabled)
-        let showAll = reveal(app, "phone.model.show-all")
-        XCTAssertEqual(showAll.label, "Hiện tất cả mô hình")
-        keepScreenshot("picker-short-\(tag)", of: app)
+        let confirm = element(app, "phone.model.confirm")
+        XCTAssertEqual(confirm.label, "Xong", "nothing staged: the check is Done")
+        keepScreenshot("picker-\(tag)", of: app)
 
-        showAll.tap()
-        // The extra rows push the disclosure below the lazy list's viewport.
-        let showFewer = reveal(app, "phone.model.show-all")
-        XCTAssertTrue(waitFor(5) { showFewer.exists && showFewer.label == "Ẩn bớt mô hình" })
-        XCTAssertTrue(reveal(app, "phone.model.row.gpt-5.6-codex", swipeUp: false).exists)
-        XCTAssertFalse(element(app, "phone.model.row.gpt-6.1-900k").exists)
-        keepScreenshot("picker-all-\(tag)", of: app)
+        // A tap stages the model: the check moves to it and the bar's check is Save.
+        let hard = reveal(app, "phone.model.row.nhat-thuc", swipeUp: false)
+        hard.tap()
+        XCTAssertTrue(waitFor(5) { hard.isSelected }, boundedHierarchy(app))
+        XCTAssertTrue(waitFor(3) { confirm.label == "Lưu" }, "staged: the check is Save")
+        XCTAssertNotEqual(hard.value as? String, "Đang dùng", "the staged model isn't current")
+        XCTAssertTrue(probeLines("model-choice.txt").isEmpty, "staging wrote the model before Save")
+        keepScreenshot("picker-staged-\(tag)", of: app)
+        // A tap on the saved model clears it again.
+        let saved = reveal(app, savedID)
+        saved.tap()
+        XCTAssertTrue(waitFor(3) { confirm.label == "Xong" })
+        XCTAssertTrue(saved.isSelected)
     }
 
     @MainActor
@@ -90,10 +100,8 @@ final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
         let workRow = "phone.model.work.openai-codex.model.gpt-6.1"
         let allRow = "phone.model.work.openai-codex.model.gpt-5.6-codex"
         XCTAssertTrue(reveal(app, workRow).exists)
-        XCTAssertFalse(element(app, allRow).exists)
         assertOnlyWorkChatGPT(app)
-        reveal(app, "phone.model.show-all").tap()
-        XCTAssertTrue(reveal(app, allRow).exists)
+        XCTAssertTrue(reveal(app, allRow).exists, "every model is listed; there is no short list")
         assertOnlyWorkChatGPT(app)
     }
 
@@ -129,22 +137,37 @@ final class PhoneModelPickerShortlistUITests: TranscriptUITestCase {
         return app
     }
 
-    /// The sheet opens at the medium detent and the list is lazy: scroll until
-    /// `identifier` is on screen and clear of the search bar at the foot.
+    /// A lazy list row can exist behind either glass bar. Reveal the entire
+    /// row before inspecting it or asking XCTest to tap it.
     @MainActor
     @discardableResult
     private func reveal(_ app: XCUIApplication, _ identifier: String, swipeUp: Bool = true) -> XCUIElement {
-        let target = element(app, identifier)
-        let barTop = app.frame.maxY * 0.86
-        var scrolls = 0
-        while !target.waitForExistence(timeout: 1) || !target.isHittable || target.frame.maxY > barTop,
-              scrolls < 12 {
-            let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-            let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-            (swipeUp ? lower : upper).press(forDuration: 0.05, thenDragTo: swipeUp ? upper : lower)
-            scrolls += 1
+        let target = app.buttons[identifier]
+        let heading = app.navigationBars.containing(.button, identifier: "phone.model.confirm").firstMatch
+        let search = app.textFields["phone.model.search"]
+        guard heading.waitForExistence(timeout: 5), search.waitForExistence(timeout: 5) else {
+            XCTFail("missing picker bars: \(boundedHierarchy(app))")
+            return target
         }
-        XCTAssertTrue(target.exists, "missing \(identifier)")
+        let top = heading.frame.maxY
+        let bottom = search.frame.minY - 8
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.64))
+        for attempt in 0...12 {
+            var moveTowardLaterRows = swipeUp
+            if target.exists {
+                let frame = target.frame
+                if !frame.isEmpty, frame.minY >= top, frame.maxY <= bottom,
+                   !target.isEnabled || target.isHittable {
+                    return target
+                }
+                if !frame.isEmpty { moveTowardLaterRows = frame.midY >= (top + bottom) / 2 }
+            }
+            if attempt == 12 { break }
+            (moveTowardLaterRows ? lower : upper).press(forDuration: 0.05,
+                                                        thenDragTo: moveTowardLaterRows ? upper : lower)
+        }
+        XCTFail("could not reveal \(identifier): \(boundedHierarchy(app))")
         return target
     }
 }

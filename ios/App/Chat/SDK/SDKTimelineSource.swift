@@ -358,6 +358,8 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         _ = try await timeline.toggleReaction(itemId: item.sdk, key: key)
     }
 
+    // Both factories await timeline creation, which registers the room's queue
+    // in the SDK's Tokio runtime. Either synchronous accessor can panic on a cold queue.
     func isSendQueueEnabled() -> Bool {
         room.isSendQueueEnabled()
     }

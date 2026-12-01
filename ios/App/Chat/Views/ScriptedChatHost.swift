@@ -1,6 +1,7 @@
 #if DEBUG
 import AtumChat
 import AtumNativeAPI
+import AtumVoiceNote
 import SwiftUI
 import UIKit
 
@@ -150,6 +151,40 @@ struct ScriptedChatHost: View {
     static let teamChannelFlag = "-AtumScriptedTeamChannel"
     private static let isTeamChannel = ProcessInfo.processInfo.arguments.contains(teamChannelFlag)
     private static let showsConnectionGlyph = ProcessInfo.processInfo.arguments.contains(connectionGlyphFlag)
+    /// R17 VN2 (`-AtumScriptedVoiceNote`): the real engine on a tone recorder;
+    /// a sent note is logged to `voice-note.txt` and the composer clears.
+    private static var voiceNotes: ChatVoiceNotes? {
+        ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedVoiceNoteFlag)
+        ? ChatVoiceNotes(available: { _ in true }, engine: { store in
+            if let engine = store.voiceNoteEngine { return engine }
+            let answer = Self.voiceNoteSendAnswer
+            let engine = VoiceNoteEngine.scripted { draft, provider in
+                switch answer {
+                case "fail":
+                    UITestProbe.append("failed", to: "voice-note.txt")
+                    throw VoiceNotePlaybackError.unavailable
+                case "consent" where provider == nil:
+                    UITestProbe.append("consent groq", to: "voice-note.txt")
+                    return .transcriptionRequired(.groq)
+                default:
+                    break
+                }
+                UITestProbe.append("sent \(draft.metadata.duration >= VoiceNoteFormat.minimumMilliseconds)"
+                                   + " \(provider?.rawValue ?? "none")", to: "voice-note.txt")
+                return .sent
+            }
+            store.voiceNoteEngine = engine
+            return engine
+        })
+        : nil
+    }
+    /// `-AtumScriptedVoiceNoteSend <fail|consent>`, or nil for a plain send.
+    private static let voiceNoteSendAnswer: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: AtumLaunchArguments.scriptedVoiceNoteSendFlag),
+              index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }()
     /// `-AtumScriptedOtherAssistant`: the scripted assistant is not the
     /// primary, so its card offers "Delete {name}…" and has no handle yet
     /// (AS-4, AS-5). `-AtumScriptedRetireFails` makes the retire call fail.
@@ -271,6 +306,14 @@ struct ScriptedChatHost: View {
                                             }
                                             scriptedModels = Self.models(model: model, effort: effort,
                                                                           revision: Self.nextCloudRevision(after: scriptedModels.revision))
+                                            // The server's destination read projects the same saved Atum choice.
+                                            scriptedModelDestinations = Self.modelDestinations(
+                                                updating: scriptedModelDestinations,
+                                                destination: try! ManagedModelDestinationID("cloud"),
+                                                model: model,
+                                                revision: Int(scriptedModelDestinations.revision) + 1,
+                                                effort: effort
+                                            )
                                             UITestProbe.append(
                                                 "saved \(model) \(scriptedModels.revision) \(effort.rawValue)",
                                                 to: "model-choice.txt"
@@ -420,6 +463,7 @@ struct ScriptedChatHost: View {
                             appBot: scriptedAppBot,
                             appBotCatalog: scriptedAppBotCatalog,
                             mediaAccess: ScriptedMediaAccess.access,
+                            voiceNotes: Self.voiceNotes,
                             loadMatrixThumbnail: Self.photoLoader,
                             lookActions: ScriptedLook.actions(roomKind: script.context.kind),
                             // W4-AG2 captures (`-AtumScriptedAgentScreen <mode>`).
@@ -730,13 +774,27 @@ struct ScriptedChatHost: View {
         return try! NativeAPI.decode(ManagedModelSnapshot.self, from: data)
     }
 
+    /// The wire spelling of a destination source; the API keeps its own spelling private.
+    private static func scriptedSource(_ source: ManagedModelDestinationSource) -> String {
+        switch source {
+        case .atum: "atum"
+        case .chatGPTPlan: "chatgpt_plan"
+        case .opencodeGo: "opencode_go"
+        case let .ownKey(provider): "own_key:" + provider
+        }
+    }
+
     private static func modelDestinations(
+        updating current: ManagedModelDestinationSnapshot? = nil,
         destination changed: ManagedModelDestinationID? = nil,
         model changedModel: String? = nil,
         revision: Int = 3,
         effort: ManagedModelEffort = .medium
     ) -> ManagedModelDestinationSnapshot {
-        var choices: [[String: Any]] = [
+        var choices: [[String: Any]] = current?.choices.map { choice in
+            ["destination": choice.destination.rawValue, "source": Self.scriptedSource(choice.source),
+             "model": choice.model, "effort": choice.effort]
+        } ?? [
             ["destination": "cloud", "source": "atum",
              "model": ManagedModelLineup.defaultAlias, "effort": "medium"],
             ["destination": "mac:mini-b", "source": "atum",

@@ -8,6 +8,7 @@ import UserNotifications
 import AtumNativeAPI
 import AtumDrive
 import AtumChat
+import AtumVoiceNote
 import AtumDesign
 import enum MatrixRustSDK.OAuthExchangeRecovery
 
@@ -202,13 +203,6 @@ final class LiveAppModel {
         let locale = copyCatalog.locales.contains(Self.currentLocale) ? Self.currentLocale : "en"
         return try? copyCatalog.text(LiveRosterRows.waitingCopyKey, locale: locale)
     }
-    /// The vendored "Coming soon" line for an inert catalog placeholder. Only
-    /// the existing copy key is used; the row invents no copy.
-    private var comingSoonDetail: String? {
-        guard let copyCatalog else { return nil }
-        let locale = copyCatalog.locales.contains(Self.currentLocale) ? Self.currentLocale : "en"
-        return try? copyCatalog.text(LiveRosterRows.comingSoonCopyKey, locale: locale)
-    }
     /// The desktop's pointer room per app ID (`io.atum.app_bot.dm.<appId>`
     /// account data), read after each refresh, so the list and reopening pick
     /// the same bot room as the Mac (§4.2 item 2).
@@ -217,13 +211,6 @@ final class LiveAppModel {
     /// the same SDK global account data the desktop writes. Unknown covers
     /// loading/failed reads; the roster fails closed on it.
     private var appShortcuts = [AppCatalogID: MobileAppShortcutState]()
-    /// At most one explicit write per app. The token prevents a late result
-    /// from an old account/session from publishing into a newer Store view.
-    @ObservationIgnored private var appShortcutWriteOperations = [AppCatalogID: UUID]()
-    /// Each explicit write advances its app twice: once before its first await
-    /// and once when the attempt finishes. A refresh may publish an app only
-    /// when this value still equals the revision it captured before reading.
-    @ObservationIgnored private var appShortcutMutationRevisions = [AppCatalogID: UInt64]()
     /// Only the latest refresh pass may publish. A newer overlapping refresh,
     /// account invalidation or session replacement retires every older pass.
     @ObservationIgnored private var appShortcutRefreshEpoch: UInt64 = 0
@@ -3450,6 +3437,89 @@ final class LiveAppModel {
         }
     }
 
+    /// Whether the open conversation takes voice notes now. No side effects:
+    /// the composer reads it on every render (R17 VN2 fix r2).
+    func admitsVoiceNotes(for store: LiveConversationStore) -> Bool {
+        voiceNoteDestination(for: store) != nil
+    }
+
+    /// The UI asks when Record is tapped, never while a view is evaluated.
+    /// Closing the conversation releases the recorder and any draft.
+    func voiceNoteEngine(for store: LiveConversationStore) -> VoiceNoteEngine? {
+        guard let destination = voiceNoteDestination(for: store) else { return nil }
+        if let engine = store.voiceNoteEngine { return engine }
+        let accountGeneration = appAccountGeneration
+        let engine = VoiceNoteEngine(
+            canStart: { [weak self, weak store] in
+                guard let self, let store else { return false }
+                return self.appAccountGeneration == accountGeneration && self.voiceNoteDestination(for: store) == destination
+            },
+            send: { [weak self, weak store] draft, confirmed in
+                guard let self, let store, let matrix = self.liveMatrix else {
+                    throw VoiceNoteMatrixError.unavailable
+                }
+                let isCurrent: @MainActor @Sendable () -> Bool = { [weak self, weak store, weak matrix] in
+                    guard let self, let store, let matrix else { return false }
+                    return self.appAccountGeneration == accountGeneration && self.liveMatrix === matrix
+                        && self.voiceNoteDestination(for: store) == destination
+                        && (try? matrix.runtime.requireCurrent()) != nil
+                }
+                guard isCurrent(), let note = draft.outgoing(filename: "Voice note.ogg") else {
+                    throw VoiceNoteMatrixError.unavailable
+                }
+                let room = try matrix.room(id: store.roomID)
+                let provider: VoiceNoteProvider?
+                let verifiedEncrypted: Bool
+                switch destination {
+                case .people:
+                    let nonPeople = self.knownAgentAndBotUserIDs
+                    try await matrix.requireVoiceNotePeopleRoom(room, knownNonPeople: nonPeople)
+                    verifiedEncrypted = try await matrix.voiceNoteEncryption(room)
+                    guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
+                    provider = nil
+                case let .assistant(userID):
+                    switch try await matrix.voiceNoteConsent(room: room, assistantID: userID,
+                                                            confirmed: confirmed, isCurrent: isCurrent) {
+                    case .unavailable: return .transcriptionUnavailable
+                    case let .required(value): return .transcriptionRequired(value)
+                    case let .allowed(value): provider = value
+                    }
+                    verifiedEncrypted = try await matrix.requireVoiceNoteAssistantRoom(room, assistantID: userID)
+                }
+                guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
+                try await store.sendVoiceNote(note, provider: provider, verifiedEncrypted: verifiedEncrypted,
+                                              room: room, matrix: matrix, isCurrent: isCurrent)
+                return .sent
+            }
+        )
+        store.voiceNoteEngine = engine
+        return engine
+    }
+
+    private func voiceNoteDestination(for store: LiveConversationStore) -> VoiceNoteDestination? {
+        guard isSceneActive, !signOutInProgress, case .signedIn = stage,
+              conversation === store, store.allowsVoiceNoteComposer, let liveMatrix,
+              let row = liveMatrix.cachedJoinedRoomRow(store.roomID) else { return nil }
+        switch companyWorkspace.roomClassification(store.roomID) {
+        case .personal, .unknown: break
+        default: return nil
+        }
+        switch store.kind {
+        case .person, .group:
+            guard case .personal = companyWorkspace.personalChatRestoreClassification(store.roomID),
+                  row.roomType == nil, agentsRead.value != nil, appsRead.value != nil,
+                  knownAgentAndBotUserIDs.isDisjoint(with: row.memberUserIDs) else { return nil }
+            return .people
+        case .assistant:
+            guard row.roomType == "io.atum.assistant", agentsRead.condition == .fresh,
+                  let agent = agentForRoom(store.roomID), agent.answering == .cloud,
+                  let userID = agent.matrixUser?.rawValue else { return nil }
+            return .assistant(userID: userID)
+        case .appBot:
+            return nil
+        }
+    }
+
     func appBotPresentation(roomID: String) -> AppBotPresentation? {
         guard conversation?.roomID == roomID,
               let room = liveMatrix?.rooms.first(where: { $0.roomID == roomID }),
@@ -6604,8 +6674,6 @@ final class LiveAppModel {
         appCatalogRefresh.begin()
         appWorkspaceReads.reset()
         appShortcuts.removeAll()
-        appShortcutWriteOperations.removeAll()
-        appShortcutMutationRevisions.removeAll()
         appShortcutRefreshEpoch &+= 1
         officialAccountsRead.clear()
         officialAccountsCadence.activate(nil)
@@ -6824,8 +6892,6 @@ final class LiveAppModel {
         appsRead.clear()
         appWorkspaceReads.updateCatalog(nil)
         appShortcuts.removeAll()
-        appShortcutWriteOperations.removeAll()
-        appShortcutMutationRevisions.removeAll()
         appShortcutRefreshEpoch &+= 1
         officialAccountsRead.clear()
         officialAccountsCadence.activate(nil)
@@ -7284,7 +7350,7 @@ final class LiveAppModel {
     }
 
     /// Reads every explicit app-shortcut preference that can produce a phone
-    /// row (catalog bots and presentation-only entries) from the current
+    /// row (catalog bots) from the current
     /// SDK's synchronized account-data store. That read is a cache, not a
     /// network request, and a nil result before this session has completed
     /// its initial sync is a cache miss rather than proof of absence: until
@@ -7304,15 +7370,9 @@ final class LiveAppModel {
             return
         }
         let generation = appAccountGeneration
-        let candidates = catalog.apps.filter {
-            $0.bot != nil || $0.effectiveRosterState == .comingSoon
-        }
-        let candidateIDs = candidates.map(\.appID)
+        let candidateIDs = catalog.apps.filter { $0.bot != nil }.map(\.appID)
         appShortcutRefreshEpoch &+= 1
         let refreshEpoch = appShortcutRefreshEpoch
-        let capturedMutationRevisions = Dictionary(uniqueKeysWithValues:
-            candidateIDs.map { ($0, appShortcutMutationRevisions[$0] ?? 0) }
-        )
         let canReadCachedAccountData = FirstRunMarkerReadiness.canRead(
             sessionReady: matrix.isReady,
             completedInitialSync: matrix.hasCompletedInitialSync
@@ -7340,117 +7400,13 @@ final class LiveAppModel {
             }
         )
         guard let next, appShortcutRefreshEpoch == refreshEpoch else { return }
-        let merged = Self.mergeAppShortcutRefresh(
-            existing: appShortcuts,
-            refreshed: next,
-            candidates: candidateIDs,
-            capturedMutationRevisions: capturedMutationRevisions,
-            currentMutationRevisions: appShortcutMutationRevisions,
-            activeWriteAppIDs: Set(appShortcutWriteOperations.keys)
-        )
+        // Per app: a candidate the pass could not read keeps its last value.
+        let candidateSet = Set(candidateIDs)
+        var merged = appShortcuts.filter { candidateSet.contains($0.key) }
+        for appID in candidateIDs {
+            if let state = next[appID] { merged[appID] = state }
+        }
         if merged != appShortcuts { appShortcuts = merged }
-    }
-
-    /// Merges a refresh per app rather than replacing the whole projection.
-    /// A write that starts or finishes after the refresh snapshot changes that
-    /// app's revision; an active write also excludes that app even when the
-    /// refresh captured its start revision. The existing UI value is preserved
-    /// while unrelated app results still land.
-    nonisolated static func mergeAppShortcutRefresh(
-        existing: [AppCatalogID: MobileAppShortcutState],
-        refreshed: [AppCatalogID: MobileAppShortcutState],
-        candidates: [AppCatalogID],
-        capturedMutationRevisions: [AppCatalogID: UInt64],
-        currentMutationRevisions: [AppCatalogID: UInt64],
-        activeWriteAppIDs: Set<AppCatalogID>
-    ) -> [AppCatalogID: MobileAppShortcutState] {
-        let candidateSet = Set(candidates)
-        var merged = existing.filter { candidateSet.contains($0.key) }
-        for appID in candidates {
-            guard !activeWriteAppIDs.contains(appID),
-                  capturedMutationRevisions[appID] == (currentMutationRevisions[appID] ?? 0),
-                  let state = refreshed[appID] else { continue }
-            merged[appID] = state
-        }
-        return merged
-    }
-
-    /// The Store is the reversible authority surface for app shortcuts. The
-    /// write changes only global Matrix account data; it never mutates room
-    /// membership, the bot-room hidden ledger, `m.favourite`, or a pointer.
-    @discardableResult
-    func setAppShortcutVisibility(appID rawAppID: String, shown: Bool) async -> Bool {
-        guard case .signedIn = stage,
-              let current = context,
-              let matrix = liveMatrix,
-              let app = appsRead.value?.apps.first(where: { $0.appID.rawValue == rawAppID }),
-              app.bot != nil || app.effectiveRosterState == .comingSoon,
-              FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                              completedInitialSync: matrix.hasCompletedInitialSync),
-              appShortcutWriteOperations[app.appID] == nil else {
-            return false
-        }
-
-        let generation = appAccountGeneration
-        let operation = UUID()
-        appShortcutWriteOperations[app.appID] = operation
-        advanceAppShortcutMutationRevision(for: app.appID)
-        defer {
-            if appShortcutWriteOperations[app.appID] == operation {
-                appShortcutWriteOperations[app.appID] = nil
-            }
-        }
-
-        let visibility: MobileAppShortcutPolicy.Visibility = shown ? .shown : .hidden
-        let outcome = await current.runtime.setAppShortcutVisibility(
-            appID: app.appID.rawValue,
-            visibility: visibility
-        )
-        guard appShortcutWriteContextIsCurrent(
-            current: current, matrix: matrix, generation: generation,
-            appID: app.appID, operation: operation
-        ) else {
-            return false
-        }
-        // Retire any refresh that began while this write was pending. This is
-        // required for confirmed, failed and unconfirmed attempts alike: none
-        // may publish a pre-write snapshot after the attempt finishes.
-        advanceAppShortcutMutationRevision(for: app.appID)
-
-        switch outcome {
-        case .confirmed:
-            appShortcuts[app.appID] = shown ? .shown : .hidden
-            return true
-        case .unconfirmed, .failed:
-            recordRoomActionFailure("app:" + app.appID.rawValue)
-            return false
-        case .stale:
-            return false
-        }
-    }
-
-    private func advanceAppShortcutMutationRevision(for appID: AppCatalogID) {
-        appShortcutMutationRevisions[appID, default: 0] &+= 1
-    }
-
-    private func appShortcutWriteContextIsCurrent(
-        current: Context,
-        matrix: LiveMatrixSession,
-        generation: UInt64,
-        appID: AppCatalogID,
-        operation: UUID
-    ) -> Bool {
-        guard case .signedIn = stage else { return false }
-        return context?.runtime === current.runtime
-            && liveMatrix === matrix
-            && appAccountGeneration == generation
-            && appShortcutWriteOperations[appID] == operation
-            && FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
-                                              completedInitialSync: matrix.hasCompletedInitialSync)
-            && appsRead.value?.apps.contains(where: {
-                $0.appID == appID
-                    && ($0.bot != nil || $0.effectiveRosterState == .comingSoon)
-            }) == true
     }
 
     // MARK: Founder chat
@@ -8635,7 +8591,6 @@ final class LiveAppModel {
             appShortcuts: appShortcuts,
             locale: Self.currentLocale,
             waitingDetail: waitingDetail,
-            comingSoonDetail: comingSoonDetail,
             founderRoomID: founderRoomID,
             founderUserID: founderUserID,
             founderName: founderName,
@@ -8784,20 +8739,16 @@ final class LiveAppModel {
         }
     }
 
-    /// Effective Store toggle state for an inert presentation-only app. Live
-    /// apps with rooms keep using room-level controls; unavailable live apps
-    /// never gain a destination from this preference.
-    nonisolated static func storeShortcutVisibility(
-        for app: AppDescriptor,
-        state: MobileAppShortcutState
-    ) -> Bool? {
-        guard app.effectiveRosterState == .comingSoon else { return nil }
-        return switch state {
-        case .shown: true
-        case .hidden: false
-        case .absent: app.rosterDefault
-        case .unknown: nil
-        }
+    /// The catalog apps the Store's Apps shelf lists, in roster order. A
+    /// coming-soon entry is not listed (owner, 30 Nov 2026; desktop drops the
+    /// same rows), so Store search never returns one either.
+    nonisolated static func storeListedApps(_ apps: [AppDescriptor]) -> [AppDescriptor] {
+        apps.filter { $0.effectiveRosterState != .comingSoon }
+            .sorted { left, right in
+                left.rosterOrder == right.rosterOrder
+                    ? left.appID.rawValue < right.appID.rawValue
+                    : left.rosterOrder < right.rosterOrder
+            }
     }
 
     private var storePresentation: LiveProductStoreRead {
@@ -8836,12 +8787,7 @@ final class LiveAppModel {
                     needs: item.needs, install: item.install
                 )
             }
-        let apps = (appsRead.value?.apps ?? [])
-            .sorted { left, right in
-                left.rosterOrder == right.rosterOrder
-                    ? left.appID.rawValue < right.appID.rawValue
-                    : left.rosterOrder < right.rosterOrder
-            }
+        let apps = Self.storeListedApps(appsRead.value?.apps ?? [])
             .map { app in
                 let choice = app.bot.flatMap {
                     botChatChoice(forBot: $0.userID.rawValue, appID: app.appID.rawValue)
@@ -8854,12 +8800,7 @@ final class LiveAppModel {
                 case .verified?: .verified
                 case nil: nil
                 }
-                let canManageShortcut = app.effectiveRosterState == .comingSoon
                 let canStartChat = AppStartPolicy.canStartChat(app) && roomID == nil
-                let shortcutVisible = Self.storeShortcutVisibility(
-                    for: app,
-                    state: appShortcuts[app.appID] ?? .unknown
-                )
                 return LiveProductStoreApp(
                     id: app.appID.rawValue,
                     title: app.name.localized(locale: Self.currentLocale, fallback: app.app),
@@ -8872,11 +8813,8 @@ final class LiveAppModel {
                     isVerified: app.verification != nil,
                     verification: verification,
                     roomID: roomID,
-                    shortcutVisible: shortcutVisible,
-                    canManageShortcut: canManageShortcut,
                     canStartChat: canStartChat,
-                    slug: app.app,
-                    isComingSoon: app.effectiveRosterState == .comingSoon
+                    slug: app.app
                 )
             }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {

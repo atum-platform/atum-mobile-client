@@ -27,7 +27,7 @@ Desktop draws people and groups in Start chat as initials only. The phone shows 
 2. Pins (`m.favourite`), app chats included, in the existing pin order.
 3. **One recency sort over ordinary chats and each app's chat together.** Low priority still sinks, app chats included. Moon or Andy with a fresh message now sits among the recent chats instead of after every chat.
 4. Apps without a chat (`RosterProjection.App.hasChat == false`), in catalog order.
-5. Coming-soon placeholders, in catalog order.
+5. ~~Coming-soon placeholders, in catalog order.~~ Removed 30 Nov 2026 (owner): a coming-soon catalog app draws no row. See `docs/implementation/2026-11-30-drop-coming-soon-apps.md`.
 
 A bot chat the person deleted on this phone (`isHiddenOnThisDevice`, `reopensHiddenRoom`) keeps its place by its last message. Desktop does the same: a deleted bot chat stays on its row with `appBot.hidden` (`roster-model.ts:24-28`).
 

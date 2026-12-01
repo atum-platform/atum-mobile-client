@@ -1,5 +1,6 @@
 import AtumChat
 import AtumNativeAPI
+import AtumVoiceNote
 import Foundation
 import MatrixRustSDK
 import Observation
@@ -178,6 +179,27 @@ final class LiveConversationStore: ConversationStore {
     let ownUserID: String
     private(set) var roomIsEncrypted: Bool?
     let mediaComposer: ChatMediaComposerState
+    var voiceNoteEngine: VoiceNoteEngine?
+    /// R17 VN2: a message from this device is still on its way (desktop's
+    /// `sending`, which hides Record). Kept with the snapshot in `sync()`.
+    private(set) var hasSendInFlight = false
+
+    var allowsVoiceNoteComposer: Bool {
+        !isClosed && info.threadRootID == nil && info.context.companyTurnScope == nil
+            && !info.context.isCompanyPrivateCos && kind != .appBot && editTarget == nil
+    }
+
+    func sendVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, verifiedEncrypted: Bool,
+                       room: Room, matrix: LiveMatrixSession, isCurrent: @MainActor () -> Bool) async throws {
+        guard allowsVoiceNoteComposer, let controller, roomIsCurrent?() == true, isCurrent()
+        else { throw VoiceNoteMatrixError.unavailable }
+        try await matrix.sendVoiceNote(note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted) {
+            self.allowsVoiceNoteComposer && self.controller === controller
+                && self.roomIsCurrent?() == true && isCurrent()
+        }
+        typing?.messageSent()
+    }
+
     let turnStop: AssistantTurnStopController
     /// The reopened store has read a transcript that can identify the turn.
     private var hasTurnStopSnapshot = false
@@ -957,6 +979,16 @@ final class LiveConversationStore: ConversationStore {
         guard !isClosed else { return }
         let leaving = core.leaving()
         isClosed = true
+        voiceNoteEngine?.cancel()
+        voiceNoteEngine = nil
+        // A note scrolled out of view keeps playing while the chat is open;
+        // leaving the chat stops it (desktop unmounts the room's players).
+        // A thread store closing (Back from a thread, a thread re-made on
+        // session re-ready, a failed thread open) leaves the room open, so
+        // the room's note keeps playing, as on desktop's thread panel.
+        if info.threadRootID == nil {
+            VoiceNotePlaybackCoordinator.shared.stopAll()
+        }
         encryptionRefresh?.cancel()
         encryptionRefresh = nil
         roomMentionPowerTask?.cancel()
@@ -1376,6 +1408,8 @@ final class LiveConversationStore: ConversationStore {
                 if !hasTurnStopSnapshot { hasTurnStopSnapshot = true }
             }
             snapshot = next
+            let inFlight = VoiceNotePresentation.sendInFlight(next.rows)
+            if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
         }
         publishFollow()
         if core.scrollRequest != scrollRequest { scrollRequest = core.scrollRequest }

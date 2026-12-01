@@ -180,6 +180,8 @@ struct PhoneConversationModelPicker: View {
     /// W4-Y2: this picker's Work selection, made when it opens and retired
     /// when it closes. Opening reads it; only a Work row's tap writes it.
     @State private var work: PhoneModelPickerWorkSelection?
+    /// Closes the sheet once a training card's confirmed write lands.
+    @Environment(\.dismiss) private var dismiss
 
     private struct ConversationModelWrite: Hashable, Sendable {
         let model: String
@@ -294,6 +296,12 @@ struct PhoneConversationModelPicker: View {
 
     private var saving: Bool { savingRowID != nil || savingEffort != nil || workSaving != nil }
 
+    /// An Atum pick replaces an explicitly saved cloud subscription through
+    /// the destination write, which carries low, medium or high only.
+    private var savesThroughDestination: Bool {
+        destinationRead.readySnapshot?.choice(for: cloudDestination)?.source.isSubscription == true
+    }
+
     var body: some View {
         // One stable container: its disappearance is the picker closing, not
         // the list giving way to the training card.
@@ -323,6 +331,13 @@ struct PhoneConversationModelPicker: View {
                     savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     thinking: thinking,
+                    stagedThinking: { row in
+                        guard row.source == .atum, !row.isSubscription, let snapshot else { return nil }
+                        // Save of this row goes through the destination write while a
+                        // subscription is the saved choice: offer only the levels it writes.
+                        return PhoneModelPickerProjection.stagedThinking(snapshot, model: row.model,
+                                                                         destinationWrite: savesThroughDestination)
+                    },
                     savingEffort: savingEffort ?? workSaving?.effort,
                     showsEffortCost: answeringWork == nil,
                     selectEffort: { level in
@@ -340,7 +355,7 @@ struct PhoneConversationModelPicker: View {
                     // Every picker load refreshes the destination, offer and
                     // account sources together under one bounded budget.
                     retry: { _ in Task { await load() } },
-                    select: choose
+                    select: { row, effort in choose(row, effort: effort) }
                 )
             } else if unavailable {
                 ContentUnavailableView(copy(.modelsUnavailable), image: symbol(.globe))
@@ -358,7 +373,9 @@ struct PhoneConversationModelPicker: View {
         .interactiveDismissDisabled(saving)
         .toolbar {
             if let onClose {
-                ToolbarItem(placement: .topBarTrailing) {
+                // T3 Code puts the sheet's close at the leading edge and its
+                // Save / Done check at the trailing one (`AppBar.tsx:219-226`).
+                ToolbarItem(placement: .topBarLeading) {
                     Button(action: onClose) { AtumVisualSystem(design: design).barIcon(.close) }
                         .disabled(saving)
                         .accessibilityLabel(ChatCopy.text(design, .dismiss))
@@ -449,22 +466,32 @@ struct PhoneConversationModelPicker: View {
         return result
     }
 
-    private func choose(_ row: PhoneModelPickerProjection.Row) {
+    /// A staged row's Save. `chosen` is the reasoning level picked for it
+    /// before saving (T3 stages a model's options with it); nil, or a level
+    /// the offer does not list for that model, writes the level a pick of it
+    /// always wrote. The write itself is unchanged.
+    private func choose(_ row: PhoneModelPickerProjection.Row, effort chosen: ManagedModelEffort? = nil) {
         guard workSaving == nil else { return }
         if row.isSubscription { return chooseSubscription(row) }
         let model = row.model
         guard savingRowID == nil, savingEffort == nil, atumWritable, !row.namePending, row.source == .atum,
               rows.contains(where: { $0.stableID == row.stableID && $0.selectable && !$0.selected }) else { return }
+        let offered = snapshot?.models.first(where: { $0.alias == model })
+        let staged = chosen.flatMap { offered?.efforts.contains($0) == true ? $0 : nil }
         // The destination write replaces an explicitly saved cloud subscription.
-        if let destination = destinationRead.readySnapshot,
-           destination.choice(for: cloudDestination)?.source.isSubscription == true {
-            let effort = snapshot?.models.first(where: { $0.alias == model })?.selectionEffort
+        if let destination = destinationRead.readySnapshot, savesThroughDestination {
+            // The destination contract writes low, medium or high only; the
+            // staged choices offer no other level (`stagedThinking`).
+            let destinationLevel = staged.flatMap {
+                PhoneModelPickerProjection.destinationEfforts.contains($0) ? $0 : nil
+            }
+            let effort = destinationLevel ?? offered?.selectionEffort
             savingRow = row
             saveDestination(destination, model: model, effort: effort)
             return
         }
-        if let snapshot, let offer = snapshot.models.first(where: { $0.alias == model }) {
-            guard offer.eligibility == .ready, let effort = offer.selectionEffort else { return }
+        if let snapshot, let offer = offered {
+            guard offer.eligibility == .ready, let effort = staged ?? offer.selectionEffort else { return }
             savingRow = row
             save(snapshot, model: model, effort: effort)
             return
@@ -610,7 +637,9 @@ struct PhoneConversationModelPicker: View {
             saveFailed = true
             return
         }
-        writeSubscription(pending.row, consent: consent, selection: pending.selection)
+        // The card stood in for the list's Save: once its write lands the
+        // sheet closes, as a Save from the list does.
+        writeSubscription(pending.row, consent: consent, selection: pending.selection, closesOnSave: true)
     }
 
     /// The picker closed: no pending pick may start a read result, a POST
@@ -629,7 +658,7 @@ struct PhoneConversationModelPicker: View {
     /// The write itself, against the snapshot the picker holds now, under the
     /// consent decision the gate or card read (ChatGPT only).
     private func writeSubscription(_ row: PhoneModelPickerProjection.Row, consent: ChatGPTTrainingConsent?,
-                                   selection: ModelPickerLifetime.Token) {
+                                   selection: ModelPickerLifetime.Token, closesOnSave: Bool = false) {
         guard lifetime.isCurrent(selection), let destination = destinationRead.readySnapshot,
               let save = destinations?.subscriptions?.save,
               row.source != .chatGPTPlan || consent != nil,
@@ -659,6 +688,7 @@ struct PhoneConversationModelPicker: View {
                 subscriptionWrites.settled()
                 await loadWork()
                 if cloudSelectionConfirmed { rememberCloudChoice(value) }
+                if closesOnSave { dismiss() }
             case .cancelled: break
             case let .consentRequired(status, latest):
                 // The consent changed under the write: nothing was retried.
@@ -751,6 +781,8 @@ struct PhoneModelDestinationsPicker: View {
     @State private var lifetime = ModelPickerLifetime()
     /// W4-Y2: the same Work selection as the composer's picker.
     @State private var work: PhoneModelPickerWorkSelection?
+    /// Goes back to the card once a training card's confirmed write lands.
+    @Environment(\.dismiss) private var dismiss
 
     private struct DestinationModelWrite: Hashable, Sendable {
         let destination: String
@@ -794,7 +826,7 @@ struct PhoneModelDestinationsPicker: View {
                     handoffs: handoffs,
                     work: workRows,
                     retry: { _ in Task { await load() } },
-                    select: choose
+                    select: { row, _ in choose(row) }
                 )
             } else if destinationReadState == .unavailable {
                 ContentUnavailableView(copy(.modelsUnavailable), image: symbol(.globe))
@@ -1000,7 +1032,9 @@ struct PhoneModelDestinationsPicker: View {
             saveFailed = true
             return
         }
-        writeSubscription(pending.row, consent: consent, selection: pending.selection)
+        // The card stood in for the list's Save: once its write lands the
+        // sheet closes, as a Save from the list does.
+        writeSubscription(pending.row, consent: consent, selection: pending.selection, closesOnSave: true)
     }
 
     private func retire() {
@@ -1014,7 +1048,7 @@ struct PhoneModelDestinationsPicker: View {
     }
 
     private func writeSubscription(_ row: PhoneModelPickerProjection.Row, consent: ChatGPTTrainingConsent?,
-                                   selection: ModelPickerLifetime.Token) {
+                                   selection: ModelPickerLifetime.Token, closesOnSave: Bool = false) {
         guard lifetime.isCurrent(selection), destinationReadState == .ready,
               let snapshot, let save = actions.subscriptions?.save,
               row.source != .chatGPTPlan || consent != nil,
@@ -1041,6 +1075,7 @@ struct PhoneModelDestinationsPicker: View {
                 saveFailed = false
                 subscriptionWrites.settled()
                 cloudPickLanded()
+                if closesOnSave { dismiss() }
             case .cancelled: break
             case let .consentRequired(status, latest):
                 // The consent changed under the write: nothing was retried.

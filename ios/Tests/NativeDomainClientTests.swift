@@ -1362,6 +1362,39 @@ import AtumChat
         XCTAssertEqual(step, 2)
     }
 
+    func testAgentPetWriteUsesTheRevisionFencedPutAndRefusesAMismatchedAcknowledgement() async throws {
+        let assistantID = try NativeID(agentID)
+        let value = client(TestAuthorization(first: "pet-token"))
+        let owner = "@atum:atum.test"
+        var acknowledged = true
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.url?.path, "/api/matrix/v1/agents/\(self.agentID)/pet")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer pet-token")
+            let data = try! XCTUnwrap(self.body(of: request))
+            let body = try! XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(body["expected_revision"] as? Int, 4)
+            let pet = body["pet"] as? [String: Any]
+            XCTAssertEqual(pet?["enabled"] as? Bool, false)
+            XCTAssertEqual(pet?["ref"] as? [String: String], ["kind": "bundled", "slug": "gigi"])
+            let enabled = acknowledged ? "false" : "true"
+            return .json(Data(#"{"agent":"\#(owner)","revision":5,"pet":{"ref":{"kind":"bundled","slug":"gigi"},"enabled":\#(enabled),"scale":1}}"#.utf8))
+        }
+        let write = try AgentPetWrite(expectedRevision: 4,
+                                      pet: .init(ref: .bundled(slug: "gigi"), enabled: false, scale: 1))
+        let saved = try await value.writeAgentPet(assistantID: assistantID, agent: owner, value: write)
+        XCTAssertEqual(saved.revision, 5)
+        XCTAssertEqual(saved.pet?.enabled, false)
+
+        acknowledged = false
+        do {
+            _ = try await value.writeAgentPet(assistantID: assistantID, agent: owner, value: write)
+            XCTFail("a write the platform did not echo is refused")
+        } catch {
+            XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
+        }
+    }
+
     func testAgentRoutineCRUDRunAndHistoryUseOnlyTypedRevisionFencedRoutes() async throws {
         let assistantID = try NativeID(agentID)
         let routineID = try NativeID("00000000-0000-4000-8000-736e81c7ee66")
@@ -1726,37 +1759,37 @@ import AtumChat
             entries.map { entry in
                 switch entry {
                 case .shortcut: return "shortcut:" + entry.app.app
-                case .comingSoon: return "coming:" + entry.app.app
                 }
             }
         }
 
         let both = try rosterCatalog()
         let moon = try XCTUnwrap(both.apps.first { $0.app == "moon" })
+        // Owner, 30 Nov 2026: a coming-soon entry (vneid) draws no row.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: both.apps, shortcuts: absentShortcuts(both.apps)
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
 
         // A bot no longer bypasses roster_default.
         let noBotDefault = try rosterCatalog(moonDefault: false)
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: noBotDefault.apps, shortcuts: absentShortcuts(noBotDefault.apps)
-        )), ["coming:vneid"])
+        )), [])
         // A pin on the bot's chosen chat is an explicit person choice.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: noBotDefault.apps, pinned: [moon.appID],
             shortcuts: absentShortcuts(noBotDefault.apps)
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
         // Ordering is effective roster_order, then UUID.
         let reordered = try rosterCatalog(moonOrder: 6, comingSoonOrder: 0)
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: reordered.apps, shortcuts: absentShortcuts(reordered.apps)
-        )), ["coming:vneid", "shortcut:moon"])
+        )), ["shortcut:moon"])
         // A legacy missing roster_state is available.
         let legacy = try rosterCatalog(moonState: nil)
         XCTAssertEqual(MobileAppRosterPolicy.entries(
             from: legacy.apps, shortcuts: absentShortcuts(legacy.apps)
-        ).map(\.app.app), ["moon", "vneid"])
+        ).map(\.app.app), ["moon"])
         let none = try rosterCatalog(moonDefault: false, comingSoonDefault: false)
         XCTAssertEqual(MobileAppRosterPolicy.entries(
             from: none.apps, shortcuts: absentShortcuts(none.apps)
@@ -1885,17 +1918,16 @@ import AtumChat
             entries.map { entry in
                 switch entry {
                 case .shortcut: return "shortcut:" + entry.app.app
-                case .comingSoon: return "coming:" + entry.app.app
                 }
             }
         }
 
-        // Explicit shown beats a false server default for both live and
-        // coming-soon rows.
+        // Explicit shown beats a false server default for a live row; it
+        // never brings back a coming-soon row (owner, 30 Nov 2026).
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: noDefaults.apps,
             shortcuts: [moon.appID: .shown, vneid.appID: .shown]
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
 
         // Explicit hidden beats a true server default.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
@@ -1906,7 +1938,7 @@ import AtumChat
         // No event follows the server default.
         XCTAssertEqual(shape(MobileAppRosterPolicy.entries(
             from: both.apps, shortcuts: absentShortcuts(both.apps)
-        )), ["shortcut:moon", "coming:vneid"])
+        )), ["shortcut:moon"])
 
         // Loading, a failed read and malformed content never guess a default.
         for state in [MobileAppShortcutState.unknown,

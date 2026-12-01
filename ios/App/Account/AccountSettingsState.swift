@@ -334,12 +334,12 @@ struct AccountMutedChat: Identifiable, Equatable {
     let row: HomeRow
     var id: String { row.roomID }
 
-    /// Home's eligible muted rows, in Home's order: never an invitation, a
-    /// placeholder, or a chat that cannot open yet (desktop filters invites).
+    /// Home's eligible muted rows, in Home's order: never an invitation or a
+    /// chat that cannot open yet (desktop filters invites).
     static func from(_ rows: [HomeRow]) -> [AccountMutedChat] {
         rows.filter { row in
             row.isMuted && row.kind != .invitation && row.canOpen && !row.roomID.isEmpty
-                && !row.isComingSoon && !row.awaitsStart && !row.isWaitingForRoom
+                && !row.awaitsStart && !row.isWaitingForRoom
         }
         .map(AccountMutedChat.init(row:))
     }

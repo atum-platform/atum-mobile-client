@@ -42,9 +42,13 @@ PENDING = {
     "src.matrix.model-picker-copy.COPY.taglineEveryday",
     "src.matrix.model-picker-copy.COPY.taglineHard",
     "src.matrix.model-picker-copy.COPY.taglineFlagship",
-    "src.matrix.model-picker-copy.COPY.showAllModels",
-    "src.matrix.model-picker-copy.COPY.showFewerModels",
+    "src.matrix.model-picker-copy.COPY.options",
+    "src.matrix.model-picker-copy.COPY.provider",
+    "src.matrix.model-picker-copy.COPY.allProviders",
+    "src.matrix.model-picker-copy.COPY.unavailable",
     "src.matrix.model-picker-copy.COPY.modelLoading",
+    "src.matrix.model-picker-copy.COPY.modelCount.one",
+    "src.matrix.model-picker-copy.COPY.modelCount.other",
 
     # Recovery sign-out timeout
     "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait",
@@ -183,9 +187,9 @@ class CopyKeysInPinTests(unittest.TestCase):
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()
-        self.assertEqual(pin["revision"], "a0e27fd70c15ab741295288bc5b1e89d71e872bd")
-        self.assertEqual(pin["manifestSha256"], "3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0")
-        self.assertEqual(len(strings), 4360)
+        self.assertEqual(pin["revision"], "a43bea6062245d0a22bf27bd6183b23c10bc748f")
+        self.assertEqual(pin["manifestSha256"], "a97df6927098ff8b40cd040b1fc7dd2e513a63536c5cb134d0166e175e3d9780")
+        self.assertEqual(len(strings), 4427)
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
         literals = list(key_literals())

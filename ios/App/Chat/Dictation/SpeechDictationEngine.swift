@@ -1,3 +1,4 @@
+import AtumVoiceNote
 import AVFoundation
 import Foundation
 import Speech
@@ -63,6 +64,7 @@ protocol DictationRecognizing: AnyObject {
 enum DictationStartError: Error {
     case noRecognizer
     case noInput
+    case microphoneUnavailable
 }
 
 // MARK: Session policy
@@ -114,6 +116,8 @@ final class SpeechDictationEngine: DictationEngine {
     private let makeCapture: () -> any DictationCapture
     private let finishGrace: Duration
     private let localeIdentifier: String
+    private let microphone: MicrophoneLease
+    private let permission: (@MainActor () async -> DictationAvailability)?
     private var recognizer: (any DictationRecognizing)?
     private let recognizerIsPreset: Bool
 
@@ -122,6 +126,7 @@ final class SpeechDictationEngine: DictationEngine {
     private var task: (any DictationRecognitionTask)?
     private var sink: (@MainActor (DictationUpdate) -> Void)?
     private var fallback: Task<Void, Never>?
+    private var microphoneToken: MicrophoneLease.Token?
     private var sessionHeld = false
     /// Bumped by every begin and cancel so a late callback is ignored.
     private var run: UInt64 = 0
@@ -132,31 +137,47 @@ final class SpeechDictationEngine: DictationEngine {
         self.makeCapture = { MicrophoneCapture() }
         self.finishGrace = Self.defaultFinishGrace
         self.recognizerIsPreset = false
+        self.microphone = .shared
+        self.permission = nil
     }
 
-    /// Tests: ports are given, authorisation is not asked.
+    /// Tests inject the audio ports and system permission result.
     init(session: any DictationAudioSession,
          makeCapture: @escaping () -> any DictationCapture,
          recognizer: any DictationRecognizing,
-         finishGrace: Duration = SpeechDictationEngine.defaultFinishGrace) {
+         finishGrace: Duration = SpeechDictationEngine.defaultFinishGrace,
+         microphone: MicrophoneLease = MicrophoneLease(),
+         permission: @escaping @MainActor () async -> DictationAvailability = { .ready }) {
         self.localeIdentifier = ""
         self.session = session
         self.makeCapture = makeCapture
         self.recognizer = recognizer
         self.recognizerIsPreset = true
         self.finishGrace = finishGrace
+        self.microphone = microphone
+        self.permission = permission
     }
 
     func authorize() async -> DictationAvailability {
-        if recognizerIsPreset { return .ready }
-        guard let candidate = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
-                ?? SFSpeechRecognizer(),
-              candidate.isAvailable else { return .unavailable }
-        let speech = await Self.requestSpeechAccess()
-        guard speech == .authorized else { return .denied }
-        guard await Self.requestMicrophoneAccess() else { return .denied }
-        recognizer = SystemDictationRecognizer(candidate)
-        return .ready
+        guard sink == nil, let token = microphone.acquire() else { return .unavailable }
+        microphoneToken = token
+        let candidate = recognizerIsPreset ? nil
+            : SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) ?? SFSpeechRecognizer()
+        let availability = if let permission {
+            await permission()
+        } else if candidate?.isAvailable == true {
+            await requestPermissions(token)
+        } else {
+            DictationAvailability.unavailable
+        }
+        // A cancelled prompt can finish after another run has reserved the mic.
+        guard microphoneToken === token else { return .unavailable }
+        guard availability == .ready, !Task.isCancelled else {
+            stopCapture()
+            return Task.isCancelled ? .unavailable : availability
+        }
+        if let candidate { recognizer = SystemDictationRecognizer(candidate) }
+        return availability
     }
 
     /// Transactional: it either returns with the session active, the
@@ -164,7 +185,7 @@ final class SpeechDictationEngine: DictationEngine {
     /// session released and nothing left running.
     func begin(onUpdate: @escaping @MainActor (DictationUpdate) -> Void) throws {
         guard let recognizer else { throw DictationStartError.noRecognizer }
-        teardown()
+        guard microphoneToken != nil, sink == nil else { throw DictationStartError.microphoneUnavailable }
         run &+= 1
         let token = run
         do {
@@ -248,9 +269,14 @@ final class SpeechDictationEngine: DictationEngine {
         capture?.stop()
         capture = nil
         session.stopObserving()
-        if sessionHeld {
-            sessionHeld = false
-            session.deactivate()
+        if let token = microphoneToken {
+            microphoneToken = nil
+            microphone.release(token) {
+                if sessionHeld {
+                    sessionHeld = false
+                    session.deactivate()
+                }
+            }
         }
     }
 
@@ -266,6 +292,12 @@ final class SpeechDictationEngine: DictationEngine {
     }
 
     // MARK: Authorisation
+
+    private func requestPermissions(_ token: MicrophoneLease.Token) async -> DictationAvailability {
+        guard await Self.requestSpeechAccess() == .authorized else { return .denied }
+        guard microphoneToken === token, !Task.isCancelled else { return .unavailable }
+        return await Self.requestMicrophoneAccess() ? .ready : .denied
+    }
 
     private nonisolated static func requestSpeechAccess() async -> SFSpeechRecognizerAuthorizationStatus {
         await withCheckedContinuation { continuation in

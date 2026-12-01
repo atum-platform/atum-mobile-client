@@ -1,6 +1,6 @@
 {
-  "manifestSha256": "3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0",
+  "manifestSha256": "a97df6927098ff8b40cd040b1fc7dd2e513a63536c5cb134d0166e175e3d9780",
   "repository": "atum-platform/atum-desktop",
-  "revision": "a0e27fd70c15ab741295288bc5b1e89d71e872bd",
+  "revision": "a43bea6062245d0a22bf27bd6183b23c10bc748f",
   "schemaVersion": 1
 }

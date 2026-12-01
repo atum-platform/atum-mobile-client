@@ -97,6 +97,27 @@ extension ScriptedChats {
                               initial: writer.items, names: Cast.names)
     }
 
+    static func chatVoiceNotes(_ env: ScriptedEnvironment) -> ScriptedScript {
+        let name = ScriptedScenario.chatVoiceNotes.rawValue
+        let context = RoomContext(kind: .person, ownUserID: Cast.me)
+        var writer = ScriptedWriter(scenario: name, context: context, calendar: env.calendar)
+        func voice(_ handle: String, milliseconds: Int, seed: Int) -> ChatMedia {
+            var media = scriptedMedia(name + "." + handle, mimetype: "audio/ogg", filename: "Voice note.ogg")
+            media.nativeKind = .audio
+            media.isVoice = true
+            media.voiceDurationMilliseconds = milliseconds
+            media.voiceWaveform = (0..<100).map { UInt16(120 + abs(($0 * seed) % 800 - 400) * 2) }
+            return media
+        }
+        writer.add(from: Cast.minhAnh, at: env.ago(minutes: 6), body: "Nghe thử nhé")
+        writer.add(.file(name: "Voice note.ogg"), from: Cast.minhAnh, at: env.ago(minutes: 5),
+                   media: voice("received", milliseconds: 4_200, seed: 37))
+        writer.add(.file(name: "Voice note.ogg"), from: Cast.me, at: env.ago(minutes: 2),
+                   media: voice("sent", milliseconds: 12_700, seed: 53))
+        return ScriptedScript(name: name, title: "Minh Anh", context: context,
+                              initial: writer.items, names: Cast.names)
+    }
+
     static func chatMediaSend(_ env: ScriptedEnvironment) -> ScriptedScript {
         ScriptedScript(name: ScriptedScenario.chatMediaSend.rawValue, title: "Lan",
                        context: RoomContext(kind: .person, ownUserID: Cast.me),

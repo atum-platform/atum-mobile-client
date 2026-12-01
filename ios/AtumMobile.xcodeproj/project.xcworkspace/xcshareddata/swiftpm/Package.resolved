@@ -1,5 +1,5 @@
 {
-  "originHash" : "a9231c8721c639f59677d51684d2d85becc33a6964f107384fe84f239a6574ad",
+  "originHash" : "f6b8947a72e7e2cf6241900c8607ba9c44c145a054ebb4885368966eef67d29f",
   "pins" : [
     {
       "identity" : "atum-matrix-rust-components-swift",
@@ -7,6 +7,24 @@
       "location" : "https://github.com/atum-platform/atum-matrix-rust-components-swift.git",
       "state" : {
         "revision" : "60db161abd5fce4c768dcdec2881db1a16c87dce"
+      }
+    },
+    {
+      "identity" : "ogg-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/vector-im/ogg-swift.git",
+      "state" : {
+        "revision" : "9d82ed838404f10b607a1a1689f404563e9115c3",
+        "version" : "0.8.3"
+      }
+    },
+    {
+      "identity" : "opus-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/vector-im/opus-swift",
+      "state" : {
+        "revision" : "11f1887767cbc87c4b64b789ee830b779cc744cb",
+        "version" : "0.8.4"
       }
     },
     {
@@ -25,6 +43,15 @@
       "state" : {
         "revision" : "5fa253428866f2360c3754e88537f700ed2656b5",
         "version" : "1.4.1"
+      }
+    },
+    {
+      "identity" : "swift-ogg",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/element-hq/swift-ogg.git",
+      "state" : {
+        "revision" : "a00a22b90f6230d2d3a75a18adef97a3603d9d28",
+        "version" : "0.0.4"
       }
     },
     {

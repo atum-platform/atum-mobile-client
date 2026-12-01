@@ -265,6 +265,8 @@ struct AssistantCard: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(.compact)
             .contentMargins(.horizontal, kit.space(.s4), for: .scrollContent)
+            // R17: Show companion needs the pet read even when the card has no Pet row.
+            .observeAgentPet(companions.reader(identity.roomID))
             .onChange(of: retireFailed) { _, failed in
                 // The failure line is the delete group's footer. A list builds
                 // only what is on screen, and the confirmation leaves the delete
@@ -742,11 +744,14 @@ struct AssistantCard: View {
     /// row draws its own 16 pt inset and 52 pt height (the home row is drawn by
     /// `AssistantHomeCardControl`), so the group's rows match.
     @ViewBuilder private var rowsSection: some View {
-        if !visibleRows.isEmpty {
+        let rows = visibleRows
+        if !rows.isEmpty || petVisibilityShown != nil {
             Section {
-                ForEach(visibleRows, id: \.self) { row in
+                ForEach(rows, id: \.self) { row in
                     rowView(row)
                 }
+                // Without a Store there is no Pet row; Show companion still is.
+                if !rows.contains(.pet) { petVisibleRow }
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(rowBackground)
@@ -785,6 +790,7 @@ struct AssistantCard: View {
             modelRow
         case .pet:
             petRow
+            petVisibleRow
         case .skills:
             skillsRow
         case .routines:
@@ -862,6 +868,36 @@ struct AssistantCard: View {
         .disabled(onOpenStore == nil)
         .accessibilityIdentifier("assistant.card.pet")
         .observeAgentPet(reader)
+    }
+
+    /// R17: desktop's "Show companion" checkbox (`pet/popover.tsx:177`). The
+    /// phone has no in-chat picker, so the card carries it: a Hide from the
+    /// companion's menu is undone here. It saves the account's binding, the
+    /// same one every device reads.
+    private var petVisibilityShown: Bool? {
+        companions.reader(identity.roomID).flatMap { $0.requestedShown ?? $0.visibility?.shown }
+    }
+
+    @ViewBuilder private var petVisibleRow: some View {
+        if let reader = companions.reader(identity.roomID), let shown = petVisibilityShown {
+            VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                Toggle(isOn: Binding(get: { shown }, set: { next in Task { await reader.setShown(next) } })) {
+                    Text(design.text(AgentPetCopyKey.visible.rawValue))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                }
+                .disabled(reader.requestedShown != nil)
+                .accessibilityIdentifier("assistant.card.pet.visible")
+                if let failure = reader.writeFailure {
+                    Text(design.text(AgentPetCopyKey.failure(failure).rawValue))
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("assistant.card.pet.failure")
+                }
+            }
+            .frame(minHeight: 52)
+            .padding(.horizontal, kit.space(.s4))
+        }
     }
 
     private var skills: [PortableSkillReference] {

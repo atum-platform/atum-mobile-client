@@ -40,9 +40,10 @@ Pre-PR lane builds and focused tests run on hosted runners too: see
   - `HomeShellUITests/testHomeSearchPeopleAccessibilityAudit`: the baseline
     reproduces a Dynamic Type finding with no element attached. See
     `docs/ports/home-search-people.md` and the UI-worker handoff below.
-  - `ChatInfoUITests/testAssistantComposerThinkingLevelSavesTheCurrentModelWithTheChosenLevel`:
-    passes on the build Mac but still fails on the hosted runner (PR #51,
-    shard 2, line 241). See "Thinking-level save" below.
+  - `ChatInfoUITests/testAssistantComposerReasoningLevelSavesTheCurrentModelWithTheChosenLevel`:
+    r17 renamed the Thinking-level save test when it adopted T3's Reasoning
+    page. The quarantine is retained from the hosted failure in PR #51,
+    shard 2. See "Thinking-level save" below.
   - `HomeShellUITests/testHomeSearchChannelsMessagesFilesAccessibilityAudit`
     (added quarantined, 14 Nov): the same element-less "Dynamic Type font
     sizes are unsupported" finding, frame zero. A build-Mac diagnostic audited

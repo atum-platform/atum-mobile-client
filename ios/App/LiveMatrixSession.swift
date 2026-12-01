@@ -960,18 +960,30 @@ final class LiveMatrixSession {
     /// the session's bearer (HTTPS only, no cookies, no redirects, no cache).
     private func roomAccountData(roomID: String, eventType: String, method: String, body: Data?,
                                  timeout: TimeInterval) async throws -> (Data, Int) {
+        try runtime.requireCurrent()
+        let userID = try runtime.client.userId()
+        guard let user = Self.pathSegment(userID), let room = Self.pathSegment(roomID),
+              let type = Self.pathSegment(eventType) else { throw LiveMatrixAdapterFailure.unavailable }
+        return try await authenticatedHomeserverRequest(
+            path: "/_matrix/client/v3/user/\(user)/rooms/\(room)/account_data/\(type)",
+            method: method, body: body, timeout: timeout
+        )
+    }
+
+    /// Only the session's own HTTPS homeserver, without redirects or cookies.
+    /// Callers supply fixed Matrix paths with individually encoded segments.
+    func authenticatedHomeserverRequest(path: String, method: String = "GET", body: Data? = nil,
+                                        timeout: TimeInterval = 10) async throws -> (Data, Int) {
         try Task.checkCancellation()
         try runtime.requireCurrent()
         let session = try runtime.client.session()
-        let userID = try runtime.client.userId()
         guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
               components.host?.isEmpty == false, components.user == nil, components.password == nil,
               components.query == nil, components.fragment == nil,
-              let user = Self.pathSegment(userID), let room = Self.pathSegment(roomID),
-              let type = Self.pathSegment(eventType) else { throw LiveMatrixAdapterFailure.unavailable }
+              path.hasPrefix("/_matrix/client/") else { throw LiveMatrixAdapterFailure.unavailable }
         let base = components.percentEncodedPath.hasSuffix("/")
             ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
-        components.percentEncodedPath = base + "/_matrix/client/v3/user/\(user)/rooms/\(room)/account_data/\(type)"
+        components.percentEncodedPath = base + path
         guard let url = components.url else { throw LiveMatrixAdapterFailure.unavailable }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
@@ -1225,7 +1237,7 @@ final class LiveMatrixSession {
         rooms[index].privateTitle = title
     }
 
-    nonisolated private static func pathSegment(_ value: String) -> String? {
+    nonisolated static func pathSegment(_ value: String) -> String? {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?#")
         return value.addingPercentEncoding(withAllowedCharacters: allowed)
@@ -1349,7 +1361,7 @@ final class LiveMatrixSession {
         }
     }
 
-    nonisolated fileprivate static func cachedMembers(from room: Room, synchronize: Bool = false, includeInvited: Bool = false) async throws -> [LiveMatrixMemberRow] {
+    nonisolated static func cachedMembers(from room: Room, synchronize: Bool = false, includeInvited: Bool = false) async throws -> [LiveMatrixMemberRow] {
         let iterator = try await (synchronize ? room.members() : room.membersNoSync())
         var members = [LiveMatrixMemberRow]()
         let maximumMembers = min(Int(iterator.len()), 10_000)

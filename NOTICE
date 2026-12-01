@@ -49,9 +49,20 @@ ios/App/Resources/ThirdPartyNotices/Sentry-LICENSE.txt and
 Sentry-THIRD_PARTY_NOTICES.txt. Usage analytics uses no third-party SDK; the
 app posts directly to PostHog.
 
+Provider marks in the model picker and Settings are bundled to identify each
+provider only: Simple Icons paths (CC0-1.0), OpenAI and Grok from Lobe Icons
+(MIT, Copyright (c) 2023 LobeHub) and the Antigravity mark from T3 Code (MIT,
+Copyright (c) 2026 T3 Tools Inc.). Each brand keeps its trademark rights; see
+ios/App/Resources/ThirdPartyNotices/ProviderMarks-NOTICE.txt.
+
 Hermes-derived content throughout this tree, including modified files, remains
 subject to the preserved Nous Research MIT notice in LICENSES/Hermes-Agent-MIT.txt.
 An absent per-file provenance record does not assert Atum ownership.
+
+Voice-note audio uses SwiftOGG 0.0.4 (Apache-2.0), YbridOpus 0.8.4 and
+YbridOgg 0.8.3 (MIT), and their libopus, libogg and opus-tools code (BSD-3-Clause).
+Their licences and copyright notices appear together in
+ios/App/Resources/ThirdPartyNotices/VoiceAudio-LICENSE.txt.
 
 Atum-owned code is all rights reserved. No licence is granted beyond the
 viewing and forking rights required by GitHub's terms for public repositories.

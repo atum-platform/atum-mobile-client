@@ -43,10 +43,6 @@ public enum RosterProjection {
         /// phone has no safe app destination. RosterProjection never chooses
         /// among raw bot-room candidates itself.
         public var conversationRoomID: String?
-        /// A presentation-only catalog entry such as "coming soon". It is
-        /// listed by its own `app:<id>` row ID, has no conversation room and
-        /// grants no destination or action.
-        public var isPresentationOnly: Bool
         /// The app has a chat (one the person deleted still counts, as on
         /// desktop). False for a catalog app with no chat yet: its row follows
         /// every chat, in catalog order, as desktop's
@@ -54,11 +50,10 @@ public enum RosterProjection {
         public var hasChat: Bool
 
         public init(id: String, rosterOrder: Int, conversationRoomID: String? = nil,
-                    isPresentationOnly: Bool = false, hasChat: Bool = true) {
+                    hasChat: Bool = true) {
             self.id = id
             self.rosterOrder = rosterOrder
             self.conversationRoomID = conversationRoomID
-            self.isPresentationOnly = isPresentationOnly
             self.hasChat = hasChat
         }
     }
@@ -212,23 +207,11 @@ public enum RosterProjection {
         // Desktop `roster-conversations.tsx:948-955`: one `sortConversations`
         // over the ordinary rooms and each app's chat together, so Moon or
         // Andy with a fresh message sits among the recent chats. Then the
-        // apps without a chat, then the coming-soon placeholders, each in
-        // catalog order.
+        // apps without a chat, in catalog order. A coming-soon catalog app
+        // has no row (owner, 30 Nov 2026).
         var appChats = [(room: Room, row: Row)]()
         var appsWithoutChat = [Row]()
-        var placeholders = [Row]()
         for app in catalog {
-            if app.isPresentationOnly {
-                // A coming-soon app has no conversation. It still owns one
-                // inert row, mapped back by its `app:<id>` presentation ID.
-                let rowID = "app:" + app.id
-                guard let room = roomsByID[rowID], room.kind == .app(appID: app.id),
-                      room.membership == .joined, !room.isLegacyEncrypted,
-                      !pinnedIDs.contains(rowID), rowID != founder?.id else { continue }
-                placeholders.append(Row(id: rowID, roomID: rowID,
-                                        kind: .app(appID: app.id, reopensHiddenRoom: false)))
-                continue
-            }
             // Agent/bot invitations are accepted by the session before roster
             // projection; unlike person invitations they never become rows.
             guard let roomID = app.conversationRoomID, let room = roomsByID[roomID],
@@ -258,7 +241,7 @@ public enum RosterProjection {
             room.id != founder?.id && !(room.isFavourite && room.membership == .joined) && !isApp(room)
         }.map { (room: $0, row: row($0)) }
         let conversations = (ordinary + appChats).sorted { ordinaryOrder($0.room, $1.room) }.map(\.row)
-        return ([founder].compactMap { $0 } + pinned).map(row) + conversations + appsWithoutChat + placeholders
+        return ([founder].compactMap { $0 } + pinned).map(row) + conversations + appsWithoutChat
     }
 
     private static func deduplicatedApps(_ apps: [App]) -> [App] {

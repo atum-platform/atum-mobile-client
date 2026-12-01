@@ -11,6 +11,12 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     public static let scriptedMediaRefusalFlag = "-AtumScriptedMediaRefusal"
     public static let scriptedMissingAccentFlag = "-AtumScriptedMissingAccent"
     public static let scriptedSlowFileDownloadFlag = "-AtumScriptedSlowFileDownload"
+    /// R17 VN2: gives a scripted chat a voice-note engine whose recorder writes
+    /// a tone (no microphone). Sent notes are logged to `voice-note.txt`.
+    public static let scriptedVoiceNoteFlag = "-AtumScriptedVoiceNote"
+    /// `-AtumScriptedVoiceNoteSend <fail|consent>`: the scripted send fails
+    /// ("Could not send"), or asks to transcribe with Groq until OK confirms.
+    public static let scriptedVoiceNoteSendFlag = "-AtumScriptedVoiceNoteSend"
     /// `-AtumScriptedTurnStop <answer>` gives a scripted assistant chat a
     /// stop route that answers `stopped`, `stop_requested`, `completed` or
     /// `failed`; `failed-then-stopped` fails once, then stops. Without it a
@@ -85,6 +91,8 @@ public enum ScriptedScenario: String, CaseIterable, Sendable {
     case chatMediaUpload = "chat.media-upload"
     case chatMediaRefusal = "chat.media-refusal"
     case chatMediaAnswers = "chat.media-answers"
+    /// R17 VN2: a received and a sent voice note in a people chat.
+    case chatVoiceNotes = "chat.voice-notes"
     /// S1: the long-press menu, reply and quote, reactions.
     case chatActions = "chat.actions"
     /// S1: every B19 kind, image boxes and file rows.

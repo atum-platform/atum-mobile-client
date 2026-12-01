@@ -118,15 +118,15 @@ extension LiveAppModel {
     }
 
     /// The canonical Personal search gate (contract §3): rooms Home lists as
-    /// real, openable chats (no invitation, placeholder, draft, catalog
-    /// row or hidden room) that classify as personal. Company-bound rooms,
+    /// real, openable chats (no invitation, draft, catalog row or hidden
+    /// room) that classify as personal. Company-bound rooms,
     /// private assistant working rooms and unsettled classifications fail
     /// closed. Independent of the list filter, the query and paging.
     func homePersonalSearchRoomIDs() -> Set<String> {
         guard liveMatrix != nil else { return [] }
         var allowed = Set<String>()
         for room in presentation().rooms.rooms where room.canOpen && !room.isInvitation && !room.isAwaitingRoom
-            && !room.isComingSoon && !room.awaitsStart && room.id != MobileFounderPolicy.draftRowID {
+            && !room.awaitsStart && room.id != MobileFounderPolicy.draftRowID {
             // `.personal` only: a settled personal room, or any room on an
             // account with no company capability (`personalChatRestoreClassification`).
             if companyWorkspace.personalChatRestoreClassification(room.id) == .personal {

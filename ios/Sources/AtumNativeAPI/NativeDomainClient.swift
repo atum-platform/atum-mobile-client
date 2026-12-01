@@ -1139,6 +1139,21 @@ public struct AgentsRead: Sendable {
                        maximumResponseBodyBytes: 4_096)
     }
 
+    /// Saves the assistant's pet binding (desktop `requestMatrixAgentPet` with a
+    /// write): revision-fenced, never replayed. A 409 is the platform's
+    /// conflict; any other failure may still have landed, so the caller reads.
+    public func writeAgentPet(assistantID: NativeID, agent: String,
+                              value: AgentPetWrite) async throws -> AgentPetSelection {
+        let body: Data
+        do { body = try JSONEncoder().encode(value) }
+        catch { throw NativeDomainClientFailure.invalidRequest }
+        let saved = try await request(AgentPetSelection.self, url: try agentURL(assistantID, suffix: "pet"),
+                                      method: "PUT", body: body, acceptsAssistantNameRefusal: false,
+                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096)
+        guard value.isAcknowledged(by: saved, agent: agent) else { throw NativeDomainClientFailure.invalidResponse }
+        return saved
+    }
+
     /// The assistant's pet shelf and the account's own pets (desktop
     /// `requestMatrixAgentPetCatalog`), read only.
     public func agentPetCatalog(assistantID: NativeID) async throws -> AgentPetCatalog {

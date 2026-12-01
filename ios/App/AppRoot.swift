@@ -483,9 +483,6 @@ struct AppRoot: View {
                 onRefresh: { await model.refreshProduct() },
                 onOpenRoom: { routeFromRootDestination($0) },
                 onStartApp: { startAppChat($0) },
-                setAppShortcutVisibility: { appID, shown in
-                    await model.setAppShortcutVisibility(appID: appID, shown: shown)
-                },
                 commerce: model.storeCommerce,
                 shelfRequest: router.storeShelfRequest,
                 onShelfShown: { router.storeShelfShown() },
@@ -601,9 +598,6 @@ struct AppRoot: View {
                               router.dismissAccount()
                               requestRoomOpen(roomID)
                           },
-                          setAppShortcutVisibility: { appID, shown in
-                              await model.setAppShortcutVisibility(appID: appID, shown: shown)
-                          },
                           shareActivity: model.shareActivity,
                           setShareActivity: { await model.setShareActivity($0) },
                           crashReportsEnabled: reporting.crashReportsEnabled,
@@ -684,7 +678,7 @@ struct AppRoot: View {
         .environment(\.protonTopUp, model.protonTopUp)
         // W4-AK2: the place icon beside each assistant's name and its chat companion.
         .environment(\.assistantPlaces, model.assistantPlaceReads)
-        .environment(\.assistantCompanions, model.assistantCompanionReads)
+        .environment(\.assistantCompanions, model.assistantCompanionReads.opening { [router] in router.openStore(shelf: $0) })
         .task(id: rosterSnapshot) {
             rosterStore.apply(rosterSnapshot)
             validatePendingPush()
@@ -973,7 +967,6 @@ struct AppRoot: View {
                                             isFavourite: room.isPinned))
                 apps.append(.init(id: appID, rosterOrder: index,
                                   conversationRoomID: room.canOpen ? room.id : nil,
-                                  isPresentationOnly: room.isComingSoon,
                                   hasChat: !room.awaitsStart))
             case .agent:
                 // A room classified as an assistant chat must stay visible even
@@ -1099,6 +1092,8 @@ struct AppRoot: View {
                     },
                     uploadLimit: { await model.maximumMediaUploadSize() }
                 ),
+                voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
+                                           engine: { model.voiceNoteEngine(for: $0) }),
                 loadMatrixThumbnail: { uri, pixelSide in
                     await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
                 },
@@ -1164,9 +1159,6 @@ struct AppRoot: View {
             setUnread: { model.setRoomUnread($0, isUnread: $1) },
             setPinned: { model.setRoomPinned($0, isPinned: $1) },
             setMuted: { model.setRoomMuted($0, isMuted: $1) },
-            setAppShortcutVisibility: { appID, shown in
-                await model.setAppShortcutVisibility(appID: appID, shown: shown)
-            },
             deleteAppRoom: { model.hideAppRoom($0) },
             declineInvitation: { model.declineInvitation($0) },
             addFriend: model.canAddFriend ? { handle in

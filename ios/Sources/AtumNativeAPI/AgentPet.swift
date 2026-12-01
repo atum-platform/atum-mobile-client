@@ -63,6 +63,59 @@ public struct AgentPetSelection: Decodable, Equatable, Sendable {
     }
 }
 
+/// Desktop's pet write (`requestMatrixAgentPet`, `electron/matrix/agent-definition.ts:703`):
+/// `PUT /agents/{id}/pet` with `{expected_revision, pet}`. The account keeps
+/// the binding, so a pet hidden on one device is hidden on every device.
+public struct AgentPetWrite: Encodable, Equatable, Sendable {
+    public let expectedRevision: Int64
+    public let pet: AgentPetSelection.Binding
+
+    /// Desktop's `MATRIX_PET_DEFAULT_SCALE` (`shared/matrix-pet.ts:17`).
+    public static let defaultScale = 1.0
+
+    /// A catalog or petdex ref (`.other`) is one this build cannot write back.
+    public init(expectedRevision: Int64, pet: AgentPetSelection.Binding) throws {
+        guard expectedRevision >= 0, (0.1...3).contains(pet.scale), pet.ref != .other else {
+            throw ContractViolation.invalidValue
+        }
+        self.expectedRevision = expectedRevision
+        self.pet = pet
+    }
+
+    private enum CodingKeys: String, CodingKey { case expectedRevision = "expected_revision", pet }
+    private enum PetKeys: String, CodingKey { case ref, enabled, scale }
+    private enum RefKeys: String, CodingKey { case kind, slug, pet_id }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(expectedRevision, forKey: .expectedRevision)
+        var pet = container.nestedContainer(keyedBy: PetKeys.self, forKey: .pet)
+        switch self.pet.ref {
+        case nil:
+            try pet.encodeNil(forKey: .ref)
+        case let .bundled(slug)?:
+            var ref = pet.nestedContainer(keyedBy: RefKeys.self, forKey: .ref)
+            try ref.encode("bundled", forKey: .kind)
+            try ref.encode(slug, forKey: .slug)
+        case let .personal(petID)?:
+            var ref = pet.nestedContainer(keyedBy: RefKeys.self, forKey: .ref)
+            try ref.encode("personal", forKey: .kind)
+            try ref.encode(petID, forKey: .pet_id)
+        case .other?:
+            throw ContractViolation.invalidValue
+        }
+        try pet.encode(self.pet.enabled, forKey: .enabled)
+        try pet.encode(self.pet.scale, forKey: .scale)
+    }
+
+    /// Desktop's acknowledgement check: the saved binding is the one sent, at
+    /// the expected revision or the one after it.
+    public func isAcknowledged(by saved: AgentPetSelection, agent: String) -> Bool {
+        saved.agent == agent && saved.pet == pet
+            && saved.revision >= expectedRevision && saved.revision <= expectedRevision + 1
+    }
+}
+
 /// The pet shelf and the account's own hatched pets (`GET /agents/{id}/pets`).
 public struct AgentPetCatalog: Decodable, Equatable, Sendable {
     public enum Access: String, Decodable, Sendable { case owned, visiting, available }

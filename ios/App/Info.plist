@@ -31,7 +31,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Atum dùng Face ID để chỉ bạn mới có thể cho phép những việc trợ lý xin làm.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Atum dùng micrô để chuyển giọng nói của bạn thành chữ khi bạn bấm nút micrô.</string>
+	<string>Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Atum lưu ảnh bạn chọn vào Thư viện ảnh.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
