@@ -303,7 +303,7 @@ struct CompanyChannelInfoSection: View {
         VStack(alignment: .leading, spacing: 12) {
             group(title: team.channelDetails, id: "info.company.details") {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: atum.kit.space(.s1)) {
                         TeamSpaceChannelGlyph(design: design,
                                               visibility: actions?.admission?.snapshot?.channel.visibility ?? .public)
                         Text(verbatim: company.channelName)
@@ -367,7 +367,7 @@ struct CompanyChannelInfoSection: View {
 
     /// The 1.1 wire: a channel's people are the company roster.
     private var legacyRoster: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: atum.kit.space(.s3)) {
             Text(verbatim: company.notice)
                 .font(.footnote)
                 .foregroundStyle(atum.color(.muted, scheme: scheme))

@@ -237,7 +237,7 @@ struct CompanyInviteSheet: View {
     /// answer is the same whether or not the address has an account (privacy).
     private func emailCandidate(_ email: String) -> some View {
         let key = email.lowercased()
-        return HStack(spacing: 12) {
+        return HStack(spacing: atum.kit.space(.s3)) {
             Image(atum.symbol(.mail))
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .frame(width: 36, height: 36)
@@ -258,7 +258,7 @@ struct CompanyInviteSheet: View {
                     Text(verbatim: team.inviteInvite)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(atum.color(.onInk, scheme: scheme))
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, atum.kit.space(.s2))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(atum.color(.actionStrong, scheme: scheme))

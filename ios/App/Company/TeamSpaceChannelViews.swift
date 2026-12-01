@@ -122,7 +122,7 @@ struct TeamSpaceBrowseChannelsView: View {
                     }
                     .pickerStyle(.segmented)
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    .listRowInsets(EdgeInsets(top: atum.kit.space(.s1), leading: 0, bottom: atum.kit.space(.s1), trailing: 0))
                     .accessibilityIdentifier("company.browse.filter")
                 }
                 if let failure {
@@ -199,10 +199,10 @@ struct TeamSpaceBrowseChannelsView: View {
 
     private func row(_ channel: CompanyPublicChannel) -> some View {
         Button { open(channel) } label: {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: atum.kit.space(.s3)) {
                 TeamSpaceChannelGlyph(design: design, visibility: .public, font: .title3)
                     .frame(width: 24)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: atum.kit.space(.s1)) {
                     Text(verbatim: copy.channelName(channel.displayName, isDefault: channel.isDefault))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -226,7 +226,7 @@ struct TeamSpaceBrowseChannelsView: View {
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, atum.kit.space(.s2))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -371,7 +371,7 @@ struct TeamSpaceCreateChannelView: View {
 
             Section {
                 Button(action: submit) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: atum.kit.space(.s2)) {
                         if isCreating { ProgressView() }
                         Text(verbatim: isCreating ? team.creatingChannel : team.createChannelSubmit)
                             .font(.body.weight(.semibold))
@@ -391,10 +391,10 @@ struct TeamSpaceCreateChannelView: View {
 
     private func visibilityRow(_ value: CompanyChannelVisibility, title: String, hint: String) -> some View {
         Button { visibility = value } label: {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: atum.kit.space(.s3)) {
                 TeamSpaceChannelGlyph(design: design, visibility: value, font: .body)
                     .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: atum.kit.space(.s1)) {
                     Text(verbatim: title)
                         .font(.body)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -454,10 +454,10 @@ struct TeamSpacePersonRow<Trailing: View>: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: atum.kit.space(.s3)) {
             MatrixFace(kind: .person, name: person.name, matrixURI: person.avatarURI, size: size,
                        loadMatrixThumbnail: loadMatrixThumbnail)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: atum.kit.space(.s1)) {
                 Text(verbatim: person.name)
                     .font(.body)
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -704,7 +704,7 @@ struct TeamSpaceAddChannelPeopleView: View {
                                 Text(verbatim: team.addPersonAction)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(atum.color(.onInk, scheme: scheme))
-                                    .padding(.horizontal, 6)
+                                    .padding(.horizontal, atum.kit.space(.s2))
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(atum.color(.actionStrong, scheme: scheme))
@@ -807,10 +807,10 @@ struct TeamSpaceChannelSettingsView: View {
             }
             if let visibility = hooks.snapshot?.channel.visibility {
                 Section {
-                    HStack(spacing: 12) {
+                    HStack(spacing: atum.kit.space(.s3)) {
                         TeamSpaceChannelGlyph(design: design, visibility: visibility)
                             .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: atum.kit.space(.s1)) {
                             Text(verbatim: visibility == .private ? team.detailsPrivateLine : team.detailsPublicLine)
                                 .font(.body)
                             Text(verbatim: team.detailsVisibilityFixed)
@@ -890,14 +890,14 @@ struct TeamSpaceChannelAdmissionSection: View {
     var body: some View {
         if let snapshot = hooks.snapshot {
             let abilities = hooks.store.abilities(companyID: hooks.companyID, snapshot: snapshot)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: atum.kit.space(.s3)) {
                 if snapshot.channel.state == .archived {
                     Label {
                         Text(verbatim: team.archivedBanner).fixedSize(horizontal: false, vertical: true)
                     } icon: { Image(atum.symbol(.folder)) }
                         .font(.subheadline)
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, atum.kit.space(.s4))
                         .accessibilityIdentifier("info.company.archived")
                 }
                 card {
@@ -946,7 +946,7 @@ struct TeamSpaceChannelAdmissionSection: View {
                     Text(verbatim: failure)
                         .font(.footnote)
                         .foregroundStyle(atum.color(.danger, scheme: scheme))
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, atum.kit.space(.s4))
                         .accessibilityIdentifier("info.company.channel.error")
                 }
             }
@@ -1004,18 +1004,23 @@ struct TeamSpaceChannelAdmissionSection: View {
         }
     }
 
-    private var divider: some View { Divider().padding(.leading, 52) }
+    /// Under the row's text: the row inset, the glyph column and the gap after it.
+    private var divider: some View {
+        Divider().padding(.leading, atum.kit.space(.s4) + Self.glyphColumn + atum.kit.space(.s3))
+    }
+
+    private static let glyphColumn: CGFloat = 24
 
     private func card(@ViewBuilder _ content: () -> some View) -> some View {
         VStack(spacing: 0) { content() }
-            .background(atum.color(.cell, scheme: scheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .padding(.horizontal, 16)
+            .background(atum.color(.cell, scheme: scheme), in: RoundedRectangle(cornerRadius: atum.kit.radius(.lg), style: .continuous))
+            .padding(.horizontal, atum.kit.space(.s4))
     }
 
     @ViewBuilder
     private func navigationRow(glyph: AtumGlyph, title: String, trailing: String?, id: String,
                                destination: AnyView?) -> some View {
-        let label = HStack(spacing: 12) {
+        let label = HStack(spacing: atum.kit.space(.s3)) {
             Image(atum.symbol(glyph))
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .frame(width: 24)
@@ -1032,7 +1037,7 @@ struct TeamSpaceChannelAdmissionSection: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, atum.kit.space(.s4))
         .frame(minHeight: 52)
         .contentShape(Rectangle())
         if let destination {
@@ -1049,7 +1054,7 @@ struct TeamSpaceChannelAdmissionSection: View {
     private func actionRow(glyph: AtumGlyph, title: String, destructive: Bool, id: String,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: atum.kit.space(.s3)) {
                 Image(atum.symbol(glyph))
                     .frame(width: 24)
                     .accessibilityHidden(true)
@@ -1058,7 +1063,7 @@ struct TeamSpaceChannelAdmissionSection: View {
                 if working { ProgressView().controlSize(.small) }
             }
             .foregroundStyle(atum.color(destructive ? .danger : .ink, scheme: scheme))
-            .padding(.horizontal, 16)
+            .padding(.horizontal, atum.kit.space(.s4))
             .frame(minHeight: 52)
             .contentShape(Rectangle())
         }
