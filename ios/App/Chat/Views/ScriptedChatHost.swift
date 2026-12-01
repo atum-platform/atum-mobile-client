@@ -774,6 +774,16 @@ struct ScriptedChatHost: View {
         return try! NativeAPI.decode(ManagedModelSnapshot.self, from: data)
     }
 
+    /// The wire spelling of a destination source; the API keeps its own spelling private.
+    private static func scriptedSource(_ source: ManagedModelDestinationSource) -> String {
+        switch source {
+        case .atum: "atum"
+        case .chatGPTPlan: "chatgpt_plan"
+        case .opencodeGo: "opencode_go"
+        case let .ownKey(provider): "own_key:" + provider
+        }
+    }
+
     private static func modelDestinations(
         updating current: ManagedModelDestinationSnapshot? = nil,
         destination changed: ManagedModelDestinationID? = nil,
@@ -782,7 +792,7 @@ struct ScriptedChatHost: View {
         effort: ManagedModelEffort = .medium
     ) -> ManagedModelDestinationSnapshot {
         var choices: [[String: Any]] = current?.choices.map { choice in
-            ["destination": choice.destination.rawValue, "source": choice.source.rawValue,
+            ["destination": choice.destination.rawValue, "source": Self.scriptedSource(choice.source),
              "model": choice.model, "effort": choice.effort]
         } ?? [
             ["destination": "cloud", "source": "atum",
