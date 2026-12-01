@@ -107,8 +107,8 @@ struct ScriptedHomeHost: View {
 
     /// `-AtumScriptedBetaFeatures NO` (`AtumDebugLaunch.scriptedBetaFeatures`,
     /// the same flag the Store and Researcher gates read): an account without
-    /// beta features sees desktop #132's Team Space gate. Every other
-    /// scripted walk keeps today's Team Space.
+    /// beta features has no Team Space (REL-B1). Every other scripted walk
+    /// keeps today's Team Space.
     private var teamSpaceGate: TeamSpaceBetaGate { TeamSpaceBetaGate(betaFeatures: betaFeatures) }
 
     /// `-AtumScriptedSignInAgain`: the native domain sign-in has ended (W4-E3 bell).
@@ -303,7 +303,6 @@ struct ScriptedHomeHost: View {
                     .accessibilityIdentifier("teamSpace.scripted.destination")
                     .toolbarVisibility(.hidden, for: .tabBar)
                 }
-                .teamSpaceComingSoon(teamSpaceGate, design: design)
             } account: {
                 AccountScreen(
                     design: design,
@@ -355,6 +354,10 @@ struct ScriptedHomeHost: View {
         .focusEffectDisabled()
         .environment(\.atumBetaFeatures, betaFeatures)
         .environment(\.protonTopUp, topUp)
+        // The live shell's gate sync (`AppRoot`), before any debug route runs.
+        .onChange(of: betaFeatures, initial: true) { _, _ in
+            router.setTeamSpaceHidden(teamSpaceGate.isHidden)
+        }
         .task { applyDebugSurface() }
         .task {
             guard AtumDebugLaunch.betaRevocationFile != nil else { return }
@@ -381,6 +384,7 @@ struct ScriptedHomeHost: View {
     /// Release and only chooses a destination the same Router actions reach.
     private func applyDebugSurface() {
         let arguments = ProcessInfo.processInfo.arguments
+        router.setTeamSpaceHidden(teamSpaceGate.isHidden)
         if Self.retainedChannel { retainTeamSpaceChannel() }
         if arguments.contains("-AtumDebugAccount") {
             router.presentAccount()

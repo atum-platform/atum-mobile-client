@@ -228,25 +228,23 @@ final class HomeShellUITests: TranscriptUITestCase {
         assertCompanySheetOpened(on: "ai", in: app)
     }
 
-    /// r16, desktop #132: without beta features Settings › Team Space is the
-    /// greyed page's own two lines, with no company, tab or way into a
-    /// workspace that would only land on Coming soon.
+    /// REL-B1 (App Store 1.0): without beta features Settings has no Team
+    /// Space section. Its entrance opens the index, which does not list it.
     @MainActor
-    func testWithoutBetaFeaturesTeamSpaceSettingsIsComingSoon() {
+    func testWithoutBetaFeaturesSettingsHasNoTeamSpace() {
         let app = XCUIApplication()
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-AtumDebugSettings", "teamSpace", "-AtumScriptedBetaFeatures", "NO"]
         app.launch()
 
-        XCTAssertTrue(element(app, "account.settings.teamSpace").waitForExistence(timeout: 15),
-                      "the Team Space entrance did not open its section")
-        XCTAssertTrue(element(app, "account.settings.teamSpace.comingSoon").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Sắp có"].exists)
-        XCTAssertTrue(app.staticTexts["Chỗ này chưa sẵn sàng."].exists)
-        for id in ["company", "open", "none", "tab.people", "tab.ai"] {
-            XCTAssertFalse(element(app, "account.settings.teamSpace." + id).exists, id)
-        }
+        XCTAssertTrue(element(app, "account.settings.index.chat").waitForExistence(timeout: 15),
+                      "the hidden Team Space entrance did not fall back to the index")
+        XCTAssertTrue(element(app, "account.settings.index.discover").exists)
+        XCTAssertFalse(element(app, "account.settings.index.teamSpace").exists)
+        XCTAssertFalse(element(app, "account.settings.teamSpace").exists)
+        XCTAssertFalse(element(app, "account.settings.teamSpace.comingSoon").exists)
+        XCTAssertFalse(app.staticTexts["Chỗ này chưa sẵn sàng."].exists)
     }
 
     /// Review r1: from Home, with a Team Space channel retained behind it (a

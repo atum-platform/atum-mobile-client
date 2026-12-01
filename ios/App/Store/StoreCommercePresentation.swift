@@ -172,6 +172,18 @@ enum StoreBetaGate {
                                    owned: (Target) -> Bool) -> [Target] {
         betaFeatures ? eligible : all.filter(owned)
     }
+
+    /// REL-B1 (App Review 2.1): without beta features a row that would read
+    /// "Coming soon" is not listed at all. Owned items keep their rows.
+    static func listsRow(_ status: StoreItemRow.Status, betaFeatures: Bool) -> Bool {
+        betaFeatures || status != .comingSoon
+    }
+
+    /// REL-B1: the New assistant sheet's "Ready to hire" shelf. Without beta
+    /// features there is no shelf, so the sheet is the make-your-own form.
+    static func hireShelf<Listing>(_ listings: [Listing], betaFeatures: Bool) -> [Listing] {
+        betaFeatures ? listings : []
+    }
 }
 
 /// A notice's meaning, kept apart from SwiftUI so each outcome's wording is
@@ -369,11 +381,15 @@ struct StoreShelfPlan: Equatable {
         featured.isEmpty && skills.isEmpty && assistants.isEmpty && apps.isEmpty && pets.isEmpty
     }
 
-    init(items: [LiveProductStoreItem], apps: [LiveProductStoreApp], query: String) {
+    /// `listed` drops rows the account must not see (REL-B1: a hire or skill
+    /// that would read "Coming soon" without beta features).
+    init(items: [LiveProductStoreItem], apps: [LiveProductStoreApp], query: String,
+         listed: (LiveProductStoreItem) -> Bool = { _ in true }) {
         searching = !StoreSearch.normalized(query).isEmpty
         let listings = Self.listings(items).filter { listing in
-            StoreSearch.matches(query, fields: [Self.kindWord(listing.item.kind), listing.item.title,
-                                                listing.item.summary])
+            listed(listing.item)
+                && StoreSearch.matches(query, fields: [Self.kindWord(listing.item.kind), listing.item.title,
+                                                       listing.item.summary])
         }
         featured = listings.filter(\.item.featured)
         skills = listings.filter { $0.item.kind == .skill }

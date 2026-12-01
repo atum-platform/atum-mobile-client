@@ -13,15 +13,14 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     let design: LiveDesign
     let availability: PhoneTabAvailability
     let badges: PhoneTabBadges
-    /// Desktop #132: without the account's beta features the Team Space tab
-    /// is drawn subdued, named "Team space · Coming soon" and carries no mark.
+    /// REL-B1: without the account's beta features there is no Team Space
+    /// tab at all (`TeamSpaceBetaGate.hidden`); the bar has three tabs.
     let teamSpaceGate: TeamSpaceBetaGate
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
     private let teamSpace: () -> TeamSpaceContent
     private let account: () -> AccountContent
-    @Environment(\.colorScheme) private var scheme
 
     init(router: Router, design: LiveDesign,
          availability: PhoneTabAvailability = .none,
@@ -56,7 +55,9 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             tab(.home) { NavigationStack(path: $router.homePath) { home() } }
             tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
             tab(.store) { NavigationStack(path: $router.storePath) { store() } }
-            tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
+            if !teamSpaceGate.isHidden {
+                tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
+            }
         }
         .atumDesign(design)
         // Settings › Team Space hands the company sheet off only once this
@@ -105,41 +106,33 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// Liquid Glass. Only a mention earns a mark (gap spec §2), drawn by the
     /// system badge with the same "99+" cap as a Home row. An unavailable tab
     /// is never dimmed (STYLE: no silent gates); it opens its coming-soon
-    /// destination and says so in its value. The one exception is desktop
-    /// #132's beta gate: a gated Team Space tab is drawn in the ghost ink the
-    /// desktop rail uses (`--atum-ink-ghost`, the Kit's `ink-4`), says "Team
-    /// space · Coming soon" in its label, and opens the Coming soon page.
+    /// destination and says so in its value. A Team Space tab hidden by the
+    /// beta gate (REL-B1) is not drawn at all.
     private func tab<Content: View>(_ kind: Router.Tab,
                                     @ViewBuilder content: () -> Content) -> some TabContent<Router.Tab> {
         let title = PhoneTabCopy.title(for: kind, design: design)
         let atum = AtumVisualSystem(design: design)
         let selected = router.selectedTab == kind
-        let gated = kind == .teamSpace && teamSpaceGate.isComingSoon
         let destination = content()
             // The bar's bottom scroll edge is the system default (soft), so
             // rows fade under the Liquid Glass as in any iOS 26 system app.
             // The roster audit treats rows in that pocket as under the scroll
             // edge (`auditIgnoringScrollEdges`). Views that set their own
             // edge, such as the transcript, keep it.
-            .background(TabBarItemIdentifiers(identifiers: Router.Tab.barOrder.map { "phone.tab." + $0.identifier }))
+            .background(TabBarItemIdentifiers(identifiers: barOrder.map { "phone.tab." + $0.identifier }))
         return Tab(value: kind) {
             destination
         } label: {
             // No title text in the bar: FlowPhone2's phone shell is four icon
             // tabs. A `.fill` custom symbol must not be picked up by the bar's
             // automatic fill variant, so variants are pinned off.
-            tabIcon(atum.symbol(glyph(for: kind, selected: selected)),
-                    subdued: gated ? UIColor(atum.kitColor(.ink4, scheme: scheme)) : nil)
+            tabIcon(atum.symbol(glyph(for: kind, selected: selected)))
                 .environment(\.symbolVariants, .none)
         }
         .badge(badgeText(for: kind))
-        // The exported phone key (desktop wave 4g, bf588fcc) is the whole
-        // "Team space · Coming soon" label in every locale.
-        .accessibilityLabel(Text(verbatim: gated
-            ? design.text("src.matrix.mobile-device-copy.mobileDeviceCopy.teamSpaceSoon")
-            : title))
-        .accessibilityValue(Text(verbatim: gated ? ""
-            : isAvailable(kind) ? badgeDescription(for: kind) : design.text("desktop.atum.discover.comingSoon")))
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: isAvailable(kind) ? badgeDescription(for: kind)
+            : design.text("desktop.atum.discover.comingSoon")))
         .accessibilityIdentifier("phone.tab." + kind.identifier)
     }
 
@@ -152,17 +145,18 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// (docs/ports/tabbar-icon-size.md).
     /// The Phosphor symbols are Regular-M only, so `.light` matches the old
     /// bar's font without changing the stroke.
-    /// A `subdued` tab keeps that colour in both states: the bar's template
-    /// tint (ink when selected) would otherwise draw it like any other tab.
-    private func tabIcon(_ name: String, subdued: UIColor? = nil) -> Image {
+    private func tabIcon(_ name: String) -> Image {
         let size = CGFloat(design.kit.tokens.icon["xl"] ?? 24)
         guard let image = UIImage(named: name)?
             .applyingSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: size, weight: .light)) else {
             return Image(name)
         }
-        guard let subdued else { return Image(uiImage: image) }
-        return Image(uiImage: image.withTintColor(subdued, renderingMode: .alwaysOriginal))
+        return Image(uiImage: image)
     }
+
+    /// The bar's left-to-right order as drawn: Team Space only when the beta
+    /// gate shows it.
+    private var barOrder: [Router.Tab] { Router.Tab.barOrder(showingTeamSpace: !teamSpaceGate.isHidden) }
 
     private func badgeText(for tab: Router.Tab) -> Text? {
         guard case let .mention(count) = badge(for: tab) else { return nil }
@@ -232,33 +226,6 @@ struct PhoneComingSoonView: View {
         .phoneScreenName(Text(verbatim: PhoneTabCopy.title(for: tab, design: design)))
         .toolbarVisibility(.hidden, for: .navigationBar)
         .accessibilityIdentifier("phone.comingSoon." + tab.rawValue)
-    }
-}
-
-/// Desktop #132's Team Space page for an account without beta features
-/// (`data-team-space-coming-soon`: an empty state titled "Coming soon" over
-/// "This place is not ready yet."). It replaces the whole workspace, and
-/// every route into a company room lands here, so it never shows a
-/// transcript or a composer.
-struct TeamSpaceComingSoonView: View {
-    let design: LiveDesign
-
-    @Environment(\.colorScheme) private var scheme
-
-    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-
-    var body: some View {
-        ContentUnavailableView {
-            Label(design.text("desktop.surfaces.comingSoon"), image: atum.symbol(.briefcase))
-        } description: {
-            Text(verbatim: design.text("desktop.surfaces.comingSoonHelp"))
-        }
-        .foregroundStyle(atum.color(.soft, scheme: scheme))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
-        .phoneScreenName(PhoneTabCopy.title(for: Router.Tab.teamSpace, design: design))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("teamSpace.comingSoon")
     }
 }
 
@@ -334,11 +301,14 @@ private struct TabBarItemIdentifiers: UIViewControllerRepresentable {
     }
 }
 
-private extension Router.Tab {
-    /// The bar's left-to-right order, as declared in `RootTabs.body`.
-    static let barOrder: [Router.Tab] = [.home, .drive, .store, .teamSpace]
+extension Router.Tab {
+    /// The bar's left-to-right order, as declared in `RootTabs.body`. Without
+    /// beta features Team Space is not in the bar (REL-B1).
+    static func barOrder(showingTeamSpace: Bool) -> [Router.Tab] {
+        showingTeamSpace ? [.home, .drive, .store, .teamSpace] : [.home, .drive, .store]
+    }
 
-    var identifier: String {
+    fileprivate var identifier: String {
         switch self {
         case .home: PhoneTab.chats.rawValue
         case .drive: PhoneTab.drive.rawValue
@@ -371,19 +341,5 @@ extension View {
         navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(removing: .title)
-    }
-}
-
-extension View {
-    /// Desktop #132: a gated Team Space tab shows only its Coming soon page.
-    /// The workspace (and its room destinations) is not in the hierarchy, so
-    /// nothing behind the page can open a transcript or a composer.
-    @ViewBuilder
-    func teamSpaceComingSoon(_ gate: TeamSpaceBetaGate, design: LiveDesign) -> some View {
-        if gate.isComingSoon {
-            TeamSpaceComingSoonView(design: design)
-        } else {
-            self
-        }
     }
 }

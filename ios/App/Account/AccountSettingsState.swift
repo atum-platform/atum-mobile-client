@@ -290,6 +290,19 @@ struct AccountSettingsState: Equatable, Sendable {
         AccountSettingsGroupID.allCases
     }
 
+    /// The index rows a group draws. Account is the profile card above it
+    /// (FlowPhone2), and Team Space is not listed while it is hidden (REL-B1).
+    static func visibleSections(in group: AccountSettingsGroupID,
+                                teamSpace: AccountTeamSpaceSummary) -> [AccountSettingsSectionID] {
+        group.sections.filter { $0 != .account && !(teamSpace.hidden && $0 == .teamSpace) }
+    }
+
+    /// A route to a hidden Team Space section opens the index instead.
+    static func resolved(_ route: AccountSettingsRoute,
+                         teamSpace: AccountTeamSpaceSummary) -> AccountSettingsRoute {
+        teamSpace.hidden && route.section == .teamSpace ? .index : route
+    }
+
     mutating func select(_ section: AccountSettingsSectionID?) {
         if section != selectedSection { pendingRow = nil }
         selectedSection = section
@@ -354,17 +367,16 @@ struct AccountTeamSpaceSummary: Equatable {
     /// (`CompanySettingsSections.available`). Workspace and Billing are not
     /// drawn on the phone yet, so they are never offered (no dead links).
     var tabs: [CompanySettingsSection]
-    /// Desktop #132: without the account's beta features Team Space is
-    /// Coming soon, so the section offers no company, tab or way in (each
-    /// would only land on the Coming soon page).
-    var comingSoon = false
+    /// REL-B1: without the account's beta features Team Space is hidden, so
+    /// Settings has no Team Space section at all (`visibleSections`).
+    var hidden = false
 
     static let empty = AccountTeamSpaceSummary(companyName: nil, tabs: [])
-    static let comingSoon = AccountTeamSpaceSummary(companyName: nil, tabs: [], comingSoon: true)
+    static let hidden = AccountTeamSpaceSummary(companyName: nil, tabs: [], hidden: true)
 
     /// The section for this account's Team Space gate.
     func gated(by gate: TeamSpaceBetaGate) -> AccountTeamSpaceSummary {
-        gate.isComingSoon ? .comingSoon : self
+        gate.isHidden ? .hidden : self
     }
 }
 

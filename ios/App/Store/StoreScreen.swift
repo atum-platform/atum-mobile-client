@@ -147,7 +147,7 @@ struct StoreScreen: View {
     /// The first row of a shelf as `catalogList` draws it (no search query:
     /// a card opening a shelf lands on the unfiltered Store).
     private func firstItemID(on shelf: StoreSectionKind) -> String? {
-        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: "")
+        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: "", listed: listed)
         switch shelf {
         case .featured: return plan.featured.first?.id
         case .apps: return plan.apps.first?.id
@@ -158,13 +158,14 @@ struct StoreScreen: View {
     }
 
     private var catalogList: some View {
-        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: query)
+        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: query, listed: listed)
         return List {
             if !plan.featured.isEmpty { itemSection(.featured, items: plan.featured) }
             if !plan.skills.isEmpty { itemSection(.skills, items: plan.skills) }
             if !plan.assistants.isEmpty {
                 itemSection(.assistants, items: plan.assistants)
-            } else if !plan.searching && !(store.items.isEmpty && store.apps.isEmpty) {
+            } else if betaFeatures && !plan.searching && !(store.items.isEmpty && store.apps.isEmpty) {
+                // REL-B1: without beta features no "Coming soon" shelf is drawn.
                 assistantsSoonSection
             }
             if !plan.apps.isEmpty { appSection(plan.apps) }
@@ -175,7 +176,9 @@ struct StoreScreen: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .accessibilityIdentifier("store.search.empty")
-            } else if store.items.isEmpty && store.apps.isEmpty {
+            } else if plan.isEmpty {
+                // With beta features this is exactly an empty catalog; without,
+                // also a catalog of nothing but hidden hires and skills.
                 emptySection
             }
             if store.staleAvailability != nil { staleSection }
@@ -409,6 +412,12 @@ struct StoreScreen: View {
         // A skill is owned per assistant: its row keeps the price when owned.
         let status: StoreItemRow.Status = owned && item.kind != .skill ? .owned : .price
         return StoreBetaGate.rowStatus(status, kind: item.kind, betaFeatures: betaFeatures, owned: owned)
+    }
+
+    /// REL-B1: without beta features a hire or skill nobody here owns is not
+    /// listed (it would only read "Coming soon"). Owned items stay.
+    private func listed(_ item: LiveProductStoreItem) -> Bool {
+        StoreBetaGate.listsRow(status(for: item), betaFeatures: betaFeatures)
     }
 
     private func sectionKey(_ kind: StoreSectionKind) -> String {

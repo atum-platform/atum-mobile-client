@@ -142,7 +142,7 @@ struct AccountScreen: View {
             ForEach(settingsState.groups) { group in
                 Section {
                     // Account is the profile card above (FlowPhone2).
-                    ForEach(group.sections.filter { $0 != .account }) { section in
+                    ForEach(AccountSettingsState.visibleSections(in: group, teamSpace: teamSpace)) { section in
                         AtumSettingsRow(
                             glyph: sectionGlyph(section),
                             title: AccountSettingsCopy.sectionTitle(section, design: design),
@@ -336,6 +336,7 @@ struct AccountScreen: View {
     private func applyRoute() {
         guard appliedRouteGeneration != routeGeneration else { return }
         appliedRouteGeneration = routeGeneration
+        let route = AccountSettingsState.resolved(self.route, teamSpace: teamSpace)
         guard route.section != nil else { return }
         settingsState.open(route)
     }

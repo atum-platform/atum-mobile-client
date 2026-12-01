@@ -239,49 +239,33 @@ final class StoreCommerceUITests: TranscriptUITestCase {
         keepScreenshot("U-Store-9-renewal-cancelled-light-vi", of: app)
     }
 
-    /// W4-Z2 (desktop #132): without beta features the hire and the skill
-    /// read "Coming soon" (dimmed, in place of the price) and still open;
-    /// the sheet keeps the description, with a disabled Coming soon
-    /// and no recipient, price or balance. The pet is unchanged. Light and
-    /// dark, default size and AX5.
+    /// REL-B1 (App Store 1.0): without beta features a hire or skill the
+    /// account doesn't own is not listed at all: no row, no "Coming soon",
+    /// not found by search, and no empty Assistants "Coming soon" shelf. The
+    /// pet is unchanged and still for sale. Light and dark, default and AX5.
     @MainActor
-    func testWithoutBetaFeaturesHiresAndSkillsAreComingSoonAndPetsStayForSale() {
+    func testWithoutBetaFeaturesUnownedHiresAndSkillsAreHiddenAndPetsStayForSale() {
         for size in ["UICTContentSizeCategoryL", Self.ax5Size] {
             for dark in [false, true] {
                 let suffix = "\(dark ? "dark" : "light")-\(size == Self.ax5Size ? "ax5" : "default")-vi"
                 let app = launchStore("store.acquire", contentSize: size,
                                       extra: Self.withoutBeta + ["-atum.appearance", dark ? "dark" : "light"])
                 XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
+                let pet = element(app, "store.item.pet/gigi")
+                let list = app.collectionViews.firstMatch
+                for _ in 0..<8 where !(pet.exists && pet.isHittable) { list.swipeUp() }
+                XCTAssertTrue(pet.waitForExistence(timeout: 5), "the pet is gone")
+                XCTAssertFalse(pet.label.contains(Self.comingSoon), "the pet is Coming soon: \(pet.label)")
+                for _ in 0..<8 { list.swipeDown() }
                 for id in ["skill/nova", "agent/scout"] {
-                    let row = element(app, "store.item.\(id)")
-                    let list = app.collectionViews.firstMatch
-                    for _ in 0..<6 where !(row.exists && row.isHittable) { list.swipeUp() }
-                    XCTAssertTrue(row.waitForExistence(timeout: 5), id)
-                    XCTAssertTrue(row.label.hasSuffix(Self.comingSoon), "\(id) row: \(row.label)")
-                    XCTAssertFalse(row.label.contains("Proton"), "\(id) row still shows a price: \(row.label)")
+                    XCTAssertFalse(element(app, "store.item.\(id)").exists, "\(id) is listed without beta features")
+                    XCTAssertFalse(element(app, "store.featured.\(id)").exists, "\(id) is featured without beta features")
                 }
-                keepScreenshot("U-Store-Z2-rows-\(suffix)", of: app)
-
-                for id in ["skill/nova", "agent/scout"] {
-                    openItem(id, in: app)
-                    let soon = element(app, "store.detail.soon")
-                    XCTAssertTrue(soon.waitForExistence(timeout: 8), "\(id) sheet has no Coming soon")
-                    XCTAssertEqual(soon.label, Self.comingSoon)
-                    XCTAssertFalse(soon.isEnabled, "\(id) Coming soon is pressable")
-                    XCTAssertTrue(element(app, "store.detail.description").exists, "\(id) lost its description")
-                    XCTAssertFalse(element(app, "store.detail.acquire").exists, "\(id) offers Get")
-                    XCTAssertFalse(element(app, "store.detail.balance").exists, "\(id) shows the balance")
-                    XCTAssertFalse(element(app, "store.recipient.\(ScriptedIDs.mai)").exists, "\(id) asks for a recipient")
-                    XCTAssertFalse(element(app, "store.recipient.\(ScriptedIDs.lanAgent)").exists, "\(id) asks for a recipient")
-                    XCTAssertFalse(element(app, "topup.entry").exists, "\(id) offers a top-up")
-                    if id == "skill/nova" { keepScreenshot("U-Store-Z2-detail-\(suffix)", of: app) }
-                    element(app, "store.sheet.close").tap()
-                    XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 5))
-                }
+                XCTAssertFalse(element(app, "store.assistants.soon").exists, "an Assistants Coming soon shelf")
+                XCTAssertFalse(app.staticTexts[Self.comingSoon].exists, "Coming soon on Discover")
+                keepScreenshot("U-Store-B1-rows-\(suffix)", of: app)
 
                 if size == "UICTContentSizeCategoryL" {
-                    let pet = element(app, "store.item.pet/gigi")
-                    XCTAssertFalse(pet.label.contains(Self.comingSoon), "the pet is Coming soon: \(pet.label)")
                     openItem("pet/gigi", in: app)
                     let acquire = element(app, "store.detail.acquire")
                     XCTAssertTrue(acquire.waitForExistence(timeout: 8), "a pet can no longer be got")
@@ -290,6 +274,21 @@ final class StoreCommerceUITests: TranscriptUITestCase {
                 }
                 app.terminate()
             }
+        }
+    }
+
+    /// REL-B1: with beta features the hire and the skill are listed for sale
+    /// as before.
+    @MainActor
+    func testWithBetaFeaturesHiresAndSkillsAreListed() {
+        let app = launchStore("store.acquire")
+        XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
+        let list = app.collectionViews.firstMatch
+        for id in ["skill/nova", "agent/scout"] {
+            let row = element(app, "store.item.\(id)")
+            for _ in 0..<6 where !(row.exists && row.isHittable) { list.swipeUp() }
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "\(id) is not listed for a beta account")
+            XCTAssertFalse(row.label.contains(Self.comingSoon), "\(id) row: \(row.label)")
         }
     }
 

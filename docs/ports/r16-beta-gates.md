@@ -1,5 +1,11 @@
 # r16 beta gates: Team Space, Discover hires and skills, Researcher
 
+> **Superseded for accounts without beta features (REL-B1, 1 Dec 2026).** For
+> App Store 1.0 the phone hides these surfaces instead of greying them: no
+> Team Space tab or Settings section, no unowned hires or skills in Discover,
+> no Ready to hire shelf, and no "Find more skills". See
+> `docs/plans/rel-b1-hide-placeholders.md`. Beta accounts are unchanged.
+
 Branch `feat/r16-beta-gates`, based on the r15 integration
 `origin/feat/r15-phone-parity` (`1d055e6b`).
 
