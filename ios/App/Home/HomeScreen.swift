@@ -545,24 +545,33 @@ struct HomeScreen: View {
     }
 
     @ViewBuilder private var homeBody: some View {
-        VStack(spacing: 0) {
-            header
-            if presentation.showsDomainReauthentication {
-                HomeDomainReauthenticationCard(
-                    design: design,
-                    busy: presentation.domainReauthenticationBusy,
-                    action: actions.reauthenticateDomain
-                )
-                .padding(.horizontal, 16)
-                .padding(.bottom, 8)
+        // One container, not a `Group`: the bar below must attach once, so
+        // switching between the roster and the no-results page never
+        // rebuilds the header (that would drop the field's keyboard).
+        ZStack {
+            if presentation.rows.isEmpty {
+                emptyContent
+            } else if showsNoResults {
+                noSearchResults
+            } else {
+                roster
             }
-            Group {
-                if presentation.rows.isEmpty {
-                    emptyContent
-                } else if showsNoResults {
-                    noSearchResults
-                } else {
-                    roster
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // HDR1: the header is a system bar over the roster, not a row above
+        // it, so the rows scroll beneath it under the system soft scroll
+        // edge (`atumDesign`) instead of stopping at a straight cut.
+        .safeAreaBar(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                header
+                if presentation.showsDomainReauthentication {
+                    HomeDomainReauthenticationCard(
+                        design: design,
+                        busy: presentation.domainReauthenticationBusy,
+                        action: actions.reauthenticateDomain
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
                 }
             }
         }
@@ -806,10 +815,11 @@ struct HomeScreen: View {
                 }
             }
         }
-        .padding(.horizontal, atum.kit.space(.s4))
-        .padding(.top, 2)
-        .padding(.bottom, atum.kit.space(.s2))
-        .background(atum.color(.ground, scheme: scheme))
+        .phoneRootHeaderInsets(atum.kit)
+        // No ground behind the row (HDR1): an opaque band here was a ledge
+        // over the scrolled roster. The system scroll edge fades the rows.
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("phone.rootHeader")
         .motion(.quick, value: searching)
     }
 
@@ -1511,12 +1521,15 @@ private struct HomeBadgeUpdate: Equatable {
 /// `fill-quiet` with no ring, the magnifier (16, light) and placeholder in
 /// ink-3, the query in `.body` ink; 44 pt tall on the phone (Kit regular
 /// control height). `prompt` is the placeholder drawn in the field, `label`
-/// its spoken name (desktop's `placeholder` and `aria-label`).
-private struct HomeSearchField: View {
+/// its spoken name (desktop's `placeholder` and `aria-label`). HDR1: the
+/// same field leads Discover's and Drive's root header rows
+/// (`PhoneRootHeader`), with their own `identifier`.
+struct HomeSearchField: View {
     @Binding var query: String
     let prompt: String
     let label: String
     var focused: FocusState<Bool>.Binding
+    var identifier = "home.search"
     @Environment(\.atum) private var atum
     @Environment(\.colorScheme) private var scheme
 
@@ -1546,7 +1559,7 @@ private struct HomeSearchField: View {
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .accessibilityLabel(label)
-                .accessibilityIdentifier("home.search")
+                .accessibilityIdentifier(identifier)
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(atum.symbol(.close))
@@ -1554,7 +1567,7 @@ private struct HomeSearchField: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(atum.color(.muted, scheme: scheme))
                     .accessibilityLabel(Text(verbatim: label))
-                    .accessibilityIdentifier("home.search.clear")
+                    .accessibilityIdentifier(identifier + ".clear")
                 }
             }
             .font(.body)

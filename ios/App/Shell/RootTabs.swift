@@ -343,3 +343,109 @@ extension View {
             .toolbar(removing: .title)
     }
 }
+
+// MARK: - One root header row (HDR1)
+
+/// Owner, 1 Dec 2026 (TestFlight r17a): Discover and Drive should fit their
+/// search and buttons "together on one row", as Chats does. Home set the
+/// pattern (`HomeScreen.header`): no navigation bar at a root, one row with
+/// the Kit search field (`HomeSearchField`) and the root's own 44 pt glass
+/// controls beside it, mounted with `safeAreaBar(edge: .top)` so content
+/// scrolls beneath it under the system soft scroll edge (`atumDesign`). The
+/// row draws no background: an opaque band there is the ledge the owner
+/// reported. While the field has focus or a query, Cancel replaces the
+/// root's controls, as on Home.
+struct PhoneRootHeader<Trailing: View>: View {
+    let design: LiveDesign
+    @Binding var query: String
+    let prompt: String
+    /// The field's spoken name.
+    let label: String
+    /// The field's accessibility identifier; Clear and Cancel extend it.
+    let identifier: String
+    var focused: FocusState<Bool>.Binding
+    @ViewBuilder let trailing: () -> Trailing
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var searching: Bool { focused.wrappedValue || !query.isEmpty }
+
+    var body: some View {
+        // The field is one stable child of the row in every state; only the
+        // controls beside it change (Home: rebuilding it on focus dropped
+        // the keyboard).
+        HStack(spacing: 10) { // design-lint: allow: Home header's control gap, moved unchanged
+            HomeSearchField(query: $query, prompt: prompt, label: label, focused: focused,
+                            identifier: identifier)
+            if searching {
+                Button(design.text("src.matrix.chat-copy.copies.cancel")) {
+                    query = ""
+                    focused.wrappedValue = false
+                }
+                .buttonStyle(.plain)
+                .font(.body)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .frame(minHeight: 44)
+                .accessibilityIdentifier(identifier + ".cancel")
+            } else {
+                trailing()
+            }
+        }
+        .phoneRootHeaderInsets(atum.kit)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("phone.rootHeader")
+        .motion(.quick, value: searching)
+    }
+}
+
+/// HDR1's header rule in one place. A tab's root draws `PhoneRootHeader`
+/// in a top `safeAreaBar` and hides the navigation bar. The same screen
+/// pushed (a Drive folder, Settings › Store) keeps the system bar and its
+/// back button, so the swipe back stays native; its controls are bar items
+/// and the search asks for the bar's principal slot, on the back button's
+/// row. Where the system declines that placement it falls back to its own
+/// default search placement, never to no search.
+struct PhoneHeaderChrome<RootHeader: View, BarItems: ToolbarContent>: ViewModifier {
+    let isRoot: Bool
+    @Binding var query: String
+    let prompt: String
+    @ViewBuilder let rootHeader: () -> RootHeader
+    @ToolbarContentBuilder let barItems: () -> BarItems
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if isRoot {
+            content
+                .toolbar(.hidden, for: .navigationBar)
+                .safeAreaBar(edge: .top, spacing: 0) { rootHeader() }
+        } else {
+            content
+                .toolbar { barItems() }
+                .searchable(text: $query, placement: .toolbarPrincipal, prompt: Text(verbatim: prompt))
+        }
+    }
+}
+
+/// A root header's 44 pt glass circle around one glyph (Home's plus and
+/// funnel): the Kit glyph at a text style, held to the circle.
+struct PhoneRootHeaderGlyph: View {
+    let design: LiveDesign
+    let glyph: AtumGlyph
+
+    var body: some View {
+        Image(AtumVisualSystem(design: design).symbol(glyph))
+            .font(.title3.weight(.light))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+    }
+}
+
+extension View {
+    /// Home's header insets, shared by every root header row.
+    func phoneRootHeaderInsets(_ kit: AtumKit) -> some View {
+        padding(.horizontal, kit.space(.s4))
+            .padding(.top, 2) // design-lint: allow: Home header's top inset, moved unchanged
+            .padding(.bottom, kit.space(.s2))
+    }
+}

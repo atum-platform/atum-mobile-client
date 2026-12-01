@@ -204,7 +204,8 @@ final class DriveRevampUITests: AtumUITestCase {
     @MainActor
     func testSearchFiltersTheFolderAndShowsItsScope() {
         let app = launchDrive()
-        let field = app.searchFields.firstMatch
+        // HDR1: the Kit field in Drive's root header row, as on Home.
+        let field = app.textFields.matching(identifier: "drive.search").firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.tap()
         field.typeText("report")
@@ -357,7 +358,7 @@ final class DriveRevampUITests: AtumUITestCase {
         Thread.sleep(forTimeInterval: 0.6)
         keepScreenshot(prefix + "-4-icons-group-size", of: app)
 
-        let field = app.searchFields.firstMatch
+        let field = app.textFields.matching(identifier: "drive.search").firstMatch
         let focusPredicate = NSPredicate(format: "hasKeyboardFocus == true")
         var focused = false
         // A loaded simulator can drop the tap before the field takes focus.
@@ -371,10 +372,9 @@ final class DriveRevampUITests: AtumUITestCase {
         XCTAssertTrue(element(app, "drive.search.scope").waitForExistence(timeout: 3))
         Thread.sleep(forTimeInterval: 0.6)
         keepScreenshot(prefix + "-5-search", of: app)
-        // iOS 26 ends search with a close (X) beside the field.
-        let close = app.buttons.matching(NSPredicate(format: "label IN %@",
-                                                     ["Close", "Đóng", "Cancel", "Hủy"])).firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 2), "no search close")
+        // HDR1: the root header row ends search with Cancel, as Home does.
+        let close = app.buttons.matching(identifier: "drive.search.cancel").firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 2), "no search Cancel")
         close.tap()
         // Let search end (the listing comes back) before the menu opens over it.
         XCTAssertTrue(element(app, "drive.search.scope").waitForNonExistence(timeout: 5), "search did not end")
