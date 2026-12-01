@@ -7,6 +7,8 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     public static let noAnimationsFlag = "-AtumUITestNoAnimations"
     /// `-AtumScripted <scenario>` picks a synthetic timeline.
     public static let scriptedFlag = "-AtumScripted"
+    /// Selects localized, settled fixture content for App Store captures.
+    public static let scriptedAppStoreFlag = "-AtumScriptedAppStore"
     public static let scriptedPinsFullFlag = "-AtumScriptedPinsFull"
     public static let scriptedMediaRefusalFlag = "-AtumScriptedMediaRefusal"
     public static let scriptedMissingAccentFlag = "-AtumScriptedMissingAccent"

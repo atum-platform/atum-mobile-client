@@ -46,7 +46,14 @@ public enum ScriptedScenarios {
     /// The scenario the launch arguments pick, built for this launch.
     public static func selection(arguments: [String], environment: ScriptedEnvironment = ScriptedEnvironment())
         -> ScriptedSelection? {
-        name(in: arguments).flatMap { selection(named: $0, environment: environment) }
+        guard let name = name(in: arguments) else { return nil }
+        if let flag = arguments.firstIndex(of: AtumLaunchArguments.scriptedAppStoreFlag),
+           arguments.indices.contains(flag + 1),
+           let language = ScriptedAppStore.Language(rawValue: arguments[flag + 1]),
+           let capture = ScriptedAppStore.selection(named: name, language: language, environment: environment) {
+            return capture
+        }
+        return selection(named: name, environment: environment)
     }
 
     /// One scenario by name; nil for an unknown name.
