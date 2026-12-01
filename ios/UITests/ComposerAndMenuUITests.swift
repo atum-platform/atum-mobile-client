@@ -655,6 +655,81 @@ final class MessageMenuUITests: WS3UITestCase {
         }
     }
 
+    /// TOUCH2 (Element X, spec S1–S5): swiping a message to the right puts
+    /// the reply chip in the composer, as "Trả lời" in the menu does, and the
+    /// chat stays open. The swipe starts well inside the bubble, clear of the
+    /// back swipe's edge strip.
+    @MainActor
+    func testSwipingAMessageRightRepliesToIt() {
+        let app = launchChat(.chatActions)
+        let row = element(app, answer)
+        XCTAssertTrue(row.waitForExistence(timeout: Self.waitSeconds))
+        let target = labelContains(row, "Dự án Góc Phố")
+        XCTAssertTrue(target.waitForExistence(timeout: Self.waitSeconds))
+        let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        XCTAssertGreaterThan(start.screenPoint.x, 40, "clear of the back swipe's strip")
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
+                    withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+        let chip = element(app, "composer.reply")
+        XCTAssertTrue(chip.waitForExistence(timeout: Self.waitSeconds), "the swipe set the reply")
+        XCTAssertTrue(chip.label.hasPrefix("Đang trả lời Atum"), chip.label)
+        XCTAssertTrue(element(app, AccessibilityID.transcript).exists, "the swipe did not go back")
+        XCTAssertFalse(element(app, "menu.items").exists, "the swipe opened no menu")
+        keepEvidence("touch2-swipe-reply-chip", of: app)
+    }
+
+    /// TOUCH2 (spec S4): a swipe that starts at the screen's leading edge,
+    /// even level with a message, is still the system back swipe. The chat
+    /// closes and no reply is set.
+    @MainActor
+    func testASwipeFromTheLeftEdgeStillGoesBack() {
+        let app = launchChat(.chatActions)
+        let row = element(app, answer)
+        XCTAssertTrue(row.waitForExistence(timeout: Self.waitSeconds))
+        let target = labelContains(row, "Dự án Góc Phố")
+        XCTAssertTrue(target.waitForExistence(timeout: Self.waitSeconds))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let edge = origin.withOffset(CGVector(dx: 2, dy: target.frame.midY))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 320, dy: 0)),
+                   withVelocity: XCUIGestureVelocity(800), thenHoldForDuration: 0)
+        XCTAssertTrue(element(app, AccessibilityID.transcript).waitForNonExistence(timeout: Self.waitSeconds),
+                      "the edge swipe went back")
+        XCTAssertFalse(element(app, "composer.reply").exists, "the edge swipe set no reply")
+    }
+
+    /// TOUCH2 (spec R1–R4): the menu's "add reaction" button closes the menu
+    /// and opens the emoji picker. The emoji picked becomes my reaction and
+    /// closes the picker. Cancel closes it with nothing sent.
+    @MainActor
+    func testTheAddReactionButtonOpensThePickerAndSendsTheReaction() {
+        let app = launchChat(.chatActions)
+        let later = element(app, laterAnswer)
+        openMenu(app, row: laterAnswer, text: "Kết luận")
+        let add = element(app, "menu.addReaction")
+        XCTAssertTrue(add.waitForExistence(timeout: Self.waitSeconds))
+        XCTAssertEqual(add.label, "Bày tỏ cảm xúc")
+        XCTAssertGreaterThanOrEqual(min(add.frame.width, add.frame.height), 44, "at least 44 pt to tap")
+        add.tap()
+        waitForAbsence(element(app, "menu.items"))
+        let picker = element(app, "emojiPicker.field")
+        XCTAssertTrue(picker.waitForExistence(timeout: Self.waitSeconds), "the picker opened")
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        XCTAssertTrue(eventually(5) { focused.evaluate(with: picker) }, "the picker field has the keyboard")
+        keepEvidence("touch2-emoji-picker", of: app)
+        picker.typeText("🎉")
+        waitForAbsence(picker)
+        let chip = later.descendants(matching: .any)["reaction.🎉"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: Self.waitSeconds), "the picked emoji was sent")
+        XCTAssertTrue(chip.isSelected, "mine")
+
+        openMenu(app, row: laterAnswer, text: "Kết luận")
+        element(app, "menu.addReaction").tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: Self.waitSeconds))
+        element(app, "emojiPicker.cancel").tap()
+        waitForAbsence(picker)
+        XCTAssertTrue(chip.exists, "Cancel changed nothing")
+    }
+
     /// B22: the palette adds my reaction; tapping a chip toggles mine.
     @MainActor
     func testReactionsToggleFromThePaletteAndTheChips() {
