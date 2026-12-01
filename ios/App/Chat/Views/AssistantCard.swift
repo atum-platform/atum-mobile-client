@@ -855,10 +855,13 @@ struct AssistantCard: View {
         }
 
         /// At the accessibility sizes a field stops at four lines and scrolls
-        /// its own text, so a drag still reaches the form (PR #110, AX5).
+        /// its own text, so a drag still reaches the form (PR #110, AX5). The
+        /// lower bound is capped too: the main field asks for 8...24, and
+        /// `8...4` is an invalid range that trapped the app when the editor
+        /// opened at an accessibility size (r19 hosted, ChatInfoUITests AX5).
         private func lines(_ lines: ClosedRange<Int>) -> ClosedRange<Int> {
             guard dynamicTypeSize.isAccessibilitySize else { return lines }
-            return lines.lowerBound...min(lines.upperBound, 4)
+            return min(lines.lowerBound, 4)...min(lines.upperBound, 4)
         }
     }
 

@@ -1,4 +1,5 @@
 import AtumChat
+import Combine
 import SwiftUI
 import UIKit
 
@@ -371,16 +372,23 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
-    /// The field's focus lives here, in the bar's own view tree. Owned by the
-    /// screen under the root `safeAreaBar`, the binding never turned true
-    /// when the field took the keyboard (Team Space kept its switcher and
-    /// menus with no Cancel, r19 hosted); the bar hosts its content apart
-    /// from the screen. No caller reads or sets the focus from outside.
+    /// The field's focus lives here, in the bar's own view tree; no caller
+    /// reads or sets it from outside.
     @FocusState private var focused: Bool
+    /// UIKit's own word on whether the field is being edited. Inside a root
+    /// `safeAreaBar` a tap gives the field the keyboard but no SwiftUI focus
+    /// state turned true, owned by the screen (r19 hosted, run 46717868773)
+    /// or by this header (run 46764152270): Team Space kept its switcher and
+    /// menus with no Cancel until text was typed. The text input's begin and
+    /// end editing notifications are the reliable signal.
+    @State private var editing = false
+    /// The field's frame in the window, to tell its notifications from any
+    /// other text input's (a sheet's, a pushed screen's).
+    @State private var fieldFrame = CGRect.null
     @Environment(\.colorScheme) private var scheme
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var searching: Bool { focused || !query.isEmpty }
+    private var searching: Bool { focused || editing || !query.isEmpty }
 
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
          submit: (() -> Void)? = nil,
@@ -405,10 +413,12 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
             }
             HomeSearchField(query: $query, prompt: prompt, label: label, focused: $focused,
                             identifier: identifier, submit: submit)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { fieldFrame = $0 }
             if searching {
                 Button(design.text("src.matrix.chat-copy.copies.cancel")) {
                     query = ""
                     focused = false
+                    editing = false
                     // Inside the root `safeAreaBar` the focus binding alone
                     // left the field first responder: the keyboard stayed
                     // up, and the next tap ("…") handed focus back, swapping
@@ -428,6 +438,20 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
         .motion(.quick, value: searching)
+        .onReceive(TextInputEditing.changes) { change in
+            guard ownsField(change.input) else { return }
+            editing = change.began
+        }
+    }
+
+    /// The field's own input: it carries the field's identifier, or sits
+    /// where the field is drawn.
+    private func ownsField(_ input: UIView) -> Bool {
+        if input.accessibilityIdentifier == identifier { return true }
+        guard !fieldFrame.isNull, let window = input.window else { return false }
+        let frame = input.convert(input.bounds, to: window)
+        let mid = CGPoint(x: frame.midX, y: frame.midY)
+        return fieldFrame.insetBy(dx: -8, dy: -8).contains(mid)
     }
 
     /// Ends editing in the root header's field: the keyboard goes down and
@@ -445,6 +469,31 @@ extension PhoneRootHeader where Leading == EmptyView {
         self.init(design: design, query: query, prompt: prompt, label: label, identifier: identifier,
                   submit: submit, leading: { EmptyView() }, trailing: trailing)
     }
+}
+
+/// Begin and end editing of any text input in the app (UITextView backs the
+/// search field's vertical axis, UITextField the rest). Not in
+/// `PhoneRootHeader`, which is generic and cannot hold a static.
+@MainActor enum TextInputEditing {
+    struct Change {
+        let input: UIView
+        let began: Bool
+    }
+
+    static let changes: AnyPublisher<Change, Never> = {
+        let center = NotificationCenter.default
+        func publisher(_ name: Notification.Name, began: Bool) -> AnyPublisher<Change, Never> {
+            center.publisher(for: name)
+                .compactMap { ($0.object as? UIView).map { Change(input: $0, began: began) } }
+                .eraseToAnyPublisher()
+        }
+        return Publishers.MergeMany([
+            publisher(UITextView.textDidBeginEditingNotification, began: true),
+            publisher(UITextField.textDidBeginEditingNotification, began: true),
+            publisher(UITextView.textDidEndEditingNotification, began: false),
+            publisher(UITextField.textDidEndEditingNotification, began: false),
+        ]).eraseToAnyPublisher()
+    }()
 }
 
 /// A root header's own control on Home's 44 pt glass: plain, ink, and on
