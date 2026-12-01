@@ -308,12 +308,16 @@ public extension AccountDeletionSubmission {
     private let replay: AccountDeletionPendingReplay.Send
     private let now: () -> Date
     private let makeKey: () -> String
-    private var pending: (body: Data, channel: AccountDeletionSubmission)?
+    /// The sent body and its channel; `record` is its custody record (nil
+    /// without custody), `savedAt` when it was first sent or kept.
+    private var pending: (body: Data, channel: AccountDeletionSubmission,
+                          record: AccountDeletionPendingRequest?, savedAt: Date)?
     private var busy = false
 
     /// `custody` and `accountID` (the Matrix user ID) together turn on replay
-    /// custody; without both, a lost answer is replayable only while this
-    /// flow lives, as before.
+    /// custody, and then custody is required: a request that can't be kept
+    /// durably is never sent. Without both, a lost answer is replayable only
+    /// while this flow lives, as before (tests and scripted hosts).
     public init(service: AccountDeletionService,
                 custody: AccountDeletionPendingCustody? = nil,
                 accountID: String? = nil,
@@ -341,14 +345,10 @@ public extension AccountDeletionSubmission {
     }
 
     private func resumeFromCustody() -> Bool {
-        guard pending == nil, let custody, let accountID, let stored = custody.load() else { return false }
-        if stored.isExpired(at: now()) {
-            custody.remove()
-            return false
-        }
+        guard pending == nil, let custody, let accountID,
+              let stored = custody.live(at: now()).first(where: { $0.accountID == accountID }) else { return false }
         // Another account's request stays for the welcome screen.
-        guard stored.accountID == accountID else { return false }
-        pending = (stored.body, AccountDeletionStoredSubmission(stored, replay: replay))
+        pending = (stored.body, AccountDeletionStoredSubmission(stored, replay: replay), stored, stored.savedAt)
         step = .unconfirmed
         return true
     }
@@ -392,14 +392,29 @@ public extension AccountDeletionSubmission {
             step = .refused(.failed)
             return
         }
-        pending = (body, channel)
-        // Custody before the first byte leaves: the answer may be lost.
-        // A Keychain failure leaves the in-memory replay as before.
-        if let custody, let accountID, let bearer = channel.replayBearer,
-           let request = AccountDeletionPendingRequest(bearer: bearer, body: body, accountID: accountID,
-                                                       savedAt: now()) {
-            try? custody.save(request)
+        // Durable custody before the first byte leaves: the answer may be
+        // lost, and once the server fences the account only these bytes on
+        // this bearer can recover the receipt. If custody can't be kept (a
+        // locked Keychain, a channel without a bearer) nothing is sent, and
+        // the person sees "not requested" and can try again.
+        let sentAt = now()
+        var record: AccountDeletionPendingRequest?
+        if let custody, let accountID {
+            guard let bearer = channel.replayBearer,
+                  let request = AccountDeletionPendingRequest(bearer: bearer, body: body, accountID: accountID,
+                                                              savedAt: sentAt) else {
+                await proof.discard()
+                step = .refused(.failed)
+                return
+            }
+            do { try custody.save(request) } catch {
+                await proof.discard()
+                step = .refused(.failed)
+                return
+            }
+            record = request
         }
+        pending = (body, channel, record, sentAt)
         await send()
         // The extra grant goes once the request has been sent (§3.2). A
         // replay needs only the ID token, which is already in the body.
@@ -413,8 +428,16 @@ public extension AccountDeletionSubmission {
     }
 
     public func retry() async {
-        guard !busy, canReplay else { return }
+        guard !busy, canReplay, let held = pending else { return }
         busy = true; defer { busy = false }
+        // The sheet may have held the request past the load-time check: past
+        // its age the answer can't matter, so drop it rather than send it.
+        if now().timeIntervalSince(held.savedAt) > AccountDeletionPendingRequest.maximumAge {
+            if let record = held.record { custody?.remove(record) }
+            pending = nil
+            step = .refused(.failed)
+            return
+        }
         step = .submitting
         await send()
     }
@@ -426,16 +449,20 @@ public extension AccountDeletionSubmission {
         catch { step = .unconfirmed; return }
         switch AccountDeletionPendingReplay.outcome(reply) {
         case let .accepted(receipt):
-            // Custody can fail (a locked Keychain). The request stands either
-            // way; the person then asks privacy@ for progress (deletionContact).
-            try? service.keep(receipt)
-            custody?.remove()
+            // The request stands either way. Its custody record goes only once
+            // the receipt is durably kept: if the receipt can't be saved (a
+            // locked Keychain), the welcome screen's replay of the same bytes
+            // returns the same request with a new receipt later.
+            do {
+                try service.keep(receipt)
+                if let record = pending.record { custody?.remove(record) }
+            } catch {}
             self.pending = nil
             step = .accepted(receipt)
         case let .refused(refusal):
             // Only a rate limit keeps the body: waiting and resending it is safe.
             if refusal != .rateLimited {
-                custody?.remove()
+                if let record = pending.record { custody?.remove(record) }
                 self.pending = nil
             }
             step = .refused(refusal)
@@ -492,6 +519,12 @@ public struct AccountDeletionPendingRequest: Sendable, Equatable, CustomStringCo
     static let maximumBodyBytes = 20_480
     static let maximumBearerBytes = 8_192
 
+    /// Records are per account and per request: a second request (or
+    /// another account's) never overwrites this one.
+    public func isSameRequest(as other: AccountDeletionPendingRequest) -> Bool {
+        accountID == other.accountID && body == other.body
+    }
+
     public init?(bearer: String, body: Data, accountID: String, savedAt: Date) {
         guard !bearer.isEmpty, bearer.utf8.count <= Self.maximumBearerBytes,
               !bearer.contains(where: { $0.isWhitespace || $0.isNewline }),
@@ -508,14 +541,30 @@ public struct AccountDeletionPendingRequest: Sendable, Equatable, CustomStringCo
     public var debugDescription: String { description }
 }
 
-/// Where the pending request lives. `AccountDeletionPendingKeychain` on the
-/// phone; tests use memory.
+/// Where pending requests live: one record per account and request
+/// (`isSameRequest(as:)`). `AccountDeletionPendingKeychain` on the phone;
+/// tests use memory.
 public protocol AccountDeletionPendingCustody: Sendable {
+    /// Adds this request's own record, or replaces the same request's.
     func save(_ request: AccountDeletionPendingRequest) throws
-    /// Nil when there is none or it can't be read; never throws, so a
-    /// damaged item can't stop the welcome screen or the sheet.
-    func load() -> AccountDeletionPendingRequest?
-    func remove()
+    /// Every readable record, newest first. Empty when there are none or
+    /// they can't be read; never throws, so a damaged item can't stop the
+    /// welcome screen or the sheet.
+    func loadAll() -> [AccountDeletionPendingRequest]
+    /// Removes only the record for the same request.
+    func remove(_ request: AccountDeletionPendingRequest)
+}
+
+public extension AccountDeletionPendingCustody {
+    /// The records still worth replaying at `date`, newest first. Expired
+    /// ones are removed on the way.
+    func live(at date: Date) -> [AccountDeletionPendingRequest] {
+        loadAll().filter { request in
+            guard request.isExpired(at: date) else { return true }
+            remove(request)
+            return false
+        }
+    }
 }
 
 /// Replays a request from custody without a session (the account may be
@@ -534,26 +583,38 @@ public protocol AccountDeletionPendingCustody: Sendable {
     private let custody: AccountDeletionPendingCustody
     private let keepReceipt: (AccountDeletionReceipt) throws -> Void
     private let send: Send
+    private let now: () -> Date
 
     public init(custody: AccountDeletionPendingCustody,
                 keepReceipt: @escaping (AccountDeletionReceipt) throws -> Void,
-                send: @escaping Send = AccountDeletionReplayClient.send) {
+                send: @escaping Send = AccountDeletionReplayClient.send,
+                now: @escaping () -> Date = { Date() }) {
         self.custody = custody
         self.keepReceipt = keepReceipt
         self.send = send
+        self.now = now
     }
 
     public func replay(_ request: AccountDeletionPendingRequest) async -> Outcome {
+        // The welcome sheet may have held it past the load-time check.
+        if request.isExpired(at: now()) {
+            custody.remove(request)
+            return .refused(.failed)
+        }
         let reply: AccountDeletionHTTPReply
         do { reply = try await send(request) }
         catch { return .unconfirmed }
         let outcome = Self.outcome(reply)
         switch outcome {
         case let .accepted(receipt):
-            try? keepReceipt(receipt)
-            custody.remove()
+            // Custody goes only once the receipt is durably kept; otherwise
+            // the next replay returns the same request with a new receipt.
+            do {
+                try keepReceipt(receipt)
+                custody.remove(request)
+            } catch {}
         case .refused(.rateLimited), .unconfirmed: break
-        case .refused: custody.remove()
+        case .refused: custody.remove(request)
         }
         return outcome
     }

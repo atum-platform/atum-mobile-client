@@ -351,7 +351,9 @@ struct AccountDeletionSheet: View {
         case .refused(.wrongAccount):
             confirm(state: phone("deletionReauthWrongAccount"))
         case .refused(.failed):
-            confirm(state: phone("deletionFailed"))
+            // Not requested: custody couldn't be kept, or a held request
+            // aged out before its replay. The privacy contact covers both.
+            confirm(state: phone("deletionFailed"), contact: true)
         case let .refused(.blocked(blockers)):
             blocked(blockers, action: nil)
         case .reauthenticating, .submitting:
@@ -407,11 +409,12 @@ struct AccountDeletionSheet: View {
         close
     }
 
-    @ViewBuilder private func confirm(state: String?) -> some View {
+    @ViewBuilder private func confirm(state: String?, contact: Bool = false) -> some View {
         title(AccountDeletionCopy.device("deletionReauthTitle", design: design))
         paragraph(AccountDeletionCopy.device("deletionReauthBody", design: design))
         notice(phone("deletionConfirmBody"), tone: .danger, id: "confirm-body")
         if let state { notice(state, tone: .warning, id: "confirm-state") }
+        if contact { paragraph(phone("deletionContact")) }
         danger(AccountDeletionCopy.device("deletionReauthActionsDeletionProgressLabel", design: design), id: "confirm") {
             Task { await model.confirm() }
         }
@@ -661,7 +664,11 @@ struct AccountDeletionReceiptEntry: ViewModifier {
                             self.receipt = accepted
                         },
                         onDropped: { self.pending = nil },
-                        onClose: { showing = false })
+                        onClose: {
+                            showing = false
+                            // Another account's request, if any, gets the entry next.
+                            if receipt == nil, pending == nil { pending = custody.live(at: Date()).first }
+                        })
                 }
             }
             .task {
@@ -670,11 +677,7 @@ struct AccountDeletionReceiptEntry: ViewModifier {
                     showing = true
                     return
                 }
-                guard receipt == nil, pending == nil, let stored = custody.load() else { return }
-                if stored.isExpired(at: Date()) {
-                    custody.remove()
-                    return
-                }
+                guard receipt == nil, pending == nil, let stored = custody.live(at: Date()).first else { return }
                 pending = stored
                 showing = true
             }
