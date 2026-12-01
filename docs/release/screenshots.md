@@ -54,3 +54,4 @@ because the build Mac had less than 1.5 GB of free swap. The six UI paths,
 the Routines swipe and the resulting frames still need a simulator pass.
 Check the committed public files with
 `python3 scripts/public_guard.py --base origin/main --head HEAD`.
+- 1 Dec (coordinator): lane check 46592514314 failed to compile `ScriptedChatHost.swift:98` (`AssistantRoutineWords.text` does not exist; the routine suggestion words live in `AssistantRoutinePolishCopy`). Fixed the type name.

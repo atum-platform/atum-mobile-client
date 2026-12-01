@@ -95,8 +95,8 @@ struct ScriptedChatHost: View {
         _scriptedPresentation = State(initialValue: Self.presentation())
         if Self.appStoreCapture {
             let routine = Self.routine(
-                title: AssistantRoutineWords.text(.routineSuggestBrief, locale: design.locale),
-                instruction: AssistantRoutineWords.text(.routineSuggestBriefInstruction, locale: design.locale),
+                title: AssistantRoutinePolishCopy.text(.routineSuggestBrief, locale: design.locale),
+                instruction: AssistantRoutinePolishCopy.text(.routineSuggestBriefInstruction, locale: design.locale),
                 timezone: TimeZone.current.identifier
             )
             _scriptedRoutines = State(initialValue: Self.routines(rows: [routine]))
