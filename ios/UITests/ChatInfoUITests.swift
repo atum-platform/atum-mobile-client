@@ -15,11 +15,15 @@ final class ChatInfoUITests: TranscriptUITestCase {
         chatTitle.tap()
 
         // The info sheet is the card itself: one screen, no "Edit assistant"
-        // row and no second editor.
+        // row. About shows what it helps with as text, with desktop's Edit
+        // (the About editor) and the Personality row.
         XCTAssertTrue(app.textFields.matching(identifier: "assistant.card.name").firstMatch
             .waitForExistence(timeout: 3))
         XCTAssertTrue(app.descendants(matching: .any)
-            .matching(identifier: "assistant.card.purpose").firstMatch.exists)
+            .matching(identifier: "assistant.card.about").firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(identifier: "assistant.card.about.edit").firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)
+            .matching(identifier: "assistant.card.purpose").firstMatch.exists, "the raw field is only in the editor")
         XCTAssertTrue(app.buttons.matching(identifier: "assistant.card.personality").firstMatch.exists)
         XCTAssertTrue(app.buttons.matching(identifier: "assistant.card.message").firstMatch.exists)
         XCTAssertFalse(app.buttons.matching(identifier: "info.assistant.edit").firstMatch.exists)
@@ -35,20 +39,21 @@ final class ChatInfoUITests: TranscriptUITestCase {
 
         let title = app.descendants(matching: .any).matching(identifier: "chat.title").firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 15)); title.tap()
+        let edit = app.buttons.matching(identifier: "assistant.card.about.edit").firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 3)); edit.tap()
         let purpose = app.descendants(matching: .any)
             .matching(identifier: "assistant.card.purpose").firstMatch
         XCTAssertTrue(purpose.waitForExistence(timeout: 3))
         purpose.tap()
         purpose.typeText(" Và lịch trình.")
-        let done = app.buttons.matching(identifier: "assistant.card.keyboard.done").firstMatch
-        if done.waitForExistence(timeout: 2) { done.tap() } else { app.swipeDown() }
+        closeAboutEditor(app)
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(identifier: "assistant.card.saved").firstMatch
             .waitForExistence(timeout: 3))
     }
 
     @MainActor
-    func testAssistantPersonalityExpandsAndSavesInTheCard() {
+    func testAssistantPersonalityOpensTheAboutEditorAndSaves() {
         let app = XCUIApplication()
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.chatEmpty.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
@@ -63,8 +68,7 @@ final class ChatInfoUITests: TranscriptUITestCase {
             .matching(identifier: "assistant.card.personality.field").firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 3))
         field.tap(); field.typeText("Điềm tĩnh")
-        let done = app.buttons.matching(identifier: "assistant.card.keyboard.done").firstMatch
-        if done.waitForExistence(timeout: 2) { done.tap() } else { app.swipeDown() }
+        closeAboutEditor(app)
         XCTAssertTrue(app.descendants(matching: .any)
             .matching(identifier: "assistant.card.saved").firstMatch
             .waitForExistence(timeout: 3))
@@ -110,10 +114,14 @@ final class ChatInfoUITests: TranscriptUITestCase {
                     withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
+    /// The About editor's Done (desktop `data-assistant-card-about-done`):
+    /// leaving the field and closing both save what was typed.
     @MainActor
-    private func leaveField(_ app: XCUIApplication) {
-        let done = app.buttons.matching(identifier: "assistant.card.keyboard.done").firstMatch
-        if done.waitForExistence(timeout: 2) { done.tap() } else { app.swipeDown() }
+    func closeAboutEditor(_ app: XCUIApplication) {
+        let done = app.buttons.matching(identifier: "assistant.card.about.done").firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 3), "the About editor has no Done")
+        done.tap()
+        XCTAssertTrue(waitFor(3) { !done.exists }, "the About editor did not close")
     }
 
     /// Another device changed "What you do" while it was being edited: the
@@ -123,25 +131,29 @@ final class ChatInfoUITests: TranscriptUITestCase {
     func testAPurposeChangedElsewhereShowsTheLatestAndDesktopsLine() {
         let app = openPersonaCard(language: "en", locale: "en_US", size: "UICTContentSizeCategoryL",
                                   dark: false, extra: ["-AtumScriptedPersonaElsewhere"])
+        let edit = app.buttons.matching(identifier: "assistant.card.about.edit").firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5)); edit.tap()
         let purpose = element(app, "assistant.card.purpose")
         XCTAssertTrue(purpose.waitForExistence(timeout: 5))
         purpose.tap()
         purpose.typeText(" And email.")
-        leaveField(app)
+        closeAboutEditor(app)
         let band = element(app, "assistant.card.persona-conflict")
         XCTAssertTrue(band.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["This field changed while you were editing. Showing the latest version."]
             .exists)
         XCTAssertFalse(app.buttons["Try again"].exists)
         XCTAssertFalse(element(app, "assistant.card.saved").exists)
-        XCTAssertEqual(purpose.value as? String, "Writes the weekly report.")
+        // The card's About reads the other device's latest text.
+        XCTAssertEqual(element(app, "assistant.card.about").label, "Writes the weekly report.")
         XCTAssertTrue(probeLines("persona-save.txt").isEmpty, "the stale purpose was written")
         keepScreenshot("w4-e4-persona-conflict-light", of: app)
     }
 
     /// A personality edit that meets the same newer definition is rebased on
     /// it: the other device's purpose stays, the personality saves, and the
-    /// quiet length hint reads under the footnote (dark, AX5).
+    /// quiet length hint reads under the main field in the About editor
+    /// (dark, AX5).
     @MainActor
     func testAPersonalityEditKeepsTheOtherDevicesPurposeInDarkAtAX5() {
         let app = openPersonaCard(language: "vi", locale: "vi_VN",
@@ -150,18 +162,18 @@ final class ChatInfoUITests: TranscriptUITestCase {
         let personality = app.buttons.matching(identifier: "assistant.card.personality").firstMatch
         for _ in 0..<10 where !(personality.exists && personality.isHittable) { scrollCardList(app) }
         XCTAssertTrue(personality.waitForExistence(timeout: 5)); personality.tap()
+        // The row opens the About editor on the personality, which takes
+        // focus by itself; tap only if it has not yet.
         let field = element(app, "assistant.card.personality.field")
         XCTAssertTrue(field.waitForExistence(timeout: 3))
-        // At AX5 the opened field can sit under the keyboard's edge: bring it
-        // into view and tap until it takes keyboard focus.
-        for _ in 0..<4 where !field.isHittable { scrollCardList(app) }
+        _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
         for _ in 0..<3 where !app.keyboards.firstMatch.exists {
             field.tap()
             _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
         }
         XCTAssertTrue(app.keyboards.firstMatch.exists, "the personality field never took focus")
         field.typeText(" Vui vẻ.")
-        leaveField(app)
+        closeAboutEditor(app)
         // "Saved" (in the header) and the conflict band (the group under it,
         // above the handle row) head the card. The list builds rows only once
         // they are on screen, so scroll back until the header and the handle
@@ -184,11 +196,18 @@ final class ChatInfoUITests: TranscriptUITestCase {
         XCTAssertTrue(who.contains("Calm.") && who.contains("Vui vẻ."), "\(who)")
         XCTAssertTrue(saves.first?.contains("Writes the weekly report.") == true, "the other field was reverted")
         XCTAssertFalse(saves.first?.contains("Plans and writes.") == true, "the other field was reverted")
+        // The length hint sits under the main field in the About editor.
+        let edit = app.buttons.matching(identifier: "assistant.card.about.edit").firstMatch
+        for _ in 0..<8 where !(edit.exists && edit.isHittable) { scrollCardList(app, back: true) }
+        XCTAssertTrue(edit.waitForExistence(timeout: 3)); edit.tap()
+        let keyboardDone = app.buttons.matching(identifier: "assistant.card.keyboard.done").firstMatch
+        if keyboardDone.waitForExistence(timeout: 3) { keyboardDone.tap() }
         let hint = element(app, "assistant.card.long-persona")
-        for _ in 0..<12 where !(hint.exists && hint.isHittable) { scrollCardList(app) }
-        XCTAssertTrue(hint.exists && hint.isHittable, "the length hint is not reachable at AX5")
+        XCTAssertTrue(hint.waitForExistence(timeout: 3) && hint.isHittable, "the length hint is not reachable at AX5")
         XCTAssertTrue(app.staticTexts["Trợ lý có thể chỉ đọc một phần hướng dẫn này."].exists)
         keepScreenshot("w4-e4-persona-long-dark-ax5", of: app)
+        closeAboutEditor(app)
+        XCTAssertEqual(probeLines("persona-save.txt").count, 1, "opening and closing the editor wrote")
     }
 
     @MainActor

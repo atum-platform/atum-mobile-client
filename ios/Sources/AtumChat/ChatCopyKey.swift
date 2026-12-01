@@ -172,6 +172,9 @@ public enum ChatCopyKey: String, CaseIterable, Sendable {
     case turnStopping = "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopping"
     case turnStopRefused = "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopRefused"
     case scheduledStopped = "shared.matrix-agent-status-copy.matrixAgentStatusCopy.stopped"
+    /// The disabled Stop's tooltip when no exact turn or scheduled run can be
+    /// named (`app.tsx` inline, copied into `mobileScreensCopy.cloud`).
+    case stopTargetUnavailable = "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopTargetUnavailable"
 
     // In-chat search (HC-6): desktop `chat-search-copy.ts`.
     case searchChat = "src.matrix.chat-search-copy.copies.search"

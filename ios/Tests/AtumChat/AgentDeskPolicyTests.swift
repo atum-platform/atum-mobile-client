@@ -14,6 +14,18 @@ final class AgentDeskPolicyTests: XCTestCase {
                                media: media ? ChatMedia(sourceHandle: "mxc://" + id, filename: id + ".pdf") : nil))
     }
 
+    /// Desktop `agent-desk.tsx`: a truncated routine list ends with
+    /// "+N more", or "More routines available" when the host gives no count.
+    func testMoreRoutinesFollowsTheHostsTruncationAndCount() {
+        XCTAssertNil(AgentDeskPolicy.moreRoutines(truncated: false, remaining: 3))
+        let counted = AgentDeskPolicy.moreRoutines(truncated: true, remaining: 3)
+        XCTAssertEqual(counted?.key, AgentDeskPolicy.moreRoutinesKey)
+        XCTAssertEqual(counted?.count, 3)
+        let uncounted = AgentDeskPolicy.moreRoutines(truncated: true, remaining: nil)
+        XCTAssertEqual(uncounted?.key, AgentDeskPolicy.moreRoutinesKey + ".n=null")
+        XCTAssertEqual(AgentDeskPolicy.moreRoutines(truncated: true, remaining: 0)?.count, 0)
+    }
+
     func testNowIsFreeWithoutTheWorkingFooter() {
         XCTAssertEqual(AgentDeskPolicy.now(rows: [row("a", sender: "@me:atum.test", own: true)]), .free)
     }

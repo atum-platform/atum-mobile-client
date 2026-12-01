@@ -15,3 +15,4 @@ the baseline for the lanes below.
 6. `fix/ui-shards-by-class` (`5735e9dc`). Selects hosted UI tests by class and adds bounded package-resolution retries. No conflicts.
 7. `feat/touch2-element-x` (`387cc461`, hosted run 46593043151). Adds swipe to reply, sender faces, an emoji picker and Reduce Motion handling. Git combined the gesture changes with READ1 in the message row.
 8. `feat/w4-ui-a-work-connections` (`e6af3237`, hosted run 46593619818). Resolved the picker conflict by keeping SMALL1 filters and W4-UI-A subtitles. Real Work models whose Macs are off remain visible and cannot be staged. The catalog test covers the combined rule.
+9. `feat/w4-ui-b-panel-hire-stop` (`af5a5e29`, hosted run 46593800351). Adds desk overflow, the updated bell list, hire copy, persona About and Stop hints. No conflicts.
