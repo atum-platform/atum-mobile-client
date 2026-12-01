@@ -174,4 +174,44 @@ final class ChatLookStateTests: XCTestCase {
         XCTAssertEqual(LookAppearance.dark.colorScheme, .dark)
         XCTAssertEqual(Color(lookHex: "not a colour"), .clear)
     }
+
+    /// r17 owner report: the app name in the panel header drew near-white on
+    /// Moon's light ground in Dark Mode. The name takes the ink of the scheme
+    /// the look scope sets (the ground's tone), whatever the window's scheme.
+    func testPanelHeaderNameDrawsTheGroundTonesInkInEitherWindowScheme() throws {
+        let atum = AtumVisualSystem(design: try LiveDesign())
+        func resolved(_ color: Color, window: ColorScheme) -> Color.Resolved {
+            var environment = EnvironmentValues()
+            environment.colorScheme = window
+            return color.resolve(in: environment)
+        }
+        func lightness(_ color: Color, window: ColorScheme) -> Float {
+            let rgb = resolved(color, window: window)
+            return 0.2126 * rgb.red + 0.7152 * rgb.green + 0.0722 * rgb.blue
+        }
+        for window in [ColorScheme.light, .dark] {
+            for tone in [LookAppearance.light, .dark] {
+                let name = ChatInfoHome.titleInk(atum, scheme: tone.colorScheme)
+                XCTAssertEqual(resolved(name, window: window),
+                               resolved(atum.color(.ink, scheme: tone.colorScheme), window: window),
+                               "the name is the \(tone) ground's ink in a \(window) window")
+                if tone == .light {
+                    XCTAssertLessThan(lightness(name, window: window), 0.5,
+                                      "a light ground's name stays dark in a \(window) window")
+                } else {
+                    XCTAssertGreaterThan(lightness(name, window: window), 0.5,
+                                         "a dark ground's name stays light in a \(window) window")
+                }
+            }
+        }
+        // The header keeps the explicit style: an uncoloured name falls back
+        // to the window's primary inside the List's cell.
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("App/Chat/Views/ChatInfoSheet.swift"), encoding: .utf8)
+        let title = try XCTUnwrap(source.range(of: "Text(verbatim: info.title)"))
+        let styled = source[title.upperBound...].prefix(200)
+        XCTAssertTrue(styled.contains(".foregroundStyle(Self.titleInk(atum, scheme: scheme))"),
+                      "the header's name carries the look-aware ink")
+    }
 }
