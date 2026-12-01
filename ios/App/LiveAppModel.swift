@@ -2936,15 +2936,15 @@ final class LiveAppModel {
             refreshAfterSecondConflict: false,
             isCurrent: current, fetch: { try await client.managedModels(agentPrincipal: agent.principal) },
             isSelectionCurrent: selectionIsCurrent
-        ) { fence, id in
+        ) { fence, id, isCurrent in
             let write = try ManagedModelWrite(requestId: id, snapshot: fence, model: model, effort: effort)
             if let work {
                 return try await client.writeManagedModelEffort(
                     agentPrincipal: agent.principal, value: write, work: work,
-                    isCurrent: { current() && selectionIsCurrent() }
+                    isCurrent: isCurrent
                 )
             }
-            return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write)
+            return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write, isCurrent: isCurrent)
         }
         switch result {
         case let .saved(value):
@@ -3127,11 +3127,12 @@ final class LiveAppModel {
         let result = await saveAssistantDestinationChoice(roomID: roomID, snapshot: snapshot,
                                                           choice: .destination(destination, model: model, effort: effort),
                                                           requestID: requestID) {
-            client, principal, fence, id, _ in
+            client, principal, fence, id, isCurrent in
             let write = try ManagedModelDestinationWrite(
                 requestId: id, snapshot: fence, destination: destination, model: model, effort: effort
             )
-            return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write)
+            return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write,
+                                                                 isCurrent: isCurrent)
         }
         switch result {
         case let .saved(value): return .saved(value)
@@ -3253,10 +3254,8 @@ final class LiveAppModel {
             from: snapshot, choice: choice, requestID: requestID, refreshAfterSecondConflict: true,
             isCurrent: current, fetch: { try await client.managedModelDestinations(agentPrincipal: agent.principal) },
             isSelectionCurrent: isSelectionCurrent, revalidate: revalidate
-        ) { fence, id in
-            try await write(client, agent.principal, fence, id) {
-                current() && isSelectionCurrent()
-            }
+        ) { fence, id, isCurrent in
+            try await write(client, agent.principal, fence, id, isCurrent)
         }
         if case .saved = result {
             let affectsCloudRoute: Bool = switch choice {

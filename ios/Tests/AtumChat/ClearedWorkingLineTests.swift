@@ -29,4 +29,33 @@ final class ClearedWorkingLineTests: XCTestCase {
             XCTAssertFalse(ClearedWorkingLine.matches(json: json, originalSender: "cloud"))
         }
     }
+
+    func testRosterPreviewSkipsOnlyConfirmedClearedWorkingLines() {
+        let agent = "@assistant:atum.test"
+        let answer = RowPreview.LatestEvent(text: "Here is the plan", content: .text("Here is the plan"),
+                                            senderID: agent, senderName: "Atum", timestamp: 1)
+        let empty = RowPreview.LatestEvent(content: .text(" \n"), senderID: agent, timestamp: 2)
+        let first = RowPreview.LatestEvent(content: .redacted, senderID: agent, timestamp: 3)
+        let latest = RowPreview.LatestEvent(content: .redacted, senderID: agent, timestamp: 4)
+        let turnEnded = #"{"unsigned":{"redacted_because":{"sender":"@assistant:atum.test","content":{"reason":"Turn ended"}}}}"#
+        let anotherSender = turnEnded.replacingOccurrences(of: agent, with: "@other:atum.test")
+        let manual = turnEnded.replacingOccurrences(of: "Turn ended", with: "Mistake")
+        let previousAnswer = RowPreview.LatestEvent.Candidate(preview: answer, redactedJSON: nil)
+        let emptyMessage = RowPreview.LatestEvent.Candidate(preview: empty, redactedJSON: nil)
+        let firstClear = RowPreview.LatestEvent.Candidate(preview: first, redactedJSON: turnEnded)
+        let lastClear = RowPreview.LatestEvent.Candidate(preview: latest, redactedJSON: turnEnded)
+
+        let restored = latest.replacingClearedWorkingLine(in: [previousAnswer, emptyMessage, firstClear, lastClear])
+        XCTAssertEqual(restored, answer)
+        XCTAssertEqual(latest.replacingClearedWorkingLine(in: [lastClear]).content, .none)
+
+        for json in [manual, anotherSender, nil] {
+            let deleted = RowPreview.LatestEvent.Candidate(preview: latest, redactedJSON: json)
+            XCTAssertEqual(latest.replacingClearedWorkingLine(in: [previousAnswer, deleted]).content, .redacted)
+        }
+        XCTAssertEqual(latest.replacingClearedWorkingLine(in: [previousAnswer, firstClear]).content, .redacted)
+        let previousDeletion = RowPreview.LatestEvent.Candidate(preview: first, redactedJSON: manual)
+        XCTAssertEqual(latest.replacingClearedWorkingLine(in: [previousAnswer, previousDeletion, lastClear]).content,
+                       .redacted)
+    }
 }

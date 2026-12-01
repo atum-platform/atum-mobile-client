@@ -6,7 +6,9 @@
 
 The offer and destination states fence reads by adopted writes and retain the highest revision observed. Picks bind to the current account, agent and latest intent for that state. A write retries the owner's pick once after an explicit `revision_conflict` or `policy_changed`, using a fresh request ID and the refreshed snapshot's revision and digest. The destination path reads back after a second fence conflict, as on desktop. The offer path retains the snapshot used for its retry. Other refusals end the attempt immediately. Model writes have a route-specific error decoder so the rest of the domain API keeps its closed error envelope.
 
-The package tests exercise the provider-shaped policy and revision conflicts, changed request ID and digest, the final destination readback, an unrelated refusal, a pre-write response with the same revision, an older revision, and a superseded pick.
+The r17 port already covers the conflict readback and the retry. This follow-up passes the same account, selection and latest-intent check through to transport dispatch for the offer, destination and subscription routes. This mirrors the desktop's `current()` checks at `apps/desktop/electron/matrix/cloud-model-choice.ts:485–513` and `model-destinations.ts:1056–1075` on `a43bea60`. A newer pick can supersede a retry while the older request waits for authorization. Work saves keep their own retry and reconcile path in `ios/Sources/AtumNativeAPI/PhoneModelPickerWorkSelection.swift`.
+
+The package tests cover changed revision or policy, refreshed request IDs, final readback, unrelated refusals, older reads, and a retry superseded during authorization.
 
 ## Roster previews
 
@@ -14,17 +16,23 @@ The package tests exercise the provider-shaped policy and revision conflicts, ch
 
 `LiveMatrixSession` checks the cached Matrix timeline when the roster's event is redacted. The [pinned Matrix SDK listener](https://github.com/matrix-org/matrix-rust-sdk/blob/97a1589b70bd122c1d66e0d68ea008d8554076a5/bindings/matrix-sdk-ffi/src/timeline/mod.rs#L313-L331) supplies the current items in its initial reset. The phone uses the same raw redaction predicate as the transcript, walks back through the recent cache, and takes the prior preview with its sender and timestamp. A confirmed cleared line with no older candidate in the cache gives an empty preview. Ordinary deletes retain the deletion placeholder. The SDK read does not paginate or write receipts. Watch is absent on iPhone.
 
-`S2StateTests.testRosterPreviewSkipsOnlyConfirmedClearedWorkingLines` covers consecutive clears, the previous answer and its metadata, missing history, normal deletion and an unrelated redacter. `S1MatrixUITests.testRoster` exercises the scripted roster surface.
+The SwiftPM `ClearedWorkingLineTests` now exercises the same `RowPreview.LatestEvent` selection used by the live roster. It covers consecutive clears, empty messages, the previous answer and its metadata, missing history, normal deletion and redaction by another sender. The cache lookback counts up to 60 events as desktop does at `apps/desktop/src/matrix/room-preview.ts:19,191–196` on `a43bea60`. SDK date dividers and read markers do not consume those slots.
 
 ## Wallet projection 1.4
 
 Platform #910 and migration `0522_hermes_live_balance.sql` define live balance in `docs/operations/wallet-live-balance.md:48–81`. The Shell validates the pair in `apps/shell/src/lib/matrix-wallet.ts:67–75`. The existing iPhone equivalents were `WalletResponse`, `NativeDomainClient.wallet()`, the product balance display and `LiveAppModel.freshWalletAvailable` for purchase checks.
 
-The decoder accepts the legacy five-balance-key payload and the 1.4 payload. The new fields must be present together, both null or both valid safe integers, with the spendable value equal to the clamped remainder. The wallet read sends `X-Atum-Wallet-Projection: 1.4`. The product balance prefers spendable and falls back to available ledger balance when the projection is absent. Purchase affordability still reads the ledger, and StoreKit supplies the localized price. The product balance presents a single amount.
+The decoder accepts the legacy five-balance-key payload and the 1.4 payload. It ignores additive fields at the wallet, balance and allowance levels, including the extra principal in the historical provider's reject fixture. Known keys retain their type, nullability and ledger validation. The live fields must arrive together, both null or both valid safe integers, with the spendable value equal to the clamped remainder. The wallet read sends `X-Atum-Wallet-Projection: 1.4`. The product balance prefers spendable and falls back to available ledger balance when the projection is absent. Purchase affordability reads the ledger. Top-up offers present the combined Proton total and StoreKit's localized price.
 
-The package tests cover legacy and null fallback, a spendable zero, a reduced balance alongside its unchanged ledger amount, malformed projections, and the header on the wallet route only.
+The package tests cover legacy and null fallback, a spendable zero, a reduced balance alongside the ledger amount, malformed projections, unknown keys at each level, and the header on the wallet route only.
 
-## Verification
+## r17 follow-up verification
+
+- The SwiftPM runs use `/Volumes/AtumTestFlight/w4-b-spm/build`. Initial runs stalled during module scanning or compiler file I/O. The retry uses the native engine, one job, disabled indexing, and a temporary compiler module cache. Package results are pending at this checkpoint.
+- The edited app files passed `swiftc -parse`. `python3 -m unittest tests.test_ios_project_sources` passed all six checks.
+- The hosted app build and live Matrix and wallet verification remain with the assembly lane. The local verification uses SwiftPM.
+
+## Prior port verification
 
 The verification batch used the shared build lock, two build jobs, the shared package clones and one iPhone 17 simulator running iOS 27. Logs and result bundles are under `/Volumes/AtumTestFlight/dd-w4-data-parity/`.
 

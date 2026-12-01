@@ -624,13 +624,13 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         XCTAssertEqual(PhoneModelPickerProjection.settledDestinationPick(tap, destination: receipt), tap.selecting(true))
 
         let first = await state.save(from: before, choice: choice, requestID: id,
-                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { before }) { _, _ in
+                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { before }) { _, _, _ in
             throw NativeDomainClientFailure.transportUnavailable
         }
         guard case .failed = first else { return XCTFail("Expected a lost response") }
         let latest = try await state.read(isCurrent: { true }) { held }
         let retry = await state.save(from: latest, choice: choice, requestID: ModelWriteRequests<NativeID>.freshID(),
-                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { held }) { fence, key in
+                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { held }) { fence, key, _ in
             XCTAssertEqual(fence, before)
             XCTAssertEqual(key, id)
             return receipt

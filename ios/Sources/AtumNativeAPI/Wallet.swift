@@ -4,8 +4,7 @@ public struct WalletResponse: Decodable, Equatable, Sendable {
     public struct Balances: Decodable, Equatable, Sendable {
         public let available, paid, earned, promo, held: Int64
         public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["available", "paid", "earned", "promo", "held"])
+            let c = try decoder.openFields()
             available = try c.integer("available"); paid = try c.integer("paid")
             earned = try c.integer("earned"); promo = try c.integer("promo"); held = try c.integer("held")
             guard available == paid + earned + promo else { throw ContractViolation.invariant }
@@ -19,8 +18,7 @@ public struct WalletResponse: Decodable, Equatable, Sendable {
         public let amount: Int64
         public let grantedAt: NativeTimestamp?
         public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["kind", "state", "amount", "grantedAt"])
+            let c = try decoder.openFields()
             kind = try c.value("kind"); state = try c.value("state")
             amount = try c.integer("amount", minimum: 1); grantedAt = try c.nullable("grantedAt")
         }
@@ -33,9 +31,8 @@ public struct WalletResponse: Decodable, Equatable, Sendable {
     /// Domain metadata only. It is never purchase-path authorization.
     public let checkoutOpen: Bool
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["unit", "balances", "allowance", "checkoutOpen",
-                      "spendableMicroProtons", "unbilledMicroProtons"])
+        // Wallet projections may add fields. Keep validating the fields we use.
+        let c = try decoder.openFields()
         guard try c.value("unit", as: String.self) == "micro_proton" else { throw ContractViolation.invalidValue }
         balances = try c.value("balances"); allowance = try c.nullable("allowance")
         checkoutOpen = try c.value("checkoutOpen")
