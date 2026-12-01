@@ -158,6 +158,8 @@ public enum ChatCopyKey: String, CaseIterable, Sendable {
     case appBotNoticeAndyLeaving = "src.matrix.mobile-copy.mobileChatCopy.appBot.notice.andy_leaving"
     case appBotStart = "shared.matrix-app-chat-copy.matrixAppChatCopy.startBot"
     case appBotOpen = "shared.matrix-app-chat-copy.matrixAppChatCopy.openBot"
+    /// The app chat's "+" (desktop's app-DM composer menu trigger).
+    case appBotActions = "shared.matrix-app-chat-copy.matrixAppChatCopy.actions"
     case appBotFillIn = "src.matrix.mobile-copy.mobileChatCopy.appBot.fillIn"
     case appBotContinueTitle = "src.matrix.mobile-copy.mobileChatCopy.appBot.continueOnMac.title"
     case appBotContinueSetupBody = "src.matrix.mobile-copy.mobileChatCopy.appBot.continueOnMac.setupBody"

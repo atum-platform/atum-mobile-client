@@ -39,10 +39,6 @@ public enum AppOnboardingPolicy {
         return !slug.isEmpty && !id.isEmpty && !commerceRouteIDs.contains(id)
     }
 
-    public static func allowsComposerRoute(slug: String, routeID: String) -> Bool {
-        slug == "moon" && routeID == "readings"
-    }
-
     /// Whether the intake the provider reports may be shown or accepted. Moon
     /// and Andy pin the exact schema their copy was written for; any other app
     /// takes the schema the provider declares, which `AppIntakeStatus` has

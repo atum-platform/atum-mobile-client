@@ -127,14 +127,14 @@ final class ComposerRulesTests: XCTestCase {
 
     func testEveryChatKindHasAPlusExceptAnAppWithoutAnActionAndWhileEditing() {
         for kind in [RoomKind.person, .group, .assistant] {
-            XCTAssertTrue(ComposerRules.showsAddButton(kind: kind, isEditing: false, hasAppComposerAction: false),
+            XCTAssertTrue(ComposerRules.showsAddButton(kind: kind, isEditing: false, hasAppComposerActions: false),
                           "\(kind)")
-            XCTAssertFalse(ComposerRules.showsAddButton(kind: kind, isEditing: true, hasAppComposerAction: false),
+            XCTAssertFalse(ComposerRules.showsAddButton(kind: kind, isEditing: true, hasAppComposerActions: false),
                            "editing hides + in \(kind)")
         }
-        XCTAssertTrue(ComposerRules.showsAddButton(kind: .appBot, isEditing: false, hasAppComposerAction: true))
-        XCTAssertFalse(ComposerRules.showsAddButton(kind: .appBot, isEditing: false, hasAppComposerAction: false))
-        XCTAssertFalse(ComposerRules.showsAddButton(kind: .appBot, isEditing: true, hasAppComposerAction: true))
+        XCTAssertTrue(ComposerRules.showsAddButton(kind: .appBot, isEditing: false, hasAppComposerActions: true))
+        XCTAssertFalse(ComposerRules.showsAddButton(kind: .appBot, isEditing: false, hasAppComposerActions: false))
+        XCTAssertFalse(ComposerRules.showsAddButton(kind: .appBot, isEditing: true, hasAppComposerActions: true))
     }
 
     func testOnlyAppBotsKeepTheirMenuFreeOfFileEntries() {
