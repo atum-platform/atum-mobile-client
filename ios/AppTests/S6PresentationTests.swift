@@ -57,6 +57,13 @@ final class S6PresentationTests: XCTestCase {
         XCTAssertEqual(ChatRowText.delivery(.seen(readerCount: 1), kind: .assistant, copy: copy), copy.text(.seen))
         XCTAssertEqual(ChatRowText.delivery(.seen(readerCount: 2), kind: .group, copy: copy),
                        copy.text(.seenBy, .number(2)))
+        // Desktop's faces say "Seen" only in an assistant's chat (`room.assistant`) and
+        // "Seen by N" everywhere else, a person's and an app's chat included; the row says
+        // it the same way as its faces (`ReaderAvatarMarks`).
+        XCTAssertEqual(ChatRowText.delivery(.seen(readerCount: 1), kind: .person, copy: copy),
+                       copy.text(.seenBy, .number(1)))
+        XCTAssertEqual(ChatRowText.delivery(.seen(readerCount: 1), kind: .appBot, copy: copy),
+                       copy.text(.seenBy, .number(1)))
 
         let item = ChatItem(id: "q", kind: .message, sender: "@me:atum.test", isOwn: true, body: "Hi")
         let settled = Projection.rows([item], context: RoomContext(kind: .person, ownUserID: "@me:atum.test"),

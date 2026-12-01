@@ -3,7 +3,7 @@ import Foundation
 /// The small mark under one of my messages (B7). Every case is declared in
 /// S0 so row views switch over the full set; the S1a projection emits only
 /// `none`, `sending` and `failed`, and the S1 projection
-/// (`ProjectionOptions.marksSentAndSeen`) adds `seen`.
+/// (`ProjectionOptions.marksSeen`) adds `seen`.
 ///
 /// One read signal (desktop #89, owner 2026-11-19): a settled message nobody
 /// has read yet carries no mark, just its time, as in any messaging app; the
@@ -17,9 +17,10 @@ public enum DeliveryMark: Equatable, Hashable, Sendable {
     /// "Xóa" (B8). Whether the failure is recoverable picks the retry call,
     /// not the mark: `Delivery.retry(for:)` reads it from `ChatItem.delivery`.
     case failed
-    /// "Đã xem" once another member's receipt sits on this item or a later
-    /// one. `readerCount` is how many other members have read it; groups show
-    /// "Đã xem · N", other rooms ignore the number.
+    /// The readers' faces once another member's public receipt sits on this
+    /// very item (desktop `readBy`). `readerCount` is how many other members
+    /// that is; as desktop's `aria-label`, my assistant's chat says "Đã xem"
+    /// and every other room "Đã xem · N" (a person's chat and an app's too).
     case seen(readerCount: Int)
 }
 
