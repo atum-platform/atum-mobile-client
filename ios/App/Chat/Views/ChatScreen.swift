@@ -148,10 +148,6 @@ struct ChatScreen: View {
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
                        availability: transcriptAvailability)
             .modifier(ChatLookScope(look: look))
-            // Polish P3: while the message menu is up, the finger that opened
-            // it may slide on to an action (`MessageMenuModifier`); the
-            // transcript under the dimmed chat must not scroll meanwhile.
-            .scrollDisabled(presenter.actionsOverlay != nil)
             .overlay {
                 Group {
                 if Self.isEmptyChat(rows: store.snapshot.rows, pagination: store.pagination) {

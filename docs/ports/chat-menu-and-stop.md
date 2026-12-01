@@ -4,6 +4,11 @@ Two high-severity findings of the phone design review (A1 message actions, C1
 composer Stop), fixed against the Atum style bible (`packages/atum-kit/STYLE.md`
 §10–§11) and the desktop chat.
 
+> **Superseded by TOUCH1 (1 Dec 2026).** The long-press menu is now a system
+> sheet with Element X's hold behaviour. The overlay, the lifted copy and
+> `MessageMenuLayout` described under A1 are deleted. See
+> `docs/plans/touch1-element-x-gestures.md`. The C1 section below still applies.
+
 ## A1: the long-press overlay
 
 The overlay ghosted (the pressed bubble stayed visible under its lifted copy, so

@@ -6,20 +6,21 @@ import XCTest
 /// runs this once per appearance): the message-actions overlay, opened by a
 /// long press, and the attach sheet, opened by the composer's +.
 final class KitBoardCaptureUITests: WS3UITestCase {
-    /// A long press opens the Kit overlay: the reaction capsule, the message
-    /// and the short menu with the exported words; a tap outside closes it.
+    /// A long press opens the actions sheet (TOUCH1): the message, the
+    /// reaction row and the items with the exported words; a tap outside
+    /// closes it.
     @MainActor
     func testMessageActionsOverlay() {
         let app = launchChat(.chatPeople)
         openMenu(app, text: "Nhớ mang cuốn sách")
         let reply = menuButton(app, "Trả lời")
-        XCTAssertTrue(reply.waitForExistence(timeout: 5), "the overlay did not open")
-        XCTAssertTrue(paletteButton(app, "👍").exists, "the reaction capsule")
+        XCTAssertTrue(reply.waitForExistence(timeout: 5), "the sheet did not open")
+        XCTAssertTrue(paletteButton(app, "👍").exists, "the reaction row")
         XCTAssertTrue(menuButton(app, "Sao chép").exists)
         Thread.sleep(forTimeInterval: 1)
         keepScreenshot("kit-message-actions", of: app)
-        // Outside the incoming message's stack (left-aligned, at most 352 pt).
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        // TOUCH1: on the dimmed chat above the half-height sheet.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
         waitForAbsence(reply)
     }
 
