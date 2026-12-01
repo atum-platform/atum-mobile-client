@@ -117,6 +117,9 @@ struct ChatScreen: View {
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
     @State private var composerModelPresented = false
+    /// PET-SEAT: the composer's measured drop from its top to its glass,
+    /// where the companion's feet stand.
+    @State private var composerSurfaceInset: CGFloat = 0
     @State private var addPeoplePresented = false
     @State private var agentScreenPresented = false
     /// HC-6: the chat's own search (desktop header search).
@@ -477,7 +480,8 @@ struct ChatScreen: View {
                    conversationChat == nil, firstRunContext == nil {
                     AgentPetStage(roomID: store.roomID, design: design, away: covered,
                                   working: !store.typingNames.isEmpty,
-                                  activity: store.snapshot.rows.count &* 31 &+ store.draft.count)
+                                  activity: store.snapshot.rows.count &* 31 &+ store.draft.count,
+                                  floorDrop: composerSurfaceInset)
                 }
                 composer(modelVisible: !covered)
             }
@@ -500,7 +504,8 @@ struct ChatScreen: View {
                             modelPickerPresented: $composerModelPresented,
                             turnStopActions: turnStop,
                             placeholder: thread?.composerPlaceholder,
-                            voiceNotes: thread == nil ? voiceNotes : nil)
+                            voiceNotes: thread == nil ? voiceNotes : nil,
+                            surfaceInset: $composerSurfaceInset)
     }
 
     /// Add people (a new conversation with the larger group; not on a read-only
