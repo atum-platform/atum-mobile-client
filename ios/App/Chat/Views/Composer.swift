@@ -153,6 +153,11 @@ struct ChatComposer: View {
             guard let refusal else { return }
             AccessibilityNotification.Announcement(ComposerDictationCopy.refusal(design, refusal)).post()
         }
+        .background {
+            // The phase reader must survive the switch from the pill to the ledge.
+            // A Group background follows its active child and resets the phase on removal.
+            if let engine = store.voiceNoteEngine { VoiceNotePhaseReader(engine: engine, phase: $voicePhase) }
+        }
         .background { SendFailureHaptic(store: store, haptics: haptics) }
         .chatHaptics(haptics)
         .photosPicker(
@@ -186,19 +191,14 @@ struct ChatComposer: View {
     /// its place while a note is being recorded, reviewed or sent.
     /// Admission is resolved once here per render (it has no side effects);
     /// the engine itself is made by the Record action.
-    private var composerSurface: some View {
+    @ViewBuilder private var composerSurface: some View {
         let voiceAvailable = voiceNotes?.available(store) ?? false
-        return Group {
-            if let engine = store.voiceNoteEngine, VoiceNotePresentation.ledge(voicePhase, available: true).isShown {
-                VoiceNoteLedgeView(engine: engine, design: design, available: voiceAvailable,
-                                   circle: circle, target: target, radius: pillRadius,
-                                   sent: { haptics.sent() })
-            } else {
-                pill(voiceStart: showsVoiceNoteStart(available: voiceAvailable))
-            }
-        }
-        .background {
-            if let engine = store.voiceNoteEngine { VoiceNotePhaseReader(engine: engine, phase: $voicePhase) }
+        if let engine = store.voiceNoteEngine, VoiceNotePresentation.ledge(voicePhase, available: true).isShown {
+            VoiceNoteLedgeView(engine: engine, design: design, available: voiceAvailable,
+                               circle: circle, target: target, radius: pillRadius,
+                               sent: { haptics.sent() })
+        } else {
+            pill(voiceStart: showsVoiceNoteStart(available: voiceAvailable))
         }
     }
 

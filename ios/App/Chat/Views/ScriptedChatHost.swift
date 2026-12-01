@@ -306,6 +306,14 @@ struct ScriptedChatHost: View {
                                             }
                                             scriptedModels = Self.models(model: model, effort: effort,
                                                                           revision: Self.nextCloudRevision(after: scriptedModels.revision))
+                                            // The server's destination read projects the same saved Atum choice.
+                                            scriptedModelDestinations = Self.modelDestinations(
+                                                updating: scriptedModelDestinations,
+                                                destination: try! ManagedModelDestinationID("cloud"),
+                                                model: model,
+                                                revision: Int(scriptedModelDestinations.revision) + 1,
+                                                effort: effort
+                                            )
                                             UITestProbe.append(
                                                 "saved \(model) \(scriptedModels.revision) \(effort.rawValue)",
                                                 to: "model-choice.txt"
@@ -767,12 +775,16 @@ struct ScriptedChatHost: View {
     }
 
     private static func modelDestinations(
+        updating current: ManagedModelDestinationSnapshot? = nil,
         destination changed: ManagedModelDestinationID? = nil,
         model changedModel: String? = nil,
         revision: Int = 3,
         effort: ManagedModelEffort = .medium
     ) -> ManagedModelDestinationSnapshot {
-        var choices: [[String: Any]] = [
+        var choices: [[String: Any]] = current?.choices.map { choice in
+            ["destination": choice.destination.rawValue, "source": choice.source.rawValue,
+             "model": choice.model, "effort": choice.effort]
+        } ?? [
             ["destination": "cloud", "source": "atum",
              "model": ManagedModelLineup.defaultAlias, "effort": "medium"],
             ["destination": "mac:mini-b", "source": "atum",

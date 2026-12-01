@@ -163,3 +163,9 @@ remains in the hosted quarantine. The selector resolves to the current test.
 ## 2026-12-01 hosted UI shard 2 follow-up
 
 - Updated Gigi’s test to verify the chat-column bounds and composer access despite transparent sprite padding, revealed picker rows between both bars and cleared staging via the saved ChatGPT row, and scrolled to the PDF before verifying that Back cancels its scripted download. The UI tests type-checked against the iPhone Simulator SDK; the focused simulator run was deferred to hosted CI with 1.38 GiB of swap free and no booted phone.
+
+## 2026-12-01 hosted UI shards 0 and 1 follow-up
+
+- Shard 0 reached Save in both assistant-card tests. The scripted offer write left the cloud destination on Luna, so the card read back stale data. The debug fixture now updates the destination projection alongside the offer. The tests check T3's staged selection, Save, the single write, and the selected model on reopening.
+- Shard 1 stalled just after Record. Changing branches of the SwiftUI `Group` removed the phase reader, whose disappearance reset the phase and switched the branch again. Attaching the reader to the persistent composer stack preserves the controls, meter cadence, and layout. A focused SwiftUI reproduction hit eight removals before its safety limit with the original placement and zero with the fix. The tests now accept a valid recording clock past zero, including when a hosted query misses the first second. [SwiftUI Group](https://developer.apple.com/documentation/swiftui/group)
+- Both updated UI test files type-checked against the iPhone Simulator SDK with an `AtumChat` module from current sources. The changed app sources parsed, all six `tests.test_ios_project_sources` tests passed, and `git diff --check` passed. Simulator execution remains with hosted CI because the local machine had about 1.3 GiB of swap free and no booted simulator.

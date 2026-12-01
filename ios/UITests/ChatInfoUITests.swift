@@ -233,6 +233,7 @@ final class ChatInfoUITests: TranscriptUITestCase {
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.chatEmpty.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+            + probeArguments
         app.launch()
 
         let title = app.descendants(matching: .any).matching(identifier: "chat.title").firstMatch
@@ -246,12 +247,17 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // The sheet can take over 3 s to present on a hosted runner (#44 shard 2,
         // `86228cb`, 12 Nov); every first-row wait after opening it is 10 s.
         XCTAssertTrue(hard.waitForExistence(timeout: 10))
-        // T3: the tap stages the model (checked, not yet Current); Save writes it
-        // and the page closes on the saved choice.
+        let confirm = app.buttons["phone.model.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.label, "Xong")
+
         hard.tap()
         XCTAssertTrue(waitFor(3) { hard.isSelected })
         XCTAssertNotEqual(hard.value as? String, "Đang dùng", "staged is not saved")
-        app.buttons.matching(identifier: "phone.model.confirm").firstMatch.tap()
+        XCTAssertEqual(confirm.label, "Lưu")
+        XCTAssertTrue(probeLines("model-choice.txt").isEmpty, "staging must not write a model")
+        confirm.tap()
+        XCTAssertTrue(hard.waitForNonExistence(timeout: 10), "Save closes the picker")
         // A hosted runner can take seconds to land the write (#46 shard 2, `9d63d30`, 12 Nov).
         XCTAssertTrue(waitFor(10) { model.exists && model.label.contains("GPT-6.1 Terra") },
                       "card: \(model.label)")
@@ -266,6 +272,7 @@ final class ChatInfoUITests: TranscriptUITestCase {
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.chatEmpty.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+            + probeArguments
         app.launch()
 
         let title = app.descendants(matching: .any).matching(identifier: "chat.title").firstMatch
@@ -276,12 +283,25 @@ final class ChatInfoUITests: TranscriptUITestCase {
 
         let current = app.buttons.matching(identifier: "phone.model.row.nguyet-thuc").firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 10))
+        XCTAssertTrue(current.isSelected)
         XCTAssertEqual(current.value as? String, "Đang dùng")
         let hard = app.buttons.matching(identifier: "phone.model.row.nhat-thuc").firstMatch
-        XCTAssertTrue(hard.exists); hard.tap()
-        app.buttons.matching(identifier: "phone.model.confirm").firstMatch.tap()
+        XCTAssertTrue(hard.exists)
+        XCTAssertFalse(hard.isSelected)
+        hard.tap()
+        let confirm = app.buttons["phone.model.confirm"]
+        XCTAssertTrue(waitFor(3) { confirm.label == "Lưu" })
+        confirm.tap()
+        XCTAssertTrue(hard.waitForNonExistence(timeout: 10), "Save closes the picker")
+        XCTAssertEqual(probeLines("model-choice.txt").map(\.text), ["saved nhat-thuc 2 medium"])
         XCTAssertTrue(waitFor(10) { model.exists && model.label.contains("GPT-6.1 Terra") },
                       "card: \(model.label)")
+
+        model.tap()
+        XCTAssertTrue(hard.waitForExistence(timeout: 10))
+        XCTAssertTrue(hard.isSelected)
+        XCTAssertEqual(hard.value as? String, "Đang dùng")
+        XCTAssertFalse(current.isSelected)
     }
 
     /// Retains the second workflow selector while asserting the approved Kit

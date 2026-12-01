@@ -31,19 +31,30 @@ final class VoiceNoteUITests: TranscriptUITestCase {
         return app
     }
 
-    /// Record about a second, then Stop, and wait for review's Send.
+    /// Record at least a second, then Stop, and wait for review's Send.
     @MainActor
     private func recordANote(_ app: XCUIApplication) -> XCUIElement {
         let record = element(app, AccessibilityID.voiceNoteStart)
         XCTAssertTrue(record.waitForExistence(timeout: 15), boundedHierarchy(app))
         record.tap()
-        let time = element(app, AccessibilityID.voiceNoteTime)
-        XCTAssertTrue(time.waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertTrue(waitFor(5) { time.label == "0:01" }, "the elapsed time runs: \(time.label)")
+        recordingClock(app)
         element(app, AccessibilityID.voiceNoteStop).tap()
         let send = element(app, AccessibilityID.voiceNoteSend)
         XCTAssertTrue(send.waitForExistence(timeout: 10), boundedHierarchy(app))
         return send
+    }
+
+    @MainActor
+    @discardableResult
+    private func recordingClock(_ app: XCUIApplication) -> XCUIElement {
+        let time = element(app, AccessibilityID.voiceNoteTime)
+        XCTAssertTrue(time.waitForExistence(timeout: 5), boundedHierarchy(app))
+        // Each accessibility query can take more than one tick on a hosted simulator.
+        XCTAssertTrue(waitFor(5) {
+            let label = time.label
+            return label != "0:00" && label.wholeMatch(of: /[0-9]+:[0-5][0-9]/) != nil
+        }, "the elapsed time runs: \(time.label)")
+        return time
     }
 
     @MainActor
@@ -87,9 +98,7 @@ final class VoiceNoteUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, AccessibilityID.composerSend).exists, "the ledge replaces the composer row")
         XCTAssertEqual(stop.label, "Stop recording")
         XCTAssertEqual(discard.label, "Discard voice note")
-        let time = element(app, AccessibilityID.voiceNoteTime)
-        XCTAssertTrue(time.waitForExistence(timeout: 3))
-        XCTAssertTrue(waitFor(5) { time.label == "0:01" }, "the elapsed time runs: \(time.label)")
+        let time = recordingClock(app)
         XCTAssertLessThan(discard.frame.maxX, time.frame.minX)
         XCTAssertLessThan(time.frame.maxX, stop.frame.minX)
         keepScreenshot("r17-vn2-recording", of: app)
@@ -123,15 +132,7 @@ final class VoiceNoteUITests: TranscriptUITestCase {
     @MainActor
     func testReviewSendSendsTheNoteAndClearsTheLedge() {
         let app = launch(.chatPeople)
-        let record = element(app, AccessibilityID.voiceNoteStart)
-        XCTAssertTrue(record.waitForExistence(timeout: 15), boundedHierarchy(app))
-        record.tap()
-        let time = element(app, AccessibilityID.voiceNoteTime)
-        XCTAssertTrue(time.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitFor(5) { time.label == "0:01" })
-        element(app, AccessibilityID.voiceNoteStop).tap()
-        let send = element(app, AccessibilityID.voiceNoteSend)
-        XCTAssertTrue(send.waitForExistence(timeout: 10), boundedHierarchy(app))
+        let send = recordANote(app)
         send.tap()
         XCTAssertTrue(element(app, AccessibilityID.voiceNoteLedge).waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitFor(3) { self.probeLines("voice-note.txt").last?.text == "sent true none" })
