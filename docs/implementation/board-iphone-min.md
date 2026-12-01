@@ -1,7 +1,7 @@
 # Company board on iPhone, first slice
 
 **Status: built on `feat/board-iphone-min` (draft PR #132), review round 2 fixes
-committed. Not compiled with Xcode, not on a device, not live.** The package layer
+and the CI fix round committed. Not compiled with Xcode, not on a device, not live.** The package layer
 passes its unit tests on this Mac at the package's macOS 13 target; the App target was
 type-checked with stand-in modules. The coordinator builds, runs the app tests and
 takes screenshots on the Mac mini (commands at the end).
@@ -170,6 +170,39 @@ xcrun swiftc -sdk "$SDK" -target $T -swift-version 5 -enable-testing -module-nam
   -o $O/BoardTests.xctest/Contents/MacOS/BoardTests \
   ios/Tests/CompanyBoard*.swift ios/Tests/OwnerTimeZoneTests.swift ios/Tests/PhoneRegistryTransportTests.swift
 xcrun xctest $O/BoardTests.xctest
+```
+
+## CI fix round (public CI run 46632109095 on `becfc602`)
+
+Two failures, both from this slice. Neither touches the board's behaviour.
+
+| CI job / step | Root cause | Fix |
+| --- | --- | --- |
+| App target and AppTests: `TeamSpaceBoardUITests.swift:11` `cannot find 'ScriptedScenarios' / 'ScriptedScenario' in scope` | The new UI test used the scripted-scenario launch helper without `import AtumChat`. The UITests target already links the `AtumChat` package product (`ios/project.yml`), and every other UI test (for example `TeamSpaceRevampUITests.swift`) imports it. The round 1/2 App type-check covered App sources only, never `ios/UITests`. | Added `import AtumChat`. No type moved into the UI test target. |
+| client: "Verify public design import and producer pin", `tests.test_copy_keys_in_pin` `test_every_copy_key_in_the_app_is_in_the_pinned_export` | The 37 generated desktop board keys in `CompanyBoardPendingCopy.swift` are not in the pinned export (`a43bea60`), and the check only allows an unpinned key when it is listed in `PENDING` and its reader guards it with `design.copy.contains(...)`. The board table was never registered there. | Registered the table the way the Team Space pending tables are: the 37 keys go in `PENDING` (group "Company board"), and `CompanyBoardPendingCopy.swift` maps to its reader `CompanyBoardCopy.swift` in `PENDING_TABLE_READERS`. The reader already does `design.copy.contains(full)` first and reads `CompanyBoardPendingCopy.tables[full]` second, which `test_pending_keys_are_read_behind_a_contains_guard` now checks. The check is not weakened: any other unpinned key still fails. |
+
+When the desktop export carries the board keys and the phone re-pins, drop the
+"Company board" group from `PENDING` (the values keep coming from the export first, so
+nothing visible changes).
+
+### CI fix round verification on this Mac (no xcodebuild; disk ~4 GiB free)
+
+| Check | Result |
+| --- | --- |
+| The `client` job's Python steps locally: `import-design-exports --verify`, `test_import_design_exports`, `test_copy_keys_in_pin` (8 tests), `design_lint.py` + `test_design_lint`, push fixtures `--check` + tests, purchase contract + tests, `plutil -lint` | all pass |
+| UI test target type-check: AtumChat emitted as a module for `arm64-apple-ios26.0-simulator` with `-D DEBUG` (the scripted helpers are DEBUG-only), then `swiftc -typecheck -swift-version 6 -D DEBUG` over all of `ios/UITests/*.swift` against the simulator XCTest | no errors; with the import removed it reproduces CI's two errors exactly |
+| Board package tests at the macOS 13 package target (round 2 commands above) | 65 tests, 0 failures |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` (exit code read directly) | see the commit's final report |
+
+UI test type-check commands (scratch paths are examples):
+
+```bash
+SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"; T=arm64-apple-ios26.0-simulator; O=/tmp/uitc
+PP="$(xcrun --sdk iphonesimulator --show-sdk-platform-path)"
+xcrun swiftc -sdk "$SDK" -target $T -swift-version 5 -D DEBUG -emit-module -module-name AtumChat \
+  -parse-as-library -emit-module-path $O/AtumChat.swiftmodule $(find ios/Sources/AtumChat -name '*.swift')
+xcrun swiftc -sdk "$SDK" -target $T -swift-version 6 -D DEBUG -typecheck -module-name AtumMobileUITests \
+  -I $O -F "$PP/Developer/Library/Frameworks" -I "$PP/Developer/usr/lib" ios/UITests/*.swift
 ```
 
 ## Verification on this Mac, round 1 (no xcodebuild, disk ~5 GiB)

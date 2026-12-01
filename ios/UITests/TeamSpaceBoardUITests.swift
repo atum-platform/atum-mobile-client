@@ -1,3 +1,4 @@
+import AtumChat
 import XCTest
 
 /// The phone's company board (first slice) on the real `TeamSpaceScreen` with the
