@@ -667,7 +667,7 @@ struct AccountDeletionReceiptEntry: ViewModifier {
                         onClose: {
                             showing = false
                             // Another account's request, if any, gets the entry next.
-                            if receipt == nil, pending == nil { pending = custody.live(at: Date()).first }
+                            if self.receipt == nil, self.pending == nil { self.pending = custody.live(at: Date()).first }
                         })
                 }
             }

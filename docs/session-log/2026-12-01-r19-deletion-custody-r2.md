@@ -68,3 +68,9 @@ The existing tests use a multi-record `MemoryCustody`.
 The first compile happens in the hosted lane check. Its
 `swift_filter` is `AccountDeletionReplayCustodyTests|AccountDeletionFlowTests|AccountDeletionTests`,
 and the app build covers `DeleteAccountRequestSheet.swift`.
+
+## Coordinator fix (hosted lane check 46678609585)
+
+`DeleteAccountRequestSheet.swift:670`: inside `else if let pending`, the
+`onClose` closure assigned to the shadowed `let pending`. It now uses
+`self.receipt` / `self.pending` (the `@State`). No behaviour change.
