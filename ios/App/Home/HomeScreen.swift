@@ -1006,6 +1006,8 @@ struct HomeScreen: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .background(atum.color(.ground, scheme: scheme))
+                // TOUCH1 (spec X10): a drag of the room list hides the search keyboard at once.
+                .scrollDismissesKeyboard(.immediately)
                 .refreshable { await actions.refresh() }
                 .animation(reduceMotion ? nil : .default,
                            value: HomeRowMotion.animatedOrder(ids: filteredRows.map(\.id),
@@ -1618,6 +1620,8 @@ private struct HomeStartChatSheet: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(atum.color(.ground, scheme: scheme))
+            // TOUCH1 (spec X11): a drag hides the search keyboard at once.
+            .scrollDismissesKeyboard(.immediately)
             .phoneScreenName(copy(.startTitle))
             .searchable(text: $queryText, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: Text(verbatim: copy(.startSearch)))

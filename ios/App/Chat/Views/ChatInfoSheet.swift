@@ -491,7 +491,7 @@ struct ChatInfoHome: View {
                 // sections it hosts (`panelEmbeddedRow`), so their edges line up.
                 .contentMargins(.horizontal, kit.space(.s4), for: .scrollContent)
                 .scrollContentBackground(.hidden)
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
             }
         }
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))

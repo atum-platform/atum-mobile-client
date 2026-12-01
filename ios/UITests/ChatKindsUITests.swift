@@ -124,7 +124,7 @@ final class ChatKindsUITests: TranscriptUITestCase {
         let mine = latest(app).descendants(matching: .any)["quote"].firstMatch
         XCTAssertTrue(mine.waitForExistence(timeout: 5), "my reply shows its quote")
         // Hide the keyboard as a person does: a slow drag from above the pill
-        // into the keyboard (`.scrollDismissesKeyboard(.interactively)`).
+        // into the keyboard (any drag hides it: `.scrollDismissesKeyboard(.immediately)`).
         let keyboard = app.keyboards.firstMatch
         if keyboard.exists {
             let window = app.windows.firstMatch

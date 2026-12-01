@@ -113,9 +113,9 @@
       "spacing": 10
     },
     "ios/App/Chat/Views/MessageMenu.swift": {
-      "padding": 5,
-      "spacing": 5,
-      "radius": 3,
+      "padding": 4,
+      "spacing": 1,
+      "radius": 1,
       "font-size": 1
     },
     "ios/App/Chat/Views/NoticeRow.swift": {
