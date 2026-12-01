@@ -72,7 +72,7 @@ menu and gestures (TOUCH2), screenshots (REL-SHOTS).
 | --- | --- |
 | `python3 scripts/design_lint.py` | OK (553 baseline findings in 43 files, none new) |
 | `swiftc -typecheck` of `ios/Sources/AtumChat` (dependency-free module) | Clean, peak RSS about 260 MB |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | See the commit's lane report |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | Exit 0 |
 | Local Debug build, AppTests, `swift test` | **Skipped.** Swap had 667 MB free, below the 1.5 GB floor, so no local build ran. The hosted lane check below covers them |
 | UI tests | Not run locally. The PR's UI shards cover `ComposerAndMenuUITests` U4/U4b and `S1MatrixUITests.testSendThenSeen`, which already assert no "Đã gửi" and the Seen face in an assistant chat |
 
