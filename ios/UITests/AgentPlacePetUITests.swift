@@ -154,9 +154,12 @@ final class AgentPlacePetUITests: TranscriptUITestCase {
         XCTAssertTrue(pet.waitForExistence(timeout: 5), "Show companion did not bring her back")
     }
 
-    /// Gigi's feet: 195 of her cell's 208 rows down (`pet-sprites.json` anchor).
+    /// Gigi's feet. `chat.pet`'s frame is her painted body's hit box (the
+    /// content shape, desktop `hit-box.ts`), not her 208-row sprite cell, and
+    /// that box ends at her feet (r19 hosted: box 668.3–708.0 over the pill
+    /// at 708.0). The cell rows (195 of 208) put them 2.5 pt high.
     @MainActor private func feet(_ pet: XCUIElement) -> CGFloat {
-        pet.frame.minY + pet.frame.height * 195 / 208
+        pet.frame.maxY
     }
 
     /// PET-SEAT (owner 1 Dec, r17): her feet stand on the

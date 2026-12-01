@@ -624,8 +624,13 @@ private struct AgentPetLane: View {
                         }
                     }
                     .onEnded { _ in release(openingActions: true) }
-                    .exclusively(before: TapGesture().onEnded { openActions() })
             )
+            // A tap beside the hold, not behind it: as the second half of an
+            // exclusive gesture it waited on the hold failing and a plain tap
+            // opened nothing (r19 hosted UI, AgentPlacePetUITests). A hold
+            // released in place opens the same actions, so both firing is one
+            // open; a carry moves the finger, which a tap does not survive.
+            .simultaneousGesture(TapGesture().onEnded { if carry == nil { openActions() } })
             .sensoryFeedback(.impact(weight: .light), trigger: pickups)
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)

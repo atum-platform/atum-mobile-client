@@ -179,7 +179,12 @@ final class ChatInfoUITests: TranscriptUITestCase {
                                   size: "UICTContentSizeCategoryAccessibilityXXXL", dark: true,
                                   extra: ["-AtumScriptedPersonaElsewhere", "-AtumScriptedPersonaLong"])
         let personality = app.buttons.matching(identifier: "assistant.card.personality").firstMatch
-        for _ in 0..<10 where !(personality.exists && personality.isHittable) { scrollCardList(app) }
+        // Whole on screen, not just hittable: at AX5 the row first shows cut
+        // off at the screen's foot, and a tap at its middle lands below the
+        // screen (r19 hosted shard 1, after W4-UI-B's longer About section).
+        let screen = app.windows.firstMatch.frame
+        for _ in 0..<10 where !(personality.exists && personality.isHittable
+                                && personality.frame.maxY <= screen.maxY - 40) { scrollCardList(app) }
         XCTAssertTrue(personality.waitForExistence(timeout: 5)); personality.tap()
         // The row opens the About editor on the personality, which takes
         // focus by itself; tap only if it has not yet.

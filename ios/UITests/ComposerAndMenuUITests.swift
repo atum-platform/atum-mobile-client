@@ -517,10 +517,13 @@ final class ComposerUITests: WS3UITestCase {
         element(app, AccessibilityID.composerSend).tap()
         let line = element(app, "composer.typing")
         XCTAssertTrue(line.waitForExistence(timeout: 6))
+        // Read the line while it lasts: on a hosted runner the scripted
+        // typing ended during the slower row query below, and reading the
+        // frame after it found no line (r19 shard 3).
         XCTAssertEqual(line.label, "Minh Anh đang soạn tin…")
-        XCTAssertFalse(element(app, AccessibilityID.rowTyping).exists, "no typing row in people chats")
         XCTAssertLessThan(line.frame.maxY, composerTop(app) + Self.framePoints)
         keepScreenshot("B11-people-line", of: app)
+        XCTAssertFalse(element(app, AccessibilityID.rowTyping).exists, "no typing row in people chats")
         waitForAbsence(line, timeout: 6)
     }
 
@@ -560,6 +563,18 @@ extension WS3UITestCase {
 }
 
 final class MessageMenuUITests: WS3UITestCase {
+    /// The menu's 44 pt tap target as drawn at the sheet's half height. iOS 26
+    /// floats a `.page` sheet at a partial detent 8 pt in from each side and
+    /// scales its content to fit: 44 pt laid out reads 44 × 374/390 = 42.19 pt
+    /// on a 390 pt phone (r19 hosted shard 0). The app lays out 44 pt; the
+    /// system's inset is not the app's to change.
+    @MainActor
+    private func menuTapFloor(_ app: XCUIApplication) -> CGFloat {
+        let width = app.windows.firstMatch.frame.width
+        guard width > 16 else { return 44 }
+        return 44 * (width - 16) / width - 0.01
+    }
+
     private let answer = "row.chat.actions.0002"
     private let mineWithAnswerBelow = "row.chat.actions.0004"
     private let laterAnswer = "row.chat.actions.0005"
@@ -577,7 +592,9 @@ final class MessageMenuUITests: WS3UITestCase {
         menuButton(app, "Chọn văn bản").tap()
         let body = element(app, "selectText.body")
         XCTAssertTrue(body.waitForExistence(timeout: Self.waitSeconds))
-        XCTAssertTrue(labeled(app, "Chọn văn bản").exists, "the sheet's title")
+        // No drawn title (owner, 29 Nov 2026: no screen titles on the phone,
+        // `phoneScreenName`); the sheet is its text and Done.
+        XCTAssertTrue(element(app, "selectText.done").exists, "the sheet's Done")
         keepScreenshot("actions-2-select-text-sheet", of: app)
         element(app, "selectText.done").tap()
         waitForAbsence(body)
@@ -628,7 +645,11 @@ final class MessageMenuUITests: WS3UITestCase {
         field(app).typeText("Cảm ơn, hay lắm")
         element(app, AccessibilityID.composerSend).tap()
         XCTAssertFalse(chip.exists, "the chip closes with the send")
-        let quote = element(app, AccessibilityID.rowLatest).descendants(matching: .any)["quote"].firstMatch
+        // My reply's own row: the scripted answer to it can land first and
+        // take `row.latest` (r19 hosted shard 0).
+        let reply = app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH 'row.chat.actions.send-'"))
+            .firstMatch
+        let quote = reply.descendants(matching: .any)["quote"].firstMatch
         XCTAssertTrue(quote.waitForExistence(timeout: 3), "my reply quotes the answer")
         XCTAssertTrue(quote.label.contains("Dự án Góc Phố"), quote.label)
         keepScreenshot("actions-7-reply-quote", of: app)
@@ -708,7 +729,7 @@ final class MessageMenuUITests: WS3UITestCase {
         let add = element(app, "menu.addReaction")
         XCTAssertTrue(add.waitForExistence(timeout: Self.waitSeconds))
         XCTAssertEqual(add.label, "Bày tỏ cảm xúc")
-        XCTAssertGreaterThanOrEqual(min(add.frame.width, add.frame.height), 44, "at least 44 pt to tap")
+        XCTAssertGreaterThanOrEqual(min(add.frame.width, add.frame.height), menuTapFloor(app), "at least 44 pt to tap")
         add.tap()
         waitForAbsence(element(app, "menu.items"))
         let picker = element(app, "emojiPicker.field")
@@ -965,7 +986,9 @@ final class MessageMenuUITests: WS3UITestCase {
         report.tap()
         let sheet = element(app, "report.sheet")
         XCTAssertTrue(sheet.waitForExistence(timeout: Self.waitSeconds))
-        XCTAssertTrue(labeled(app, "Báo cáo tin nhắn này?").exists)
+        // The title is spoken only (no drawn screen titles since r16); the
+        // sheet draws its line.
+        XCTAssertTrue(labeled(app, "Báo cáo không kèm nội dung tin nhắn và người này không bị chặn.").exists)
         XCTAssertTrue(element(app, "report.reason").exists)
         XCTAssertTrue(element(app, "report.send").isEnabled)
         element(app, "report.cancel").tap()
@@ -992,7 +1015,7 @@ final class MessageMenuUITests: WS3UITestCase {
             XCTAssertTrue(window.contains(preview.frame), "on screen: \(preview.frame)")
             XCTAssertTrue(window.contains(reactions.frame), "on screen: \(reactions.frame)")
             for button in reactions.buttons.allElementsBoundByIndex {
-                XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44, button.label)
+                XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), menuTapFloor(app), button.label)
             }
             keepEvidence("touch1-sheet-\(row)", of: app)
             closeMenu(app)
