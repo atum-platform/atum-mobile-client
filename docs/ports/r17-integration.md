@@ -159,3 +159,7 @@ remains in the hosted quarantine. The selector resolves to the current test.
 - The named 404 on `3a781020` was `GET /_matrix/client/v1/media/config`: the
   newer SDK reads the upload limit before uploading. The fixture now serves
   `m.upload.size` (50 MiB).
+
+## 2026-12-01 hosted UI shard 2 follow-up
+
+- Updated Gigi’s test to verify the chat-column bounds and composer access despite transparent sprite padding, revealed picker rows between both bars and cleared staging via the saved ChatGPT row, and scrolled to the PDF before verifying that Back cancels its scripted download. The UI tests type-checked against the iPhone Simulator SDK; the focused simulator run was deferred to hosted CI with 1.38 GiB of swap free and no booted phone.

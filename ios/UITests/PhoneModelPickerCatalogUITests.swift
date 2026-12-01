@@ -34,9 +34,10 @@ final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, "phone.model.row.gpt-6.1-900k").exists, "a size alias is never a model")
         XCTAssertFalse(element(app, "phone.model.show-all").exists, "T3 has no short list")
         // ChatGPT is a primary provider: every model, in the catalog's order.
-        XCTAssertTrue(reveal(app, "phone.model.row.gpt-6.1").exists)
-        XCTAssertTrue(reveal(app, "phone.model.row.gpt-5.6-codex").exists)
-        let announcement = reveal(app, "phone.model.row.announced-sonnet-5.5")
+        let savedID = "phone.model.row.gpt-6.1"
+        XCTAssertTrue(reveal(app, savedID).isSelected, "the fixture saved the ChatGPT model")
+        reveal(app, "phone.model.row.gpt-5.6-codex")
+        let announcement = reveal(app, "phone.model.row.announced-sonnet-5.5", swipeUp: false)
         XCTAssertTrue(announcement.label.contains("Sonnet 5.5"))
         XCTAssertFalse(announcement.isEnabled)
         let confirm = element(app, "phone.model.confirm")
@@ -46,12 +47,16 @@ final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
         // A tap stages the model: the check moves to it and the bar's check is Save.
         let hard = reveal(app, "phone.model.row.nhat-thuc", swipeUp: false)
         hard.tap()
-        XCTAssertTrue(waitFor(3) { hard.isSelected }, boundedHierarchy(app))
+        XCTAssertTrue(waitFor(5) { hard.isSelected }, boundedHierarchy(app))
         XCTAssertTrue(waitFor(3) { confirm.label == "Lưu" }, "staged: the check is Save")
+        XCTAssertNotEqual(hard.value as? String, "Đang dùng", "the staged model isn't current")
+        XCTAssertTrue(probeLines("model-choice.txt").isEmpty, "staging wrote the model before Save")
         keepScreenshot("picker-staged-\(tag)", of: app)
         // A tap on the saved model clears it again.
-        element(app, "phone.model.row.nguyet-thuc").tap()
+        let saved = reveal(app, savedID)
+        saved.tap()
         XCTAssertTrue(waitFor(3) { confirm.label == "Xong" })
+        XCTAssertTrue(saved.isSelected)
     }
 
     @MainActor
@@ -132,22 +137,37 @@ final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
         return app
     }
 
-    /// The sheet opens full height (T3) and the list is lazy: scroll until
-    /// `identifier` is on screen and clear of the search bar at the foot.
+    /// A lazy list row can exist behind either glass bar. Reveal the entire
+    /// row before inspecting it or asking XCTest to tap it.
     @MainActor
     @discardableResult
     private func reveal(_ app: XCUIApplication, _ identifier: String, swipeUp: Bool = true) -> XCUIElement {
-        let target = element(app, identifier)
-        let barTop = app.frame.maxY * 0.86
-        var scrolls = 0
-        while !target.waitForExistence(timeout: 1) || !target.isHittable || target.frame.maxY > barTop,
-              scrolls < 12 {
-            let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
-            let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-            (swipeUp ? lower : upper).press(forDuration: 0.05, thenDragTo: swipeUp ? upper : lower)
-            scrolls += 1
+        let target = app.buttons[identifier]
+        let heading = app.navigationBars.containing(.button, identifier: "phone.model.confirm").firstMatch
+        let search = app.textFields["phone.model.search"]
+        guard heading.waitForExistence(timeout: 5), search.waitForExistence(timeout: 5) else {
+            XCTFail("missing picker bars: \(boundedHierarchy(app))")
+            return target
         }
-        XCTAssertTrue(target.exists, "missing \(identifier)")
+        let top = heading.frame.maxY
+        let bottom = search.frame.minY - 8
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.64))
+        for attempt in 0...12 {
+            var moveTowardLaterRows = swipeUp
+            if target.exists {
+                let frame = target.frame
+                if !frame.isEmpty, frame.minY >= top, frame.maxY <= bottom,
+                   !target.isEnabled || target.isHittable {
+                    return target
+                }
+                if !frame.isEmpty { moveTowardLaterRows = frame.midY >= (top + bottom) / 2 }
+            }
+            if attempt == 12 { break }
+            (moveTowardLaterRows ? lower : upper).press(forDuration: 0.05,
+                                                        thenDragTo: moveTowardLaterRows ? upper : lower)
+        }
+        XCTFail("could not reveal \(identifier): \(boundedHierarchy(app))")
         return target
     }
 }

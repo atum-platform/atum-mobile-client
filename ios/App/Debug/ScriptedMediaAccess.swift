@@ -90,8 +90,13 @@ enum ScriptedMediaAccess {
     private static func file(media: ChatMedia) async -> LiveMediaFile? {
         if ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedSlowFileDownloadFlag),
            media.sourceHandle.contains(".file.0") {
-            do { try await Task.sleep(for: .seconds(2)) }
-            catch { return nil }
+            UITestProbe.append("started", to: "file-download.txt")
+            // Leave enough time for the hosted runner to resolve and tap Back.
+            do { try await Task.sleep(for: .seconds(20)) }
+            catch {
+                UITestProbe.append("cancelled", to: "file-download.txt")
+                return nil
+            }
         }
         guard !Task.isCancelled else { return nil }
         if media.sourceHandle.contains(".file.8"),
