@@ -378,6 +378,11 @@ final class DriveRevampUITests: AtumUITestCase {
         close.tap()
         // Let search end (the listing comes back) before the menu opens over it.
         XCTAssertTrue(element(app, "drive.search.scope").waitForNonExistence(timeout: 5), "search did not end")
+        // Cancel ends editing too. r18 shard 3: the field kept the keyboard,
+        // and the "…" tap handed focus back, replacing the menu with Cancel.
+        let unfocused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == false"),
+                                                  object: field)
+        XCTAssertEqual(XCTWaiter().wait(for: [unfocused], timeout: 5), .completed, "Cancel left the keyboard up")
 
         chooseGroup(app, words.none, words: words)
         item(app, "Photos").tap()

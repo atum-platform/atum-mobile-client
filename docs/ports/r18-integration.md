@@ -64,3 +64,52 @@ see the checks recorded below. Hosted PR CI is the compile and UI evidence.
 - Checks: `swiftc -parse` on the four changed files, public guard. Hosted CI on this head is the compile and UI evidence.
 - Round 2 CI (`0a7763dc`) found two compile errors. `CompanySpaceReads.swift` needed `import AtumChat` for `TeamSpaceBetaGate`. HomeScreen's single modifier chain timed out in the type checker, so it's now three typed properties (`homeCore` → `homeLifecycle` → `homeBody`), with the same modifiers in the same order.
 - Round 3 CI (`470dbad5`) hit a Swift 6.3.3 compiler crash (IRGen of HomeScreen, a reabstraction thunk for `GlobalChatSearchScope` with actor isolation). It came from SRCH1's `Binding(get:set: selectSearchScope)`, which passes a main-actor method reference. The setter is now a plain closure, `{ selectSearchScope($0) }`, with the same behaviour.
+
+## Coordinator round 3 (1 Dec, after UI shard 3 failed on `2254c327`)
+
+The app build, AppTests and UI shards 0–2 passed. Shard 3 failed four tests.
+Each was diagnosed from the run's `ui-3-xcresult` (failure hierarchy and
+screen recording), not only from the log.
+
+- **`DriveRevampUITests.testCaptureDriveSurfaces`: product bug (HDR1).** The
+  recording shows the root header's Cancel clearing the query and bringing
+  back the "…" while the keyboard stayed up, with the caret still in the field.
+  Inside the root `safeAreaBar`, `focused = false` did not resign the text
+  field. The next tap (the "…") handed focus back, so `searching` turned true,
+  Cancel replaced the "…", and its menu went with it ("no tappable Group
+  menu"). Fix: `PhoneRootHeader`'s Cancel also resigns first responder
+  (`PhoneRootHeader.endEditing()`). This covers Drive and Discover, and nothing
+  changes visually. The test now also asserts that Cancel ends keyboard focus.
+- **`HomeShellUITests.testHomeSearchFindsAChatByItsPartnersHandle` and
+  `testSearchFiltersNamesAndCancelRestoresRows`: product bug (SRCH1,
+  accessibility).** The search layer drew the right rows ("Lan @lannguyen", no
+  Atum), but the matched labels ("Lan, … Mai gặp nhé.", "Atum, …") were the
+  roster's rows under the full-screen search. `.accessibilityHidden` on the
+  container outside the roster `List` did not reach the List's cells, so
+  VoiceOver could also reach the covered roster. Fix: the roster's rows, its
+  section headers, the notification card and the safe-area header bar each
+  carry `.accessibilityHidden(searchPresented)`. Nothing is drawn differently.
+  The handle test now waits for the handle to arrive in the row label instead
+  of reading the label once. Neither assertion was weakened.
+- **`HomeShellUITests.testWithoutBetaFeaturesSettingsHasNoTeamSpace`: test
+  out of date.** The failure hierarchy shows Settings open on the index,
+  with no Team Space section, as REL-B1 intends. The index `List` builds only
+  the rows on screen, and the last row drawn was Billing. The Screens group
+  (Chat, Discover) sits below App's nine rows, so `account.settings.index.chat`
+  did not exist yet. The test now waits for the index (`index.general`) and
+  scrolls to Chat (`revealByScrolling`) before it checks Discover is present
+  and Team Space is absent.
+- **Sweep:** no test in `HomeShellUITests` or `DriveRevampUITests` still uses
+  the retired `home.filter` (one asserts it is absent), `home.search.cancel`, or
+  Drive's bar "…" and search drawer. The Start chat sheet keeps its system
+  `.searchable`, as it should. `testHomeSearchDoesNotListAKnownChatAgainUnderPeople`
+  now matches the search's own Lan row instead of the hidden roster's.
+- **Checks:** `swiftc -frontend -parse -enable-bare-slash-regex` on the four
+  changed Swift files: OK. `design_lint.py`: OK. Python checks
+  (`test_copy_keys_in_pin`, `test_design_lint`, `test_ios_project_sources`):
+  24 OK. Public guard: exit 0. No local UI run, because swap had 0.9 GB free
+  (the bar is 1.5 GB). Hosted CI on this head is the UI evidence.
+- **Follow-up to check on device:** `HomeSearchField`'s Return also ends
+  editing only through the focus binding. In Drive's or Discover's root header
+  it may keep the keyboard the same way. It was not changed here because no
+  failure showed it.

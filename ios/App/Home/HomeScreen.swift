@@ -577,6 +577,8 @@ struct HomeScreen: View {
                         .padding(.bottom, 8)
                     }
                 }
+                // The bar's content is hosted apart from the roster too.
+                .accessibilityHidden(searchPresented)
             }
             // The roster keeps its scroll place under the search, unread.
             .accessibilityHidden(searchPresented)
@@ -991,6 +993,7 @@ struct HomeScreen: View {
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                             .id(topID)
+                            .accessibilityHidden(searchPresented)
                     }
 
                     section(copy(.assistants), id: "assistants", rows: assistantRows, now: clock.date,
@@ -1049,9 +1052,15 @@ struct HomeScreen: View {
                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
+                .accessibilityHidden(searchPresented)
+            // The full-screen search covers the roster. `accessibilityHidden`
+            // outside the List does not reach its cells, so each row leaves
+            // the accessibility tree here; VoiceOver (and UI tests) then
+            // meet only the search's own rows (r18 shard 3).
             ForEach(rows) { row in
                 rowButton(row, now: now)
             }
+            .accessibilityHidden(searchPresented)
         }
     }
 

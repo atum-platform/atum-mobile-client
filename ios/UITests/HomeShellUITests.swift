@@ -240,8 +240,14 @@ final class HomeShellUITests: TranscriptUITestCase {
                "-AtumDebugSettings", "teamSpace", "-AtumScriptedBetaFeatures", "NO"]
         app.launch()
 
-        XCTAssertTrue(element(app, "account.settings.index.chat").waitForExistence(timeout: 15),
+        XCTAssertTrue(element(app, "account.settings.index.general").waitForExistence(timeout: 15),
                       "the hidden Team Space entrance did not fall back to the index")
+        // The index builds only the rows on screen, and Screens comes after
+        // App's nine rows (r18 shard 3: Billing was the last one drawn), so
+        // scroll to Chat before judging that group.
+        let chat = element(app, "account.settings.index.chat")
+        XCTAssertTrue(revealByScrolling(chat, in: element(app, "account.screen")),
+                      "the index has no Screens group: \(boundedHierarchy(app))")
         XCTAssertTrue(element(app, "account.settings.index.discover").exists)
         XCTAssertFalse(element(app, "account.settings.index.teamSpace").exists)
         XCTAssertFalse(element(app, "account.settings.teamSpace").exists)
@@ -362,7 +368,10 @@ final class HomeShellUITests: TranscriptUITestCase {
 
         let lan = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch
         XCTAssertTrue(lan.waitForExistence(timeout: 15), "Search did not show Lan")
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch.exists)
+        // The roster's Atum row sits under the full-screen search; it must be
+        // neither drawn nor reachable by accessibility there.
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch.exists,
+                       "Atum is reachable under the search: \(boundedHierarchy(app))")
 
         let clear = app.buttons.matching(identifier: "home.search.clear").firstMatch
         XCTAssertTrue(clear.waitForExistence(timeout: 15), "Search clear did not appear")
@@ -1184,9 +1193,12 @@ final class HomeShellUITests: TranscriptUITestCase {
     func testHomeSearchFindsAChatByItsPartnersHandle() {
         let app = launchPeopleSearch()
         element(app, "home.search").typeText("lannguyen")
+        // SRCH1: the search layer's row. The roster under it is hidden from
+        // accessibility, so its "Lan" row (latest message, no handle) is not
+        // the match (r18 shard 3).
         let lan = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch
         XCTAssertTrue(lan.waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertTrue(lan.label.contains("@lannguyen"), lan.label)
+        XCTAssertTrue(waitFor(5) { lan.label.contains("@lannguyen") }, lan.label)
         XCTAssertTrue(waitFor(5) { self.handleRequests().contains { $0.contains("@lan:atum.test") } },
                       "the visible row did not ask for its handle")
     }

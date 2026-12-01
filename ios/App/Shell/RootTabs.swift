@@ -382,6 +382,11 @@ struct PhoneRootHeader<Trailing: View>: View {
                 Button(design.text("src.matrix.chat-copy.copies.cancel")) {
                     query = ""
                     focused.wrappedValue = false
+                    // Inside the root `safeAreaBar` the focus binding alone
+                    // left the field first responder: the keyboard stayed
+                    // up, and the next tap ("…") handed focus back, swapping
+                    // the menu out for Cancel (r18 shard 3, Drive capture).
+                    Self.endEditing()
                 }
                 .buttonStyle(.plain)
                 .font(.body)
@@ -396,6 +401,12 @@ struct PhoneRootHeader<Trailing: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
         .motion(.quick, value: searching)
+    }
+
+    /// Ends editing in the root header's field: the keyboard goes down and
+    /// the field gives up first responder, as the focus binding intends.
+    @MainActor static func endEditing() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
