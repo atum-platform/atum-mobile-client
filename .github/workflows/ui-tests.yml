@@ -22,7 +22,7 @@ env:
   # evidence capture, or scenario clocks the slower hosted runners miss.
   LOCAL_ONLY: "GScrollDynamicTypeUITests S1MatrixUITests S6SystemUITests TranscriptUITests KitBoardCaptureUITests GScrollUITests"
   # Individual hosted regressions in otherwise local-only classes.
-  HOSTED_TESTS: "S6SystemUITests/testU5StatusScreensAndQuietEscape"
+  HOSTED_TESTS: "S6SystemUITests/testU5StatusScreensAndQuietEscape S6SystemUITests/testU18UsageSwitchAndAIConsentOnceAfterSignIn S6SystemUITests/testU19AssistantChatAsksBeforeContentReachesAI"
   # Single tests that need the simulator appearance/content-size runner, or
   # whose sub-second scenario windows the slower hosted runners miss.
   LOCAL_ONLY_TESTS: >-
@@ -60,8 +60,18 @@ jobs:
           import json, os, pathlib
           local = set(os.environ["LOCAL_ONLY"].split())
           only = os.environ.get("ONLY", "").split()
-          names = sorted(p.stem for p in pathlib.Path("ios/UITests").glob("*UITests.swift"))
-          selectors = [name for name in names if name not in local] + os.environ["HOSTED_TESTS"].split()
+          import re
+          # Select test classes, not files: one file can hold several classes
+          # (ComposerAndMenuUITests.swift holds ComposerUITests, MessageMenuUITests,
+          # TurnStopUITests and PhoneModelPickerVisualsUITests), and a file-stem
+          # selector matches no class, so those tests silently never ran.
+          names = []
+          for path in sorted(pathlib.Path("ios/UITests").glob("*UITests.swift")):
+              if path.stem in local:
+                  continue
+              found = re.findall(r"^\s*(?:final\s+)?class\s+(\w+UITests)\s*:", path.read_text(), re.M)
+              names += [c for c in found if c not in local]
+          selectors = sorted(set(names)) + os.environ["HOSTED_TESTS"].split()
           names = sorted(name for name in selectors if not only or name.split("/", 1)[0] in only)
           n = max(1, min(int(os.environ["SHARDS"]), len(names)))
           shards = [{"index": i, "classes": " ".join(names[i::n])} for i in range(n) if names[i::n]]

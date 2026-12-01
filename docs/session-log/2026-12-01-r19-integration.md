@@ -12,3 +12,4 @@ the baseline for the lanes below.
 3. `feat/w4-d-repin-wave4-catchup` (`b814ad50`). Imports the Wave 4 copy and switches the app panel to pinned strings. No conflicts.
 4. `feat/read1-one-read-signal` (`deb69f79`). Keeps reader avatars as the read indicator and removes the duplicate checkmarks. No conflicts.
 5. `feat/small1-ux-decisions` (`ad70f797`). Hides unavailable models, puts Team Space on a one-row header, and updates unread and search interactions. No conflicts.
+6. `fix/ui-shards-by-class` (`5735e9dc`). Selects hosted UI tests by class and adds bounded package-resolution retries. No conflicts.
