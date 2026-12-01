@@ -32,7 +32,7 @@ public enum NativeDomainClientFailure: Error, Equatable, Sendable, CustomStringC
 /// the resend after a 401 refresh: a token read or a forced refresh can take
 /// long enough for the caller's preconditions (open checkout, the signed-in
 /// account, the live client) to change. `false` sends nothing.
-public typealias NativeDispatchGate = @MainActor () -> Bool
+public typealias NativeDispatchGate = @MainActor @Sendable () -> Bool
 
 /// A dispatch gate said no: nothing was sent for this attempt.
 public struct NativeDispatchBlocked: Error, Equatable, Sendable {
@@ -1280,7 +1280,7 @@ public struct AgentsRead: Sendable {
     /// subscription and a model it serves now; a refusal changes nothing.
     public func writeManagedModelSubscription(agentPrincipal: NativeID,
                                               value: ManagedModelSubscriptionWrite,
-                                              isCurrent: @MainActor () -> Bool = { true }) async throws
+                                              isCurrent: NativeDispatchGate = { true }) async throws
         -> ManagedModelDestinationSnapshot {
         let snapshot = try await putModelChoice(
             ManagedModelDestinationSnapshot.self,
@@ -1293,7 +1293,7 @@ public struct AgentsRead: Sendable {
     }
 
     private func putModelChoice<Snapshot: Decodable, Write: Encodable>(
-        _ type: Snapshot.Type, url: URL, value: Write, isCurrent: @MainActor () -> Bool = { true }
+        _ type: Snapshot.Type, url: URL, value: Write, isCurrent: NativeDispatchGate
     ) async throws -> Snapshot {
         let body: Data
         do { body = try JSONEncoder().encode(value) }

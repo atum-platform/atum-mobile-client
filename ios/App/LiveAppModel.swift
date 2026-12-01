@@ -529,7 +529,7 @@ final class LiveAppModel {
         return state
     }
 
-    private func modelPickerScope(client: NativeDomainClient, roomID: String, principal: NativeID) -> @MainActor () -> Bool {
+    private func modelPickerScope(client: NativeDomainClient, roomID: String, principal: NativeID) -> NativeDispatchGate {
         let generation = accountScopeGeneration
         return { [weak self] in
             self?.accountScopeGeneration == generation && self?.domainClient === client
@@ -3202,7 +3202,7 @@ final class LiveAppModel {
                                                 effort: ManagedModelEffort,
                                                 requestID: NativeID,
                                                 consent: ChatGPTTrainingConsent?,
-                                                isSelectionCurrent: @escaping @MainActor () -> Bool) async
+                                                isSelectionCurrent: @escaping NativeDispatchGate) async
         -> AssistantModelDestinationSaveResult {
         var recheck: ChatGPTTrainingRecheck?
         if source == .chatGPTPlan {
@@ -3242,7 +3242,7 @@ final class LiveAppModel {
 
     private func saveAssistantDestinationChoice(
         roomID: String, snapshot: ManagedModelDestinationSnapshot, choice: ManagedModelPickerChoice,
-        requestID: NativeID, isSelectionCurrent: @escaping @MainActor () -> Bool = { true },
+        requestID: NativeID, isSelectionCurrent: @escaping NativeDispatchGate = { true },
         revalidate: (() async -> Bool)? = nil,
         write: @MainActor (NativeDomainClient, NativeID, ManagedModelDestinationSnapshot, NativeID,
                            NativeDispatchGate) async throws -> ManagedModelDestinationSnapshot

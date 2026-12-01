@@ -51,4 +51,8 @@ The public guard exited 0 on implementation head `a49df76`. Live Matrix sync, li
 
 ## Hosted lane check fix (1 Dec)
 
-Lane check 46574660027 failed to compile: the app (Swift 6 mode) spelled the destination write gate as `@MainActor () -> Bool`, which Swift 6 treats as implicitly Sendable, while `NativeDispatchGate` from the Swift 5 package is not. The write closure now takes `NativeDispatchGate`, so the gate passes straight through.
+Lane check 46574660027 failed to compile when the app forwarded the Swift 5 package's gate to a destination write closure expecting the implicitly Sendable Swift 6 `@MainActor () -> Bool` type. The write closure now takes `NativeDispatchGate` directly.
+
+`NativeDispatchGate` now declares `@Sendable` explicitly in the Swift 5 package. The offer, destination and subscription writers forward the same main-actor check, which the transport evaluates after authorization so a superseded retry cannot send.
+
+The extracted app save wiring passed Swift 6 strict-concurrency type-checking against the package. The focused SwiftPM run passed 233 tests, including the authorization supersession regression and the Work and pet gate tests.

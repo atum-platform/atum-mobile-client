@@ -86,8 +86,8 @@ public enum ManagedModelPickerChoice: Equatable, Sendable {
         guard isCurrent(), !Task.isCancelled else { return .failed }
         latestIntent += 1
         let intent = latestIntent
-        func current() -> Bool {
-            isSelectionCurrent() && isCurrent() && !Task.isCancelled && latestIntent == intent
+        let current: NativeDispatchGate = {
+            isSelectionCurrent() && isCurrent() && !Task.isCancelled && self.latestIntent == intent
         }
         func inactiveResult() -> SaveResult { isSelectionCurrent() ? .failed : .cancelled }
 

@@ -864,7 +864,7 @@ struct ScriptedChatHost: View {
             ),
             save: { (_: ManagedModelDestinationSnapshot, source: ManagedModelDestinationSource, model: String,
                      effort: ManagedModelEffort, _: NativeID,
-                     _: ChatGPTTrainingConsent?, isSelectionCurrent: @escaping @MainActor () -> Bool)
+                     _: ChatGPTTrainingConsent?, isSelectionCurrent: @escaping NativeDispatchGate)
                 -> AssistantModelDestinationSaveResult in
                 guard isSelectionCurrent() else { return .cancelled }
                 let next = Self.subscriptionDestinations(

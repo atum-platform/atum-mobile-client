@@ -9,6 +9,8 @@ import XCTest
     private let otherAgent = try! NativeID("7ad4a8b3-58fa-40b9-9f68-d595bbff618f")
     private let pick = WorkModelSelection(plan: .codex, model: "gpt-5.4")!
     private let otherPick = WorkModelSelection(plan: .claude, model: "claude-opus-5-5")!
+    private var accountGeneration = 1
+    private var activeAgent: NativeID?
 
     func testReadDecoderKeepsNullAndAllowsAdditiveFields() throws {
         let empty = try decode(#"{"revision":0,"selection":null,"future":{}}"#)
@@ -323,11 +325,10 @@ import XCTest
 
     func testAccountSwitchDiscardsAnInFlightConflictReadAndPreventsRetry() async {
         let pending = HeldWorkReply(arrived: expectation(description: "old account's conflict reread"))
-        var accountGeneration = 1
         let state = picker([
             .init(200, #"{"revision":2,"selection":null}"#), .conflict,
             .init(200, #"{"revision":3,"selection":null}"#, held: pending)
-        ], plans: [pick], isCurrent: { accountGeneration == 1 })
+        ], plans: [pick], isCurrent: { self.accountGeneration == 1 })
         await state.reload()
         let save = Task { await state.save(pick) }
         await fulfillment(of: [pending.arrived], timeout: 2)
@@ -346,18 +347,18 @@ import XCTest
 
     func testAssistantSwitchDiscardsAnInFlightRead() async {
         let pending = HeldWorkReply(arrived: expectation(description: "first assistant's read"))
-        var activeAgent = agent
+        activeAgent = agent
         let client = client([
             .init(200, #"{"revision":2,"selection":null}"#, held: pending),
             .init(200, #"{"revision":9,"selection":null}"#)
         ])
         let first = PhoneModelPickerWorkSelection(agentPrincipal: agent, client: client,
-                                                   isCurrent: { activeAgent == self.agent })
+                                                   isCurrent: { self.activeAgent == self.agent })
         let read = Task { await first.reload() }
         await fulfillment(of: [pending.arrived], timeout: 2)
         activeAgent = otherAgent
         let second = PhoneModelPickerWorkSelection(agentPrincipal: otherAgent, client: client,
-                                                    isCurrent: { activeAgent == self.otherAgent })
+                                                    isCurrent: { self.activeAgent == self.otherAgent })
         await second.reload()
         pending.deliver()
         await read.value
