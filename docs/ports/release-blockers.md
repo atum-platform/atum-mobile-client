@@ -88,6 +88,7 @@ does not remove the content declarations here.
 | PurchaseHistory | Yes; F | `ios/App/PrivacyInfo.xcprivacy:135` | Verified StoreKit result includes signed transaction: `ios/Sources/AtumNativeAPI/StoreKitPurchaseStore.swift:72`; account-bound API submission: `ios/Sources/AtumNativeAPI/ApplePurchaseCoordinator.swift:246`. Card/payment credentials are handled by Apple and are not app-collected PaymentInfo. |
 | CustomerSupport | Yes; F | `ios/App/PrivacyInfo.xcprivacy:147` | User-initiated support email: `ios/App/Account/AccountSettingsDetail.swift:461`; account deletion email with account ID: `ios/App/Account/DeleteAccountRequestSheet.swift:79`. The native app opens the mail composer/client; receipt at support is part of the service collection scope. |
 | AudioData | Yes; F | `ios/App/PrivacyInfo.xcprivacy:159` | Dictation buffers enter Speech recognition: `ios/App/Chat/Dictation/SpeechDictationEngine.swift:390`. On-device recognition is required only when supported (line 392); the existing fallback can send audio to Apple's recognition service. Conservative functionality disclosure includes that fallback. No audio analytics is added. |
+| OtherDataTypes | Yes; F | `ios/App/PrivacyInfo.xcprivacy:171` | REL-B2/B5 (1 Dec 2026): Moon's intake form collects date of birth, birth time, birth city and gender (`ios/App/AppBots/AppOnboardingCopy.swift:66`, schema `ios/Sources/AtumNativeAPI/AppOnboarding.swift:50`) and posts them to `apps/<slug>/bot/intake` on the account's domain client (`ios/Sources/AtumNativeAPI/NativeDomainClient.swift:543`). Preferred name is already `Name`. Birth city is not the user's or device's location, and gender is not in Apple's Sensitive Info list, so these go under Other Data Types. |
 
 Sentry and PostHog remain independently optional/disabled when their build-time
 configuration is empty (`ios/App/Telemetry/LiveReporting.swift:173`,
@@ -109,11 +110,30 @@ processing cannot access its own conversations.
 
 | Bundle; category | Reasons | Declaration | Code evidence and reason |
 | --- | --- | --- | --- |
-| App; UserDefaults | CA92.1 | `ios/App/PrivacyInfo.xcprivacy:174` | App-private telemetry preferences/installation ID: `ios/Sources/AtumTelemetry/TelemetryConsent.swift:13`, `ios/Sources/AtumTelemetry/TelemetryConsent.swift:42`; app preferences: `ios/App/DesignSystem/AtumAppearance.swift:18`. No shared UserDefaults suite was found; shared Keychain/files do not imply reason 1C8F.1. |
-| App; SystemBootTime | 35F9.1 | `ios/App/PrivacyInfo.xcprivacy:182` | In-app deadlines: `ios/App/LiveAppModel.swift:1031`; typing timer: `ios/App/Chat/SDK/TypingController.swift:203`; draft/replay intervals: `ios/App/Chat/Stores/ConversationStore.swift:164`. These clocks implement timers and elapsed intervals, rather than exporting boot time. |
-| App; DiskSpace | E174.1 | `ios/App/PrivacyInfo.xcprivacy:190` | Capacity reads: `ios/Sources/AtumNativeAPI/DriveCache.swift:77`; low-capacity admission/eviction: `ios/Sources/AtumNativeAPI/DriveCache.swift:238`. Changes whether a selected download can proceed. |
-| App; FileTimestamp | C617.1, 3B52.1 | `ios/App/PrivacyInfo.xcprivacy:198` | Own cache file modification dates and pruning: `ios/Sources/AtumChat/ChatListSnapshot.swift:359`; own/shared store attributes: `ios/Sources/AtumNativeAPI/MatrixStoreDirectory.swift:137`; document picker security-scoped file metadata: `ios/App/Chat/Media/AttachmentPreparer.swift:133` (3B52.1). |
+| App; UserDefaults | CA92.1 | `ios/App/PrivacyInfo.xcprivacy:186` | App-private telemetry preferences/installation ID: `ios/Sources/AtumTelemetry/TelemetryConsent.swift:13`, `ios/Sources/AtumTelemetry/TelemetryConsent.swift:42`; app preferences: `ios/App/DesignSystem/AtumAppearance.swift:18`. No shared UserDefaults suite was found; shared Keychain/files do not imply reason 1C8F.1. |
+| App; SystemBootTime | 35F9.1 | `ios/App/PrivacyInfo.xcprivacy:194` | In-app deadlines: `ios/App/LiveAppModel.swift:1031`; typing timer: `ios/App/Chat/SDK/TypingController.swift:203`; draft/replay intervals: `ios/App/Chat/Stores/ConversationStore.swift:164`. These clocks implement timers and elapsed intervals, rather than exporting boot time. |
+| App; DiskSpace | E174.1 | `ios/App/PrivacyInfo.xcprivacy:202` | Capacity reads: `ios/Sources/AtumNativeAPI/DriveCache.swift:77`; low-capacity admission/eviction: `ios/Sources/AtumNativeAPI/DriveCache.swift:238`. Changes whether a selected download can proceed. |
+| App; FileTimestamp | C617.1, 3B52.1 | `ios/App/PrivacyInfo.xcprivacy:210` | Own cache file modification dates and pruning: `ios/Sources/AtumChat/ChatListSnapshot.swift:359`; own/shared store attributes: `ios/Sources/AtumNativeAPI/MatrixStoreDirectory.swift:137`; document picker security-scoped file metadata: `ios/App/Chat/Media/AttachmentPreparer.swift:133` (3B52.1). |
 | Extension; FileTimestamp | C617.1 | `ios/Notifications/PrivacyInfo.xcprivacy:88` | Shared app-group store validation: `ios/Notifications/MatrixNotificationFetcher.swift:22` calls `MatrixStoreDirectory.requireExisting`; metadata checks at `ios/Sources/AtumNativeAPI/MatrixStoreDirectory.swift:53` and `ios/Sources/AtumNativeAPI/MatrixStoreDirectory.swift:137`. |
+| Share extension; FileTimestamp | C617.1 | `ios/Share/PrivacyInfo.xcprivacy:52` | REL-B5 audit (1 Dec 2026): `ShareQueue.begin` reads `.creationDateKey` on its own App Group job folders to expire orphans (`ios/Sources/AtumNativeAPI/ShareQueue.swift:130`). The extension's sources (`ios/Share`, `ios/Shared/ShareSuggestions.swift`) use no UserDefaults, boot time or disk capacity. `ShareQueue.diskBytes` sums `.fileSizeKey`, which is not a required-reason API. |
+
+### Share extension collection declarations
+
+REL-B5 audit, 1 Dec 2026. The extension has no network code. It copies what
+the person shares into an App Group job (`ShareQueue.copyFile`,
+`ios/Share/ShareComposerModel.swift:66`), and the app uploads it later
+(`ios/App/ShareQueueDelivery.swift:58`). Following the Notifications
+extension's conservative precedent, its manifest declares the content it
+stages. Each entry is linked, functionality-only and never tracking. All three
+types are already in the app manifest, so the aggregate label is unchanged.
+Assistant chats are left out of the share directory until the person allows
+third-party AI processing (REL-B2, `ShareDirectory.admittingAssistants`).
+
+| Type | Declaration | Code evidence |
+| --- | --- | --- |
+| EmailsOrTextMessages | `ios/Share/PrivacyInfo.xcprivacy:13` | Shared text and links, plus the caption: `ios/Share/ShareItemLoader.swift:50`; `ShareJob.caption`. |
+| PhotosorVideos | `ios/Share/PrivacyInfo.xcprivacy:25` | Image and movie providers copied as files: `ios/Share/ShareItemLoader.swift:82`. |
+| OtherUserContent | `ios/Share/PrivacyInfo.xcprivacy:37` | Other file providers: `ios/Share/ShareItemLoader.swift:82`. |
 
 ### Notification extension collection declarations
 

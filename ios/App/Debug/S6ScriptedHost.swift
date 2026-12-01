@@ -18,6 +18,58 @@ private struct S6StatusFixtureHost: View {
     var body: some View { AppRoot(model: model) }
 }
 
+/// REL-B2/B6 (`consent.first-run`): the welcome's usage-data switch, a
+/// scripted sign-in, and the live app's post-sign-in question and rule
+/// (`AIProviderConsentPolicy`) over a store that starts empty each launch.
+/// The probe texts expose the recorded answer and the usage switch.
+private struct ScriptedConsentFirstRunHost: View {
+    let design: LiveDesign
+    @State private var signedIn = false
+    @State private var usageData = true
+    @State private var signIns = 0
+    @State private var revision = 0
+    @State private var dismissedThisSession = false
+    @State private var store = AIProviderConsentStore(
+        defaults: UserDefaults(suiteName: "scripted.ai-consent." + UUID().uuidString) ?? .standard)
+    private let account = "@scripted:atum.invalid"
+
+    var body: some View {
+        if signedIn {
+            let _ = revision
+            let choice = store.choice(accountID: account)
+            let asks = AIProviderConsentPolicy.promptsAfterSignIn(choice, dismissedThisSession: dismissedThisSession)
+            VStack(spacing: design.kit.space(.s4)) {
+                Text(verbatim: "Chats").font(.title2).accessibilityIdentifier("scripted.signed-in")
+                Text(verbatim: "ai-consent \(choice?.rawValue ?? "unanswered") sign-ins \(signIns)")
+                    .font(.caption2)
+                    .accessibilityIdentifier("scripted.ai-consent-choice")
+                Text(verbatim: "usage-data \(usageData)")
+                    .font(.caption2)
+                    .accessibilityIdentifier("scripted.usage-data")
+                Button { signedIn = false } label: { Text(verbatim: "Sign out") }
+                    .accessibilityIdentifier("scripted.sign-out")
+            }
+            .sheet(isPresented: Binding(get: { asks }, set: { presented in
+                if !presented, store.choice(accountID: account) == nil { dismissedThisSession = true }
+            })) {
+                AIProviderConsentSheet(design: design) { answer in
+                    store.record(answer, accountID: account)
+                    revision += 1
+                }
+            }
+        } else {
+            S6WelcomeScreen(design: design, presentation: .idle,
+                            onContinue: {
+                                signIns += 1
+                                signedIn = true
+                            },
+                            onOpenLegal: { _ in },
+                            usageDataEnabled: usageData,
+                            setUsageDataEnabled: { usageData = $0 })
+        }
+    }
+}
+
 struct S6ScriptedHost: View {
     let scenario: S6ScriptedScenario
     private let design = try! LiveDesign()
@@ -63,6 +115,8 @@ struct S6ScriptedHost: View {
                 accountHost
             case .connectionsMixed, .connectionsFailed, .connectionsLands:
                 accountHost
+            case .consentFirstRun:
+                ScriptedConsentFirstRunHost(design: design)
             case .approvalsOff, .approvalsCancel, .approvalsOn, .approvalsNoPasscode,
                  .approvalsPasscodeOnly, .approvalsKeyMissing, .approvalsLegacy, .approvalsOffline:
                 accountHost

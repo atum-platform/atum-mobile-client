@@ -550,6 +550,21 @@ struct AccountSettingsDetail: View {
                     help: text(.remembersHelp),
                     value: capabilityMessage(presentation.settingsCapabilities.memory),
                     identifier: "account.settings.privacy.memory")
+            if let consent = actions.aiProviderConsent {
+                // REL-B2: the post-sign-in answer, changeable either way.
+                Toggle(isOn: Binding(get: { consent.allowed }, set: { consent.set($0) })) {
+                    VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                        Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentTitle"))
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentHelp"))
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    }
+                }
+                .tint(atum.color(.ink, scheme: scheme))
+                .frame(minHeight: 52)
+                .accessibilityIdentifier("account.ai-provider-consent")
+            }
         } header: {
             header(.memory)
         } footer: {

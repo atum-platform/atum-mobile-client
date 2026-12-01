@@ -50,6 +50,12 @@ struct S6WelcomeScreen: View {
     let presentation: WelcomePresentation
     let onContinue: () -> Void
     let onOpenLegal: (URL) -> Void
+    /// REL-B6: the "Share usage data" switch the privacy policy places on the
+    /// sign-in screen (on for a fresh install, `TelemetryConsent`), the same
+    /// install-wide value as Settings › Privacy › Reporting. Nil draws no
+    /// switch (previews and fixtures that predate it).
+    var usageDataEnabled: Bool? = nil
+    var setUsageDataEnabled: @MainActor (Bool) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -116,6 +122,7 @@ struct S6WelcomeScreen: View {
                             onOpenLegal(url)
                             return .handled
                         })
+                    usageData
                     Spacer(minLength: 16)
                 }
                 .padding(.horizontal, kit.space(.s6))
@@ -126,6 +133,29 @@ struct S6WelcomeScreen: View {
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         .interactiveDismissDisabled()
         .accessibilityIdentifier("welcome.screen")
+    }
+
+    /// One quiet row under the legal line, like the desktop's documented
+    /// sign-in footer switch (`MatrixUsageSharing`): the label, its help, and
+    /// the switch. Turning it off stops usage reporting at once.
+    @ViewBuilder private var usageData: some View {
+        if let usageDataEnabled {
+            Toggle(isOn: Binding(get: { usageDataEnabled }, set: { setUsageDataEnabled($0) })) {
+                VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                    Text(AccountSettingsCopy.text(.shareUsageData, design: design))
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    Text(AccountSettingsCopy.text(.shareUsageDataHelp, design: design))
+                        .font(.caption)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(atum.color(.ink, scheme: scheme))
+            .frame(maxWidth: 360)
+            .padding(.top, kit.space(.s4))
+            .accessibilityIdentifier("welcome.usage-data")
+        }
     }
 
     @ViewBuilder private var notice: some View {
@@ -281,3 +311,94 @@ struct S6StatusScreen: View {
     private func copy(_ key: String) -> String { design.text(key) }
 }
 
+/// REL-B2 (App Store guideline 5.1.2(i)): "Allow AI providers to process
+/// your task?", the exported help line, Allow and, in the sheet, Not now.
+/// Every word is the design export's (`mobilePhoneCopy.aiConsentTitle`,
+/// `aiConsentHelp`, `allow`, `notNow`, all five locales). The desktop asks
+/// nothing comparable; its catalog marks these keys phone-only, and the
+/// export's `ai-consent` screen is this card (Allow, or Not now back to chat).
+struct AIProviderConsentCard: View {
+    enum Placement: Equatable { case sheet, chat }
+
+    let design: LiveDesign
+    let placement: Placement
+    let allow: @MainActor () -> Void
+    var notNow: (@MainActor () -> Void)? = nil
+
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
+
+    var body: some View {
+        VStack(spacing: kit.space(.s3)) {
+            Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentTitle"))
+                .font(placement == .sheet ? .title3.weight(.semibold) : .headline)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentHelp"))
+                .font(placement == .sheet ? .body : .footnote)
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: allow) {
+                Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.allow"))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
+            .accessibilityIdentifier("ai-consent.allow")
+            if let notNow {
+                Button(copy("src.matrix.mobile-copy.mobilePhoneCopy.notNow"), action: notNow)
+                    .buttonStyle(AtumQuietButtonStyle(atum: atum, scheme: scheme))
+                    .accessibilityIdentifier("ai-consent.not-now")
+            }
+        }
+        .padding(placement == .chat ? kit.space(.s4) : kit.space(.s6))
+        .frame(maxWidth: .infinity)
+        .background {
+            if placement == .chat {
+                RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous)
+                    .fill(atum.color(.cell, scheme: scheme))
+            }
+        }
+        .padding(.horizontal, placement == .chat ? kit.space(.s3) : 0)
+        .padding(.vertical, placement == .chat ? kit.space(.s2) : 0)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(placement == .chat ? "chat.ai-consent" : "ai-consent.card")
+    }
+
+    private func copy(_ key: String) -> String { design.text(key) }
+}
+
+/// REL-B2: the one question after sign-in succeeds (`AppRoot`), never on the
+/// sign-in path itself. Both answers close it and are local writes that
+/// cannot fail; the signed-in app behind it is the normal shell, so chat
+/// with people, Settings and Sign out stay reachable whatever the answer.
+struct AIProviderConsentSheet: View {
+    let design: LiveDesign
+    let answer: @MainActor (AIProviderConsentChoice) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                LiveEclipseMark(design: design)
+                    .frame(width: 56, height: 56)
+                    .accessibilityHidden(true)
+                    .padding(.top, kit.space(.s6))
+                AIProviderConsentCard(design: design, placement: .sheet,
+                                      allow: { answer(.allowed) },
+                                      notNow: { answer(.declined) })
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.medium, .large])
+        .presentationBackground(atum.color(.ground, scheme: scheme))
+        .interactiveDismissDisabled()
+        .accessibilityIdentifier("ai-consent.sheet")
+    }
+}
