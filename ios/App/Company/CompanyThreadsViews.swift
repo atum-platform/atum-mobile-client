@@ -266,6 +266,7 @@ struct CompanyThreadDetail: View {
     private struct ProofKey: Equatable {
         let claim: CompanyRoomClaim
         let membership: CompanyTurnMembershipKey
+        let markerRevision: UInt64
     }
 
     @State private var turnLease = CompanyTurnProofLease()
@@ -280,7 +281,8 @@ struct CompanyThreadDetail: View {
     private var proofKey: ProofKey? {
         guard let claim = model.companyWorkspace.claim(roomID: roomID),
               let membership = model.companyTurnMembershipKey(roomID: roomID) else { return nil }
-        return ProofKey(claim: claim, membership: membership)
+        return ProofKey(claim: claim, membership: membership,
+                        markerRevision: store?.channelTurnRefreshRevision ?? 0)
     }
 
     var body: some View {

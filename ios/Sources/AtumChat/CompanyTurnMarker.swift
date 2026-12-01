@@ -157,6 +157,33 @@ public struct CompanyTurnMarker: Equatable, Hashable, Sendable {
     }
 }
 
+/// A channel should reread its authoritative binding when a valid marker
+/// arrives from an agent the platform has not named in this thread. A
+/// replay of that event during pagination or reattachment is not new.
+public struct CompanyTurnBindingRefresh: Sendable {
+    private var namedAgents = Set<String>()
+    private var seenEvents = Set<String>()
+
+    public init() {}
+
+    public mutating func recordBinding(_ binding: CompanyTurnBinding) {
+        namedAgents.insert(binding.agentUserID)
+    }
+
+    public mutating func needsRefresh(for items: [ChatItem], companyID: String, channelID: String,
+                                      roomID: String, threadRoot: String) -> Bool {
+        var refresh = false
+        for item in items {
+            guard !item.isOwn, let eventID = item.eventID, let marker = item.companyTurn,
+                  marker.identity.companyID == companyID, marker.identity.audience == .channel(id: channelID),
+                  marker.identity.roomID == roomID, marker.identity.threadRoot == threadRoot,
+                  !namedAgents.contains(item.sender) else { continue }
+            if seenEvents.insert(eventID).inserted { refresh = true }
+        }
+        return refresh
+    }
+}
+
 /// Terminal turn identities and accepted revisions, carried by one projector.
 struct CompanyTurnMemory: Sendable {
     private var ended = Set<CompanyTurnMarker.Identity>()

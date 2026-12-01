@@ -40,6 +40,8 @@ struct ConversationRoomInfo: Sendable {
     /// TS-6b: the thread this store shows (its root's event ID); nil for the
     /// room's own timeline.
     var threadRootID: String? = nil
+    /// Immutable directory claim for a focused Company channel thread.
+    var companyChannelClaim: CompanyRoomClaim? = nil
     /// Decision 7: the platform authority desktop's `mentionRoom` asks for
     /// (channel owner or company owner/admin). Only read in a company channel.
     var roomMentionAuthority = false
@@ -214,6 +216,8 @@ final class LiveConversationStore: ConversationStore {
 
     private(set) var snapshot = Snapshot.empty
     private(set) var agentScreenAskEventID: String?
+    private(set) var channelTurnRefreshRevision: UInt64 = 0
+    @ObservationIgnored private var channelTurnRefresh = CompanyTurnBindingRefresh()
     /// Set only when its state or pill changes (`publishFollow()`).
     private(set) var follow = FollowPolicy()
     private(set) var scrollRequest = ScrollRequest.initial
@@ -576,6 +580,7 @@ final class LiveConversationStore: ConversationStore {
 
     func updateChannelThreadBinding(_ binding: CompanyTurnBinding?) {
         guard let rootID = info.threadRootID, case .channel = info.context.companyTurnScope else { return }
+        if let binding { channelTurnRefresh.recordBinding(binding) }
         updateCompanyTurnScope(.channel(threadRoot: rootID, binding: binding))
     }
 
@@ -1024,6 +1029,12 @@ final class LiveConversationStore: ConversationStore {
         guard !isClosed, roomIsCurrent?() != false,
               projected.snapshot.generation == generation, projected.sequence > lastSequence else { return }
         lastSequence = projected.sequence
+        if !publication.channelTurnItems.isEmpty, let claim = info.companyChannelClaim, let root = info.threadRootID,
+           channelTurnRefresh.needsRefresh(for: publication.channelTurnItems, companyID: claim.companyID,
+                                           channelID: claim.channelID, roomID: claim.roomID, threadRoot: root) {
+            updateChannelThreadBinding(nil)
+            channelTurnRefreshRevision &+= 1
+        }
         if agentScreenAskEventID != publication.agentScreenAskEventID {
             agentScreenAskEventID = publication.agentScreenAskEventID
         }

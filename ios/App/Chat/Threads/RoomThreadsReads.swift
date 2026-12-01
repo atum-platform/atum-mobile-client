@@ -127,6 +127,7 @@ extension LiveAppModel {
         if isPeopleGroup { info.context.kind = .group }
         if case .channel = info.context.companyTurnScope {
             info.context.companyTurnScope = .channel(threadRoot: rootID, binding: nil)
+            info.companyChannelClaim = companyWorkspace.claim(roomID: roomID)
         }
         let store = LiveConversationStore(info: info, draft: draft, history: .onScroll)
         store.onMessageSent = { LiveReporting.shared.messageSent() }

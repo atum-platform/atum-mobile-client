@@ -490,6 +490,7 @@ struct ChatComposer: View {
 
     private var stopControl: AssistantTurnStop.Control {
         guard store.canPresentTurnStop, let turnStopActions, store.editTarget == nil else { return .hidden }
+        if turnStop.presentsScheduledStop, !turnStopActions.supportsScheduledStop { return .hidden }
         if let target = turnStop.selection, turnStopActions.unavailableTargets.contains(target) { return .hidden }
         return turnStop.control(canSend: canSend)
     }
@@ -1131,11 +1132,14 @@ extension ChatActions {
 /// reply is `.failed`.
 struct AssistantTurnStopActions {
     let unavailableTargets: Set<AssistantTurnStopIntent.Target>
+    let supportsScheduledStop: Bool
     let stop: @MainActor (AssistantTurnStopIntent) async -> AssistantTurnStopResult
 
     init(unavailableTargets: Set<AssistantTurnStopIntent.Target> = [],
+         supportsScheduledStop: Bool = true,
          stop: @escaping @MainActor (AssistantTurnStopIntent) async -> AssistantTurnStopResult) {
         self.unavailableTargets = unavailableTargets
+        self.supportsScheduledStop = supportsScheduledStop
         self.stop = stop
     }
 }

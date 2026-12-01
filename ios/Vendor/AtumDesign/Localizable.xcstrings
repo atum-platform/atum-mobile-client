@@ -41535,6 +41535,164 @@
         }
       }
     },
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "+1 more"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "+%1$lld more"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+ほか %1$lld 件"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+thêm %1$lld việc"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%1$lld 项"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%1$lld 項"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=0": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More routines available"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ほかにも定期タスクがあります"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Còn việc định kỳ khác"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还有更多例行任务"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還有更多例行任務"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=1": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+1 more"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+ほか 1 件"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+thêm 1 việc"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+1 项"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+1 項"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=null": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More routines available"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ほかにも定期タスクがあります"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Còn việc định kỳ khác"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还有更多例行任务"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還有更多例行任務"
+          }
+        }
+      }
+    },
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.nextRun": {
       "localizations": {
         "en": {
@@ -43031,6 +43189,142 @@
         }
       }
     },
+    "shared.matrix-agent-status-copy.checkingLine": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I got cut off partway. Let me check how far I got…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "途中で中断されました。どこまで進んだか確認します…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mình bị ngắt giữa chừng, để mình xem lại đã làm tới đâu…"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中途被打断了，我来看看做到哪一步了…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中途被打斷了，我來看看做到哪一步了…"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.accessFinal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I won’t answer in this chat until the account is reopened."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントが再開されるまで、このチャットには返信しません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mình tạm thời chưa trả lời được trong cuộc trò chuyện này cho đến khi tài khoản được mở lại."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在账户重新开通前，我不会在这个聊天中回复。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在帳號重新開通前，我不會在這個聊天中回覆。"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.accessRemedy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message the Atum team to extend it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延長するには Atum チームにご連絡ください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhắn đội ngũ Atum để được gia hạn hoặc mở lại nhé."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请联系 Atum 团队延长。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請聯絡 Atum 團隊延長。"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.attachmentUnreadable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I couldn’t open that attachment. It may be too large, the upload didn’t finish, or there were too many files at once. Try again with up to two files of 20 MB each."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この添付ファイルを開けませんでした。ファイルが大きすぎるか、アップロードが完了していないか、一度に多すぎる可能性があります。20 MB 以下のファイルを 2 件まででもう一度お試しください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mình chưa mở được tệp đính kèm này. Có thể tệp quá lớn, lần tải lên chưa xong, hoặc có quá nhiều tệp trong một lượt. Bạn thử lại với tối đa hai tệp, mỗi tệp không quá 20 MB nhé."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能打开这个附件。文件可能太大、上传没有完成，或者一次放了太多文件。请用不超过 20 MB 的文件、最多两个再试一次。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒能開啟這個附件。檔案可能太大、上傳沒有完成，或者一次放了太多檔案。請用不超過 20 MB 的檔案、最多兩個再試一次。"
+          }
+        }
+      }
+    },
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.attachmentUnsupported": {
       "localizations": {
         "en": {
@@ -43129,6 +43423,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法確認是哪台 Mac 傳送了這則訊息，所以沒有執行任何操作。"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.dailyCap": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I’ve reached today’s usage limit, so I can’t answer this one right now. I’ll pick it up again tomorrow, or you can raise the limit from the assistant card."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日の利用上限に達したため、今回は返信できません。明日また続きを返信します。上限はアシスタントカードから引き上げられます。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hôm nay mình đã chạm hạn mức sử dụng nên chưa trả lời tiếp được. Mai mình sẽ trả lời tiếp, hoặc bạn mở thẻ trợ lý để nâng hạn mức nhé."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天的用量已达上限，这次无法继续回复。明天我会接着回复，你也可以在助手卡片中提高上限。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天的用量已達上限，這次無法繼續回覆。明天我會接著回覆，你也可以在助手卡片中提高上限。"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.dailyCapWarning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I’m close to today’s usage limit. I’ll keep going as usual; this is just a heads-up."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日の利用上限に近づいています。いつもどおり続けます。これはお知らせだけです。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hôm nay mình đã dùng gần hết hạn mức. Mình vẫn chạy bình thường, chỉ báo bạn biết thôi."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天的用量已接近上限。我会照常继续，这只是提醒。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天的用量已接近上限。我會照常繼續，這只是提醒。"
           }
         }
       }
@@ -43299,6 +43661,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "等待中的請求太多，這次沒有接收。請幾分鐘後再試。"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.reminderMissed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I missed this reminder because I couldn’t run then. Would you like me to do it now?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その時に実行できなかったため、このリマインダーの時刻を過ぎました。今すぐ実行しますか？"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mình bị lỡ nhắc hẹn này vì lúc đó chưa phản hồi được. Bạn có muốn mình làm ngay bây giờ không?"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当时无法运行，所以错过了这条提醒。需要我现在处理吗？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "當時無法執行，所以錯過了這則提醒。需要我現在處理嗎？"
           }
         }
       }
@@ -43507,6 +43903,40 @@
         }
       }
     },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.stuck": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Something is preventing me from answering right now. Your message is still saved, and I’ll answer when this is fixed. If it takes too long, message the Atum team."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "問題が発生しているため、今は返信できません。メッセージは保持され、修復後に返信します。長引く場合は Atum チームにご連絡ください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mình đang gặp chút trục trặc nên chưa trả lời được. Tin nhắn của bạn vẫn còn đây, mình sẽ trả lời ngay khi khắc phục xong. Nếu chờ lâu quá, bạn nhắn đội ngũ Atum nhé."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前出现故障，我暂时无法回复。你的消息仍会保留，修复后我会回复。如果等待太久，请联系 Atum 团队。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前發生故障，我暫時無法回覆。你的訊息仍會保留，修復後我會回覆。如果等候太久，請聯絡 Atum 團隊。"
+          }
+        }
+      }
+    },
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.threadUnsupported": {
       "localizations": {
         "en": {
@@ -43571,6 +44001,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的 Atum 試用已結束，我暫時無法回覆，排程工作也已暫停。"
+          }
+        }
+      }
+    },
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.turnLimit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I used the full limit for one answer. Send “continue” and I’ll pick up where I stopped."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 回の回答で使える上限に達しました。「続けて」と送ると、止まったところから再開します。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Câu trả lời này hơi dài nên mình tạm dừng ở đây. Nhắn “tiếp tục” để mình viết tiếp nhé."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这次回答已用完单次限额。发送“继续”，我会从中断处接着处理。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這次回答已用完單次限額。傳送「繼續」，我會從中斷處接著處理。"
           }
         }
       }
@@ -65663,6 +66127,40 @@
         }
       }
     },
+    "shared.matrix-status-line-copy.matrixProgressCopy.done": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了しました。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã xong."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成。"
+          }
+        }
+      }
+    },
     "shared.matrix-status-line-copy.matrixProgressCopy.heartbeat": {
       "localizations": {
         "en": {
@@ -66089,6 +66587,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在編輯檔案…"
+          }
+        }
+      }
+    },
+    "shared.matrix-status-line-copy.matrixVideoConsentWaitCopy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for you to allow video…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "動画の作成の許可を待っています…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang chờ bạn cho phép tạo video…"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待你允许生成视频…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待你允許生成影片…"
           }
         }
       }
@@ -76097,6 +76629,108 @@
         }
       }
     },
+    "src.matrix.app-bots.panel-copy.panelCopy.failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t open this page."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このページを開けませんでした。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không mở được trang này."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开此页面。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法開啟此頁面。"
+          }
+        }
+      }
+    },
+    "src.matrix.app-bots.panel-copy.panelCopy.noScreens": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This app has no screens yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアプリにはまだ画面がありません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ứng dụng này chưa có màn hình nào."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此应用还没有任何界面。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此應用程式還沒有任何畫面。"
+          }
+        }
+      }
+    },
+    "src.matrix.app-bots.panel-copy.panelCopy.openIn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ で開く"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở trong %1$@"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %1$@ 中打开"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %1$@ 中開啟"
+          }
+        }
+      }
+    },
     "src.matrix.app-copy.matrixAppCopy.addShortcut": {
       "localizations": {
         "en": {
@@ -77287,6 +77921,74 @@
         }
       }
     },
+    "src.matrix.assistant-card.copy.assistantCardCopies.aboutEdit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編集"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sửa"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編輯"
+          }
+        }
+      }
+    },
+    "src.matrix.assistant-card.copy.assistantCardCopies.aboutEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not set yet."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだ設定されていません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa có."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有设置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還沒有設定。"
+          }
+        }
+      }
+    },
     "src.matrix.assistant-card.copy.assistantCardCopies.addRoutine": {
       "localizations": {
         "en": {
@@ -77725,6 +78427,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "完成"
+          }
+        }
+      }
+    },
+    "src.matrix.assistant-card.copy.assistantCardCopies.editorTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About %1$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@について"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Về %1$@"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于 %1$@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關於 %1$@"
+          }
+        }
+      }
+    },
+    "src.matrix.assistant-card.copy.assistantCardCopies.editorWhat": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What %1$@ helps with"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@が手伝うこと"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ giúp bạn việc gì"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 帮你做什么"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 幫你做什麼"
           }
         }
       }
@@ -81451,6 +82221,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在儲存…"
+          }
+        }
+      }
+    },
+    "src.matrix.assistant-card.copy.assistantCardCopies.sectionAbout": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "紹介"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giới thiệu"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "简介"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "簡介"
           }
         }
       }
@@ -95529,6 +96333,40 @@
         }
       }
     },
+    "src.matrix.drive-copy.matrixDriveCopy.gridView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Icons"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アイコン"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Biểu tượng"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图标"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圖像"
+          }
+        }
+      }
+    },
     "src.matrix.drive-copy.matrixDriveCopy.groups.dates.month": {
       "localizations": {
         "en": {
@@ -97025,6 +97863,40 @@
         }
       }
     },
+    "src.matrix.drive-copy.matrixDriveCopy.listView": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リスト"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Danh sách"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表"
+          }
+        }
+      }
+    },
     "src.matrix.drive-copy.matrixDriveCopy.listing.current": {
       "localizations": {
         "en": {
@@ -97361,6 +98233,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "結果檔案名稱"
+          }
+        }
+      }
+    },
+    "src.matrix.drive-copy.matrixDriveCopy.preview.error": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t open this preview."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プレビューを開けませんでした。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không mở được bản xem trước."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开此预览。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法開啟此預覽。"
+          }
+        }
+      }
+    },
+    "src.matrix.drive-copy.matrixDriveCopy.preview.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opening preview…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プレビューを開いています…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang mở bản xem trước…"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打开预览…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在開啟預覽…"
+          }
+        }
+      }
+    },
+    "src.matrix.drive-copy.matrixDriveCopy.preview.unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A preview isn’t available for this file."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このファイルのプレビューはありません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tệp này không có bản xem trước."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件没有可用预览。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此檔案沒有可用的預覽。"
           }
         }
       }
@@ -98041,6 +99015,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 Finder 中顯示"
+          }
+        }
+      }
+    },
+    "src.matrix.drive-copy.matrixDriveCopy.search": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search Drive"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drive を検索"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tìm trong Drive"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索 Drive"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋 Drive"
+          }
+        }
+      }
+    },
+    "src.matrix.drive-copy.matrixDriveCopy.searchEmpty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No files match this search."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この検索に一致するファイルはありません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không có tệp nào khớp với tìm kiếm này."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有与此搜索匹配的文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有符合此搜尋的檔案。"
           }
         }
       }
@@ -99163,6 +100205,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "讓助理讀取"
+          }
+        }
+      }
+    },
+    "src.matrix.drive-copy.matrixDriveCopy.viewMode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểu xem"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视图"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示方式"
           }
         }
       }
@@ -115831,6 +116907,40 @@
         }
       }
     },
+    "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopTargetUnavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop target unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop target unavailable"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa xác định được lượt cần dừng"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop target unavailable"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stop target unavailable"
+          }
+        }
+      }
+    },
     "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopping": {
       "localizations": {
         "en": {
@@ -115861,6 +116971,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在停止…"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobileScreensCopy.connections.aiPlans": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI plans"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI plans"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gói AI"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI plans"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI plans"
           }
         }
       }
@@ -115904,31 +117048,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Data and tools"
+            "value": "Apps & data"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Data and tools"
+            "value": "Apps & data"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dữ liệu và công cụ"
+            "value": "Ứng dụng và dữ liệu"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "Data and tools"
+            "value": "Apps & data"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Data and tools"
+            "value": "Apps & data"
           }
         }
       }
@@ -131899,6 +133043,40 @@
         }
       }
     },
+    "src.matrix.model-picker-copy.COPY.aMac": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A Mac"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Một máy Mac"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一台 Mac"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一台 Mac"
+          }
+        }
+      }
+    },
     "src.matrix.model-picker-copy.COPY.accountFilter": {
       "localizations": {
         "en": {
@@ -132167,6 +133345,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的方案可在 Mac 上的 Work 中使用"
+          }
+        }
+      }
+    },
+    "src.matrix.model-picker-copy.COPY.chatgptSignedOut": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT needs you to sign in again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT にもう一度サインインしてください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT cần bạn đăng nhập lại."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT 需要你重新登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT 需要你重新登入。"
           }
         }
       }
@@ -133395,6 +134607,108 @@
         }
       }
     },
+    "src.matrix.model-picker-copy.COPY.machineOff": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ is off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ はオフ"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ đang tắt"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 已关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 已關閉"
+          }
+        }
+      }
+    },
+    "src.matrix.model-picker-copy.COPY.machineOn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ is on"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ はオン"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ đang bật"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 已开启"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 已開啟"
+          }
+        }
+      }
+    },
+    "src.matrix.model-picker-copy.COPY.macsOff": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your Macs are off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "お使いの Mac はすべてオフです"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Các máy Mac của bạn đang tắt"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的 Mac 都已关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的 Mac 都已關閉"
+          }
+        }
+      }
+    },
     "src.matrix.model-picker-copy.COPY.modelList": {
       "localizations": {
         "en": {
@@ -133425,6 +134739,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "模型"
+          }
+        }
+      }
+    },
+    "src.matrix.model-picker-copy.COPY.modelSources": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model families"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルの種類"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhóm mô hình"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型系列"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型系列"
           }
         }
       }
@@ -133969,6 +135317,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "比 Atum 自己的模型用更多 Proton。"
+          }
+        }
+      }
+    },
+    "src.matrix.model-picker-copy.COPY.signInAgain": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "もう一度サインイン"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đăng nhập lại"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要重新登录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要重新登入"
           }
         }
       }
@@ -140949,6 +142331,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "之後加入的人也能看到之前的訊息。"
+          }
+        }
+      }
+    },
+    "src.matrix.roster-create-copy.copies.makeYourOwn": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make your own"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自分で作る"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tự tạo trợ lý"
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自己创建"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自己建立"
           }
         }
       }

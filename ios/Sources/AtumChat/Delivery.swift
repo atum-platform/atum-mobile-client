@@ -161,7 +161,8 @@ public enum Delivery {
     /// B10: the ID of my newest message in my assistant's chat when it has
     /// waited `after` seconds (or longer) at `now` with no answer, else nil.
     /// An answer is anything the room's agent (or anyone but me) sent after
-    /// it except notices: a working or wait-state line is not an answer.
+    /// it except notices: a terminal status clears only the question it
+    /// explicitly names, and a working or wait-state line is not an answer.
     /// A message still sending or failed shows its own mark instead.
     public static func noAnswerItemID(_ items: [ChatItem], context: RoomContext, now: Date,
                                       after: TimeInterval = noAnswerAfter) -> String? {
@@ -222,7 +223,10 @@ public enum Delivery {
         let answered = items[(newest + 1)...].contains { item in
             guard !item.isOwn, item.threadRoot == nil, item.kind.isEventContent, !item.interim else { return false }
             switch item.kind {
-            case .notice, .roomState: return false
+            case .notice:
+                guard let question = items[newest].eventID else { return false }
+                return item.turnStatus?.closesTurn == true && item.replyTo == question
+            case .roomState: return false
             default: return true
             }
         }

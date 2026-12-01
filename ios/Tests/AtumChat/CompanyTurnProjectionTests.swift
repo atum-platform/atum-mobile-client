@@ -100,6 +100,31 @@ final class CompanyTurnProjectionTests: XCTestCase {
         XCTAssertEqual(F.ids(Projection.rows([progress], context: channelTimeline)), ["line"])
     }
 
+    func testNewMatchingChannelMarkersRefreshTheBindingOnlyOncePerEvent() throws {
+        var refresh = CompanyTurnBindingRefresh()
+        refresh.recordBinding(try XCTUnwrap(context().activeCompanyBinding))
+        let known = try item("known", wire())
+        let stranger = try item("stranger", wire(), sender: F.other)
+        let privateCos = try item("private", wire(privateCos: true), sender: F.other)
+        var own = try item("own", wire(), sender: F.me)
+        own.isOwn = true
+
+        func needsRefresh(_ items: [ChatItem], channelID: String? = nil, root: String = "$root") -> Bool {
+            refresh.needsRefresh(for: items, companyID: company, channelID: channelID ?? channel,
+                                 roomID: room, threadRoot: root)
+        }
+        XCTAssertFalse(needsRefresh([known, privateCos, own]))
+        XCTAssertFalse(needsRefresh([stranger], root: "$other"))
+        XCTAssertFalse(needsRefresh([stranger], channelID: member))
+        XCTAssertTrue(needsRefresh([stranger]))
+        XCTAssertFalse(needsRefresh([stranger]))
+        let anotherMarker = try item("new-event", wire(), sender: F.other)
+        XCTAssertTrue(needsRefresh([anotherMarker]))
+
+        // The marker requests a reread but cannot confer a binding itself.
+        XCTAssertEqual(F.ids(Projection.rows([stranger], context: context())), ["stranger"])
+    }
+
     func testCompanyFooterDisappearsWhileTheNextRoomBindingIsAttaching() throws {
         let bound = context()
         let note = F.text("question", from: F.me)
