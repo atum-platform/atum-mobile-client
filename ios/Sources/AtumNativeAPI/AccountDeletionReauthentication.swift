@@ -121,3 +121,70 @@ public struct AccountDeletionReceiptKeychain: Sendable {
 public struct AccountDeletionReceiptKeychainFailure: Error, Equatable {
     public let status: OSStatus
 }
+
+/// Keychain custody of a sent deletion request whose answer may be lost
+/// (fix round r19): the bearer and the exact bytes, which together are the
+/// only way to recover the receipt once the server has fenced the account.
+/// The same pattern as `AccountDeletionReceiptKeychain`: this device only,
+/// readable after first unlock, never synchronised, and not one of the
+/// services local sign-out purges (`LocalSignOut.swift`), so it outlives
+/// the sign-out that a fenced account forces. It is removed on any definite
+/// answer, and is unreadable past `AccountDeletionPendingRequest.maximumAge`.
+public struct AccountDeletionPendingKeychain: AccountDeletionPendingCustody {
+    public static let service = "com.atum.mobile.account-deletion.pending"
+    static let account = "request"
+    static let maximumStoredBytes = 40_960
+    public init() {}
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: Self.service,
+         kSecAttrAccount as String: Self.account,
+         kSecAttrSynchronizable as String: false]
+    }
+
+    public func save(_ request: AccountDeletionPendingRequest) throws {
+        let data = try Self.encode(request)
+        let update = SecItemUpdate(query as CFDictionary,
+                                   [kSecValueData as String: data] as CFDictionary)
+        if update == errSecSuccess { return }
+        guard update == errSecItemNotFound else { throw AccountDeletionReceiptKeychainFailure(status: update) }
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else { throw AccountDeletionReceiptKeychainFailure(status: status) }
+    }
+
+    public func load() -> AccountDeletionPendingRequest? {
+        var read = query
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        read[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        guard SecItemCopyMatching(read as CFDictionary, &value) == errSecSuccess, let data = value as? Data else {
+            return nil
+        }
+        return Self.decode(data)
+    }
+
+    public func remove() {
+        SecItemDelete(query as CFDictionary)
+    }
+
+    /// Re-validates on read: a tampered or oversized item is no request.
+    static func decode(_ data: Data) -> AccountDeletionPendingRequest? {
+        guard data.count <= maximumStoredBytes, let stored = try? JSONDecoder().decode(Stored.self, from: data),
+              stored.savedAt.isFinite else { return nil }
+        return AccountDeletionPendingRequest(bearer: stored.bearer, body: stored.body, accountID: stored.accountID,
+                                             savedAt: Date(timeIntervalSince1970: stored.savedAt))
+    }
+
+    static func encode(_ request: AccountDeletionPendingRequest) throws -> Data {
+        try JSONEncoder().encode(Stored(bearer: request.bearer, body: request.body, accountID: request.accountID,
+                                        savedAt: request.savedAt.timeIntervalSince1970))
+    }
+
+    private struct Stored: Codable {
+        let bearer: String, body: Data, accountID: String, savedAt: Double
+    }
+}

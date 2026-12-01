@@ -517,14 +517,20 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         public let icon: String
         public let placements: [Placement]
         public let session: Session
+        /// The route's path on the app's `web_origin` (REL-B4, fix round
+        /// r19): kept so `LinkPolicy` can recognise a commerce route's page
+        /// when its link is pasted anywhere, whatever the path is called.
+        /// Data only; the platform's signed launch stays the only way in.
+        public let path: String?
 
         public init(id: String, label: RouteLabel, icon: String,
-                    placements: [Placement], session: Session) {
+                    placements: [Placement], session: Session, path: String? = nil) {
             self.id = id
             self.label = label
             self.icon = icon
             self.placements = placements
             self.session = session
+            self.path = path
         }
 
         public init(from decoder: Decoder) throws {
@@ -533,7 +539,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
             id = try c.string("id", minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9_-]{0,63}")
             label = try c.value("label", as: RouteLabel.self)
             icon = try c.string("icon", minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9-]{0,63}")
-            _ = try c.string("path", minimum: 1, maximum: 512)
+            path = try c.string("path", minimum: 1, maximum: 512)
             placements = try c.value("placements")
             session = try c.value("session")
             guard !placements.isEmpty, placements.count <= 2,
@@ -556,6 +562,11 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
     /// withdraws a pack; an older manifest omits the field altogether.
     public let hasLookProjection: Bool
     public let look: LookPack?
+    /// The app's declared `web_origin` (REL-B4, fix round r19), when it is an
+    /// http(s) origin with a host. Kept so links to the app's commerce pages
+    /// are held in every room (`LinkPolicy.isAppCommerceLink`); a malformed
+    /// value is dropped and never invalidates the manifest.
+    public let webOrigin: URL?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
@@ -581,18 +592,45 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         // (`AppPanelPagesPolicy`); here only the manifest's own routes.
         let rawPanel = c.lossyNullable("app_panel", as: RawAppPanel.self)
         panel = rawPanel.flatMap { AppPanelDeclaration(raw: $0, routes: manifest.routes) }
+        webOrigin = c.lossyNullable("web_origin", as: String.self).flatMap(Self.origin)
     }
 
     /// For tests and scripted hosts: a workspace built from typed parts.
     public init(slug: String, appVersionID: AppCatalogID, routes: [Route],
-                supportsLaunch: Bool, panel: AppPanelDeclaration? = nil) {
+                supportsLaunch: Bool, panel: AppPanelDeclaration? = nil, webOrigin: URL? = nil) {
         self.slug = slug
         self.appVersionID = appVersionID
         self.routes = routes
         self.supportsLaunch = supportsLaunch
         self.panel = panel
+        self.webOrigin = webOrigin
         hasLookProjection = false
         look = nil
+    }
+
+    private static func origin(_ text: String) -> URL? {
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    /// The paths of the routes that sell or price digital goods: any commerce
+    /// route ID (`LinkPolicy.commerceRouteIDs`) and the catalog's
+    /// `purchase_route_id`.
+    public func commerceRoutePaths(purchaseRouteID: String?) -> [String] {
+        routes.compactMap { route in
+            guard let path = route.path,
+                  LinkPolicy.holdsAppRoute(route.id, purchaseRouteID: purchaseRouteID) else { return nil }
+            return path
+        }
+    }
+
+    /// Record this app's origin and commerce route paths with `LinkPolicy`,
+    /// so its checkout pages are held in every room (REL-B4, fix round r19).
+    public func recordCommerceOrigin(purchaseRouteID: String?) {
+        guard let webOrigin else { return }
+        LinkPolicy.appOrigins.record(origin: webOrigin,
+                                     commerceRoutePaths: commerceRoutePaths(purchaseRouteID: purchaseRouteID))
     }
 
     private struct WorkspaceDescriptor: Decodable {

@@ -749,7 +749,9 @@ private struct SharedCollectionsPresentations: ViewModifier {
                 }
             }
             .atumFullScreenCover(item: $presenter.page) { page in
-                SafariView(url: page.url).ignoresSafeArea()
+                // REL-B4: a known Atum app's page never reaches its checkout.
+                ChatLinkPage(page: page, design: context.design) { presenter.page = nil }
+                    .ignoresSafeArea()
             }
             .quickLookPreview(Binding(
                 get: { presenter.quickLook?.url },

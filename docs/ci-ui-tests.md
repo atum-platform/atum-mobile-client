@@ -854,6 +854,10 @@ and reinstalling the app allowed a warm-up launch.
 
 The planner used to pass each `*UITests.swift` file name as `-only-testing:AtumMobileUITests/<name>`. A file whose classes are named differently therefore ran nothing, silently: `ComposerAndMenuUITests.swift` holds `ComposerUITests`, `MessageMenuUITests`, `TurnStopUITests` and `PhoneModelPickerVisualsUITests`, and `AccountConnectionsPickerUITests` and `ExpiredSessionUITests` sat in files with other names. The planner now reads every `class <Name>UITests:` declaration from files that aren't local-only. `LOCAL_ONLY` still excludes whole files by stem. `HOSTED_TESTS` also runs REL-B2's consent regressions (`S6SystemUITests/testU18…`, `testU19…`), because that file is local-only.
 
+## Exact method selectors and U20/U21 (1 Dec 2026, fix round r19)
+
+`HOSTED_TESTS` now also lists `S6SystemUITests/testU20GroupWithAssistantAsksBeforeContentReachesAI` (B2/B4 finalize (b)) and `S6SystemUITests/testU21DeleteAccountInTheApp` (REL-DEL). Both drive scripted hosts only, as U5, U18 and U19 do. They use no network, the default content size and light appearance, and their timeouts are 5 to 15 s, so they need neither the content-size runner nor the build Mac. The `only` dispatch input used to compare each selector's class against the list, so an exact `Class/testMethod` value planned an empty matrix. The input now accepts class names and exact method selectors. A method selector runs when it is a hosted method or its class is eligible. A class name still selects the class and its hosted methods.
+
 ## Package resolution retries (1 Dec 2026)
 
 Hosted runs intermittently failed with `badResponseStatusCode(618)` when downloading the SDK's binary targets (YbridOpus, YbridOgg) from GitHub releases, usually when many runs started at once. Public CI keeps no shared caches, so `lane-check.yml` and `public-client.yml` now resolve packages with up to three attempts (30 s, then 60 s back-off) before building or testing.

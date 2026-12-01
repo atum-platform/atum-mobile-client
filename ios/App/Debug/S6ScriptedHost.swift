@@ -326,7 +326,9 @@ struct S6ScriptedHost: View {
             actions.accountDeletion = AccountDeletionActions(
                 makeService: { ScriptedAccountDeletionService(switchedOff: off) },
                 signOut: { signedOut = true; return .signedOut },
-                open: { _ in })
+                open: { _ in },
+                // Scripted channels carry no bearer; keep the real Keychain out.
+                custody: nil)
         }
         if scenario.isConnections {
             actions.accountConnections = AccountConnectionsActions(

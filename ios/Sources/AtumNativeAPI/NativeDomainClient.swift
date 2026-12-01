@@ -649,7 +649,7 @@ public struct AgentsRead: Sendable {
         try requireActiveTask()
         let token = try await authorize()
         try requireActiveTask()
-        return NativeAccountDeletionSubmission { body in
+        return NativeAccountDeletionSubmission(bearer: token) { body in
             let result = try await self.perform(url: Self.accountDeletionURL, token: token, method: "POST", body: body,
                                                 maximumRequestBodyBytes: 20_480, maximumResponseBodyBytes: 65_536)
             return AccountDeletionHTTPReply(status: result.status, body: result.body)

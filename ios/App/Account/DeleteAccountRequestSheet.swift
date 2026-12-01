@@ -175,6 +175,10 @@ struct AccountDeletionActions {
     var signOut: @MainActor () async -> AccountSignOutResult
     /// Opens a URL (blocker action, refund request).
     var open: @MainActor (URL) -> Void
+    /// Fix round r19: where a sent request waits for a definite answer, so
+    /// closing the sheet or relaunching keeps the replay (Keychain on the
+    /// phone; nil keeps it in the sheet only, as scripted hosts do).
+    var custody: AccountDeletionPendingCustody? = AccountDeletionPendingKeychain()
 }
 
 /// The live service: the native domain client's deletion routes, deletion's
@@ -204,8 +208,8 @@ final class AccountDeletionModel {
     private(set) var signingOut = false
     let flow: AccountDeletionFlow?
 
-    init(service: AccountDeletionService?) {
-        flow = service.map { AccountDeletionFlow(service: $0) }
+    init(service: AccountDeletionService?, custody: AccountDeletionPendingCustody? = nil, accountID: String? = nil) {
+        flow = service.map { AccountDeletionFlow(service: $0, custody: custody, accountID: accountID) }
         if flow == nil { step = .unavailable }
         flow?.onChange = { [weak self] step in
             guard let self else { return }
@@ -273,7 +277,8 @@ struct AccountDeletionSheet: View {
 
     init(design: LiveDesign, accountID: String, actions: AccountDeletionActions, onDone: @escaping () -> Void) {
         self.design = design; self.accountID = accountID; self.actions = actions; self.onDone = onDone
-        _model = State(initialValue: AccountDeletionModel(service: actions.makeService()))
+        _model = State(initialValue: AccountDeletionModel(service: actions.makeService(), custody: actions.custody,
+                                                          accountID: accountID))
     }
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -618,16 +623,22 @@ struct AccountDeletionProgressSheet: View {
 
 /// The welcome screen's entry to the receipt: shown once after sign-out,
 /// then a quiet button until the deletion is complete or the person clears it.
+/// Fix round r19: with no receipt but a sent request in custody (its answer
+/// was lost; the fenced account was then signed out), the same entry offers
+/// the replay, which turns into the receipt's progress once it is accepted.
+/// Nothing here gates sign-in: Continue stays on the welcome screen below.
 struct AccountDeletionReceiptEntry: ViewModifier {
     let design: LiveDesign
+    var custody: AccountDeletionPendingCustody = AccountDeletionPendingKeychain()
     @State private var receipt: AccountDeletionReceipt?
+    @State private var pending: AccountDeletionPendingRequest?
     @State private var showing = false
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .top) {
-                if receipt != nil {
+                if receipt != nil || pending != nil {
                     Button(AccountDeletionCopy.device("deletionProgressTitle", design: design)) { showing = true }
                         .buttonStyle(.atumSecondary)
                         .padding(.top, design.kit.space(.s4))
@@ -640,13 +651,152 @@ struct AccountDeletionReceiptEntry: ViewModifier {
                         AccountDeletionReceiptKeychain().remove()
                         self.receipt = nil
                     }, onClose: { showing = false })
+                } else if let pending {
+                    AccountDeletionReplaySheet(
+                        design: design, request: pending,
+                        replay: AccountDeletionPendingReplay(custody: custody,
+                                                             keepReceipt: { try AccountDeletionReceiptKeychain().save($0) }),
+                        onAccepted: { accepted in
+                            self.pending = nil
+                            self.receipt = accepted
+                        },
+                        onDropped: { self.pending = nil },
+                        onClose: { showing = false })
                 }
             }
             .task {
-                guard receipt == nil, let stored = AccountDeletionReceiptKeychain().load() else { return }
-                receipt = stored
+                if receipt == nil, let stored = AccountDeletionReceiptKeychain().load() {
+                    receipt = stored
+                    showing = true
+                    return
+                }
+                guard receipt == nil, pending == nil, let stored = custody.load() else { return }
+                if stored.isExpired(at: Date()) {
+                    custody.remove()
+                    return
+                }
+                pending = stored
                 showing = true
             }
+    }
+}
+
+/// The signed-out replay (fix round r19): the request's answer was lost and
+/// the account may already be fenced, so "Try again" resends the same bytes
+/// on the same bearer without a session (`AccountDeletionPendingReplay`).
+/// Accepted → the receipt's progress; refused → what happened, and the
+/// privacy contact; still unknown → try again later. Closing keeps it.
+struct AccountDeletionReplaySheet: View {
+    let design: LiveDesign
+    let request: AccountDeletionPendingRequest
+    let replay: AccountDeletionPendingReplay
+    let onAccepted: (AccountDeletionReceipt) -> Void
+    /// A definite refusal: custody is already cleared.
+    let onDropped: () -> Void
+    let onClose: () -> Void
+
+    @State private var outcome: AccountDeletionPendingReplay.Outcome = .unconfirmed
+    @State private var sending = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var kit: AtumKit { design.kit }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: kit.space(.s4)) {
+                Text(AccountDeletionCopy.device("deletionProgressTitle", design: design))
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .accessibilityAddTraits(.isHeader)
+                state
+                Button(AccountDeletionCopy.text("src.matrix.attention-copy.copies.close", design: design), action: onClose)
+                    .buttonStyle(.atumSecondary)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("account.deletion.replay.close")
+            }
+            .padding(kit.space(.s5))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+        .atumDesign(design)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(sending)
+        .accessibilityIdentifier("account.deletion.replay")
+    }
+
+    @ViewBuilder private var state: some View {
+        if sending {
+            HStack(spacing: kit.space(.s3)) {
+                ProgressView()
+                line(phone("deletionSubmitting"), id: "submitting")
+            }
+        } else {
+            switch outcome {
+            case .unconfirmed:
+                notice(phone("deletionUnconfirmed"), tone: .warning, id: "unconfirmed")
+                retryButton
+            case .refused(.rateLimited):
+                notice(phone("deletionRateLimited"), tone: .warning, id: "rate-limited")
+                retryButton
+            case .refused(.alreadyRequested):
+                notice(phone("deletionAlreadyRequested"), tone: .neutral, id: "already-requested")
+                line(phone("deletionContact"), id: "contact")
+            case .refused:
+                notice(phone("deletionFailed"), tone: .warning, id: "failed")
+                line(phone("deletionContact"), id: "contact")
+            case .accepted:
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var retryButton: some View {
+        Button(phone("retry")) { Task { await send() } }
+            .buttonStyle(.atumPrimary)
+            .frame(maxWidth: .infinity)
+            .disabled(sending)
+            .accessibilityIdentifier("account.deletion.replay.retry")
+    }
+
+    private func send() async {
+        guard !sending else { return }
+        sending = true
+        let result = await replay.replay(request)
+        sending = false
+        outcome = result
+        switch result {
+        case let .accepted(receipt): onAccepted(receipt)
+        case .refused(.rateLimited), .unconfirmed: break
+        case .refused: onDropped()
+        }
+        if let notice = announcement(result) { AccessibilityNotification.Announcement(notice).post() }
+    }
+
+    private func announcement(_ outcome: AccountDeletionPendingReplay.Outcome) -> String? {
+        switch outcome {
+        case .accepted: AccountDeletionCopy.device("deletionProgressStatesAcceptedText", design: design)
+        case .unconfirmed: phone("deletionUnconfirmed")
+        case .refused(.rateLimited): phone("deletionRateLimited")
+        case .refused(.alreadyRequested): phone("deletionAlreadyRequested")
+        case .refused: phone("deletionFailed")
+        }
+    }
+
+    private func phone(_ name: String) -> String { AccountDeletionCopy.phone(name, design: design) }
+
+    private func notice(_ value: String, tone: AtumNoticeTone, id: String) -> some View {
+        AtumNotice(glyph: tone == .neutral ? .checkCircle : .alertCircle, title: value, tone: tone) { EmptyView() }
+            .accessibilityIdentifier("account.deletion.replay." + id)
+    }
+
+    private func line(_ value: String, id: String) -> some View {
+        Text(value)
+            .font(.body)
+            .foregroundStyle(atum.color(.soft, scheme: scheme))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("account.deletion.replay." + id)
     }
 }
 

@@ -91,14 +91,110 @@ public enum LinkPolicy {
         guard scheme == "https" || scheme == "http", let host = normalizedHost(of: url), !host.isEmpty,
               !isPurchaseHost(host) else { return .block }
         let segments = url.path.split(separator: "/").map { String($0) }
-        return segments.contains(where: isCommerceRoute) ? .block : .allow
+        if segments.contains(where: isCommerceRoute) { return .block }
+        return appOrigins.isCommerceRoutePath(url.path, host: host) ? .block : .allow
     }
 
-    /// The decision for a tapped URL, from any link source.
+    /// The decision for a tapped URL, from any link source and in any room
+    /// (REL-B4, fix round r19): payment hosts are held, and so is a known Atum
+    /// app's commerce page (`isAppCommerceLink`): `https://moon.atumplatform.com/top-up`
+    /// pasted into a people chat is held exactly as in Moon's own chat.
     public static func decision(for url: URL) -> Decision {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
               let host = normalizedHost(of: url), !host.isEmpty else { return .refuse }
-        return isPurchaseHost(host) ? .hold : .openInApp(url)
+        if isPurchaseHost(host) || isAppCommerceLink(url, host: host) { return .hold }
+        return .openInApp(url)
+    }
+
+    /// Hosts that are Atum's own (`atumplatform.com` and its subdomains:
+    /// Moon at `moon.atumplatform.com`, the API, the website). A commerce
+    /// path there is an Atum or Atum-app purchase page, known before any app
+    /// workspace has been read.
+    public static let firstPartyAppDomains: Set<String> = ["atumplatform.com"]
+
+    /// Whether `url` is a known Atum app's commerce page: its host is
+    /// first-party (`firstPartyAppDomains`) or a catalog app's declared
+    /// `web_origin` (`appOrigins`, recorded when the app's workspace is read),
+    /// and its path has a commerce segment (`commerceRouteIDs`) or is one of
+    /// that app's commerce route paths (a commerce route ID or the catalog's
+    /// `purchase_route_id`, whatever path the manifest gives it).
+    public static func isAppCommerceLink(_ url: URL) -> Bool {
+        guard let host = normalizedHost(of: url), !host.isEmpty else { return false }
+        return isAppCommerceLink(url, host: host)
+    }
+
+    static func isAppCommerceLink(_ url: URL, host: String) -> Bool {
+        if isAppOrigin(host: host),
+           url.path.split(separator: "/").contains(where: { isCommerceRoute(String($0)) }) {
+            return true
+        }
+        return appOrigins.isCommerceRoutePath(url.path, host: host)
+    }
+
+    /// Whether `url` is on a known Atum app origin (first-party or a recorded
+    /// `web_origin`). Such a page opens in `AppContentBrowser`, which cancels
+    /// every navigation to a commerce page, from any room: in
+    /// `SFSafariViewController` a person could tap through from an allowed
+    /// page to the app's checkout, and that navigation cannot be refused.
+    public static func isAppOriginLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = normalizedHost(of: url), !host.isEmpty else { return false }
+        return isAppOrigin(host: host)
+    }
+
+    static func isAppOrigin(host: String) -> Bool {
+        firstPartyAppDomains.contains { host == $0 || host.hasSuffix("." + $0) } || appOrigins.contains(host: host)
+    }
+
+    /// The catalog apps' web origins and commerce route paths, as their
+    /// workspaces declare them (`AppWorkspaceSnapshot.webOrigin`,
+    /// `AppWorkspaceReads`). Process-wide and only ever added to: a stale
+    /// entry can only hold a link, never open one.
+    public static let appOrigins = AppOrigins()
+
+    public final class AppOrigins: @unchecked Sendable {
+        private let lock = NSLock()
+        /// Host (normalized) → that app's commerce route paths (normalized).
+        private var commercePaths: [String: Set<String>] = [:]
+
+        init() {}
+
+        /// Record an app's `web_origin` and the paths of its commerce routes.
+        /// An origin that is not an http(s) URL with a host is ignored.
+        public func record(origin: URL, commerceRoutePaths: [String]) {
+            guard let scheme = origin.scheme?.lowercased(), scheme == "https" || scheme == "http",
+                  let host = LinkPolicy.normalizedHost(of: origin), !host.isEmpty else { return }
+            let paths = commerceRoutePaths.compactMap(Self.normalizedPath)
+            lock.lock()
+            defer { lock.unlock() }
+            commercePaths[host, default: []].formUnion(paths)
+        }
+
+        public func contains(host: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return commercePaths[host] != nil
+        }
+
+        /// Whether `path` is, or is under, one of the commerce route paths
+        /// recorded for `host`.
+        public func isCommerceRoutePath(_ path: String, host: String) -> Bool {
+            guard let path = Self.normalizedPath(path) else { return false }
+            lock.lock()
+            let paths = commercePaths[host] ?? []
+            lock.unlock()
+            return paths.contains { path == $0 || path.hasPrefix($0 + "/") }
+        }
+
+        /// Lowercased, without query or fragment, without a trailing slash,
+        /// always with a leading one; `/` itself is never a commerce path.
+        static func normalizedPath(_ raw: String) -> String? {
+            var path = String(raw.prefix { $0 != "?" && $0 != "#" }).lowercased()
+            path = path.removingPercentEncoding ?? path
+            while path.hasSuffix("/") { path.removeLast() }
+            if !path.hasPrefix("/") { path = "/" + path }
+            return path == "/" ? nil : path
+        }
     }
 
     /// The decision for a URL as text (a bot button's target, S5).

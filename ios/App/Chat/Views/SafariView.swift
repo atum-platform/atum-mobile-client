@@ -45,11 +45,15 @@ final class ChatLinkRouter {
             openCompanyBoard(board)
             return
         }
+        // REL-B4 (fix round r19): in every room, `LinkPolicy.decision` holds
+        // payment hosts and a known Atum app's commerce pages
+        // (`isAppCommerceLink`: `moon.atumplatform.com/top-up` pasted into a
+        // people chat is held, as in Moon's own chat).
         switch LinkPolicy.decision(for: text) {
         case let .openInApp(url):
-            // REL-B4: in a third-party app's chat (Moon, Andy) a link to the
-            // app's own checkout or pricing page is held like a payment host.
-            if isAppChat, LinkPolicy.appContentDecision(for: url) == .block {
+            // In a third-party app's chat (Moon, Andy) any commerce path is
+            // held too, whatever host it is on.
+            if routesAppChat, LinkPolicy.appContentDecision(for: url) == .block {
                 showsHeld = true
             } else {
                 presented = Page(url: url)
@@ -59,9 +63,36 @@ final class ChatLinkRouter {
         }
     }
 
-    /// REL-B4: the routed chat is a third-party app's, so its links open in
-    /// `AppContentBrowser` and its commerce paths are held.
-    var isAppChat: Bool { routedStore?.kind == .appBot }
+    /// REL-B4: whether the presented page opens in `AppContentBrowser` (every
+    /// navigation through `LinkPolicy.appContentDecision`) rather than
+    /// `SFSafariViewController`. True for every link in a third-party app's
+    /// chat and, from any room, for a page on a known Atum app origin
+    /// (`LinkPolicy.isAppOriginLink`), so an allowed Moon page cannot be
+    /// tapped through to Moon's checkout. Read by the chat's link cover; the
+    /// name predates the second case.
+    var isAppChat: Bool {
+        routesAppChat || presented.map { LinkPolicy.isAppOriginLink($0.url) } == true
+    }
+
+    /// The routed chat is a third-party app's.
+    private var routesAppChat: Bool { routedStore?.kind == .appBot }
+}
+
+/// A link page from a chat surface outside the chat screen (shared links):
+/// a known Atum app's page opens in `AppContentBrowser`, anything else in
+/// `SafariView` (REL-B4 fix round r19).
+struct ChatLinkPage: View {
+    let page: ChatLinkRouter.Page
+    let design: LiveDesign
+    let close: () -> Void
+
+    var body: some View {
+        if LinkPolicy.isAppOriginLink(page.url) {
+            AppContentBrowser(url: page.url, design: design, close: close)
+        } else {
+            SafariView(url: page.url)
+        }
+    }
 }
 
 /// `SFSafariViewController` for SwiftUI: content links and app routes stay in

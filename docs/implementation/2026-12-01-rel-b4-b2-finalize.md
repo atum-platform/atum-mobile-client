@@ -115,3 +115,49 @@ gh workflow run ui-tests.yml --ref <pushed branch> \
 2. In ASC, enter the Other Data row and paste the B4 review note.
 3. Ask the Moon and Andy partners not to send purchase prompts to iOS clients
    (residual risk 1 in the B4 doc).
+
+## Fix round r19 (Sol review of `dadc7f85`, BLOCK finding 1)
+
+**Gap.** `ChatLinkRouter` held a commerce path only inside an app's own chat.
+If `https://moon.atumplatform.com/top-up` was pasted into a people chat, the
+router checked only the host and opened the page in `SFSafariViewController`.
+Branch `fix/r19-commerce-deletion` closes the gap as follows:
+
+- `LinkPolicy.decision(for:)` applies the same REL-B4 decision in every room.
+  It holds a payment host (`purchaseHosts`, as before) and a known Atum app's
+  commerce page (`isAppCommerceLink`). A host counts as a known app origin
+  when it is under `firstPartyAppDomains` (`atumplatform.com`) or is a
+  catalog app's declared `web_origin`. The page counts as commerce when one
+  of its path segments is in `commerceRouteIDs`, or when its path is one of
+  that app's commerce route paths. Every link source uses this one gate:
+  message links, bot buttons and shared links.
+- `AppWorkspaceSnapshot` now keeps the manifest's `web_origin` (`webOrigin`,
+  read leniently, so a bad value never fails the manifest) and each route's
+  `path`. `AppWorkspaceReads` records both in `LinkPolicy.appOrigins` after
+  every successful read, together with the catalog's `purchase_route_id`.
+  This holds a purchase route whose path has a neutral name (for example
+  `/gems`). The record only grows, so a stale entry can hold a link but can
+  never open one.
+- `appContentDecision` also cancels navigations to recorded commerce route
+  paths.
+- From any room, a page on a known app origin opens in `AppContentBrowser`,
+  not `SFSafariViewController` (`ChatLinkRouter.isAppChat`, `ChatLinkPage`
+  for shared links). An allowed Moon page therefore can't be tapped through
+  to Moon's checkout.
+- A held link shows the existing neutral held-link line, which says the
+  link can't open on iPhone. No new copy was added, and nothing says where
+  else to buy.
+
+**Partner requirement (server side, no client change).** An app page the
+phone is allowed to open may still draw its own checkout UI, such as a price
+table or a card form, without navigating anywhere. The client can't detect
+that. Moon and Andy (and any catalog app) must not include checkout,
+pricing or top-up UI in pages they serve to iOS clients. This adds to
+residual risk 1 in `docs/release/b4-iap-position.md`. That file is not
+tracked: `docs/release/` is ignored by `.gitignore:44`, and the copy lives
+only in the B4 lane's worktree. Its "Why a denylist" paragraph is now out of
+date, because the workspace does declare `web_origin` and the phone now
+records it.
+
+Tests: `ios/Tests/AtumChat/AppCommerceLinkTests.swift`, and
+`AppWorkspaceCommerceOriginTests` in `ios/Tests/AppPanelPagesTests.swift`.

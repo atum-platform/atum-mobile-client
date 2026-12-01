@@ -148,7 +148,11 @@ enum ScriptedAppPanel {
                 ],
             ] as [String: Any]
         }
-        return decode(AppWorkspaceSnapshot.self, object)
+        let workspace = decode(AppWorkspaceSnapshot.self, object)
+        // As `AppWorkspaceReads` does for a live read (REL-B4 fix round r19):
+        // Moon's `/top-up` is then held wherever its link is pasted.
+        workspace.recordCommerceOrigin(purchaseRouteID: "top-up")
+        return workspace
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, _ object: Any) -> T {
