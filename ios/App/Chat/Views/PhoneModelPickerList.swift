@@ -37,6 +37,12 @@ struct PhoneModelPickerList: View {
         /// The pick in flight.
         let saving: WorkModelSelection?
         let select: (WorkModelSelection) -> Void
+        /// Desktop `planReadReason` for the plans Work reports while this
+        /// read has not settled; nil once it has (`workPlanReadReason`).
+        var planReadReason: PhoneModelPickerProjection.Row.Unavailable? = nil
+        /// Once it has settled, why each plan that cannot be picked is greyed
+        /// (desktop `workRelayPickerView`, `workRelayGreyed`).
+        var relayGreyed: [AccountPlan: PhoneModelPickerProjection.WorkRelayGreyed] = [:]
     }
 
     let design: LiveDesign
@@ -186,7 +192,7 @@ struct PhoneModelPickerList: View {
                     providerHeader(section)
                 }
             }
-            if sections.isEmpty, work != nil || shownHandoffs.isEmpty || browsing {
+            if sections.isEmpty, drawnHandoffs.isEmpty || browsing {
                 Section { emptyState }
             }
             if !shownProviderStatuses.isEmpty, !browsing {
@@ -194,8 +200,8 @@ struct PhoneModelPickerList: View {
                     ForEach(shownProviderStatuses) { statusRow($0) }
                 }
             }
-            if work == nil, !browsing {
-                ForEach(shownHandoffs) { handoffSection($0) }
+            if !browsing {
+                ForEach(drawnHandoffs) { handoffSection($0) }
             }
             if let options = displayedThinking {
                 optionsSection(options)
@@ -660,6 +666,38 @@ struct PhoneModelPickerList: View {
         return handoffs.filter { $0.plan != .codex }
     }
 
+    /// Why the reported plans are read-only here (desktop `planReadReason`):
+    /// a picker with no Work read says the connections could not be reached;
+    /// one with a Work read says loading or the same, until it settles.
+    private var handoffReason: PhoneModelPickerProjection.Row.Unavailable? {
+        work.map(\.planReadReason) ?? PhoneModelPickerProjection.workPlanReadReason(readsWork: false,
+                                                                                    eligibility: nil)
+    }
+
+    /// Desktop `relayNote` for a reported plan once this picker's Work read
+    /// settled: why its rows are greyed. Nil while the read is pending (then
+    /// `handoffReason` speaks) and for a plan that can be picked.
+    private func relayGreyed(_ plan: AccountPlan) -> PhoneModelPickerProjection.WorkRelayGreyed? {
+        guard handoffReason == nil else { return nil }
+        return work?.relayGreyed[plan]
+    }
+
+    /// The reported plans drawn read-only: every one while the read is
+    /// pending or absent (`handoffReason`), and once it settled only those it
+    /// greys (`relayGreyed`), without a model a Work row already lists (a
+    /// saved choice outside a pending read). A plan left with no model still
+    /// keeps its section for the note: desktop draws a section's note with
+    /// zero rows (`model-picker-sections.ts` :196, `subscriptionNoteShown`),
+    /// so a saved plan whose only model is the saved row still says why.
+    private var drawnHandoffs: [PhoneModelPickerProjection.WorkPlanHandoff] {
+        let listed = Set((work?.rows ?? []).map { $0.id.plan.rawValue + "\u{0}" + $0.id.model })
+        return shownHandoffs.compactMap { handoff -> PhoneModelPickerProjection.WorkPlanHandoff? in
+            guard handoffReason != nil || relayGreyed(handoff.plan) != nil else { return nil }
+            let models = handoff.models.filter { !listed.contains(handoff.plan.rawValue + "\u{0}" + $0.id) }
+            return PhoneModelPickerProjection.WorkPlanHandoff(plan: handoff.plan, models: models)
+        }
+    }
+
     private var shownProviderStatuses: [PhoneModelPickerStatus] {
         guard catalog.work.contains(where: { $0.id.plan == .codex }) else { return providerStatuses }
         return providerStatuses.filter { $0.source != .chatGPT }
@@ -785,50 +823,57 @@ struct PhoneModelPickerList: View {
     }
 
     /// A plan Work reports on a Mac (W4-X1 `workPlanHandoffs`): its models,
-    /// read-only, under T3's provider header, then one hand-off line. On a
-    /// device without Work the sheet says to open Atum on the Mac, which is
-    /// all the phone can offer. It never grants consent itself.
+    /// read-only, under T3's provider header. Desktop draws each relay pick
+    /// disabled (`model-picker.tsx` :1278, :1084): while the Work read is
+    /// pending or absent each row says `planReadReason` under its name; once
+    /// the read settled and greys the plan the rows carry no reason and one
+    /// note follows them (`relayNote`, `relay.greyed`), with Connect when the
+    /// plan is not connected (`relay.fix.connect`). Desktop shows no "Works in
+    /// Work for now" line on a relay plan (docs/work-subscriptions.md :139),
+    /// so neither does the phone. Connect hands off to Atum on the Mac, all a
+    /// device without Work can offer; it never grants consent itself.
     private func handoffSection(_ handoff: PhoneModelPickerProjection.WorkPlanHandoff) -> some View {
         let planName = copy.text(.planAccount, [.text(handoff.plan.productName)])
-        let reason = AccountConnectionsWords.text(AccountConnectionsCopy.pickerInWork, design: design)
+        let rowReason = handoffReason.map { copy.unavailable($0) }
+        let greyed = relayGreyed(handoff.plan)
         let handoffID = "phone.model.handoff." + handoff.plan.pickerID
+        let models = handoff.models.filter { SubscriptionModelListing.isListed($0.id, plan: handoff.plan) }
         return Section {
-            ForEach(handoff.models.filter { SubscriptionModelListing.isListed($0.id, plan: handoff.plan) },
-                    id: \.id) { model in
+            ForEach(models, id: \.id) { model in
                 let name = ModelDisplayName.name(model: model.id, displayName: model.displayName)
-                Text(verbatim: name)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
-                    .listRowBackground(atum.color(.cell, scheme: scheme))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(name + ", " + reason)
-                    .accessibilityIdentifier(handoffID + ".model." + model.id)
-            }
-            Button {
-                connecting = AccountPlanConnectRequest(plan: handoff.plan, handoff: true)
-            } label: {
-                HStack(spacing: design.kit.space(.s3)) {
-                    Image(atum.symbol(.arrowUpRight))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .accessibilityHidden(true)
-                    Text(verbatim: reason)
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Image(atum.symbol(.chevronRight))
+                VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
+                    Text(verbatim: name)
+                        .font(.body.weight(.medium))
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .accessibilityHidden(true)
+                        .lineLimit(1)
+                    if let rowReason {
+                        Text(verbatim: rowReason)
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(handoffID + ".model." + model.id + ".reason")
+                    }
                 }
-                .frame(minHeight: design.kit.phoneControlHeight(.regular))
-                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular), alignment: .leading)
+                .listRowBackground(atum.color(.cell, scheme: scheme))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(rowReason.map { name + ", " + $0 } ?? name)
+                .accessibilityIdentifier(handoffID + ".model." + model.id)
             }
-            .buttonStyle(.plain)
-            .listRowBackground(atum.color(.cell, scheme: scheme))
-            .accessibilityLabel(planName + ", " + reason)
-            .accessibilityHint(AccountConnectionsWords.text(AccountConnectionsCopy.needsMac, design: design))
-            .accessibilityIdentifier(handoffID + ".open")
+            if let greyed {
+                relayNoteRow(handoff.plan, greyed: greyed, id: handoffID + ".note")
+            } else if models.isEmpty, let rowReason {
+                // No row is left to carry the reason under its name: the
+                // section says it once, as desktop's zero-row note does.
+                Text(verbatim: rowReason)
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .frame(maxWidth: .infinity, minHeight: design.kit.phoneControlHeight(.regular),
+                           alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .listRowBackground(atum.color(.cell, scheme: scheme))
+                    .accessibilityIdentifier(handoffID + ".reason")
+            }
         } header: {
             HStack(spacing: design.kit.space(.s2)) {
                 AccountPlanMark(design: design, plan: handoff.plan, size: 15)
@@ -842,6 +887,36 @@ struct PhoneModelPickerList: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier(handoffID)
         }
+    }
+
+    /// Desktop's section note (`model-picker-list.tsx` `data-matrix-model-note`):
+    /// the caption in the muted ink, then its one action in the ink.
+    private func relayNoteRow(_ plan: AccountPlan, greyed: PhoneModelPickerProjection.WorkRelayGreyed,
+                              id: String) -> some View {
+        let note = copy.relayNote(greyed)
+        let connect = AccountConnectionsWords.text(AccountConnectionsCopy.connect, design: design)
+        return HStack(spacing: design.kit.space(.s2)) {
+            Text(verbatim: note)
+                .font(.footnote)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(id)
+            if greyed == .connect {
+                Button(connect) {
+                    connecting = AccountPlanConnectRequest(plan: plan, handoff: true)
+                }
+                .buttonStyle(.plain)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .frame(minHeight: design.kit.phoneControlHeight(.regular))
+                .contentShape(Rectangle())
+                .accessibilityHint(AccountConnectionsWords.text(AccountConnectionsCopy.needsMac, design: design))
+                .accessibilityIdentifier(id + ".connect")
+            }
+        }
+        .frame(minHeight: design.kit.phoneControlHeight(.regular))
+        .listRowBackground(atum.color(.cell, scheme: scheme))
     }
 
     /// Desktop's Connect state for a plan with nothing to pick: the plan's

@@ -126,6 +126,10 @@ PENDING = {
 
     # Drive folder search
     "src.matrix.mobile-copy.mobilePhoneCopy.drive.searchFolderOnly",
+
+    # Relay honesty: desktop `workRelayCopy` unavailable states, not in the export yet
+    "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable",
+    "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable",
 }
 
 # These fallback tables declare their keys separately from their guarded readers.

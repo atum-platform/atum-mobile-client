@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 
 /// Pure phone presentation derived only from decoded model-choice contracts.
@@ -15,6 +16,68 @@ public enum PhoneModelPickerProjection {
             self.plan = plan
             self.models = models
         }
+    }
+
+    /// Why a plan Work reports on a Mac is listed read-only, in desktop's
+    /// words (`model-picker.tsx` :458 `planReadReason`, drawn on every relay
+    /// pick's row while the agent's plans are not read): `.loading` ("Loading
+    /// models…") while this picker's Work read is pending; `.notReady`
+    /// ("Couldn't reach this assistant's connections. Check Connections and
+    /// try again.") on a picker with no Work read at all, as desktop says
+    /// without `readAgentPlans`; nil once the read settled, a value or a
+    /// failure (desktop `agentPlans` `null`), when `workRelayGreyed` speaks.
+    public static func workPlanReadReason(readsWork: Bool,
+                                          eligibility: PhoneModelPickerReadState?) -> Row.Unavailable? {
+        guard readsWork else { return .notReady }
+        switch eligibility {
+        case .ready?, .failed?: return nil
+        case .loading?, .unavailable?, nil: return .loading
+        }
+    }
+
+    /// Why a plan's rows are greyed once the Work read settled (desktop
+    /// `relay-view.ts` `WorkRelayGreyed`). Only the two a phone can reach:
+    /// `allow`, `google` and `encrypted` are not drawn by desktop for a relay
+    /// pick (`workRelayPickerView` never returns them).
+    public enum WorkRelayGreyed: String, CaseIterable, Equatable, Sendable {
+        /// "Plan unavailable. Connect this Mac to Atum Work."
+        case unavailable
+        /// "Not connected on any of your Macs", with Connect.
+        case connect
+    }
+
+    /// Desktop `workRelayPickerView` (`relay-view.ts`): `unavailable` when the
+    /// plans are not published (`agentPlans` `null`, here a failed read, or
+    /// the read's own `unavailable`), `connect` when the plan is not connected
+    /// (the read's `connect`, or the plan absent from it), nil when it can be
+    /// picked or while the read has not settled (`planReadReason` speaks then).
+    public static func workRelayGreyed(_ plan: AccountPlan,
+                                       state: PhoneModelPickerWorkSelectionState?) -> WorkRelayGreyed? {
+        guard let state else { return nil }
+        switch state.eligibilityState {
+        case .failed:
+            return .unavailable
+        case .ready:
+            guard let read = state.planEligibility else { return .unavailable }
+            guard let row = read.plans.first(where: { $0.plan == plan.rawValue }) else { return .connect }
+            switch row.status {
+            case .selectable: return nil
+            case .connect: return .connect
+            case .unavailable: return .unavailable
+            }
+        case .loading, .unavailable:
+            return nil
+        }
+    }
+
+    /// `workRelayGreyed` for every plan this read greys.
+    public static func workRelayGreyed(state: PhoneModelPickerWorkSelectionState?)
+        -> [AccountPlan: WorkRelayGreyed] {
+        var greyed: [AccountPlan: WorkRelayGreyed] = [:]
+        for plan in AccountPlan.allCases {
+            if let reason = workRelayGreyed(plan, state: state) { greyed[plan] = reason }
+        }
+        return greyed
     }
 
     public struct WorkRow: Equatable, Sendable, Identifiable {
@@ -825,5 +888,75 @@ extension PhoneModelPickerProjection {
     public static func isKnownChipName(_ name: String) -> Bool {
         guard let label = ModelDisplayName.showable(name) else { return false }
         return label != ModelDisplayName.pending && label != "Model" && label != "Loading model…"
+    }
+}
+
+// MARK: - The composer chip's warning (relay-honest r2)
+
+extension PhoneModelPickerProjection {
+    /// The composer chip's one warning (desktop `model-picker.tsx` :2736
+    /// `chipWarning`): the red glyph, and these words in the label. Never a
+    /// cost, a price, the model a fallback named (`servedBy`) or a retired
+    /// moniker.
+    public enum ChipWarning: Equatable, Sendable {
+        /// Desktop `relayChip` `greyed`: `relay.chipGreyed[greyed](plan)`.
+        case relayGreyed(WorkRelayGreyed, plan: AccountPlan)
+        /// Desktop `relayChip` `fallback`: `relay.fallback(model,
+        /// relay.fallbackWhy[reason](plan))`, `model` being the everyday
+        /// model's plain name (`workRelayServedByName()`, no argument).
+        case relayFallback(RelayTurnChrome.FallbackReason, plan: AccountPlan, model: String)
+        /// Desktop `chipDown`: `planUnavailable[reason](provider)`.
+        case planUnavailable(ChipFace.PlanUnavailable)
+        /// Desktop `fellBack`: `COPY.fallbackWhy[MATRIX_FALLBACK_WHY[reason]](provider)`.
+        case fellBack(ChatSubscriptionFallback.Why, provider: String)
+    }
+
+    /// Desktop `chipWarning` = `relayChip ?? (chipDown ? planUnavailable :
+    /// fellBack ? fallbackWhy : nil)`. A Work plan that answers warns when its
+    /// settled read greys it, else when the agent's latest answer fell back
+    /// from that plan (`matrixLatestAnswerFallback`); a later answer from the
+    /// plan clears it. The phone has no gate, so desktop's `limit` chip has no
+    /// counterpart. A saved cloud plan (ChatGPT or OpenCode Go) warns when it
+    /// cannot answer, else when the latest answer fell back from it.
+    public static func chipWarning(_ shown: ChipShown?, greyed: WorkRelayGreyed?,
+                                   lastFallback: ChatSubscriptionFallback?,
+                                   names: ManagedModelNames) -> ChipWarning? {
+        switch shown {
+        case let .work(face)?:
+            if let greyed { return .relayGreyed(greyed, plan: face.plan) }
+            guard let lastFallback, lastFallback.workPlan == face.plan else { return nil }
+            return .relayFallback(lastFallback.relayReason, plan: face.plan, model: fallbackModelName(names))
+        case let .cloud(face)?:
+            if let down = face.planUnavailable { return .planUnavailable(down) }
+            guard let lastFallback else { return nil }
+            switch (face.source, lastFallback.plan) {
+            case (.chatGPTPlan, .chatGPT), (.opencodeGo, .openCodeGo):
+                return .fellBack(lastFallback.why, provider: lastFallback.plan.productName)
+            default:
+                return nil
+            }
+        case .remembered?, nil:
+            return nil
+        }
+    }
+
+    /// Desktop `workRelayServedByName()`: the everyday model's plain name as
+    /// this session knows it, else the neutral word. Never the alias that
+    /// answered, and never a retired moniker.
+    static func fallbackModelName(_ names: ManagedModelNames) -> String {
+        ModelDisplayName.showable(names[ManagedModelLineup.defaultAlias]) ?? ModelDisplayName.pending
+    }
+}
+
+extension ChatSubscriptionFallback {
+    /// Desktop `workRelayNoticePlan`: the Work plan a notice names; nil for
+    /// OpenCode Go, which is not a Mac plan.
+    public var workPlan: AccountPlan? {
+        switch plan {
+        case .chatGPT: .codex
+        case .claude: .claude
+        case .antigravity: .antigravity
+        case .openCodeGo: nil
+        }
     }
 }

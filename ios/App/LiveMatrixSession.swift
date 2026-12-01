@@ -2250,10 +2250,11 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     nonisolated private static func rosterPreview(from event: LatestEventValue, room: Room) async
         -> RowPreview.LatestEvent {
         let latest = latestText(from: event)
-        guard latest.content == .redacted else { return latest }
+        guard latest.content == .redacted || latest.mayBeFallbackNotice else { return latest }
 
-        // LatestEventValue omits the raw redaction and the earlier messages.
-        // Read the SDK's cached live timeline only for a redacted preview.
+        // LatestEventValue omits the raw redaction (or the notice's raw
+        // descriptor) and the earlier messages. Read the SDK's cached live
+        // timeline only for a redacted preview or an agent's empty notice.
         let configuration = TimelineConfiguration(
             focus: .live(hideThreadedEvents: false), filter: .all, internalIdPrefix: nil,
             dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
@@ -2279,7 +2280,10 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 preview: .init(text: text(from: event.content), content: content,
                     senderID: event.sender, senderName: senderName(from: event.senderProfile, userID: event.sender),
                     isOwn: event.isOwn, isNotice: isNotice(event.content), timestamp: UInt64(event.timestamp)),
-                redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil
+                redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil,
+                // agent-turns/1.7: the strict descriptor on someone else's empty notice.
+                fallbackNotice: !event.isOwn && isNotice(event.content) && content == .text("")
+                    && ChatSubscriptionFallback.parse(json: event.lazyProvider.latestJson()) != nil
             )
         }
         return latest.replacingClearedWorkingLine(in: recent)

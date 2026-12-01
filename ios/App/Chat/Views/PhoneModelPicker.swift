@@ -279,7 +279,10 @@ struct PhoneConversationModelPicker: View {
 
     private var workRows: PhoneModelPickerList.WorkRows? {
         guard let work else { return nil }
-        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork)
+        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork,
+                     planReadReason: PhoneModelPickerProjection.workPlanReadReason(
+                         readsWork: true, eligibility: work.value?.eligibilityState),
+                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value))
     }
 
     private var workForThinking: WorkModelSelectionSnapshot? {
@@ -887,7 +890,10 @@ struct PhoneModelDestinationsPicker: View {
 
     private var workRows: PhoneModelPickerList.WorkRows? {
         guard let work else { return nil }
-        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork)
+        return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork,
+                     planReadReason: PhoneModelPickerProjection.workPlanReadReason(
+                         readsWork: true, eligibility: work.value?.eligibilityState),
+                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value))
     }
 
     private func chooseWork(_ choice: WorkModelSelection) {

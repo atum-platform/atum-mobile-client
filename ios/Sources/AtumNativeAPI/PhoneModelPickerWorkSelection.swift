@@ -42,6 +42,9 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
     /// (desktop `agentPlans.machines`). A plan whose read failed has none,
     /// so its rows stay choosable, as before.
     public fileprivate(set) var planMachines: [AccountPlan: [WorkPlanMachine]] = [:]
+    /// The plan-eligibility read's own state: the phone's counterpart of the
+    /// desktop's `readAgentPlans` settling (pending, a value, or `null`).
+    public fileprivate(set) var eligibilityState: PhoneModelPickerReadState = .unavailable
 
     public var readySnapshot: WorkModelSelectionSnapshot? {
         readState == .ready ? snapshot : nil
@@ -406,11 +409,17 @@ public final class PhoneModelPickerWorkSelection {
     private func refreshEligibility(within budget: PhoneModelPickerRead, machines: Bool = true,
                                     isCurrent: @escaping NativeDispatchGate) async {
         guard isCurrent(), !Task.isCancelled else { return }
+        state.eligibilityState = .loading
         let answer = await budget.withinSource {
             try? await self.readEligibility(isCurrent)
         } ?? nil
-        guard isCurrent(), !Task.isCancelled else { return }
+        guard isCurrent() else { return }
+        guard !Task.isCancelled else {
+            state.eligibilityState = .unavailable
+            return
+        }
         state.planEligibility = answer
+        state.eligibilityState = answer == nil ? .failed : .ready
         if machines { await refreshMachines(for: answer, within: budget, isCurrent: isCurrent) }
     }
 

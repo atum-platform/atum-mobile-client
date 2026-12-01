@@ -147,6 +147,14 @@ final class ItemMapper {
         if room.context.companyTurnScope != nil || sender != room.context.workingLineSenderID {
             item.turnStatus = nil
         }
+        // agent-turns/1.7: an agent's fallback notice, read from its original
+        // content only (desktop `message.ts` `matrixSubscriptionFallback(original)`).
+        // The projection folds it onto the answer it replies to.
+        if !event.isOwn, kind == .notice, !hiddenPlaintext,
+           room.context.transientAgentUserIDs.contains(sender) {
+            item.subscriptionFallback = ChatSubscriptionFallback.parse(
+                json: content.isEdited ? event.lazyProvider.debugInfo().originalJson : event.lazyProvider.latestJson())
+        }
         if room.context.showsGroupThreads, !hiddenPlaintext,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {

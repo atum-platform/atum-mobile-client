@@ -72,17 +72,29 @@ public enum RowPreview {
         public struct Candidate: Sendable {
             let preview: LatestEvent
             let redactedJSON: String?
+            /// An agent-turns/1.7 fallback notice (`ChatSubscriptionFallback.parse`
+            /// accepted its raw content): never a row in the chat, so never the
+            /// roster's second line either.
+            let fallbackNotice: Bool
 
-            public init(preview: LatestEvent, redactedJSON: String?) {
+            public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false) {
                 self.preview = preview
                 self.redactedJSON = redactedJSON
+                self.fallbackNotice = fallbackNotice
             }
 
             var clearedWorkingLine: Bool {
                 guard preview.content == .redacted, let sender = preview.senderID else { return false }
                 return ClearedWorkingLine.matches(json: redactedJSON, originalSender: sender)
             }
+
+            /// Hidden from the transcript: the roster steps back past it.
+            var hiddenFromTranscript: Bool { clearedWorkingLine || fallbackNotice }
         }
+
+        /// Someone else's notice with an empty body: only the cached timeline's
+        /// raw content can tell whether it is a fallback notice.
+        public var mayBeFallbackNotice: Bool { !isOwn && isNotice && content == .text("") }
 
         public let text: String?
         public let content: Content
@@ -109,13 +121,15 @@ public enum RowPreview {
 
         /// Match the SDK's summary against its cached timeline before walking
         /// back. An ordinary deletion or a missing redaction keeps its preview.
+        /// A fallback notice (agent-turns/1.7) is hidden from the transcript
+        /// too, so the roster steps back past it the same way.
         public func replacingClearedWorkingLine(in cached: [Candidate]) -> Self {
-            guard content == .redacted, let index = cached.lastIndex(where: {
-                $0.preview.content == .redacted && $0.preview.timestamp == timestamp
+            guard content == .redacted || mayBeFallbackNotice, let index = cached.lastIndex(where: {
+                $0.preview.content == content && $0.preview.timestamp == timestamp
                     && $0.preview.senderID == senderID
-            }), cached[index].clearedWorkingLine else { return self }
+            }), cached[index].hiddenFromTranscript else { return self }
 
-            for candidate in cached[..<index].reversed() where !candidate.clearedWorkingLine {
+            for candidate in cached[..<index].reversed() where !candidate.hiddenFromTranscript {
                 let preview = candidate.preview
                 if preview.content == .none { continue }
                 if case let .text(body) = preview.content, body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

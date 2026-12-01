@@ -1,3 +1,4 @@
+import AtumChat
 import AtumDesign
 import AtumNativeAPI
 import Foundation
@@ -74,6 +75,23 @@ enum PhonePickerCopyKey: String, CaseIterable {
     /// "{provider}, {count} models"); phone-first, pending like the chrome.
     case modelCountOne = "src.matrix.model-picker-copy.COPY.modelCount.one"
     case modelCountOther = "src.matrix.model-picker-copy.COPY.modelCount.other"
+
+    // Relay honesty r2: desktop `relay-copy.ts` (`workRelayCopy`), exported as
+    // `mobileScreensCopy.relay`. The note under a plan's greyed rows
+    // (`relayNote`) and the composer chip's warning for that plan. The export
+    // does not carry `greyed.unavailable` or `chipGreyed.unavailable` yet, so
+    // the pending table below holds desktop's own words (English and
+    // Vietnamese; the other locales read English, as desktop shows them).
+    case relayGreyedConnect = "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.connect"
+    case relayGreyedUnavailable = "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable"
+    case relayChipGreyedConnect = "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.connect"
+    case relayChipGreyedUnavailable = "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable"
+    /// The chip's warning after a saved cloud plan's fallback answer
+    /// (desktop `words.fallbackWhy`, `model-picker-copy.ts`).
+    case fallbackWhyOffline = "src.matrix.model-picker-copy.COPY.fallbackWhy.offline"
+    case fallbackWhyLimit = "src.matrix.model-picker-copy.COPY.fallbackWhy.limit"
+    case fallbackWhySlow = "src.matrix.model-picker-copy.COPY.fallbackWhy.slow"
+    case fallbackWhyOther = "src.matrix.model-picker-copy.COPY.fallbackWhy.other"
 }
 
 enum PhoneModelPickerStateCopyKey: String, CaseIterable {
@@ -114,6 +132,48 @@ struct PhoneModelPickerCopy {
         switch reason {
         case .noMac: text(.planUnavailableNoMac, [.text("ChatGPT")])
         case .reconnect: text(.planUnavailableReconnect, [.text("OpenCode Go")])
+        }
+    }
+
+    /// Desktop `relayNote` (`model-picker.tsx` :1084): the one line under a
+    /// plan's greyed rows, `relay.greyed[greyed]`.
+    func relayNote(_ greyed: PhoneModelPickerProjection.WorkRelayGreyed) -> String {
+        switch greyed {
+        case .connect: text(.relayGreyedConnect)
+        case .unavailable: text(.relayGreyedUnavailable)
+        }
+    }
+
+    /// The composer chip's warning (desktop `chipWarning`, `model-picker.tsx`
+    /// :2736), in desktop's words. Never a cost or the model a fallback named.
+    func chipWarning(_ warning: PhoneModelPickerProjection.ChipWarning) -> String {
+        switch warning {
+        case let .relayGreyed(.connect, plan):
+            return text(.relayChipGreyedConnect, [.text(plan.productName)])
+        case let .relayGreyed(.unavailable, plan):
+            return text(.relayChipGreyedUnavailable, [.text(plan.productName)])
+        case let .relayFallback(reason, plan, model):
+            guard let phrase = RelayTurnLine.phrase(.fallback(reason), plan: plan.productName, model: model)
+            else { return "" }
+            return phrase.resolve { key, arguments in
+                design.text(key, arguments: arguments.map { argument -> AtumCopy.Argument in
+                    switch argument {
+                    case let .text(value): .text(value)
+                    case let .number(value): .number(value)
+                    case .phrase: .text("")
+                    }
+                })
+            }
+        case let .planUnavailable(reason):
+            return planWarning(reason)
+        case let .fellBack(why, provider):
+            let key: PhonePickerCopyKey = switch why {
+            case .offline: .fallbackWhyOffline
+            case .limit: .fallbackWhyLimit
+            case .slow: .fallbackWhySlow
+            case .other: .fallbackWhyOther
+            }
+            return text(key, [.text(provider)])
         }
     }
 
@@ -171,6 +231,7 @@ enum PhoneModelPickerPendingCopy {
         .taglineEveryday, .taglineHard, .taglineFlagship, .subscriptions,
         .options, .provider, .allProviders, .unavailable, .modelLoading,
         .modelCountOne, .modelCountOther,
+        .relayGreyedUnavailable, .relayChipGreyedUnavailable,
     ]
 
     private static let tables: [String: [PhonePickerCopyKey: String]] = [
@@ -190,6 +251,8 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "Loading model…",
             .modelCountOne: "%1$@ model",
             .modelCountOther: "%1$@ models",
+            .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
+            .relayChipGreyedUnavailable: "%1$@ unavailable",
         ],
         "vi": [
             .badgeDefault: "Mặc định",
@@ -207,6 +270,8 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "Đang tải mô hình…",
             .modelCountOne: "%1$@ mô hình",
             .modelCountOther: "%1$@ mô hình",
+            .relayGreyedUnavailable: "Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work.",
+            .relayChipGreyedUnavailable: "%1$@ chưa khả dụng",
         ],
         "ja": [
             .badgeDefault: "デフォルト",
@@ -224,6 +289,8 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "モデルを読み込んでいます…",
             .modelCountOne: "%1$@ 個のモデル",
             .modelCountOther: "%1$@ 個のモデル",
+            .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
+            .relayChipGreyedUnavailable: "%1$@ unavailable",
         ],
         "zh": [
             .badgeDefault: "默认",
@@ -241,6 +308,8 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "正在加载模型…",
             .modelCountOne: "%1$@ 个模型",
             .modelCountOther: "%1$@ 个模型",
+            .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
+            .relayChipGreyedUnavailable: "%1$@ unavailable",
         ],
         "zh-Hant": [
             .badgeDefault: "預設",
@@ -258,6 +327,8 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "正在載入模型…",
             .modelCountOne: "%1$@ 個模型",
             .modelCountOther: "%1$@ 個模型",
+            .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
+            .relayChipGreyedUnavailable: "%1$@ unavailable",
         ],
     ]
 

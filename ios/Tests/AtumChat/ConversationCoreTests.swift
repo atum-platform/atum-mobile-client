@@ -590,6 +590,25 @@ final class ConversationCoreTests: XCTestCase {
         XCTAssertEqual(readBottom(&core, at: 4), [.markReadPrivate], "a newer event is unread again")
     }
 
+    /// agent-turns/1.7: a fallback notice that lands after the answer was
+    /// read draws no row, but the SDK counts it as unread, so the receipt
+    /// moves on to it.
+    func testADelayedFallbackNoticeIsReadThoughItDrawsNoRow() {
+        let question = F.mine("q")
+        let answer = F.text("a", from: F.agent, replyTo: "$q")
+        var core = attachedCore([question, answer])
+        XCTAssertEqual(readBottom(&core), [.markReadPrivate])
+        _ = core.receiptFinished(succeeded: true, now: at(0.4))
+        var notice = F.notice("n", from: F.agent, "", replyTo: "$a")
+        notice.subscriptionFallback = ChatSubscriptionFallback(plan: .claude, reason: .offline, servedBy: "m")
+        let wake = core.receive(projection([question, answer, notice],
+                                           change: .appendedAtEnd(count: 1, localEcho: false)), now: at(1))
+        XCTAssertEqual(wake, [.wakeReadGate(at: at(1 + ReadPolicy.settleSeconds))], "the notice is unread")
+        XCTAssertEqual(core.readWakeDue(now: at(1 + ReadPolicy.settleSeconds)), [.markReadPrivate])
+        _ = core.receiptFinished(succeeded: true, now: at(2))
+        XCTAssertEqual(core.leaving(), [.markFullyRead(eventID: "$n")], "the receipt names the hidden notice")
+    }
+
     func testAMessageStillOnItsWayIsNeverAcknowledged() {
         var core = attachedCore([F.echo("e")])
         XCTAssertEqual(core.setBottomVisible(true, now: now), [], "a receipt must name an event the server knows")
