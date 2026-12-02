@@ -33,6 +33,40 @@ func messages(count: Int) -> [ChatItem] {
 let room = RoomContext(kind: .group, ownUserID: "me")
 let calendar = Calendar(identifier: .gregorian)
 
+if arguments == ["--send-update"] {
+    for count in [40, 2_200, 10_000] {
+        let history = messages(count: count)
+        let now = Date(timeIntervalSince1970: Double(count))
+        let echo = ChatItem(id: "local.pending", kind: .message, sender: "me",
+                            isOwn: true, isLocalEcho: true, timestamp: now,
+                            delivery: .sending(), body: "Sending")
+        var sent = echo
+        sent.delivery = .sent(eventID: "accepted")
+        let append: [ChatDiff] = [.pushBack(echo)]
+        let settle: [ChatDiff] = [.set(index: count, item: sent)]
+        let buffer = TimelineBuffer(items: history)
+        var projector = TimelineProjector(generation: 1, context: room, calendar: calendar)
+        _ = try projector.apply([.reset(history)], now: now)
+
+        measure("send-buffer-\(count)") {
+            var next = buffer
+            let appended = try! next.apply(append)
+            let settled = try! next.apply(settle)
+            precondition(appended == .appendedAtEnd(count: 0, localEcho: true) && settled == .inPlace)
+            precondition(next.items.last == sent)
+            return next.items.count
+        }
+        measure("send-projection-\(count)") {
+            var next = projector
+            let pending = try! next.apply(append, now: now)
+            let accepted = try! next.apply(settle, now: now)
+            precondition(pending.snapshot.rows.last?.item == echo && accepted.snapshot.rows.last?.item == sent)
+            return pending.snapshot.rows.count + accepted.snapshot.rows.count
+        }
+    }
+    exit(0)
+}
+
 if arguments.first == "--projection-memory" {
     guard arguments.count == 2, let count = Int(arguments[1]), historySizes.contains(count) else {
         print("Usage: ChatBench --projection-memory 200|2200|10000")

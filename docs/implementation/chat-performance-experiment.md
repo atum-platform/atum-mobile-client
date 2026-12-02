@@ -236,3 +236,17 @@ Reliability coverage in the hosted suite included 41 Matrix security/session tes
 ### Lost send acknowledgment
 
 A focused loopback test accepts the first of two Matrix messages, then closes the connection before returning its event ID. Both messages go through the app's send rules and pinned SDK adapter. On the hosted iPhone simulator, the SDK retried the first PUT with the same transaction ID before sending the second. The test server recorded one copy of each message in the original order. All five chat-action SDK tests passed on `6c1b8a7b`. This result covers an interrupted acknowledgment within one running app session. [Hosted test run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46913138679)
+
+### Local echo and send-state updates
+
+The SDK delivers local echoes and subsequent send-state changes as timeline diffs. The buffer can apply a single in-bounds replacement directly. For a single event appended at the tail, it checks for an existing display ID before appending. Duplicate IDs, hidden thread replies and compound batches still use the general ordering rules. Swift array value semantics preserve earlier copies of the buffer. This change adds no persistent index.
+
+The release benchmark applies a local echo and then its accepted state to retained history. The full projection also builds the display rows for both updates. Run `swift run --package-path benchmarks/chat -c release ChatBench --send-update`. Each result below is the median of six process medians of nine iterations, reversing process order on alternating pairs. The comparison uses the same benchmark and compiler for the previous branch revision (`110867b3`) and the candidate.
+
+| Loaded messages | Buffer before → after | Full projection before → after |
+| ---: | ---: | ---: |
+| 40 | 0.022 → 0.007 ms | 0.174 → 0.163 ms |
+| 2,200 | 1.058 → 0.343 ms | 8.531 → 7.969 ms |
+| 10,000 | 4.734 → 1.437 ms | 39.472 → 35.721 ms |
+
+All 2,390 Swift package tests passed, including single-operation equivalence with compound batches, retained-buffer isolation and invalid-index rollback. The 40-message UI fixture previously measured about 293 ms from send to echo. These local measurements cover only buffer updates and row projection. The simulator benchmark can now split the send interval at the existing echo-batch probe when it can match one append to each send.
