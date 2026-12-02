@@ -123,3 +123,17 @@ After the round 1 rename, "App target and AppTests" still failed to build
 used it without importing it. The file now has `import AtumDesign`. It was the only
 `error:` in the run; the four UI shards failed from the same build failure.
 Verified with `swiftc -parse` only (no Xcode on this Mac); hosted CI builds it.
+
+## Hosted CI fix: place projection test expects the ranked read, round 3 (2026-12-02)
+
+With the build fixed, "App target and AppTests" (run 46856069460) failed one of 694:
+`LiveAssistantProjectionsTests.testPlaceCombinesOwnerWorkSelectionAndMacsAndSharesTheLoadedValue`,
+`LiveAssistantProjectionsTests.swift:48: XCTAssertEqual failed: (["owner",
+"work_selection_read", "work_subscription_read", "work_plan_eligibility_read"]) is not
+equal to (["owner", "work_selection_read", "work_subscription_read"])`.
+The test was stale, not the projection: the fixture has two awake Macs on the saved
+`codex` plan and no pinned Mac, which is exactly the Automatic case that reads the
+ranked order once per place load (this document, "The ranked order is read for the icon
+only when it matters"). The expected request list now includes
+`work_plan_eligibility_read`; the stub still answers 404 (an older Shell), so the place
+assertion is unchanged. Verified with `swiftc -parse` only (no Xcode on this Mac).
