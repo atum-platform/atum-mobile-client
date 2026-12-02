@@ -231,6 +231,16 @@ struct AccountActions {
     /// and keeps sign-out exactly as before.
     var security: SecurityActions? = nil
     var signOutKeepingRecovery: (@MainActor @Sendable (UUID) async -> Bool)? = nil
+    /// REL-B2: the account's answer to "Allow AI providers to process your
+    /// task?" (Settings › Privacy › Memory, the design export's Settings row),
+    /// so the post-sign-in answer can be changed either way. Nil hides the row.
+    var aiProviderConsent: AccountAIProviderConsent? = nil
+}
+
+/// REL-B2: the Settings switch's value and its write (local, cannot fail).
+struct AccountAIProviderConsent {
+    let allowed: Bool
+    let set: @MainActor (Bool) -> Void
 }
 
 /// The desktop's display-name rule (`matrixProfileDisplayName`,

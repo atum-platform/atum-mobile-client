@@ -140,7 +140,7 @@ class WS3UITestCase: AtumUITestCase {
     }
 
     /// Hides the keyboard as a person does: a slow drag from just above the
-    /// pill into the keyboard (`.scrollDismissesKeyboard(.interactively)`),
+    /// pill into the keyboard (any drag hides it: `.scrollDismissesKeyboard(.immediately)`),
     /// shorter than the keyboard is tall, so the transcript stays at the
     /// bottom (WS2's U7). With the keyboard up, an older row can sit under
     /// the navigation bar, where a long press reaches the bar, not the row.
@@ -539,14 +539,13 @@ final class ComposerUITests: WS3UITestCase {
 }
 
 extension WS3UITestCase {
-    /// Closes the actions overlay with a tap on its dim at the left edge,
-    /// mid-screen: the capsule, the copy and the menu sit 16 pt in from the
-    /// edges, and the top of the screen may hold the capsule.
+    /// Closes the actions sheet as a person does (TOUCH1): a tap on the
+    /// dimmed chat above the half-height sheet. It waits until the sheet has
+    /// gone, so the next long press never meets the closing one.
     @MainActor
     func closeMenu(_ app: XCUIApplication) {
-        let window = app.windows.firstMatch
-        window.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: 6, dy: window.frame.midY)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        waitForAbsence(element(app, "menu.items"))
     }
 
     /// A capture written straight to `ui-evidence/` as a PNG (as
@@ -635,46 +634,25 @@ final class MessageMenuUITests: WS3UITestCase {
         keepScreenshot("actions-7-reply-quote", of: app)
     }
 
-    /// Polish P3 (audit issue 5): one press, as the system's context menus
-    /// work. A press released in place leaves the menu open and runs
-    /// nothing, even with a part under the finger. Then: hold the later
-    /// answer, keep the finger down, slide on to the first reaction (👍) and
-    /// let go: the reaction is added, with no second tap.
+    /// TOUCH1 (Element X, spec X5): the menu is a system sheet, and a tap
+    /// anywhere on the dimmed chat outside it closes it, wherever it lands.
+    /// A hold that opens the menu runs nothing by itself.
     @MainActor
-    func testPressAndSlideOntoAReactionRunsItWithoutASecondTap() {
+    func testATapAnywhereOutsideTheMenuClosesIt() {
         let app = launchChat(.chatActions)
         let row = element(app, laterAnswer)
         XCTAssertTrue(row.waitForExistence(timeout: Self.waitSeconds))
-        let bubble = labelContains(row, "Kết luận")
-        XCTAssertTrue(bubble.waitForExistence(timeout: Self.waitSeconds))
-        XCTAssertTrue(bubble.isHittable, "the answer is on screen")
-        let start = bubble.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
-
-        // Held and released in place: the menu stays for a tap, and where
-        // its 👍 sits is read from the screen (`MessageMenuLayout` may move
-        // the copy up to fit the menu, so it is not computed from the row).
-        start.press(forDuration: 1.2)
-        let palette = paletteButton(app, "👍")
-        XCTAssertTrue(palette.waitForExistence(timeout: Self.waitSeconds), "the menu opened")
-        XCTAssertTrue(menuButton(app, "Trả lời").exists, "a press without a slide keeps the menu open")
-        XCTAssertFalse(row.descendants(matching: .any)["reaction.👍"].exists, "and runs nothing")
-        keepScreenshot("p3-press-menu-open", of: app)
-        let target = palette.frame
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
-        waitForAbsence(menuButton(app, "Trả lời"))
-
-        // Held well past the 0.35 s threshold: on a simulator driven by
-        // XCUITest the menu is on screen about 1 s after the touch begins
-        // (before and after P3 alike). The finger rests on 👍 before it
-        // lifts; the lift is hit-tested where it happens.
-        let thumbs = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: target.midX, dy: target.midY))
-        start.press(forDuration: 1.6, thenDragTo: thumbs, withVelocity: .slow, thenHoldForDuration: 1.0)
-        let chip = row.descendants(matching: .any)["reaction.👍"].firstMatch
-        XCTAssertTrue(chip.waitForExistence(timeout: Self.waitSeconds), "the slide added 👍")
-        XCTAssertTrue(chip.isSelected, "mine")
-        waitForAbsence(menuButton(app, "Trả lời"))
-        keepScreenshot("p3-slide-reaction-added", of: app)
+        let outside = [CGVector(dx: 0.5, dy: 0.12), CGVector(dx: 0.08, dy: 0.3), CGVector(dx: 0.92, dy: 0.3)]
+        for (index, point) in outside.enumerated() {
+            openMenu(app, row: laterAnswer, text: "Kết luận")
+            let menu = element(app, "menu.items")
+            XCTAssertTrue(menu.waitForExistence(timeout: Self.waitSeconds), "the menu opened (\(index))")
+            XCTAssertFalse(row.descendants(matching: .any)["reaction.👍"].exists, "the hold ran nothing")
+            if index == 0 { keepScreenshot("touch1-menu-sheet", of: app) }
+            app.coordinate(withNormalizedOffset: point).tap()
+            waitForAbsence(menu)
+            XCTAssertFalse(menuButton(app, "Trả lời").exists, "a tap at \(point) closed the menu")
+        }
     }
 
     /// B22: the palette adds my reaction; tapping a chip toggles mine.
@@ -919,12 +897,11 @@ final class MessageMenuUITests: WS3UITestCase {
         waitForAbsence(sheet)
     }
 
-    /// Review A1: while the menu is open the pressed message shows once (its
-    /// lifted copy; the row itself is hidden), and the capsule, the copy and
-    /// the menu never overlap one another or leave the screen. Every reaction
-    /// is at least 44 pt to tap.
+    /// TOUCH1 (spec X6): the sheet shows what the message is, then the
+    /// reaction row, then the items, top to bottom and on screen at half
+    /// height. Every reaction is at least 44 pt to tap.
     @MainActor
-    func testTheLiftedMessageShowsOnceAndNothingCoversIt() {
+    func testTheMenuSheetShowsTheMessageReactionsAndItems() {
         let app = launchChat(.chatActions)
         for (row, text) in [(answer, "Dự án Góc Phố"), (laterAnswer, "Kết luận")] {
             openMenu(app, row: row, text: text)
@@ -933,34 +910,18 @@ final class MessageMenuUITests: WS3UITestCase {
             let menu = element(app, "menu.items")
             XCTAssertTrue(reactions.waitForExistence(timeout: Self.waitSeconds))
             XCTAssertTrue(preview.exists && menu.exists)
-            let copies = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS %@", text)).allElementsBoundByIndex
-                .filter { $0.isHittable }
-            // The copy may expose its text view as a second element; every
-            // visible match must be inside the lifted copy, none elsewhere.
-            XCTAssertFalse(copies.isEmpty, "the lifted copy shows the text")
-            let outside = copies.filter { !preview.frame.insetBy(dx: -1, dy: -1).contains($0.frame) }
-            XCTAssertTrue(outside.isEmpty, "the text shows once: "
-                + outside.map { "\($0.identifier) \($0.elementType.rawValue) \($0.frame)" }.joined(separator: ", "))
-            print("MENU \(row) matches: " + copies.map { "\($0.identifier) \($0.frame)" }.joined(separator: ", "))
+            XCTAssertTrue(preview.label.contains(text), "the header says what the message is: \(preview.label)")
+            XCTAssertLessThanOrEqual(preview.frame.maxY, reactions.frame.minY + 1, "the header is above the reactions")
+            XCTAssertLessThanOrEqual(reactions.frame.maxY, menu.frame.minY + 1, "the reactions are above the items")
             let window = app.windows.firstMatch.frame
-            let parts = [reactions.frame, preview.frame, menu.frame]
-            for part in parts {
-                XCTAssertTrue(window.contains(part), "on screen: \(part)")
-            }
-            for (index, part) in parts.enumerated() {
-                for other in parts.dropFirst(index + 1) {
-                    XCTAssertFalse(part.insetBy(dx: 0.5, dy: 0.5).intersects(other), "\(part) covers \(other)")
-                }
-            }
+            XCTAssertTrue(window.contains(preview.frame), "on screen: \(preview.frame)")
+            XCTAssertTrue(window.contains(reactions.frame), "on screen: \(reactions.frame)")
             for button in reactions.buttons.allElementsBoundByIndex {
                 XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44, button.label)
             }
-            keepEvidence("actions-10-lifted-\(row)", of: app)
-            // A tap on the dim closes it and the row comes back.
+            keepEvidence("touch1-sheet-\(row)", of: app)
             closeMenu(app)
-            waitForAbsence(menu)
-            XCTAssertTrue(element(app, row).waitForExistence(timeout: Self.waitSeconds), "the row is back")
+            XCTAssertTrue(element(app, row).waitForExistence(timeout: Self.waitSeconds), "the row is still there")
         }
     }
 }

@@ -213,28 +213,69 @@ final class StoreCommercePresentationTests: XCTestCase {
         try StoreWire.decode(StoreCatalogOffer.self, from: Data(#"{"id":"\#(id)","version":1,"priceMicroProtons":\#(price),"scope":"account","billingInterval":"one_time","delivery":"bundled"}"#.utf8))
     }
 
+    private func app(_ slug: String, available: Bool = true, roomID: String? = nil,
+                     canStartChat: Bool = false) -> LiveProductStoreApp {
+        LiveProductStoreApp(id: slug, title: slug, subtitle: "Trò chuyện", avatarCandidates: [],
+                            accent: nil, isAvailable: available, isVerified: true,
+                            verification: .official, roomID: roomID, canStartChat: canStartChat)
+    }
+
+    private func shelves(items: [LiveProductStoreItem], apps: [LiveProductStoreApp] = [], query: String = "",
+                         betaFeatures: Bool = true, canStartApps: Bool = true) -> StoreShelfPlan {
+        StoreShelfPlan(items: items, apps: apps, query: query, canStartApps: canStartApps) {
+            StoreBetaGate.comingSoon($0.kind, betaFeatures: betaFeatures, owned: $0.ownership?.state == .owned)
+        }
+    }
+
     func testShelvesFollowDesktopOrderAndFeaturedItemsStayInTheirKind() {
-        let plan = StoreShelfPlan(items: [item("skill/a", .skill, featured: true), item("agent/b", .agent),
-                                          item("pet/c", .pet), item("skill/d", .skill)],
-                                  apps: [], query: "")
-        XCTAssertEqual(plan.featured.map(\.id), ["skill/a"])
+        let plan = shelves(items: [item("skill/a", .skill, featured: true), item("agent/b", .agent),
+                                   item("pet/c", .pet), item("skill/d", .skill)])
+        XCTAssertEqual(plan.featured.map(\.id),
+                       ["store.featured.agent/b", "store.featured.skill/a", "store.featured.skill/d"])
         XCTAssertEqual(plan.skills.map(\.id), ["skill/a", "skill/d"])
         XCTAssertEqual(plan.assistants.map(\.id), ["agent/b"])
         XCTAssertEqual(plan.pets.map(\.id), ["pet/c"])
         XCTAssertFalse(plan.searching)
     }
 
+    func testFeaturedIncludesActionableAppsAndFiltersBetaGatedRows() throws {
+        let owned = try StoreWire.decode(StoreOwnership.self, from: Data(
+            #"{"state":"owned","source":"purchase","assistantIds":[],"until":null}"#.utf8))
+        let items = [item("agent/b", .agent, featured: true),
+                     item("skill/a", .skill, featured: true, ownership: owned),
+                     item("pet/gigi", .pet, featured: true)]
+        let apps = [app("andy", roomID: "andy-room"), app("moon", canStartChat: true),
+                    app("ghost", available: false, roomID: "ghost-room"), app("inactive")]
+
+        let plan = shelves(items: items, apps: apps, betaFeatures: false)
+        XCTAssertEqual(plan.featured.map(\.id),
+                       ["store.featured.app.moon", "store.featured.app.andy",
+                        "store.featured.skill/a", "store.featured.pet/gigi"])
+        XCTAssertEqual(plan.apps.map(\.id), ["andy", "moon", "ghost", "inactive"])
+        XCTAssertEqual(plan.assistants.map(\.id), ["agent/b"])
+        XCTAssertEqual(shelves(items: items, apps: apps, betaFeatures: true).featured.suffix(3).map(\.id),
+                       ["store.featured.agent/b", "store.featured.skill/a", "store.featured.pet/gigi"])
+    }
+
+    func testFeaturedIsEmptyWhenRemainingRowsCannotBeFeatured() {
+        let plan = shelves(items: [item("agent/b", .agent, featured: true)],
+                           apps: [app("moon", canStartChat: true)], betaFeatures: false, canStartApps: false)
+        XCTAssertTrue(plan.featured.isEmpty)
+        XCTAssertFalse(plan.isEmpty)
+    }
+
     func testSearchMatchesKindTitleAndSummaryIgnoringAccents() {
         let items = [item("skill/a", .skill, title: "Đặt lịch", summary: "Lên lịch họp"),
                      item("pet/b", .pet, title: "Gigi", summary: "Một người bạn")]
-        let apps = [LiveProductStoreApp(id: "moon", title: "Moon", subtitle: "Trò chuyện",
-                                        avatarCandidates: [], accent: nil, isAvailable: true,
-                                        isVerified: true, verification: .official, roomID: nil)]
-        XCTAssertEqual(StoreShelfPlan(items: items, apps: apps, query: "dat lich").skills.map(\.id), ["skill/a"])
-        XCTAssertEqual(StoreShelfPlan(items: items, apps: apps, query: "PET").pets.map(\.id), ["pet/b"])
-        let app = StoreShelfPlan(items: items, apps: apps, query: "tro chuyen")
-        XCTAssertEqual(app.apps.map(\.id), ["moon"]); XCTAssertTrue(app.skills.isEmpty)
-        let none = StoreShelfPlan(items: items, apps: apps, query: "zzz")
+        let apps = [app("moon", canStartChat: true), app("andy", roomID: "andy-room")]
+        XCTAssertEqual(shelves(items: items, apps: apps, query: "dat lich").skills.map(\.id), ["skill/a"])
+        let pets = shelves(items: items, apps: apps, query: "PET")
+        XCTAssertEqual(pets.pets.map(\.id), ["pet/b"]); XCTAssertTrue(pets.featured.isEmpty)
+        let matching = shelves(items: items, apps: apps, query: "tro chuyen")
+        XCTAssertEqual(matching.apps.map(\.id), ["moon", "andy"]); XCTAssertTrue(matching.skills.isEmpty)
+        XCTAssertEqual(shelves(items: items, apps: apps, query: "andy").featured.map(\.id),
+                       ["store.featured.app.andy"])
+        let none = shelves(items: items, apps: apps, query: "zzz")
         XCTAssertTrue(none.searching); XCTAssertTrue(none.isEmpty)
     }
 
@@ -300,6 +341,56 @@ final class StoreCommercePresentationTests: XCTestCase {
         XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: true) { owners.contains($0) },
                        eligible)
         XCTAssertEqual(StoreBetaGate.recipients(all: all, eligible: eligible, betaFeatures: false) { _ in false }, [])
+    }
+
+    /// REL-B1: without beta features a row that would read "Coming soon" is
+    /// not listed; every other row is. Beta accounts list every row.
+    func testWithoutBetaComingSoonRowsAreNotListed() {
+        XCTAssertFalse(StoreBetaGate.listsRow(.comingSoon, betaFeatures: false))
+        for status in [StoreItemRow.Status.price, .owned, .pending] {
+            XCTAssertTrue(StoreBetaGate.listsRow(status, betaFeatures: false), "\(status)")
+            XCTAssertTrue(StoreBetaGate.listsRow(status, betaFeatures: true), "beta \(status)")
+        }
+    }
+
+    /// REL-B1: the plan drops unlisted rows from every shelf, Featured and
+    /// search included, and is empty when nothing is left. Without a filter
+    /// it is unchanged.
+    func testShelfPlanDropsUnlistedHiresAndSkillsEverywhere() {
+        let items = [item("skill/a", .skill, featured: true), item("agent/b", .agent, featured: true),
+                     item("pet/c", .pet), item("skill/owned", .skill)]
+        // A public account: unowned hires and skills are Coming soon, so unlisted.
+        let publicListed: (LiveProductStoreItem) -> Bool = { item in
+            let owned = item.id == "skill/owned"
+            let status = StoreBetaGate.rowStatus(.price, kind: item.kind, betaFeatures: false, owned: owned)
+            return StoreBetaGate.listsRow(status, betaFeatures: false)
+        }
+        let plan = StoreShelfPlan(items: items, apps: [], query: "", listed: publicListed,
+                                  canStartApps: true) { _ in false }
+        // FEAT1 fills spare Featured slots with available unfeatured listings.
+        XCTAssertEqual(plan.featured.map(\.id), ["store.featured.skill/owned"])
+        XCTAssertEqual(plan.skills.map(\.id), ["skill/owned"])
+        XCTAssertEqual(plan.assistants.map(\.id), [])
+        XCTAssertEqual(plan.pets.map(\.id), ["pet/c"])
+        let search = StoreShelfPlan(items: items, apps: [], query: "skill/a", listed: publicListed,
+                                  canStartApps: true) { _ in false }
+        XCTAssertTrue(search.isEmpty, "a hidden skill is found by search")
+        let onlyHidden = StoreShelfPlan(items: [item("agent/b", .agent)], apps: [], query: "", listed: publicListed,
+                                  canStartApps: true) { _ in false }
+        XCTAssertTrue(onlyHidden.isEmpty)
+
+        let beta = StoreShelfPlan(items: items, apps: [], query: "", canStartApps: true) { _ in false }
+        XCTAssertEqual(beta.featured.map(\.id),
+                       ["store.featured.agent/b", "store.featured.skill/a", "store.featured.skill/owned"])
+        XCTAssertEqual(beta.skills.map(\.id), ["skill/a", "skill/owned"])
+        XCTAssertEqual(beta.assistants.map(\.id), ["agent/b"])
+    }
+
+    /// REL-B1: the New assistant sheet has no Ready to hire shelf without
+    /// beta features; with them it lists every listing.
+    func testHireShelfNeedsBetaFeatures() {
+        XCTAssertEqual(StoreBetaGate.hireShelf(["researcher", "writer"], betaFeatures: false), [])
+        XCTAssertEqual(StoreBetaGate.hireShelf(["researcher", "writer"], betaFeatures: true), ["researcher", "writer"])
     }
 
     #if DEBUG

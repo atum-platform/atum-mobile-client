@@ -2241,10 +2241,11 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     nonisolated private static func rosterPreview(from event: LatestEventValue, room: Room) async
         -> LiveLatestEventPreview {
         let latest = latestText(from: event)
-        guard latest.content == .redacted else { return latest }
+        guard latest.content == .redacted || latest.mayBeFallbackNotice else { return latest }
 
-        // LatestEventValue omits the raw redaction and the earlier messages.
-        // Read the SDK's cached live timeline only for a redacted preview.
+        // LatestEventValue omits the raw redaction (or the notice's raw
+        // descriptor) and the earlier messages. Read the SDK's cached live
+        // timeline only for a redacted preview or an agent's empty notice.
         let configuration = TimelineConfiguration(
             focus: .live(hideThreadedEvents: false), filter: .all, internalIdPrefix: nil,
             dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
@@ -2267,7 +2268,10 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 preview: LiveLatestEventPreview(text: text(from: event.content), content: content,
                     senderID: event.sender, senderName: senderName(from: event.senderProfile, userID: event.sender),
                     isOwn: event.isOwn, isNotice: isNotice(event.content), timestamp: UInt64(event.timestamp)),
-                redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil
+                redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil,
+                // agent-turns/1.7: the strict descriptor on someone else's empty notice.
+                fallbackNotice: !event.isOwn && isNotice(event.content) && content == .text("")
+                    && ChatSubscriptionFallback.parse(json: event.lazyProvider.latestJson()) != nil
             )
         }
         return latest.replacingClearedWorkingLine(in: recent)
@@ -2315,12 +2319,23 @@ struct LiveLatestEventPreview {
     struct Candidate {
         let preview: LiveLatestEventPreview
         let redactedJSON: String?
+        /// An agent-turns/1.7 fallback notice (`ChatSubscriptionFallback.parse`
+        /// accepted its raw content): never a row in the chat, so never the
+        /// roster's second line either.
+        var fallbackNotice = false
 
         var clearedWorkingLine: Bool {
             guard preview.content == .redacted, let sender = preview.senderID else { return false }
             return ClearedWorkingLine.matches(json: redactedJSON, originalSender: sender)
         }
+
+        /// Hidden from the transcript: the roster steps back past it.
+        var hiddenFromTranscript: Bool { clearedWorkingLine || fallbackNotice }
     }
+
+    /// Someone else's notice with an empty body: only the cached timeline's
+    /// raw content can tell whether it is a fallback notice.
+    var mayBeFallbackNotice: Bool { !isOwn && isNotice && content == .text("") }
 
     var text: String?
     var content: RowPreview.Content
@@ -2346,13 +2361,16 @@ struct LiveLatestEventPreview {
         self.timestamp = timestamp
     }
 
+    /// A latest event the transcript hides (a working line its turn cleared,
+    /// or a fallback notice) gives way to the newest cached event before it
+    /// that the transcript shows.
     func replacingClearedWorkingLine(in cached: [Candidate]) -> Self {
-        guard content == .redacted, let index = cached.lastIndex(where: {
-            $0.preview.content == .redacted && $0.preview.timestamp == timestamp
+        guard content == .redacted || mayBeFallbackNotice, let index = cached.lastIndex(where: {
+            $0.preview.content == content && $0.preview.timestamp == timestamp
                 && $0.preview.senderID == senderID
-        }), cached[index].clearedWorkingLine else { return self }
+        }), cached[index].hiddenFromTranscript else { return self }
 
-        for candidate in cached[..<index].reversed() where !candidate.clearedWorkingLine {
+        for candidate in cached[..<index].reversed() where !candidate.hiddenFromTranscript {
             let preview = candidate.preview
             if preview.content == .none { continue }
             if case let .text(body) = preview.content, body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

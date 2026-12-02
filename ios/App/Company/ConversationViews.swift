@@ -798,9 +798,9 @@ struct ConversationConvertSheet: View {
                     }
                     ForEach(visible) { person in
                         Button { picked = picked == person.id ? nil : person.id; failure = nil } label: {
-                            HStack(spacing: 12) {
+                            HStack(spacing: atum.kit.space(.s3)) {
                                 AtumAvatar(kind: .person, name: person.name, size: 32)
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 2) { // design-lint: allow: 2 pt name/detail text stack, below the 4 pt grid
                                     Text(verbatim: person.name).foregroundStyle(atum.color(.ink, scheme: scheme))
                                     if let handle = person.handle {
                                         Text(verbatim: "@" + handle)
@@ -841,7 +841,7 @@ struct ConversationConvertSheet: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Button(action: submit) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: atum.kit.space(.s2)) {
                         if working { ProgressView() }
                         Text(verbatim: failure == .lost ? copy.retry : team.groupConvertSubmit)
                             .font(.body.weight(.semibold))
@@ -851,8 +851,8 @@ struct ConversationConvertSheet: View {
                 .buttonStyle(.borderedProminent)
                 .tint(atum.color(.actionStrong, scheme: scheme))
                 .disabled(!canSubmit)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.horizontal, atum.kit.space(.s4))
+                .padding(.vertical, 10) // design-lint: allow: composer-bar optical inset, same 10 pt as the thread composer
                 .background(atum.color(.ground, scheme: scheme))
                 .accessibilityIdentifier("conversation.convert.submit")
             }

@@ -207,7 +207,7 @@ struct CompanyInviteSheet: View {
         let state = rows[person.id]
         return HStack(spacing: atum.kit.space(.s3)) {
             AtumAvatar(kind: .person, name: person.name, size: 36)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2) { // design-lint: allow: 2 pt name/detail text stack, below the 4 pt grid
                 Text(verbatim: person.name)
                     .font(.body)
                     .foregroundStyle(atum.color(.ink, scheme: scheme))

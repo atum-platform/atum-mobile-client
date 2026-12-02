@@ -35,6 +35,10 @@ struct StoreScreen: View {
     /// so a shelf route that resets the path also leaves Purchased (#101).
     /// Hosts without a Router path keep the local destination.
     var onOpenPurchased: (() -> Void)? = nil
+    /// The Store tab's root (HDR1's one header row, no navigation bar).
+    /// Settings pushes the Store with `false`: it keeps the system bar and
+    /// its back button.
+    var isRoot = true
 
     @Environment(\.protonTopUp) private var topUp
     @Environment(\.atumBetaFeatures) private var betaFeatures
@@ -46,6 +50,7 @@ struct StoreScreen: View {
     @State private var showsPurchased = false
     @State private var opensPurchasedAfterDetail = false
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.showsConnectionGlyph) private var showsConnectionGlyph
 
@@ -53,7 +58,9 @@ struct StoreScreen: View {
     private var kit: AtumKit { design.kit }
 
     var body: some View {
-        Group {
+        // One container, not a `Group`, so the header bar below attaches
+        // once and a state change never rebuilds the search field.
+        ZStack {
             switch store.availability {
             case .ready:
                 catalog
@@ -65,24 +72,13 @@ struct StoreScreen: View {
                 unavailable
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         // No drawn "Store" title (owner, 29 Nov 2026); the name is spoken only.
         .phoneScreenName(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.uiStore"))
-        // P6 root header rule: trailing items are system bar items, status
-        // first and only while it says something (no empty glass), then the
-        // root's own control, here the balance.
-        .toolbar {
-            if showsConnectionGlyph {
-                ToolbarItem(placement: .topBarTrailing) { ConnectionGlyph(design: design) }
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            }
-            // FlowPhone › Store: the balance once, in the top bar, as the
-            // Proton mark and whole Protons. Pressing it opens the top-up
-            // (desktop `discover-view.tsx:563-581`, lane 4 W14).
-            if let value = store.walletText(locale: design.locale) {
-                ToolbarItem(placement: .topBarTrailing) { balanceChip(value) }
-            }
-        }
+        .modifier(PhoneHeaderChrome(isRoot: isRoot, query: $query,
+                                    prompt: copy(StoreShelfCopyKey.search),
+                                    rootHeader: { header }, barItems: { barItems }))
         .onReceive(StorePurchaseGate.checkoutUpdates(topUp)) { checkout = $0 }
         .sheet(item: $selectedItem, onDismiss: {
             guard opensPurchasedAfterDetail else { return }
@@ -147,7 +143,7 @@ struct StoreScreen: View {
     /// The first row of a shelf as `catalogList` draws it (no search query:
     /// a card opening a shelf lands on the unfiltered Store).
     private func firstItemID(on shelf: StoreSectionKind) -> String? {
-        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: "")
+        let plan = shelfPlan(query: "")
         switch shelf {
         case .featured: return plan.featured.first?.id
         case .apps: return plan.apps.first?.id
@@ -158,13 +154,14 @@ struct StoreScreen: View {
     }
 
     private var catalogList: some View {
-        let plan = StoreShelfPlan(items: store.items, apps: store.apps, query: query)
+        let plan = shelfPlan(query: query)
         return List {
-            if !plan.featured.isEmpty { itemSection(.featured, items: plan.featured) }
+            if !plan.featured.isEmpty { featuredSection(plan.featured) }
             if !plan.skills.isEmpty { itemSection(.skills, items: plan.skills) }
             if !plan.assistants.isEmpty {
                 itemSection(.assistants, items: plan.assistants)
-            } else if !plan.searching && !(store.items.isEmpty && store.apps.isEmpty) {
+            } else if betaFeatures && !plan.searching && !(store.items.isEmpty && store.apps.isEmpty) {
+                // REL-B1: without beta features no "Coming soon" shelf is drawn.
                 assistantsSoonSection
             }
             if !plan.apps.isEmpty { appSection(plan.apps) }
@@ -175,20 +172,57 @@ struct StoreScreen: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .accessibilityIdentifier("store.search.empty")
-            } else if store.items.isEmpty && store.apps.isEmpty {
+            } else if plan.isEmpty {
+                // With beta features this is exactly an empty catalog; without,
+                // also a catalog of nothing but hidden hires and skills.
                 emptySection
             }
             if store.staleAvailability != nil { staleSection }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: Text(copy(StoreShelfCopyKey.search)))
         .refreshable {
             await onRefresh()
             await commerce?.refresh()
         }
         .accessibilityIdentifier("store.catalog")
+    }
+
+    /// The root's one header row (`PhoneRootHeader`): the Kit search field,
+    /// then status only while it says something (no empty glass), then the
+    /// root's own control, the balance (P6's trailing order, kept).
+    private var header: some View {
+        PhoneRootHeader(design: design, query: $query, prompt: copy(StoreShelfCopyKey.search),
+                        label: copy(StoreShelfCopyKey.search), identifier: "store.search",
+                        focused: $searchFocused) {
+            if showsConnectionGlyph {
+                ConnectionGlyph(design: design)
+                    .frame(width: 44, height: 44)
+                    .modifier(LiveGlass(design: design, radius: 22))
+            }
+            // FlowPhone › Store: the balance once, at the top, as the Proton
+            // mark and whole Protons. Pressing it opens the top-up (desktop
+            // `discover-view.tsx:563-581`, lane 4 W14).
+            if let value = store.walletText(locale: design.locale) {
+                balanceChip(value)
+            }
+        }
+    }
+
+    /// The same controls as system bar items, for the pushed Store.
+    @ToolbarContentBuilder private var barItems: some ToolbarContent {
+        if showsConnectionGlyph {
+            ToolbarItem(placement: .topBarTrailing) { ConnectionGlyph(design: design) }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        }
+        if let value = store.walletText(locale: design.locale) {
+            ToolbarItem(placement: .topBarTrailing) { balanceChip(value, inBar: true) }
+        }
+    }
+
+    private func shelfPlan(query: String) -> StoreShelfPlan {
+        StoreShelfPlan(items: store.items, apps: store.apps, query: query, listed: listed,
+                       canStartApps: onStartApp != nil) { status(for: $0) == .comingSoon }
     }
 
     /// Desktop's Assistants shelf while nothing is for hire: "Coming soon".
@@ -263,14 +297,8 @@ struct StoreScreen: View {
     /// The mark stands for the word, as a currency sign does; VoiceOver
     /// reads "N Protons". With a top-up context and Apple checkout open it is
     /// the top-up button; otherwise only the balance (REL-15 follow-up).
-    @ViewBuilder private func balanceChip(_ value: String) -> some View {
-        let label = HStack(spacing: kit.space(.s1)) {
-            ProtonMark(.small)
-            Text(verbatim: value).monospacedDigit()
-        }
-        .font(.subheadline.weight(.semibold))
-        .lineLimit(1)
-        .padding(.horizontal, kit.space(.s2))
+    @ViewBuilder private func balanceChip(_ value: String, inBar: Bool = false) -> some View {
+        let label = balanceLabel(value, inBar: inBar)
         if topUp != nil, StorePurchaseGate.showsTopUpEntry(checkout) {
             ProtonTopUpEntry(design: design) { present in
                 Button(action: present) { label }
@@ -286,42 +314,86 @@ struct StoreScreen: View {
         }
     }
 
-    private func itemSection(_ kind: StoreSectionKind,
-                             items: [StoreListing]) -> some View {
+    /// In the root header row the chip draws its own 44 pt glass capsule,
+    /// as Home's controls do; a system bar item gets the bar's glass.
+    @ViewBuilder private func balanceLabel(_ value: String, inBar: Bool) -> some View {
+        let label = HStack(spacing: kit.space(.s1)) {
+            ProtonMark(.small)
+            Text(verbatim: value).monospacedDigit()
+        }
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        if inBar {
+            label.padding(.horizontal, kit.space(.s2))
+        } else {
+            label
+                .padding(.horizontal, kit.space(.s3))
+                .frame(minHeight: 44)
+                .foregroundStyle(atum.color(.ink, scheme: scheme))
+                .contentShape(Capsule())
+                .modifier(LiveGlass(design: design, radius: 22))
+        }
+    }
+
+    private func featuredSection(_ rows: [StoreShelfPlan.FeaturedRow]) -> some View {
+        Section {
+            ForEach(rows) { row in
+                switch row {
+                case .app(let app):
+                    appRow(app, featuredID: row.id)
+                case .item(let listing):
+                    itemRow(listing)
+                        .accessibilityIdentifier(row.id)
+                }
+            }
+        } header: {
+            sectionHeader(copy(sectionKey(.featured)))
+        }
+    }
+
+    private func itemSection(_ kind: StoreSectionKind, items: [StoreListing]) -> some View {
         Section {
             ForEach(items) { listing in
-                let item = listing.item
-                Button { selectedItem = item } label: {
-                    StoreItemRow(design: design, item: item, status: status(for: item),
-                                 regularOffer: listing.regularOffer)
-                }
-                .buttonStyle(StoreRowButtonStyle(design: design))
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                // A featured item is listed again in its kind's shelf.
-                .accessibilityIdentifier(kind == .featured ? "store.featured.\(item.id)" : "store.item.\(item.id)")
+                itemRow(listing)
+                    .accessibilityIdentifier("store.item.\(listing.id)")
             }
         } header: {
             sectionHeader(copy(sectionKey(kind)))
         }
     }
 
+    private func itemRow(_ listing: StoreListing) -> some View {
+        let item = listing.item
+        return Button { selectedItem = item } label: {
+            StoreItemRow(design: design, item: item, status: status(for: item),
+                         regularOffer: listing.regularOffer)
+        }
+        .buttonStyle(StoreRowButtonStyle(design: design))
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+    }
+
     private func appSection(_ apps: [LiveProductStoreApp]) -> some View {
         Section {
             ForEach(apps) { app in
-                StoreAppRow(
-                    design: design,
-                    app: app,
-                    open: {
-                        guard let roomID = app.roomID else { return }
-                        onOpenRoom(roomID)
-                    },
-                    start: onStartApp.map { start in { start(app.slug) } }
-                )
+                appRow(app)
             }
         } header: {
             sectionHeader(copy(sectionKey(.apps)))
         }
+    }
+
+    private func appRow(_ app: LiveProductStoreApp, featuredID: String? = nil) -> some View {
+        StoreAppRow(
+            design: design,
+            app: app,
+            open: {
+                guard let roomID = app.roomID else { return }
+                onOpenRoom(roomID)
+            },
+            start: onStartApp.map { start in { start(app.slug) } },
+            featuredID: featuredID
+        )
     }
 
     private var emptySection: some View {
@@ -409,6 +481,12 @@ struct StoreScreen: View {
         // A skill is owned per assistant: its row keeps the price when owned.
         let status: StoreItemRow.Status = owned && item.kind != .skill ? .owned : .price
         return StoreBetaGate.rowStatus(status, kind: item.kind, betaFeatures: betaFeatures, owned: owned)
+    }
+
+    /// REL-B1: without beta features a hire or skill nobody here owns is not
+    /// listed (it would only read "Coming soon"). Owned items stay.
+    private func listed(_ item: LiveProductStoreItem) -> Bool {
+        StoreBetaGate.listsRow(status(for: item), betaFeatures: betaFeatures)
     }
 
     private func sectionKey(_ kind: StoreSectionKind) -> String {
@@ -714,6 +792,7 @@ private struct StoreAppRow: View {
     let app: LiveProductStoreApp
     let open: () -> Void
     let start: (() -> Void)?
+    let featuredID: String?
     @State private var art: AtumAvatarArt?
     @Environment(\.colorScheme) private var scheme
 
@@ -739,11 +818,11 @@ private struct StoreAppRow: View {
             case .open?:
                 Button(action: open) { row(trailing: design.text("desktop.atum.discover.open")) }
                     .buttonStyle(StoreRowButtonStyle(design: design))
-                    .accessibilityIdentifier("store.open.\(app.id)")
+                    .accessibilityIdentifier(featuredID ?? "store.open.\(app.id)")
             case .start?:
                 Button { start?() } label: { row(trailing: design.text("desktop.atum.roster.startChat")) }
                     .buttonStyle(StoreRowButtonStyle(design: design))
-                    .accessibilityIdentifier("store.start.\(app.id)")
+                    .accessibilityIdentifier(featuredID ?? "store.start.\(app.id)")
             case nil:
                 // No action: an unavailable app already says why in its line.
                 row(trailing: nil, quiet: true)

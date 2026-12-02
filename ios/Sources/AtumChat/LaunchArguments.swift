@@ -33,6 +33,10 @@ public struct AtumLaunchArguments: Equatable, Sendable {
     /// background in its picker, refused saves, or the Atum background in a
     /// chat without identity bubbles. Saves are logged to `look.txt`; no network.
     public static let scriptedLookFlag = "-AtumScriptedLook"
+    /// REL-B2: the scripted account has not allowed third-party AI
+    /// processing, so a scripted assistant chat shows the question in the
+    /// composer's place. Allow is logged to `ai-consent.txt`.
+    public static let scriptedAIConsentDeclinedFlag = "-AtumScriptedAIConsentDeclined"
 
     public var disablesAnimations: Bool
     public var scriptedScenario: ScriptedScenario?

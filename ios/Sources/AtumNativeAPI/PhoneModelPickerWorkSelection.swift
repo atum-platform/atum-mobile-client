@@ -38,6 +38,9 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
     public fileprivate(set) var readState: PhoneModelPickerReadState = .unavailable
     public fileprivate(set) var saveState: SaveState = .idle
     public fileprivate(set) var planEligibility: WorkPlanEligibilitySnapshot?
+    /// The plan-eligibility read's own state: the phone's counterpart of the
+    /// desktop's `readAgentPlans` settling (pending, a value, or `null`).
+    public fileprivate(set) var eligibilityState: PhoneModelPickerReadState = .unavailable
 
     public var readySnapshot: WorkModelSelectionSnapshot? {
         readState == .ready ? snapshot : nil
@@ -384,10 +387,16 @@ public final class PhoneModelPickerWorkSelection {
 
     private func refreshEligibility(within budget: PhoneModelPickerRead, isCurrent: @escaping NativeDispatchGate) async {
         guard isCurrent(), !Task.isCancelled else { return }
+        state.eligibilityState = .loading
         let answer = await budget.withinSource {
             try? await self.readEligibility(isCurrent)
         } ?? nil
-        guard isCurrent(), !Task.isCancelled else { return }
+        guard isCurrent() else { return }
+        guard !Task.isCancelled else {
+            state.eligibilityState = .unavailable
+            return
+        }
         state.planEligibility = answer
+        state.eligibilityState = answer == nil ? .failed : .ready
     }
 }

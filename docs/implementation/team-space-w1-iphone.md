@@ -339,3 +339,20 @@ Verification (this Mac, about 2.4 GiB free, no xcodebuild): `swiftc -parse` is
 clean on the five edited files. `TeamSpaceChannelStore.swift` type-checks with
 no errors against freshly emitted AtumChat and AtumNativeAPI modules. Hosted CI
 will run the App target and AppTests on the next push.
+
+## Merge of `main` into this branch (2026-12-02)
+
+`origin/main` (c38ef94f, 38 commits ahead of the merge base cf8f9489) was merged
+in with a real merge commit, no rebase. One content conflict, and two checks
+that were already red at the branch head.
+
+| Item | What happened | Resolution |
+|---|---|---|
+| `Company/CompanySpaceReads.swift` `homeSearchTargets()` | This branch made channel targets come from the admitted directory (private channels in, revoked ones out) while main added the REL-B1 beta gate (`TeamSpaceBetaGate(betaFeatures:).isHidden`) as the first guard. | Both kept: the beta guard first, then the admission-aware company set. `homeSearchChannels()` merged cleanly, with main's gate and this branch's `channelContentAllowed`. |
+| `tests/test_copy_keys_in_pin.py` | Red before the merge: 55 `shared.matrix-team-space-copy.copy.*` keys in `TeamSpaceWave1PendingCopy.swift` were not registered. | Registered as PENDING (`PENDING` block plus `PENDING_TABLE_READERS` entry reading through `TeamSpaceCopy.swift`, which checks `copy.contains(` first). Same rule the board slice uses. |
+| `scripts/design_lint.py` | Red before the merge: `CompanyInviteViews` spacing 13>12, `ConversationViews` padding 27>25 and spacing 13>10. | On-grid values use kit tokens (`atum.kit.space(.s2/.s3/.s4)`); the 2 pt name/detail stacks and the 10 pt composer-bar inset keep their exact values with a reasoned `design-lint: allow`. Baseline file untouched. |
+
+Verification on this Mac (no Xcode, disk ~5 GiB): the CI Python set
+(`import-design-exports --verify`, `test_copy_keys_in_pin`, `design_lint` and its
+test, `test_ios_project_sources`), `plutil -lint` on the project file, and
+`swiftc -parse` on the merged Swift files. Xcode build and tests run on hosted CI.

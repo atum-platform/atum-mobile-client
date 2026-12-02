@@ -95,9 +95,11 @@ final class HomeShellUITests: TranscriptUITestCase {
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
         // centre and the glass plus share one row. The tab bar has no search.
         let account = app.buttons.matching(identifier: "home.account").firstMatch
-        let search = app.textFields.matching(identifier: "home.search").firstMatch
+        // SRCH1: the capsule opens the full-screen search; no Filter button.
+        let search = app.buttons.matching(identifier: "home.search.open").firstMatch
         let plus = app.buttons.matching(identifier: "home.create").firstMatch
         XCTAssertTrue(account.exists && search.exists && plus.exists, boundedHierarchy(app))
+        XCTAssertFalse(element(app, "home.filter").exists, "Chats keeps no Filter button")
         XCTAssertLessThan(account.frame.midX, search.frame.midX)
         XCTAssertLessThan(search.frame.midX, plus.frame.midX)
         XCTAssertEqual(search.frame.midY, account.frame.midY, accuracy: 4, "one top row")
@@ -228,25 +230,29 @@ final class HomeShellUITests: TranscriptUITestCase {
         assertCompanySheetOpened(on: "ai", in: app)
     }
 
-    /// r16, desktop #132: without beta features Settings › Team Space is the
-    /// greyed page's own two lines, with no company, tab or way into a
-    /// workspace that would only land on Coming soon.
+    /// REL-B1 (App Store 1.0): without beta features Settings has no Team
+    /// Space section. Its entrance opens the index, which does not list it.
     @MainActor
-    func testWithoutBetaFeaturesTeamSpaceSettingsIsComingSoon() {
+    func testWithoutBetaFeaturesSettingsHasNoTeamSpace() {
         let app = XCUIApplication()
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-AtumDebugSettings", "teamSpace", "-AtumScriptedBetaFeatures", "NO"]
         app.launch()
 
-        XCTAssertTrue(element(app, "account.settings.teamSpace").waitForExistence(timeout: 15),
-                      "the Team Space entrance did not open its section")
-        XCTAssertTrue(element(app, "account.settings.teamSpace.comingSoon").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Sắp có"].exists)
-        XCTAssertTrue(app.staticTexts["Chỗ này chưa sẵn sàng."].exists)
-        for id in ["company", "open", "none", "tab.people", "tab.ai"] {
-            XCTAssertFalse(element(app, "account.settings.teamSpace." + id).exists, id)
-        }
+        XCTAssertTrue(element(app, "account.settings.index.general").waitForExistence(timeout: 15),
+                      "the hidden Team Space entrance did not fall back to the index")
+        // The index builds only the rows on screen, and Screens comes after
+        // App's nine rows (r18 shard 3: Billing was the last one drawn), so
+        // scroll to Chat before judging that group.
+        let chat = element(app, "account.settings.index.chat")
+        XCTAssertTrue(revealByScrolling(chat, in: element(app, "account.screen")),
+                      "the index has no Screens group: \(boundedHierarchy(app))")
+        XCTAssertTrue(element(app, "account.settings.index.discover").exists)
+        XCTAssertFalse(element(app, "account.settings.index.teamSpace").exists)
+        XCTAssertFalse(element(app, "account.settings.teamSpace").exists)
+        XCTAssertFalse(element(app, "account.settings.teamSpace.comingSoon").exists)
+        XCTAssertFalse(app.staticTexts["Chỗ này chưa sẵn sàng."].exists)
     }
 
     /// Review r1: from Home, with a Team Space channel retained behind it (a
@@ -351,20 +357,34 @@ final class HomeShellUITests: TranscriptUITestCase {
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
 
+        let open = app.buttons.matching(identifier: "home.search.open").firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 15), "Top search did not appear")
+        open.tap()
         let field = app.descendants(matching: .any).matching(identifier: "home.search").firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 15), "Top search field did not appear")
-        field.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "the full-screen search did not open")
+        XCTAssertTrue(waitFor(5) { (field.value(forKey: "hasKeyboardFocus") as? Bool) == true },
+                      "the search field did not take focus")
         field.typeText("lan")
 
-        let lan = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch
-        XCTAssertTrue(lan.waitForExistence(timeout: 15), "Search did not show Lan")
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch.exists)
+        // SRCH1: the search layer's own rows. The roster's rows under it
+        // carry the same labels, so a label query can land on the roster
+        // (r18 shard 3, run 46586548709).
+        let lan = element(app, "home.search.row.!lan:atum.test")
+        XCTAssertTrue(lan.waitForExistence(timeout: 15), "Search did not show Lan: \(boundedHierarchy(app))")
+        XCTAssertFalse(element(app, "home.search.row.!atum-plain:atum.test").exists,
+                       "the search for lan listed Atum")
+        // The roster's Atum row sits under the full-screen search: covered,
+        // so it cannot be reached by touch there.
+        let rosterAtum = element(app, "home.roster.row.!atum-plain:atum.test")
+        XCTAssertFalse(rosterAtum.exists && rosterAtum.isHittable,
+                       "Atum is reachable under the search: \(boundedHierarchy(app))")
 
         let clear = app.buttons.matching(identifier: "home.search.clear").firstMatch
         XCTAssertTrue(clear.waitForExistence(timeout: 15), "Search clear did not appear")
         clear.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Atum'")).firstMatch
-            .waitForExistence(timeout: 15), "Clear did not restore Atum")
+        // SRCH1: an empty field shows the faces and Recent chats, not the roster.
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "home.search.faces").firstMatch
+            .waitForExistence(timeout: 15), "Clear did not bring back the empty search")
 
         field.tap()
         field.typeText("zzz")
@@ -374,10 +394,13 @@ final class HomeShellUITests: TranscriptUITestCase {
                       "Search did not show the no-results state for zzz")
         app.buttons.matching(identifier: "home.search.clear").firstMatch.tap()
 
-        app.buttons.matching(identifier: "home.search.cancel").firstMatch.tap()
+        app.buttons.matching(identifier: "home.search.close").firstMatch.tap()
         XCTAssertTrue(app.buttons.matching(identifier: "home.create").firstMatch.waitForExistence(timeout: 15),
-                      "Cancel did not restore the header controls")
-        XCTAssertTrue(field.exists, "the search field stays at the top")
+                      "Close did not restore the header controls")
+        XCTAssertTrue(open.exists, "the search capsule stays at the top")
+        XCTAssertTrue(rosterAtum.waitForExistence(timeout: 15), "Close did not restore the roster")
+        XCTAssertTrue(waitFor(5) { rosterAtum.isHittable }, "the roster's Atum row is not reachable after Close")
+        XCTAssertFalse(element(app, "home.search.screen").exists, "Close left the search layer up")
     }
 
     /// atum-desktop#48 on the phone: the search reads just "Search" /
@@ -399,17 +422,22 @@ final class HomeShellUITests: TranscriptUITestCase {
                     + ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "vi" ? "vi_VN" : "en_US",
                        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
                 app.launch()
-                let search = app.textFields.matching(identifier: "home.search").firstMatch
+                let search = app.buttons.matching(identifier: "home.search.open").firstMatch
                 let plus = app.buttons.matching(identifier: "home.create").firstMatch
                 XCTAssertTrue(search.waitForExistence(timeout: 15), boundedHierarchy(app))
                 XCTAssertTrue(plus.waitForExistence(timeout: 3), boundedHierarchy(app))
                 let expected = words[language]!
-                XCTAssertEqual(search.placeholderValue, expected.placeholder)
                 XCTAssertEqual(search.label, expected.label)
                 XCTAssertEqual(plus.label, expected.create)
                 XCTAssertLessThan(search.frame.maxX, plus.frame.minX + Self.framePoints, "plus right of search")
                 XCTAssertEqual(plus.frame.midY, search.frame.midY, accuracy: Self.framePoints, "one row")
                 keepScreenshot("roster-plus-\(language)-\(appearance == .dark ? "dark" : "light")", of: app)
+                // SRCH1: the full-screen field carries the same words.
+                search.tap()
+                let field = app.textFields.matching(identifier: "home.search").firstMatch
+                XCTAssertTrue(field.waitForExistence(timeout: 5), boundedHierarchy(app))
+                XCTAssertEqual(field.placeholderValue, expected.placeholder)
+                XCTAssertEqual(field.label, expected.label)
                 app.terminate()
                 XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
             }
@@ -863,8 +891,12 @@ final class HomeShellUITests: TranscriptUITestCase {
             + extraArguments
             + probeArguments
         app.launch()
+        // SRCH1: the capsule opens the full-screen search, whose field takes focus.
+        let open = element(app, "home.search.open")
+        XCTAssertTrue(open.waitForExistence(timeout: 15), boundedHierarchy(app))
+        open.tap()
         let search = element(app, "home.search")
-        XCTAssertTrue(search.waitForExistence(timeout: 15), boundedHierarchy(app))
+        XCTAssertTrue(search.waitForExistence(timeout: 5), boundedHierarchy(app))
         // A loaded simulator can drop the first tap or be slow to hand the
         // field the keyboard: tap again until it has focus.
         var focused = false
@@ -916,11 +948,12 @@ final class HomeShellUITests: TranscriptUITestCase {
         element(app, "home.search").typeText("lan")
         XCTAssertTrue(waitFor(15) { self.peopleSearches().contains("peopleSearch lan") },
                       "the directory was not asked")
-        // The answer has landed (Lan, already a chat); only the roster's own row shows.
+        // The answer has landed (Lan, already a chat); only the chat's own row shows,
+        // in the search layer (by identifier: the covered roster has a "Lan" row too).
         XCTAssertTrue(waitFor(15) { !self.element(app, "home.people.searching").exists })
         XCTAssertFalse(element(app, "home.people.@lan:atum.test").exists, "Lan is listed twice")
         XCTAssertFalse(element(app, "home.section.people").exists)
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch.exists)
+        XCTAssertTrue(element(app, "home.search.row.!lan:atum.test").exists, "the search lost Lan's chat row")
     }
 
     /// Evidence of the People section: light and dark, English and
@@ -984,8 +1017,9 @@ final class HomeShellUITests: TranscriptUITestCase {
         probeLines("home-actions.txt").map(\.text).filter { $0.hasPrefix("companySearch ") }
     }
 
-    /// Desktop's global search block, top to bottom: Searching…, People,
-    /// Channels, Messages, Files; then the roster's own matches.
+    /// Desktop's global search block in SRCH1's tabs: Chats draws the
+    /// roster's matches, People and Channels; Messages draws Messages, then
+    /// Files. Both keep desktop's order.
     @MainActor
     func testHomeSearchListsChannelsMessagesAndFilesInDesktopOrder() {
         let app = launchPeopleSearch(language: "en")
@@ -996,21 +1030,25 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, "home.section.channels").exists)
 
         search.typeText("aunch\n")
-        let files = element(app, "home.section.files")
-        XCTAssertTrue(files.waitForExistence(timeout: 15), boundedHierarchy(app))
+        let channelsHeader = element(app, "home.section.channels")
+        XCTAssertTrue(channelsHeader.waitForExistence(timeout: 15), boundedHierarchy(app))
         XCTAssertTrue(waitFor(15) { !self.element(app, "home.people.searching").exists })
-        let headers = ["people", "channels", "messages", "files"].map { element(app, "home.section.\($0)") }
-        XCTAssertTrue(headers.allSatisfy(\.exists), boundedHierarchy(app))
-        let tops = headers.map(\.frame.minY)
-        XCTAssertEqual(tops, tops.sorted(), "sections out of desktop order: \(tops)")
-        XCTAssertEqual(element(app, "home.section.channels").label, "Channels and teams")
+        let chatsHeaders = ["people", "channels"].map { element(app, "home.section.\($0)") }
+        XCTAssertTrue(chatsHeaders.allSatisfy(\.exists), boundedHierarchy(app))
+        XCTAssertLessThan(chatsHeaders[0].frame.minY, chatsHeaders[1].frame.minY, "People before Channels")
+        XCTAssertEqual(channelsHeader.label, "Channels and teams")
         XCTAssertEqual(Set(companySearches()), ["companySearch messages launch", "companySearch files launch"])
 
         // Channels: the Team Space rooms named "launch…", not "general".
         XCTAssertTrue(element(app, "home.channels.!launch:atum.test").exists)
         XCTAssertTrue(element(app, "home.channels.!launch-vn:atum.test").exists)
         XCTAssertFalse(element(app, "home.channels.!general:atum.test").exists)
+        XCTAssertFalse(element(app, "home.section.messages").exists, "messages belong to the Messages tab")
         // Messages and Files: the room's name, then the words or the file's name.
+        showSearchTab(app, "messages")
+        let headers = ["messages", "files"].map { element(app, "home.section.\($0)") }
+        XCTAssertTrue(headers[1].waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertLessThan(headers[0].frame.minY, headers[1].frame.minY, "Messages before Files")
         let message = element(app, "home.messages.$launch-review")
         XCTAssertTrue(message.label.hasPrefix("general, Can we move the launch review"), message.label)
         XCTAssertEqual(element(app, "home.files.$launch-deck").label, "launch, launch-deck.pdf")
@@ -1027,6 +1065,7 @@ final class HomeShellUITests: TranscriptUITestCase {
     func testHomeSearchResultThatCannotOpenStaysOnHome() {
         let app = launchPeopleSearch(language: "en")
         element(app, "home.search").typeText("launch\n")
+        showSearchTab(app, "messages")
         let draft = element(app, "home.messages.$launch-draft")
         XCTAssertTrue(draft.waitForExistence(timeout: 15), boundedHierarchy(app))
         draft.tap()
@@ -1048,6 +1087,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         let app = launchPeopleSearch(language: "en",
                                      extraArguments: ["-AtumScriptedLeaveAfterSearch", "!launch-vn:atum.test"])
         element(app, "home.search").typeText("launch\n")
+        showSearchTab(app, "messages")
         let draft = element(app, "home.messages.$launch-draft")
         XCTAssertTrue(element(app, "home.messages.$launch-review").waitForExistence(timeout: 15),
                       boundedHierarchy(app))
@@ -1093,6 +1133,9 @@ final class HomeShellUITests: TranscriptUITestCase {
             let tag = "\(language)-\(appearance == .dark ? "dark" : "light")-"
                 + (size.hasSuffix("AccessibilityXXXL") ? "ax5" : "l")
             keepScreenshot("home-search-cmf-\(tag)", of: app)
+            showSearchTab(app, "messages")
+            XCTAssertTrue(element(app, "home.section.messages").waitForExistence(timeout: 5), boundedHierarchy(app))
+            keepScreenshot("home-search-cmf-\(tag)-messages", of: app)
             if size.hasSuffix("AccessibilityXXXL") {
                 let file = element(app, "home.files.$launch-deck")
                 for _ in 0..<8 where !file.isHittable { app.swipeUp() }
@@ -1117,7 +1160,8 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, "home.section.people").exists)
         XCTAssertTrue(element(app, "home.channels.!kickoff:atum.test").exists)
         try auditIgnoringScrollEdges(app)
-        // Then the Messages and Files rows, scrolled into view.
+        // Then the Messages and Files rows on their tab, scrolled into view.
+        showSearchTab(app, "messages")
         let file = element(app, "home.files.$kickoff-agenda")
         for _ in 0..<8 where !file.isHittable { app.swipeUp() }
         XCTAssertTrue(file.isHittable, "the Files row is not reachable at AX XXXL")
@@ -1131,11 +1175,16 @@ final class HomeShellUITests: TranscriptUITestCase {
         element(app, "home.search").typeText("launch\n")
         XCTAssertTrue(element(app, "home.section.channels").waitForExistence(timeout: 15), boundedHierarchy(app))
         XCTAssertTrue(waitFor(15) { !self.element(app, "home.people.searching").exists })
-        // At AX sizes the List draws only what fits; Messages may be below.
-        if !size.contains("Accessibility") {
-            XCTAssertTrue(element(app, "home.messages.$launch-review").exists, boundedHierarchy(app))
-        }
         return app
+    }
+
+    /// SRCH1: one of the full-screen search's result tabs.
+    @MainActor
+    private func showSearchTab(_ app: XCUIApplication, _ tab: String) {
+        let button = element(app, "home.search.tab.\(tab)")
+        XCTAssertTrue(button.waitForExistence(timeout: 5), boundedHierarchy(app))
+        button.tap()
+        XCTAssertTrue(waitFor(5) { button.isSelected }, "the \(tab) tab did not select")
     }
 
     // MARK: Verified @handles (desktop `PersonHandleLine`, `chatRowHandle`)
@@ -1152,9 +1201,12 @@ final class HomeShellUITests: TranscriptUITestCase {
     func testHomeSearchFindsAChatByItsPartnersHandle() {
         let app = launchPeopleSearch()
         element(app, "home.search").typeText("lannguyen")
-        let lan = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lan'")).firstMatch
+        // SRCH1: the search layer's row, by identifier. The roster's "Lan"
+        // row (latest message, no handle) stays in the tree under the search
+        // and matched a label query first (r18 shard 3, run 46586548709).
+        let lan = element(app, "home.search.row.!lan:atum.test")
         XCTAssertTrue(lan.waitForExistence(timeout: 5), boundedHierarchy(app))
-        XCTAssertTrue(lan.label.contains("@lannguyen"), lan.label)
+        XCTAssertTrue(waitFor(5) { lan.label.contains("@lannguyen") }, lan.label)
         XCTAssertTrue(waitFor(5) { self.handleRequests().contains { $0.contains("@lan:atum.test") } },
                       "the visible row did not ask for its handle")
     }

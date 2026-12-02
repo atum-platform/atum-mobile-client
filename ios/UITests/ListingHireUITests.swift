@@ -59,12 +59,11 @@ final class ListingHireUITests: TranscriptUITestCase {
                       file: file, line: line)
     }
 
-    /// W4-Z2 (desktop #132): without beta features Ready to hire still shows
-    /// the Researcher, its button reads "Coming soon", is disabled and sends
-    /// no hire; Make your own still works. Light and dark, default and AX5.
+    /// REL-B1 (App Store 1.0): without beta features the New assistant sheet
+    /// has no Ready to hire shelf, no Researcher and no "Coming soon"; it is
+    /// the make-your-own form, which works. Light and dark, default and AX5.
     @MainActor
-    func testWithoutBetaFeaturesTheResearcherIsComingSoonAndMakeYourOwnWorks() {
-        let soonWords = ["en": "Coming soon", "vi": "Sắp có"]
+    func testWithoutBetaFeaturesThereIsNoHireShelfAndMakeYourOwnWorks() {
         for language in ["en", "vi"] {
             for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
                 for dark in [false, true] {
@@ -85,43 +84,21 @@ final class ListingHireUITests: TranscriptUITestCase {
                     let newAssistant = app.buttons.matching(identifier: "home.startChat.newAssistant").firstMatch
                     XCTAssertTrue(newAssistant.waitForExistence(timeout: 15))
                     newAssistant.tap()
-                    // Read the lazy section header before scrolling it out of the hierarchy.
-                    let shelf = element(app, "home.newAssistant.readyToHire")
                     XCTAssertTrue(element(app, "home.newAssistant.create").waitForExistence(timeout: 20),
                                   "the New assistant sheet never opened")
-                    if size.hasSuffix("XXXL") {
-                        for _ in 0..<6 where !shelf.exists { dragSheetUp(app, distance: 0.18) }
-                    }
-                    XCTAssertTrue(shelf.waitForExistence(timeout: 10), "no Ready to hire heading")
-                    let soon = app.buttons.matching(identifier: "home.newAssistant.listing.soon").firstMatch
-                    // At AX5 the sheet opens at its medium height with the shelf below the fold.
-                    if size.hasSuffix("XXXL") {
-                        for _ in 0..<6 where !sheetShows(soon, in: app) { dragSheetUp(app) }
-                        XCTAssertTrue(sheetShows(soon, in: app), "Coming soon is clipped by the sheet")
-                        // The action sits under the listing's words, not squeezed beside them.
-                        let title = app.staticTexts[words.title].firstMatch
-                        XCTAssertGreaterThanOrEqual(soon.frame.minY, title.frame.maxY - 1,
-                                                    "Coming soon sits beside the title at AX5")
-                    }
-                    XCTAssertTrue(soon.waitForExistence(timeout: 20), "no Coming soon on the shelf")
-                    XCTAssertEqual(soon.label, "\(soonWords[language]!) \(words.title)")
-                    XCTAssertFalse(soon.isEnabled, "Coming soon is pressable")
-                    XCTAssertTrue(app.staticTexts[words.title].exists, "the listing is gone")
-                    XCTAssertFalse(app.buttons.matching(identifier: "home.newAssistant.listing.hire").firstMatch.exists,
-                                   "a Hire button without beta features")
-                    keepScreenshot("hire-soon-\(suffix)", of: app)
-
-                    soon.tap()
-                    XCTAssertFalse(element(app, "home.newAssistant.hire.status").waitForExistence(timeout: 2),
-                                   "a hire started without beta features")
-                    XCTAssertFalse(probeLines("home-actions.txt").contains { $0.text.hasPrefix("hire ") },
-                                   "a hire request went out without beta features")
-                    // Make your own never waits for beta. At AX5 it sits below the shelf.
                     let name = element(app, "home.newAssistant.name")
                     for _ in 0..<8 where !name.exists { dragSheetUp(app) }
-                    XCTAssertTrue(name.exists, "the make-your-own form is gone")
+                    XCTAssertTrue(name.waitForExistence(timeout: 10), "the make-your-own form is gone")
                     XCTAssertTrue(name.isEnabled, "Make your own is disabled")
-                    XCTAssertTrue(element(app, "home.newAssistant.own").exists)
+                    XCTAssertFalse(element(app, "home.newAssistant.readyToHire").exists, "a Ready to hire shelf")
+                    XCTAssertFalse(app.buttons.matching(identifier: "home.newAssistant.listing.soon").firstMatch.exists,
+                                   "a Coming soon hire button")
+                    XCTAssertFalse(app.buttons.matching(identifier: "home.newAssistant.listing.hire").firstMatch.exists,
+                                   "a Hire button without beta features")
+                    XCTAssertFalse(app.staticTexts[words.title].exists, "the listing is shown")
+                    XCTAssertFalse(probeLines("home-actions.txt").contains { $0.text.hasPrefix("hire ") },
+                                   "a hire request went out without beta features")
+                    keepScreenshot("hire-hidden-\(suffix)", of: app)
                     app.terminate()
                 }
             }
@@ -152,18 +129,10 @@ final class ListingHireUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, "home.newAssistant.hire.retry").exists)
         XCTAssertFalse(element(app, "topup.entry").exists)
         element(app, "home.newAssistant.hire.back").tap()
-        XCTAssertTrue(element(app, "home.newAssistant.readyToHire").waitForExistence(timeout: 5))
+        // REL-B1: back on the sheet without beta features, the shelf is gone.
+        XCTAssertTrue(element(app, "home.newAssistant.name").waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "home.newAssistant.readyToHire").exists)
         XCTAssertFalse(probeLines("home-actions.txt").contains { $0.text.hasPrefix("hire ") })
-    }
-
-    @MainActor
-    private func sheetShows(_ button: XCUIElement, in app: XCUIApplication) -> Bool {
-        let form = app.collectionViews.containing(.button, identifier: button.identifier).firstMatch
-        let bar = element(app, "home.newAssistant.create")
-        guard form.exists, bar.exists else { return false }
-        let frame = button.frame
-        return !frame.isEmpty && form.frame.intersection(app.frame).contains(frame)
-            && frame.maxY <= bar.frame.minY
     }
 
     /// Drags the sheet's content up from its lower half (the Home list behind

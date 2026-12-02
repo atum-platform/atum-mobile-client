@@ -26,6 +26,7 @@ struct AssistantCreateFollowUp {
 /// Open listings (desktop PR #100, D9 slice 1) sit above the form under
 /// "Ready to hire". Picking one gives the sheet to that hire alone
 /// (`ListingHireView`); with no listings the sheet is exactly as before.
+/// Without beta features there is no shelf (REL-B1, `StoreBetaGate.hireShelf`).
 struct AssistantNewSheet: View {
     let design: LiveDesign
     let actions: HomeAssistantActions
@@ -111,7 +112,7 @@ struct AssistantNewSheet: View {
         .task {
             guard let read = actions.listings else { return }
             listings = await read()
-            if listings.isEmpty, !actions.pending, actions.hireFlow?.hire == nil { nameFocused = true }
+            if shelf.isEmpty, !actions.pending, actions.hireFlow?.hire == nil { nameFocused = true }
         }
         .onDisappear { actions.hireFlow?.sheetClosed() }
     }
@@ -122,16 +123,21 @@ struct AssistantNewSheet: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// The listings the shelf draws: none without beta features (REL-B1).
+    private var shelf: [OpenAgentListing] {
+        StoreBetaGate.hireShelf(listings, betaFeatures: betaFeatures)
+    }
+
     private var form: some View {
         Form {
-            if !listings.isEmpty {
+            if !shelf.isEmpty {
                 // Desktop order: the intro under the title, the shelf, then
                 // "Make your own" over the sheet's own fields.
                 Section { introText }
                 listingShelf
             }
             Section {
-                if listings.isEmpty { introText }
+                if shelf.isEmpty { introText }
                 TextField(copy("desktop.atum.agents.namePlaceholder"), text: $name)
                     .focused($nameFocused)
                     .disabled(actions.pending || locked || phase == .starting)
@@ -145,7 +151,7 @@ struct AssistantNewSheet: View {
                         .accessibilityIdentifier("home.newAssistant.name.problem")
                 }
             } header: {
-                if listings.isEmpty {
+                if shelf.isEmpty {
                     Text(copy(AssistantCardCopyKey.nameField.rawValue))
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
@@ -232,7 +238,7 @@ struct AssistantNewSheet: View {
     /// Hire (desktop `ListingShelf`).
     private var listingShelf: some View {
         Section {
-            ForEach(listings) { listing in
+            ForEach(shelf) { listing in
                 let title = listing.title(locale: design.locale)
                 // At accessibility sizes the action goes under the words, as in
                 // Settings and the model picker, so neither is squeezed.
@@ -297,16 +303,15 @@ struct AssistantNewSheet: View {
     }
 
     private func listingAction(_ listing: OpenAgentListing, title: String) -> some View {
-        // Without beta features: "Coming soon", disabled (desktop #132).
-        let action = copy(betaFeatures ? ListingHireCopy.hire : StoreCopyKey.comingSoon)
+        // The shelf exists only with beta features (`shelf`, REL-B1).
+        let action = copy(ListingHireCopy.hire)
         return Button(action) { pick(listing) }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .tint(atum.color(.ink, scheme: scheme))
             .disabled(shelfDisabled || !betaFeatures)
             .accessibilityLabel(Text(verbatim: action + " " + title))
-            .accessibilityIdentifier(betaFeatures ? "home.newAssistant.listing.hire"
-                                                          : "home.newAssistant.listing.soon")
+            .accessibilityIdentifier("home.newAssistant.listing.hire")
     }
 
     private var shelfDisabled: Bool {

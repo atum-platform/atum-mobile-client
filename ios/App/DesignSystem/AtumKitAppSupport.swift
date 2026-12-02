@@ -16,10 +16,19 @@ extension View {
     }
 
     /// Reinstalls an existing projection, for example in an app sheet.
+    ///
+    /// HDR1: it also pins the system soft scroll edge, top and bottom, for
+    /// every scroll view in the hierarchy (the tabs, pushed screens and each
+    /// sheet that installs the design). Left `automatic`, iOS 26 resolved the
+    /// top edge under a bar to the hard style: a divider and a flat opaque
+    /// band that cut the content in a straight line (the ledge the owner
+    /// reported on Discover and in chats, TestFlight r17a). A view that
+    /// sets its own style still wins (innermost modifier).
     @MainActor
     func atumDesign(visual atum: AtumVisualSystem?) -> some View {
         environment(\.atum, atum)
             .environment(\.atumKit, atum?.kit)
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
     }
 }
 

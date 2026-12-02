@@ -22,6 +22,24 @@ final class ShareQueueTests: XCTestCase {
         XCTAssertEqual(try reader.jobs(account: account), [job])
         XCTAssertEqual(job.deliveries.count, 2)
     }
+    /// REL-B2: without Allow, Share offers no assistant chats; people, groups
+    /// and apps stay, in order. With Allow, the directory is unchanged.
+    func testAssistantChatsNeedAIProviderConsent() {
+        let account = ShareAccount(userID: "@owner:example.com", generation: UUID())
+        let chats = [
+            ShareChat(id: "!atum:example.com", name: "Atum", isGroup: false, recipients: [], face: .atum),
+            ShareChat(id: "!person:example.com", name: "Lan", isGroup: false, recipients: [], face: .person),
+            ShareChat(id: "!helper:example.com", name: "Helper", isGroup: false, recipients: [], face: .assistant),
+            ShareChat(id: "!group:example.com", name: "Team", isGroup: true, recipients: [], face: .group),
+            ShareChat(id: "!moon:example.com", name: "Moon", isGroup: false, recipients: [], face: .app),
+            ShareChat(id: "!legacy:example.com", name: "Old", isGroup: false, recipients: [])
+        ]
+        let directory = ShareDirectory(account: account, chats: chats)
+        XCTAssertEqual(directory.admittingAssistants(true), directory)
+        XCTAssertEqual(directory.admittingAssistants(false).chats.map(\.id),
+                       ["!person:example.com", "!group:example.com", "!moon:example.com", "!legacy:example.com"])
+        XCTAssertEqual(directory.admittingAssistants(false).account, account)
+    }
     func testUncommittedJobIsInvisible() throws {
         let (queue, account, _) = try fixture()
         XCTAssertEqual(try queue.jobs(account: account), [])

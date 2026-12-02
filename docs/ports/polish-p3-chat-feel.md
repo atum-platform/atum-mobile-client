@@ -51,6 +51,13 @@ frame and keeps the field focused.
 
 ### Issue 5: one long press
 
+> **Superseded by TOUCH1 (1 Dec 2026)** for Issue 5. The 0.08 s press sink,
+> the press-and-slide follower and the overlay are deleted. The chat now uses
+> Element X's hold: nothing on touch-down, a lift at 0.25 s that never runs
+> beside the scroll, and a system sheet 0.5 s later. See
+> `docs/plans/touch1-element-x-gestures.md`.
+
+
 The menu is still the custom overlay, for the reason in review A1. The system
 `contextMenu(menuItems:preview:)` has no interactive preview and no public
 accessory API, so it cannot carry the reaction capsule, and desktop's menu has

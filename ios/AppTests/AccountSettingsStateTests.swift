@@ -206,6 +206,29 @@ final class AccountSettingsStateTests: XCTestCase {
                        "no overview or settings: the company row and Open Team Space only")
     }
 
+    /// REL-B1: without beta features Settings lists no Team Space section and
+    /// a route to it opens the index; with beta features both are unchanged.
+    func testHiddenTeamSpaceIsNotListedAndItsRouteOpensTheIndex() {
+        let hidden = AccountTeamSpaceSummary.make(companyName: "Anka", menu: CompanyMenuAllowed(overview: true))
+            .gated(by: TeamSpaceBetaGate(betaFeatures: false))
+        XCTAssertEqual(hidden, .hidden)
+        XCTAssertEqual(AccountSettingsState.visibleSections(in: .screens, teamSpace: hidden), [.chat, .drive, .discover])
+        XCTAssertEqual(AccountSettingsState.resolved(.entrance(.teamSpace), teamSpace: hidden), .index)
+        XCTAssertEqual(AccountSettingsState.resolved(.legacy("recovery"), teamSpace: hidden),
+                       AccountSettingsRoute(section: .privacy, row: .recoveryKey))
+
+        let beta = AccountTeamSpaceSummary.make(companyName: "Anka", menu: CompanyMenuAllowed(overview: true))
+            .gated(by: TeamSpaceBetaGate(betaFeatures: true))
+        XCTAssertFalse(beta.hidden)
+        XCTAssertEqual(AccountSettingsState.visibleSections(in: .screens, teamSpace: beta),
+                       [.chat, .teamSpace, .drive, .discover])
+        XCTAssertEqual(AccountSettingsState.resolved(.entrance(.teamSpace), teamSpace: beta), .section(.teamSpace))
+        for summary in [hidden, beta] {
+            XCTAssertFalse(AccountSettingsState.visibleSections(in: .app, teamSpace: summary).contains(.account),
+                           "Account is the profile card")
+        }
+    }
+
     /// An available capability no longer reads "Not available" (audit D3).
     func testCapabilityStatusSaysNothingOnceLive() {
         XCTAssertEqual(AccountSettingsCapabilityStatus(.unknown), .loading)
@@ -626,6 +649,53 @@ final class SettingsRouteTests: XCTestCase {
         stale.accountSheetDismissed()
         stale.teamSpaceSettingsShown(first)
         XCTAssertEqual(stale.teamSpaceSettingsRequest?.tab, .people, "a stale answer leaves the newer request")
+    }
+
+    /// REL-B1: with Team Space hidden no route, tab choice, cold stage or
+    /// Settings hand-off selects it. Hiding it while it is shown lands on
+    /// Chats with nothing left behind; showing it again restores every route.
+    func testHiddenTeamSpaceIsNeverADestination() {
+        let router = Router()
+        router.setTeamSpaceHidden(true)
+        XCTAssertTrue(router.hidesTeamSpace)
+        router.select(tab: .teamSpace)
+        XCTAssertEqual(router.selectedTab, .home, "the bar has no Team Space tab")
+        router.showTeamSpaceRoot()
+        XCTAssertEqual(router.selectedTab, .home, "a board link or route")
+        router.openTeamSpace(roomId: "!channel:atum.test")
+        XCTAssertEqual(router.selectedTab, .home, "a company room")
+        XCTAssertNil(router.teamSpaceRoomID)
+        router.stageColdTeamSpaceRoom(roomID: "!channel:atum.test")
+        XCTAssertEqual(router.selectedTab, .home, "a cold notification")
+        XCTAssertTrue(router.teamSpacePath.isEmpty)
+        router.presentSettings(entrance: .chat)
+        router.openTeamSpaceSettings(.ai, companyID: "anka")
+        router.accountSheetDismissed()
+        XCTAssertNil(router.teamSpaceSettingsRequest)
+        XCTAssertEqual(router.selectedTab, .home)
+
+        let shown = Router()
+        shown.openTeamSpace(roomId: "!channel:atum.test")
+        shown.openTeamSpaceSettings(.ai, companyID: "anka")
+        XCTAssertEqual(shown.selectedTab, .teamSpace)
+        shown.setTeamSpaceHidden(true)
+        XCTAssertEqual(shown.selectedTab, .home, "beta turned off while Team Space was on screen")
+        XCTAssertNil(shown.teamSpaceRoomID)
+        XCTAssertTrue(shown.teamSpacePath.isEmpty)
+        shown.accountSheetDismissed()
+        XCTAssertNil(shown.teamSpaceSettingsRequest, "no hand-off survives the gate")
+
+        shown.setTeamSpaceHidden(false)
+        shown.select(tab: .teamSpace)
+        XCTAssertEqual(shown.selectedTab, .teamSpace, "a beta account keeps the tab")
+        shown.openTeamSpace(roomId: "!channel:atum.test")
+        XCTAssertEqual(shown.teamSpaceRoomID, "!channel:atum.test")
+    }
+
+    /// REL-B1: the bar draws three tabs without beta features, four with.
+    func testBarOrderDropsTeamSpaceOnlyWhenHidden() {
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false), [.home, .drive, .store])
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true), [.home, .drive, .store, .teamSpace])
     }
 
     func testDiscoverPurchasedClosesSettingsOnDiscoversOwnList() {

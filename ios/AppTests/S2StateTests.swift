@@ -430,6 +430,31 @@ final class S2StateTests: XCTestCase {
                        .redacted)
     }
 
+    /// agent-turns/1.7: the fallback notice is never a row, so the roster
+    /// keeps the answer before it; any other empty notice is left alone.
+    func testRosterPreviewStepsBackPastATrustedFallbackNotice() {
+        let agent = "@assistant:atum.test"
+        let answer = LiveLatestEventPreview(text: "Here is the plan", content: .text("Here is the plan"),
+                                            senderID: agent, senderName: "Atum", timestamp: 1)
+        let notice = LiveLatestEventPreview(text: "", content: .text(""), senderID: agent, isNotice: true,
+                                            timestamp: 2)
+        XCTAssertTrue(notice.mayBeFallbackNotice)
+        let previousAnswer = LiveLatestEventPreview.Candidate(preview: answer, redactedJSON: nil)
+        let fallback = LiveLatestEventPreview.Candidate(preview: notice, redactedJSON: nil, fallbackNotice: true)
+        let plain = LiveLatestEventPreview.Candidate(preview: notice, redactedJSON: nil)
+
+        let restored = notice.replacingClearedWorkingLine(in: [previousAnswer, fallback])
+        XCTAssertEqual(restored.content, answer.content)
+        XCTAssertEqual(restored.timestamp, answer.timestamp)
+        XCTAssertEqual(notice.replacingClearedWorkingLine(in: [previousAnswer, plain]).content, .text(""),
+                       "an empty notice without the descriptor is not hidden")
+        XCTAssertEqual(notice.replacingClearedWorkingLine(in: [fallback]).content, .none)
+        var own = notice
+        own.isOwn = true
+        XCTAssertFalse(own.mayBeFallbackNotice)
+        XCTAssertEqual(own.replacingClearedWorkingLine(in: [previousAnswer, fallback]).content, .text(""))
+    }
+
     private enum CompanyStubFailure: Error { case unavailable }
 
     @MainActor

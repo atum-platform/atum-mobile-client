@@ -93,7 +93,8 @@ class IOSProjectSourcesTests(unittest.TestCase):
 
     def test_privacy_manifests_are_bundled_in_their_own_targets(self):
         objects = self.objects()
-        for target_name, directory in [("AtumMobile", "App"), ("AtumNotifications", "Notifications")]:
+        for target_name, directory in [("AtumMobile", "App"), ("AtumNotifications", "Notifications"),
+                                       ("AtumShare", "Share")]:
             target = next(value for value in objects.values()
                           if "isa = PBXNativeTarget;" in value and f"name = {target_name};" in value)
             phase_id = re.search(r"([0-9A-F]{24}) /\* Resources \*/", target)[1]
@@ -106,8 +107,12 @@ class IOSProjectSourcesTests(unittest.TestCase):
                      for item in manifest["NSPrivacyCollectedDataTypes"]}
             required = {"Name", "UserID", "DeviceID", "EmailsOrTextMessages", "PhotosorVideos", "OtherUserContent"}
             if target_name == "AtumMobile":
+                # OtherDataTypes: Moon's intake (date of birth, birth time, birth city, gender), REL-B2/B5.
                 required |= {"EmailAddress", "PurchaseHistory", "CustomerSupport", "CrashData",
-                             "OtherDiagnosticData", "ProductInteraction", "AudioData"}
+                             "OtherDiagnosticData", "ProductInteraction", "AudioData", "OtherDataTypes"}
+            if target_name == "AtumShare":
+                # The shared text, links, photos, videos and files the extension stages for the app (REL-B5).
+                required = {"EmailsOrTextMessages", "PhotosorVideos", "OtherUserContent"}
             self.assertEqual(set(types), required)
             for item in types.values():
                 self.assertFalse(item["NSPrivacyCollectedDataTypeTracking"])
