@@ -103,6 +103,9 @@ struct AppRoot: View {
     @State private var statusSignOutError = false
     @State private var legalLinks = ChatLinkRouter()
     @State private var roomlessAppFallback: AppBotContinueRequest?
+    /// REL-B2: the account whose post-sign-in AI question closed this session
+    /// without an answer; it is not presented again until the next launch.
+    @State private var aiConsentDismissedAccount: String?
     @State private var appliedAccountScopeGeneration: UInt64?
     /// The account the applied scope belongs to; nil before the first one.
     @State private var appliedAccountScopeID: String?
@@ -128,10 +131,14 @@ struct AppRoot: View {
                                 presentation: signInAttempt.isInProgress
                                     ? .busy : (notice?.welcomePresentation ?? .idle),
                                 onContinue: beginSignIn,
-                                onOpenLegal: openLegal)
+                                onOpenLegal: openLegal,
+                                usageDataEnabled: reporting.usageDataEnabled,
+                                setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
             case .authorizingMatrix, .preparingDevice, .authorizingDomain:
                 S6WelcomeScreen(design: design, presentation: .busy,
-                                onContinue: {}, onOpenLegal: openLegal)
+                                onContinue: {}, onOpenLegal: openLegal,
+                                usageDataEnabled: reporting.usageDataEnabled,
+                                setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
             case let .domainRequired(notice):
                 S6StatusScreen(design: design, kind: .domain(notice),
                                busy: signInAttempt.isInProgress,
@@ -153,6 +160,12 @@ struct AppRoot: View {
                     // straight in it instead of seeing the roster first.
                     let coversLaunch = router.chatRestoreIntent?.entry == .launch
                         && router.coversChatsRootForRestore
+                    // REL-B2: the third-party AI question, once per account,
+                    // only after sign-in has succeeded and the launch cover is
+                    // gone. It never gates the shell: both answers close it.
+                    let asksAIConsent = !coversLaunch && AIProviderConsentPolicy.promptsAfterSignIn(
+                        model.aiProviderConsent,
+                        dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID)
                     product(account)
                         // ML5: another own device's emoji request, as one quiet banner.
                         .deviceVerificationRequests(
@@ -161,6 +174,14 @@ struct AppRoot: View {
                         .accessibilityHidden(coversLaunch)
                         .overlay {
                             if coversLaunch { S6BootWait(design: design) }
+                        }
+                        .sheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
+                            // Closed without an answer: wait for the next launch.
+                            if !presented, model.aiProviderConsent == nil {
+                                aiConsentDismissedAccount = account.matrixUserID
+                            }
+                        })) {
+                            AIProviderConsentSheet(design: design) { model.setAIProviderConsent($0) }
                         }
                 }
             case .recoveryRequired, .unavailable:
@@ -585,9 +606,6 @@ struct AppRoot: View {
                 chatHost(account, roomID: roomID)
                     .toolbarVisibility(.hidden, for: .tabBar)
             }
-            // Desktop #132: without beta features the tab's whole page is
-            // Coming soon; routes into company rooms land there (`routeRoom`).
-            .teamSpaceComingSoon(teamSpaceGate, design: design)
         } account: {
             AccountScreen(design: design,
                           presentation: accountPresentation,
@@ -741,16 +759,17 @@ struct AppRoot: View {
                 model.closeConversation()
             }
         }
-        // Desktop #132: beta features turned off (another account, a /me
-        // answer) take an open company room off the screen; turned on, the
-        // workspace returns on the next render.
-        .onChange(of: model.betaFeatures) { _, _ in
+        // REL-B1: beta features turned off (another account, a /me answer)
+        // take an open company room off the screen and Team Space out of the
+        // bar; turned on, the tab returns on the next render.
+        .onChange(of: model.betaFeatures, initial: true) { _, _ in
             if teamSpaceGate.closesOpenRoom(teamSpaceRoomID: router.teamSpaceRoomID) {
                 if let roomID = router.teamSpaceRoomID, model.conversation?.roomID == roomID {
                     model.closeConversation()
                 }
                 router.popTeamSpaceToRoot()
             }
+            router.setTeamSpaceHidden(teamSpaceGate.isHidden)
         }
         .onChange(of: model.companyLeftToken) { _, _ in
             if CompanyRoomRemovalFence.closes(
@@ -834,7 +853,10 @@ struct AppRoot: View {
             phoneApprovals: model.phoneApprovals,
             accountConnections: model.accountConnectionsActions(),
             security: securityActions,
-            signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) }
+            signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) },
+            aiProviderConsent: AccountAIProviderConsent(
+                allowed: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent),
+                set: { model.setAIProviderConsent($0 ? .allowed : .declined) })
         )
     }
 
@@ -1063,11 +1085,10 @@ struct AppRoot: View {
                 // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
                 // Team space → that company → Board, and the card.
                 onOpenCompanyBoard: { target in
-                    // Desktop #132: a gated account's board link lands on Coming soon,
-                    // and no board request waits for a later account.
-                    if teamSpaceGate.isComingSoon {
-                        router.showTeamSpaceRoot()
-                    } else if model.companyWorkspace.requestBoardLink(target) {
+                    // REL-B1: without beta features Team Space is hidden, so a board
+                    // link opens nothing and no board request waits for a later account.
+                    guard !teamSpaceGate.isHidden else { return }
+                    if model.companyWorkspace.requestBoardLink(target) {
                         router.showTeamSpaceRoot()
                     }
                 },
@@ -1117,7 +1138,10 @@ struct AppRoot: View {
                 lookActions: model.chatLookActions(roomID: roomID),
                 agentScreen: model.agentScreenEntry(roomID: roomID),
                 headerSeed: model.chatHeaderSeed(roomID: roomID),
-                transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic
+                transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic,
+                // REL-B2: an assistant chat asks before anything reaches it.
+                aiConsentAllow: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent)
+                    ? nil : { model.setAIProviderConsent(.allowed) }
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
@@ -1417,8 +1441,8 @@ struct AppRoot: View {
             return .failed
         }
         guard let requestedDestination = roomDestination(for: roomID) else { return .failed }
-        if teamSpaceGate.landing(routesToTeamSpace: requestedDestination == .teamSpace) == .comingSoon {
-            return landOnTeamSpaceComingSoon()
+        if teamSpaceGate.landing(routesToTeamSpace: requestedDestination == .teamSpace) == .hidden {
+            return landOnHiddenTeamSpace()
         }
         if companyThreads.pending?.focusEventID != nil { companyThreads.pending = nil }
         groupThreads.clearPendingSearchReply()
@@ -1452,10 +1476,10 @@ struct AppRoot: View {
             return .failed
         }
         // The gate may have closed during the open (another account's scope, a /me answer).
-        if teamSpaceGate.landing(routesToTeamSpace: authoritativeDestination == .teamSpace) == .comingSoon {
+        if teamSpaceGate.landing(routesToTeamSpace: authoritativeDestination == .teamSpace) == .hidden {
             if model.conversation?.roomID == openedRoomID { model.closeConversation() }
             if stagedCold, requestedDestination != .teamSpace { popRoot(requestedDestination) }
-            return landOnTeamSpaceComingSoon()
+            return landOnHiddenTeamSpace()
         }
         if router.selectedTab != authoritativeDestination.tab {
             prepareRoot(authoritativeDestination, roomID: openedRoomID, stagedCold: false)
@@ -1482,19 +1506,20 @@ struct AppRoot: View {
         return .opened
     }
 
-    /// Desktop #132's gate for the signed-in account.
+    /// The Team Space beta gate for the signed-in account.
     private var teamSpaceGate: TeamSpaceBetaGate {
         TeamSpaceBetaGate(betaFeatures: model.betaFeatures)
     }
 
-    /// A route into a company room without beta features (desktop #132): a
-    /// notification, a room link or a selected company room lands on Team
-    /// Space's Coming soon page; no room opens, so no transcript or composer.
-    /// The route has landed where desktop lands, so callers report no error.
-    private func landOnTeamSpaceComingSoon() -> RoomOpenResult {
-        // showTeamSpaceRoot claims navigation, which supersedes in-flight opens.
+    /// A route into a company room without beta features (REL-B1): a
+    /// notification, a room link or a selected company room opens nothing,
+    /// since Team Space is hidden; no transcript or composer. It falls back
+    /// to Chats at its root, the safe landing for a room that cannot open
+    /// (S2), and callers report no error.
+    private func landOnHiddenTeamSpace() -> RoomOpenResult {
+        // showHomeRoot claims navigation, which supersedes in-flight opens.
         if companyThreads.pending != nil { companyThreads.pending = nil }
-        router.showTeamSpaceRoot()
+        router.showHomeRoot()
         return .opened
     }
 

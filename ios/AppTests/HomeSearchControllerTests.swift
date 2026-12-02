@@ -279,20 +279,11 @@ final class HomeSearchControllerTests: XCTestCase {
         XCTAssertEqual(ChatRoomListFilter.available(in: [invite, waiting].map(\.filterRow)), [.all])
     }
 
-    func testRowVisibilityAnchorIsTheFirstVisibleRowInListOrder() {
-        let visibility = HomeRowVisibility()
-        visibility.visible = ["c", "b"]
-        XCTAssertEqual(visibility.first(in: ["a", "b", "c"]), "b")
-        visibility.visible = []
-        XCTAssertNil(visibility.first(in: ["a"]))
-    }
-
-    /// Desktop #190: "Search in", Plain chats and Private · This device are
-    /// pinned in all five locales, and the funnel speaks what is chosen after
-    /// its exported "Filter" name, the filter first, then the private scope.
-    func testRosterFilterMenuWordsArePinnedAndSpokenInDesktopOrder() throws {
+    /// SRCH1's Messages scope picker: "Search in", Plain chats and Private ·
+    /// This device are pinned in all five locales (desktop #190's words; the
+    /// funnel that first held them is gone).
+    func testSearchScopeWordsArePinnedInAllLocales() throws {
         let design = try LiveDesign()
-        let words = HomeSearchWords(design: design)
         let expected: [String: (searchIn: String, plain: String, device: String)] = [
             "en": ("Search in", "Plain chats", "Private · This device"),
             "vi": ("Tìm trong", "Trò chuyện thường", "Riêng tư · Thiết bị này"),
@@ -305,12 +296,6 @@ final class HomeSearchControllerTests: XCTestCase {
             XCTAssertEqual(try design.copy.text(ChatSearchCopyKey.plain.rawValue, locale: locale), value.plain)
             XCTAssertEqual(try design.copy.text(ChatSearchCopyKey.device.rawValue, locale: locale), value.device)
         }
-        let menu = ChatRoomListFilterMenu(selection: .favourites, available: ChatRoomListFilter.allCases,
-                                          offersListFilter: true, searchScope: .deviceOnly)
-        XCTAssertEqual(menu.chosen(filter: words.filter, device: words.text(.device)),
-                       [words.filter(.favourites), words.text(.device)])
-        XCTAssertNotNil(PhosphorSymbols.aliases[AtumGlyph.funnel.rawValue])
-        XCTAssertNotNil(PhosphorSymbols.aliases[AtumGlyph.funnelFilled.rawValue])
     }
 }
 

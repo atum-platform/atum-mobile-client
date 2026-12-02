@@ -1,3 +1,4 @@
+#if DEBUG
 import AtumNativeAPI
 import Foundation
 
@@ -174,3 +175,4 @@ final class ScriptedCompanyBoard: CompanyBoardAPI {
         return #"{"schemaVersion":1,"eventId":"\#(eventID)","companyId":"\#(companyID)","boardId":"\#(boardID)","cardId":"\#(card.id)","cardRevision":\#(revision),"requestId":"\#(eventID)","operation":"\#(operation)","origin":"\#(origin)","actor":\#(actor(origin)),"sourceCitations":[{"kind":"board_event","eventId":"\#(eventID)","at":"\#(at)"}],"changes":[\#(change)],"compensatesEventId":null,"completionAuthority":null,"undo":{"state":"unavailable","reason":"superseded"},"at":"\#(at)"}"#
     }
 }
+#endif

@@ -158,9 +158,12 @@ public struct ReadPolicy: Equatable, Sendable {
     /// with a server event ID that is not still on its way (remote, or my
     /// send once the server accepted it). Local echoes never count: a receipt
     /// must name an event the server knows. Virtual and synthetic rows never
-    /// count.
+    /// count. A fallback notice folded after a row (`foldedNoticeEventID`,
+    /// an agent's settled event) is newer than that row and everything
+    /// unsettled after it, so it is the target.
     public static func latestSettledEventID(in items: [ChatItem], mainOnly: Bool = false) -> String? {
         for item in items.reversed() where item.kind.isEventContent && (!mainOnly || item.threadRoot == nil) {
+            if let notice = item.foldedNoticeEventID { return notice }
             switch item.delivery {
             case .remote, .sent:
                 if let eventID = item.eventID { return eventID }

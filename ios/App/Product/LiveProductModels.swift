@@ -313,11 +313,12 @@ struct LiveProductStoreApp: Identifiable, Equatable {
     /// is the only thing the root needs to start it; no app is named.
     let canStartChat: Bool
     let slug: String
+    let isInChats: Bool
 
     init(id: String, title: String, subtitle: String?,
          avatarCandidates: [LiveProductRemoteArt], accent: Color?, isAvailable: Bool,
          isVerified: Bool, verification: LiveProductAppVerification?, roomID: String?,
-         canStartChat: Bool = false, slug: String? = nil) {
+         canStartChat: Bool = false, slug: String? = nil, isInChats: Bool = false) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -329,6 +330,7 @@ struct LiveProductStoreApp: Identifiable, Equatable {
         self.roomID = roomID
         self.canStartChat = canStartChat
         self.slug = slug ?? id
+        self.isInChats = isInChats || roomID != nil
     }
 
     /// Desktop #191 (`discover-view.tsx`): an app that cannot open says why

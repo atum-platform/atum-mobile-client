@@ -30,6 +30,17 @@ For an already loaded event, scroll by its exact event ID in the current transcr
 
 The index receives native cache updates and the Rust index applies redaction removals. A new query gets a fresh SDK handle and validates returned content, membership, visibility and cached ignores. A local Delete hides the room immediately through the canonical roster gate. Index storage is generation-owned and is reclaimed on sign-out. The producer does not expose per-room index deletion at this pin.
 
+## SRCH1: full-screen Chats search (1 Dec 2026)
+
+Owner request on r17a: no Filter button on Chats; Search is a full-screen experience. `docs/plans/srch1-chats-search.md` has the inventory, tab mapping, copy gaps and verification. What changed against the M1 text below:
+
+- **Entry and close.** The Home header capsule (`home.search.open`) opens a full-screen layer over Chats with its own field and close button. Results no longer replace the roster in place, and Cancel is now Close (`home.search.close`).
+- **Result tabs.** A floating glass tab bar picks Chats (roster matches, People, Channels and teams), Assistants, Apps or Messages (M1 message cards, Files and the coverage line). Tabs only filter the one controller query.
+- **Device scope.** The scope picker moved from the funnel to the top of the Messages tab as a segmented control. Leaving Messages in the private scope selects plain, which clears the field. Backfill and redaction lifecycle are unchanged. Backfill still stops on Close (`dismiss`), on scope change, on backgrounding and when a chat is pushed over Home.
+- **S16 removed.** The S16 list filter (All / Unread / Favourites) has left the phone with the funnel. `ChatRoomListFilter` stays in AtumChat. Favourites now lead the search's faces row.
+
+The rest of this section describes the ML3 behaviour that SRCH1 kept: engine, sources, privacy, placement and coverage.
+
 ## Home UI (Opus, mockup M1)
 
 Status: built against the contract above, compiled and exercised through focused tests and the scripted host. Live account search, privacy capture and interop are still open (see Coordinator acceptance).

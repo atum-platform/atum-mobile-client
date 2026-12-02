@@ -11,8 +11,18 @@ final class ChatOpenBlipUITests: TranscriptUITestCase {
         let app = launchChat(scenario, extra: probeArguments + ["-AtumChatBlipProbe"])
         XCTAssertTrue(latest(app).waitForExistence(timeout: 10))
         let start = try XCTUnwrap(probeLines("clock.txt").first?.time)
-        wait(until: start.addingTimeInterval(40))
-        let trace = probeLines(file).filter { $0.time <= start.addingTimeInterval(40) }
+        // The script's steps run on the source's own clock, which a loaded
+        // runner can leave seconds behind `source-start`: run 46586548709
+        // (r18, ff57d0b8) saw the +30 s receipt at +32.1 s. Watch until the
+        // duplicate typing (2 s after the receipt) has had time to land.
+        var end = start.addingTimeInterval(40)
+        wait(until: end)
+        if let receipt = probeLines(file).first(where: { $0.text.hasPrefix("snapshot ") && $0.text.hasSuffix("seen=1") }),
+           receipt.time.addingTimeInterval(6) > end {
+            end = receipt.time.addingTimeInterval(6)
+            wait(until: end)
+        }
+        let trace = probeLines(file).filter { $0.time <= end }
         let lines = trace.map(\.text)
         let attachment = XCTAttachment(string: trace.map {
             String(format: "%+.3fs ", $0.time.timeIntervalSince(start)) + $0.text
@@ -35,8 +45,13 @@ final class ChatOpenBlipUITests: TranscriptUITestCase {
         XCTAssertEqual(late.count, 1, "Expected one UI-observed change at the receipt and none for duplicate typing")
         XCTAssertTrue(late.first?.text.contains("idsChanged=false") == true)
         XCTAssertTrue(late.first?.text.hasSuffix("seen=1") == true)
+        // The receipt's own follow request comes with its snapshot (then is
+        // skipped, pinned); the duplicate empty typing 2 s after it must
+        // request none. Anchored to the receipt as seen, not to a fixed
+        // offset from the open, which a late receipt crossed.
+        let receipt = try XCTUnwrap(late.first, "Missing the receipt")
         XCTAssertFalse(trace.contains {
-            $0.time.timeIntervalSince(start) >= 31.5 && $0.text.hasPrefix("scroll ")
+            $0.time > receipt.time.addingTimeInterval(0.5) && $0.text.hasPrefix("scroll ")
         }, "Duplicate empty typing must not request a scroll")
         assertNoLoadingHeightJump(trace)
         assertReceiptKeepsGeometry(trace, start: start, scenario: scenario)

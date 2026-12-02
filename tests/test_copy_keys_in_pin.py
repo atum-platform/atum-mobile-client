@@ -169,6 +169,10 @@ PENDING = {
     "shared.matrix-company-board-copy.copy.taskDetails",
     "shared.matrix-company-board-copy.copy.toDo",
     "shared.matrix-company-board-copy.copy.unassigned",
+
+    # Relay honesty: desktop `workRelayCopy` unavailable states, not in the export yet
+    "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable",
+    "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable",
 }
 
 # These fallback tables declare their keys separately from their guarded readers.

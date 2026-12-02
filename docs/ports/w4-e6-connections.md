@@ -108,8 +108,12 @@ what the phone is. `file:line` is the phone code reused.
    come from the Mac gate's room status and receipts. No owner-readable
    platform route serves them. The phone needs a per-room projection: open
    operation phase and hold, receipts by event, limits and scheduled usage.
-   Until then the phone draws no relay line. `RelayTurnLine` maps the
-   projection's states to the exported words once it exists.
+   Until then the phone draws none of the gate's lines. `RelayTurnLine` maps the
+   projection's states to the exported words once it exists. The one
+   exception is the agent's own fallback notice (agent-turns/1.7
+   `subscription_fallback`), which the cloud agent posts into the room: the
+   phone reads it like the desktop and draws "Answered with a fallback" under
+   the answer (docs/implementation/relay-honest.md, 1 Dec).
 3. **Claude and Antigravity plan models in the phone's picker.** The desktop
    lists them through the relay view and writes `work_selection_set`. The
    phone's picker reads plan models only from the 1.5 destinations

@@ -283,3 +283,18 @@ Chief of Staff greeting on the phone and confirm the card opens; comment through
 - Copy review for the one phone-only word; export repin to carry the 37 pending keys.
 - Next slice: create/edit cards, drag between columns, assign others, revision polling,
   search, and agent execution assignment once its contract freezes.
+
+## Merge of `main` into this branch (2026-12-02)
+
+`origin/main` (c38ef94f) was merged in with a real merge commit, no rebase.
+
+| Item | What happened | Resolution |
+|---|---|---|
+| `tests/test_copy_keys_in_pin.py` | Content conflict: this branch registered the 37 `shared.matrix-company-board-copy.copy.*` keys as PENDING, main added the two relay-honesty PENDING keys, both at the end of the same set. | Both blocks kept. The board keys stay PENDING (read behind `copy.contains(` through `CompanyBoardCopy.swift`, via `PENDING_TABLE_READERS`); nothing new was added. |
+| `ios/App/Debug/ScriptedCompanyBoard.swift` | Red before the merge: `test_shared_scenarios_and_app_debug_sources_are_compile_time_debug_only` requires every `Scripted*.swift` to be wrapped in `#if DEBUG`. | Wrapped in `#if DEBUG` / `#endif`. Its only users are `ScriptedHomeHost.swift` (already DEBUG) and the UI tests (debug builds). |
+
+Verification on this Mac (no Xcode, disk ~5 GiB): the CI Python set
+(`import-design-exports --verify`, `test_copy_keys_in_pin`, `design_lint` and its
+test, `test_ios_project_sources`, `test_info_plist_localization`), `plutil -lint`
+on the project file, and `swiftc -parse` on the changed Swift files. Xcode build
+and tests run on hosted CI.

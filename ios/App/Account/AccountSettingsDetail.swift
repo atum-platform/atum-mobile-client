@@ -550,6 +550,21 @@ struct AccountSettingsDetail: View {
                     help: text(.remembersHelp),
                     value: capabilityMessage(presentation.settingsCapabilities.memory),
                     identifier: "account.settings.privacy.memory")
+            if let consent = actions.aiProviderConsent {
+                // REL-B2: the post-sign-in answer, changeable either way.
+                Toggle(isOn: Binding(get: { consent.allowed }, set: { consent.set($0) })) {
+                    VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                        Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentTitle"))
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentHelp"))
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    }
+                }
+                .tint(atum.color(.ink, scheme: scheme))
+                .frame(minHeight: 52)
+                .accessibilityIdentifier("account.ai-provider-consent")
+            }
         } header: {
             header(.memory)
         } footer: {
@@ -734,14 +749,9 @@ struct AccountSettingsDetail: View {
     /// company: one state, and a way into Team Space.
     @ViewBuilder private var teamSpaceContent: some View {
         let summary = callbacks.teamSpace
-        if summary.comingSoon {
-            // Desktop #132: the greyed Team Space page's own two lines.
-            Section {
-                statusRow(glyph: .briefcase, title: copy("desktop.surfaces.comingSoon"), value: nil,
-                          identifier: "account.settings.teamSpace.comingSoon")
-            } footer: {
-                footer(copy("desktop.surfaces.comingSoonHelp"))
-            }
+        if summary.hidden {
+            // REL-B1: never listed while hidden (`visibleSections`); nothing to draw.
+            EmptyView()
         } else if let name = summary.companyName, !summary.tabs.isEmpty {
             Section {
                 statusRow(glyph: .briefcase, title: name, value: nil,
@@ -948,23 +958,16 @@ struct AccountSettingsDetail: View {
             }
         }
 
-        Section {
-            statusRow(glyph: .globe,
-                      title: capabilityMessage(presentation.settingsCapabilities.google)
-                          ?? text(.google),
-                      value: nil,
-                      identifier: "account.settings.connections.google")
-        } header: {
-            header(.google)
-        }
-
-        Section {
-            statusRow(glyph: .compass,
-                      title: text(.notAvailableYet),
-                      value: nil,
-                      identifier: "account.settings.connections.apps")
-        } header: {
-            header(.apps)
+        // REL-B1: Google appears once its phone adapter is live. Until then
+        // the row would only say "Not available yet", so it is not drawn. The
+        // Apps row had no adapter at all and is gone (App Review 2.1).
+        if AccountSettingsCapabilityStatus(presentation.settingsCapabilities.google) == .live {
+            Section {
+                statusRow(glyph: .globe, title: text(.google), value: nil,
+                          identifier: "account.settings.connections.google")
+            } header: {
+                header(.google)
+            }
         }
     }
 

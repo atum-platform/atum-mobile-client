@@ -771,6 +771,25 @@ dimmed by the default soft edge (pocket at y 696.2 over a tab button top of
   `HomeShellUITests` proves the audit and keeps the capture test's light and
   dark screenshots in its result bundle.
 
+## Top scroll edge: soft everywhere (HDR1, 2026-12-01)
+
+Owner report (TestFlight r17a): a hard-edged opaque band behind Discover's
+header, the same ledge LOOK-EDGE removed from the transcript. HDR1 sets the
+system soft edge for every scroll view through `atumDesign` and moves the root
+headers (Home, Store, Drive) into a top `safeAreaBar`, so content scrolls
+beneath them. See [the HDR1 plan](plans/hdr1-root-headers.md).
+
+- **Audit:** the hard band used to hide scrolled content. Content beneath a
+  root header row (`phone.rootHeader`) or a navigation bar is now under the
+  system top scroll edge, faded by design. `auditIgnoringScrollEdges`
+  (`isUnderTopScrollEdge`) ignores contrast findings that reach above the
+  lowest of those bars and logs `MEASURE audit.contrast ignored top-edge …`.
+  The header's and bars' own identified controls (search field, balance, "…",
+  Cancel) still fail, as do rows resting below the bar. No other audit type
+  changed.
+- **Drive tests:** the root search is the Kit field (`drive.search`, a text
+  field), and Cancel (`drive.search.cancel`) ends it, as on Home.
+
 ## Session log (2026-11-30, PR #126 shard 2)
 
 Run 46387990159 on `b3e6d7f6` failed twice on the hosted iOS 26.2 simulator.

@@ -596,6 +596,10 @@ final class LiveAppModel {
     @ObservationIgnored private var lastRenewalAttemptAt: Date?
     @ObservationIgnored private var isSceneActive = false
     @ObservationIgnored private let shareIntake = ShareIntake()
+    /// REL-B2: the per-account third-party AI choice (device-local; the
+    /// platform records none). `aiConsentRevision` makes a write observable.
+    @ObservationIgnored private let aiConsentStore = AIProviderConsentStore()
+    private var aiConsentRevision: UInt64 = 0
     @ObservationIgnored private var keepAliveTask: Task<Void, Never>?
     @ObservationIgnored private var keepAliveSleep: Task<Void, Error>?
     @ObservationIgnored private var keepAliveGeneration: UInt64 = 0
@@ -8415,7 +8419,30 @@ final class LiveAppModel {
         guard let account = shareAccount, let session = liveMatrix, session.isReady, session.hasPublishedRooms else { return nil }
         let directory = ShareIntake.directory(account: account, products: rooms, rooms: session.rooms,
                                              workspace: companyWorkspace, allows: allowsShareTarget)
+            // REL-B2: no assistant chats in the Share sheet until Allow.
+            .admittingAssistants(AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent))
         return ShareIntake.Input(directory: directory, sessionID: ObjectIdentifier(session))
+    }
+
+    // MARK: REL-B2 third-party AI consent
+
+    /// The signed-in account's answer to "Allow AI providers to process your
+    /// task?"; nil until asked. Read from the device store on each access, so
+    /// an account switch reads that account's own answer.
+    var aiProviderConsent: AIProviderConsentChoice? {
+        _ = aiConsentRevision
+        guard case let .signedIn(account) = stage else { return nil }
+        return aiConsentStore.choice(accountID: account.matrixUserID)
+    }
+
+    /// Allow or Not now, from the post-sign-in question, an assistant chat's
+    /// card or Settings. Local only: no network, nothing that can fail or
+    /// hold sign-in.
+    func setAIProviderConsent(_ choice: AIProviderConsentChoice) {
+        guard case let .signedIn(account) = stage else { return }
+        aiConsentStore.record(choice, accountID: account.matrixUserID)
+        aiConsentRevision &+= 1
+        LiveFlowLog.session(.aiProviderConsent, outcome: choice.rawValue)
     }
 
     func updateShareIntake(_ input: ShareIntake.Input?) {
@@ -8788,7 +8815,10 @@ final class LiveAppModel {
                     needs: item.needs, install: item.install
                 )
             }
-        let apps = Self.storeListedApps(appsRead.value?.apps ?? [])
+        let catalogApps = appsRead.value?.apps ?? []
+        let shortcutAppIDs = Set(MobileAppRosterPolicy.entries(from: catalogApps, shortcuts: appShortcuts)
+            .map { $0.app.appID })
+        let apps = Self.storeListedApps(catalogApps)
             .map { app in
                 let choice = app.bot.flatMap {
                     botChatChoice(forBot: $0.userID.rawValue, appID: app.appID.rawValue)
@@ -8815,7 +8845,8 @@ final class LiveAppModel {
                     verification: verification,
                     roomID: roomID,
                     canStartChat: canStartChat,
-                    slug: app.app
+                    slug: app.app,
+                    isInChats: app.link.state == .linked || shortcutAppIDs.contains(app.appID)
                 )
             }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {
