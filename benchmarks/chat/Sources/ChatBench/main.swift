@@ -63,6 +63,29 @@ if arguments == ["--send-update"] {
             precondition(pending.snapshot.rows.last?.item == echo && accepted.snapshot.rows.last?.item == sent)
             return pending.snapshot.rows.count + accepted.snapshot.rows.count
         }
+
+        // Receipt selection runs on the main actor after the projector hands
+        // off the rows. The newest pending echo must leave the receipt on the
+        // preceding server-accepted message.
+        let accepted = try projector.apply([.pushBack(sent)], now: now)
+        var core = ConversationCore(context: room)
+        _ = core.attached(now: now)
+        _ = core.receive(accepted, now: now)
+        var pending = echo
+        pending.id = "local.next"
+        let incoming = try projector.apply([.pushBack(pending)], now: now)
+        measure("receive-echo-\(count)") {
+            var next = core
+            let effects = next.receive(incoming, now: now)
+            precondition(next.read.latestEventID == "accepted")
+            return effects.count + next.snapshot.rows.count
+        }
+        measure("read-visibility-\(count)") {
+            var next = core
+            let effects = next.setBottomVisible(true, now: now)
+            precondition(next.read.latestEventID == "accepted")
+            return effects.count
+        }
     }
     exit(0)
 }
