@@ -35,18 +35,32 @@ let calendar = Calendar(identifier: .gregorian)
 
 if arguments == ["--roster-previews"] {
     for count in [40, 1_000, 4_000] {
-        let cached = (0..<count).map { index in
+        let rooms = (0..<count).map { index in
             let id = "room-\(index)"
             return ChatListSnapshot.Room(id: id, roomID: id, kind: .person, name: id,
                                          preview: .init(prefix: .none, value: .text(id), sendState: .sent))
         }
+        // A roster can grow beyond the last snapshot the on-disk store accepted.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ChatListSnapshotStore(directory: directory)
+        try store.save(accountID: "fixture", rooms: Array(rooms.prefix(500)))
+        guard let cached = store.load(accountID: "fixture")?.rooms else {
+            fatalError("Missing benchmark snapshot")
+        }
         for noticeSpacing in [0, 100, 1] {
-            var live = cached
+            var live = rooms
             if noticeSpacing > 0 {
                 for i in stride(from: 0, to: count, by: noticeSpacing) {
                     live[i].latestWasDeliveryNotice = true
                     live[i].preview.value = .empty
                 }
+            }
+            let result = ChatListSnapshot.authoritative(cached: cached, live: live)
+            precondition(result.count == live.count)
+            for i in result.indices {
+                let expected = i < cached.count && live[i].latestWasDeliveryNotice ? cached[i].preview : live[i].preview
+                precondition(result[i].preview == expected)
             }
             measure("authoritative-\(count)-notice-spacing-\(noticeSpacing)") {
                 let merged = ChatListSnapshot.authoritative(cached: cached, live: live)
