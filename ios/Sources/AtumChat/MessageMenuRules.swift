@@ -16,6 +16,11 @@ public enum MessageMenuItem: Equatable, Hashable, Sendable {
     case reply
     /// "Reply in thread" on a root in a thread-enabled room.
     case replyInThread
+    /// Team Space "Reply" (wave 1, Mattermost mobile collapsed reply threads):
+    /// opens the root's thread instead of quoting it in the channel, so the
+    /// parent stays in the channel and the replies stay together. Replaces
+    /// both `reply` and `replyInThread` on that row.
+    case replyThread
     /// "Sao chép": the raw text, as sent.
     case copy
     /// "Chọn văn bản": answers only; opens the select-text sheet.
@@ -116,8 +121,14 @@ public enum MessageMenuRules {
     ///
     /// Text/media report eligibility is independent of room and sender kind;
     /// app-bot room notices also qualify.
+    ///
+    /// `replyOpensThread` (Team Space channels and conversations, Mattermost
+    /// mobile's collapsed reply threads): on a row that can root a thread, the
+    /// single Reply opens the thread (`replyThread`) instead of quoting it.
+    /// Inside a thread, or on a row that cannot root one, Reply quotes as before.
     public static func items(for item: ChatItem, in kind: RoomKind,
-                             threads: Bool = false, pins: PinMenuContext? = nil,
+                             threads: Bool = false, replyOpensThread: Bool = false,
+                             pins: PinMenuContext? = nil,
                              forward: ForwardMenuContext? = nil) -> [MessageMenuItem] {
         switch item.kind {
         case .message, .image, .file: break
@@ -129,8 +140,13 @@ public enum MessageMenuRules {
         let isBotRoom = kind == .appBot
         var items: [MessageMenuItem] = []
         if !isBotRoom, ChatItemRules.canReact(item) { items.append(.react) }
-        if !isBotRoom, ChatItemRules.canReply(item) { items.append(.reply) }
-        if threads, !isBotRoom, threadRootID(for: item) != nil { items.append(.replyInThread) }
+        let opensThread = replyOpensThread && threads && !isBotRoom && threadRootID(for: item) != nil
+        if opensThread {
+            items.append(.replyThread)
+        } else {
+            if !isBotRoom, ChatItemRules.canReply(item) { items.append(.reply) }
+            if threads, !isBotRoom, threadRootID(for: item) != nil { items.append(.replyInThread) }
+        }
         if hasText { items.append(.copy) }
         if hasText, isAnswer(item, in: kind) { items.append(.selectText) }
         if !isBotRoom, let pins, let pinItem = pinItem(for: item, pins: pins) { items.append(pinItem) }

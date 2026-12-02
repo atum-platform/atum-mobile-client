@@ -532,7 +532,7 @@ enum LiveRosterRows {
                     isMuted: room.isMuted,
                     isLowPriority: room.isLowPriority,
                     isFounder: isFounder,
-                    claimsConversationType: ConversationRoomType.isClaimed(room.roomType),
+                    claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType),
                     roomAvatarURL: room.avatarURL
                 ))
                 continue
@@ -597,7 +597,7 @@ enum LiveRosterRows {
                 latestEventAt: invite.latestTimestamp.map { Date(timeIntervalSince1970: Double($0) / 1_000) },
                 matrixAvatarURL: invite.avatarURL,
                 isInvitation: true,
-                claimsConversationType: ConversationRoomType.isClaimed(invite.roomType)
+                claimsConversationType: TeamSpaceRoomType.isClaimed(invite.roomType)
             ))
         }
         // Mirror the desktop roster's default discovery rule. A bot row
@@ -760,7 +760,7 @@ enum LiveRosterRows {
             isPinned: room.isFavourite,
             isMuted: room.isMuted,
             isAppBotRoom: isBotRoom,
-            claimsConversationType: ConversationRoomType.isClaimed(room.roomType)
+            claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType)
         )
     }
 

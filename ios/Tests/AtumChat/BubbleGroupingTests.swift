@@ -84,6 +84,13 @@ final class BubbleFaceGroupingTests: XCTestCase {
         XCTAssertEqual(AvatarShapePolicy.frame(for: .member(isApp: true, isAssistant: true)), .squircle)
         XCTAssertEqual(AvatarShapePolicy.frame(for: .member(isApp: true, isAssistant: false)), .squircle)
         XCTAssertEqual(AvatarShapePolicy.frame(for: .member(isApp: false, isAssistant: true)), .circle)
+        // Team Space (owner, 2026-12-01): every face is the app squircle; personal chats keep the Kit rule.
+        for kind in AvatarKind.allCases {
+            XCTAssertEqual(AvatarShapePolicy.frame(for: kind, surface: .teamSpace), .squircle)
+            XCTAssertEqual(AvatarShapePolicy.frame(for: kind, surface: .personal), AvatarShapePolicy.frame(for: kind))
+            XCTAssertEqual(AvatarShapePolicy.cornerRadius(for: kind, side: 40, surface: .teamSpace),
+                           AvatarShapePolicy.cornerRadius(for: .app, side: 40))
+        }
         XCTAssertEqual(AvatarShapePolicy.frame(for: .member(isApp: false, isAssistant: false)), .circle)
     }
 

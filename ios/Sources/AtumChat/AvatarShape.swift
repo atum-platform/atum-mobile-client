@@ -26,6 +26,13 @@ public enum AvatarFrame: Sendable, Equatable {
     case squircle
 }
 
+/// Where a face is drawn. Team Space draws every face as the app squircle
+/// (Slack's look); everywhere else follows the kind.
+public enum AvatarSurface: Sendable, Equatable {
+    case personal
+    case teamSpace
+}
+
 /// The one place that decides each kind's frame.
 public enum AvatarShapePolicy {
     /// Corner radius over side for an app tile (`atum-kit-tokens.json` ›
@@ -34,6 +41,21 @@ public enum AvatarShapePolicy {
 
     public static func frame(for kind: AvatarKind) -> AvatarFrame {
         kind == .app ? .squircle : .circle
+    }
+
+    /// Team Space (owner, 2026-12-01: "the avatars - let's make them squircle,
+    /// not circle, just like slack ... same squircle we already have on the
+    /// app"): inside Team Space every face wears the app squircle. Personal
+    /// chats keep the Kit rule above.
+    public static func frame(for kind: AvatarKind, surface: AvatarSurface) -> AvatarFrame {
+        surface == .teamSpace ? .squircle : frame(for: kind)
+    }
+
+    public static func cornerRadius(for kind: AvatarKind, side: Double, surface: AvatarSurface) -> Double {
+        switch frame(for: kind, surface: surface) {
+        case .circle: side / 2
+        case .squircle: side * appCornerRadiusRatio
+        }
     }
 
     /// The corner radius for a face of `kind` drawn `side` points wide: half
