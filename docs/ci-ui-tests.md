@@ -44,6 +44,11 @@ Pre-PR lane builds and focused tests run on hosted runners too: see
     r17 renamed the Thinking-level save test when it adopted T3's Reasoning
     page. The quarantine is retained from the hosted failure in PR #51,
     shard 2. See "Thinking-level save" below.
+  - `ChatInfoUITests/testAPersonalityEditKeepsTheOtherDevicesPurposeInDarkAtAX5`
+    (added quarantined, 2 Dec, r19): on hosted runners the About editor opens
+    and renders at AX5, but none of eight harness variants (drags, scrolls,
+    identifier lookups) brought its length hint on screen. Test-harness issue,
+    not a product regression; follow-up AX5-ABOUT in atum-mobile#50.
   - `HomeShellUITests/testHomeSearchChannelsMessagesFilesAccessibilityAudit`
     (added quarantined, 14 Nov): the same element-less "Dynamic Type font
     sizes are unsupported" finding, frame zero. A build-Mac diagnostic audited
