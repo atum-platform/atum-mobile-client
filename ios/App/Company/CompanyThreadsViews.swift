@@ -39,8 +39,7 @@ struct CompanyThreadsActions {
     let open: (String, String) -> Void
 }
 
-/// The app's one thread panel and the thread composers' drafts (in memory,
-/// keyed by room and root, as the desktop keys `room#root`).
+/// The app's one company thread panel.
 @MainActor
 @Observable
 final class CompanyThreadsCoordinator {
@@ -48,7 +47,6 @@ final class CompanyThreadsCoordinator {
     var panel: CompanyThreadRoute?
     /// A thread the company list opened: shown once its room's chat is up.
     var pending: CompanyThreadRoute?
-    @ObservationIgnored var drafts = [String: String]()
 
     func open(roomID: String, rootID: String?) {
         panel = CompanyThreadRoute(roomID: roomID, rootID: rootID)
@@ -67,7 +65,7 @@ struct CompanyThreadPanelHost: ViewModifier {
             .sheet(item: Binding(
                 get: { coordinator.panel?.roomID == roomID ? coordinator.panel : nil },
                 set: { coordinator.panel = $0 })) { route in
-                CompanyThreadPanel(model: model, design: design, coordinator: coordinator, route: route)
+                CompanyThreadPanel(model: model, design: design, route: route)
                     .atumDesign(design)
             }
             // The company list asked for this room's thread: once the pushed chat
@@ -90,7 +88,6 @@ struct CompanyThreadPanelHost: ViewModifier {
 struct CompanyThreadPanel: View {
     let model: LiveAppModel
     let design: LiveDesign
-    let coordinator: CompanyThreadsCoordinator
     let route: CompanyThreadRoute
 
     @Environment(\.dismiss) private var dismiss
@@ -130,7 +127,7 @@ struct CompanyThreadPanel: View {
     }
 
     private func detail(rootID: String, fromList: Bool) -> some View {
-        CompanyThreadDetail(model: model, design: design, coordinator: coordinator, roomID: route.roomID,
+        CompanyThreadDetail(model: model, design: design, roomID: route.roomID,
                             rootID: rootID, focusEventID: route.focusEventID,
                             initialFollowed: threads?.first(where: { $0.root.eventID == rootID })?.followed ?? false,
                             fromList: fromList)
@@ -225,7 +222,6 @@ struct CompanyThreadPanel: View {
 struct CompanyThreadDetail: View {
     let model: LiveAppModel
     let design: LiveDesign
-    let coordinator: CompanyThreadsCoordinator
     let roomID: String
     let rootID: String
     let focusEventID: String?
@@ -241,11 +237,10 @@ struct CompanyThreadDetail: View {
     /// Opened from its list the state is known; opened directly it's read first.
     @State private var followLoaded: Bool
 
-    init(model: LiveAppModel, design: LiveDesign, coordinator: CompanyThreadsCoordinator, roomID: String,
+    init(model: LiveAppModel, design: LiveDesign, roomID: String,
          rootID: String, focusEventID: String? = nil, initialFollowed: Bool, fromList: Bool) {
         self.model = model
         self.design = design
-        self.coordinator = coordinator
         self.roomID = roomID
         self.rootID = rootID
         self.focusEventID = focusEventID
@@ -255,7 +250,6 @@ struct CompanyThreadDetail: View {
     }
 
     private var copy: CompanyThreadsCopy { CompanyThreadsCopy(design: design) }
-    private var draftKey: String { roomID + "#" + rootID }
 
     private struct AttachmentKey: Equatable {
         let session: ObjectIdentifier?
@@ -339,10 +333,10 @@ struct CompanyThreadDetail: View {
     }
 
     private func prepareStore() -> LiveConversationStore? {
-        if store == nil {
-            store = model.companyThreadStore(roomID: roomID, rootID: rootID,
-                                             draft: coordinator.drafts[draftKey] ?? "")
-            store?.searchTargetEventID = focusEventID
+        if store == nil, let opened = model.companyThreadStore(roomID: roomID, rootID: rootID) {
+            model.threadDrafts.present(opened, rootID: rootID)
+            opened.searchTargetEventID = focusEventID
+            store = opened
         }
         return store
     }
@@ -392,8 +386,7 @@ struct CompanyThreadDetail: View {
     private func close() {
         turnLease.reset()
         guard let store else { return }
-        coordinator.drafts[draftKey] = store.draft
-        store.close()
+        model.threadDrafts.close(store, rootID: rootID)
         self.store = nil
     }
 

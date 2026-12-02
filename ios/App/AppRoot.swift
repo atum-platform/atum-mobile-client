@@ -109,7 +109,7 @@ struct AppRoot: View {
     @State private var appliedAccountScopeGeneration: UInt64?
     /// The account the applied scope belongs to; nil before the first one.
     @State private var appliedAccountScopeID: String?
-    /// TS-6b: the one thread panel and the thread drafts.
+    /// TS-6b: the one company thread panel.
     @State private var companyThreads = CompanyThreadsCoordinator()
     /// Chat parity S4/S5: pushed group threads and shared pins (`GroupThreadsHost`).
     @State private var groupThreads = GroupThreadsCoordinator()

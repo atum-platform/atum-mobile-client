@@ -181,6 +181,7 @@ final class LiveAppModel {
     /// (back, or the swipe once the system toolbar lands) closes the chat.
     /// Each room keeps its draft while the app runs (B25).
     @ObservationIgnored private var drafts = [String: String]()
+    @ObservationIgnored let threadDrafts = ThreadDrafts()
     @ObservationIgnored private var mediaDrafts = [String: ChatMediaComposerState]()
     @ObservationIgnored private var localMediaDrafts = [String: ConversationLocalMediaDraft]()
     private struct TurnStopScope: Hashable {
@@ -4913,6 +4914,7 @@ final class LiveAppModel {
 
     private func discardRoomDrafts(_ roomID: String) {
         drafts[roomID] = nil
+        threadDrafts.discard(roomID: roomID)
         mediaDrafts.removeValue(forKey: roomID)?.discardAll()
         localMediaDrafts[roomID] = nil
     }
@@ -5229,6 +5231,7 @@ final class LiveAppModel {
         // belong to the account; another account's are dropped here.
         AtumAvatarArtMemo.shared.beginAccountScope(accountID)
         guard companyAccountID != accountID else { return }
+        threadDrafts.clear()
         retireWorkModelPickers()
         companyWorkspace.beginAccountScope(accountID)
         companyAccountID = accountID
@@ -5238,6 +5241,7 @@ final class LiveAppModel {
     }
 
     private func clearCompanyAccountScope() {
+        threadDrafts.clear()
         retireWorkModelPickers()
         // Retire both avatar caches together on every account-ending route.
         MatrixAvatarThumbnailCache.shared.endAccountScope()

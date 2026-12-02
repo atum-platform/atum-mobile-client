@@ -180,7 +180,6 @@ struct GroupThreadScreen: View {
     @State private var followFailed = 0
 
     private var copy: GroupThreadsCopy { GroupThreadsCopy(design: design) }
-    private var draftKey: String { roomID + "#" + rootID }
     private var live: GroupRoomLive? { coordinator.live(for: roomID) }
 
     private struct SessionKey: Equatable {
@@ -248,14 +247,15 @@ struct GroupThreadScreen: View {
             return
         }
         do {
+            let scope = model.accountScopeGeneration
             let opened = try await model.openGroupThread(roomID: roomID, rootID: rootID,
-                                                         draft: store?.draft ?? coordinator.drafts[draftKey] ?? "",
                                                          focusEventID: focusEventID)
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, model.accountScopeGeneration == scope else {
                 opened.close()
                 return
             }
-            store?.close()
+            if let store { model.threadDrafts.close(store, rootID: rootID) }
+            model.threadDrafts.present(opened, rootID: rootID)
             store = opened
             unavailable = false
         } catch {
@@ -293,8 +293,7 @@ struct GroupThreadScreen: View {
 
     private func close() {
         if let store {
-            coordinator.drafts[draftKey] = store.draft
-            store.close()
+            model.threadDrafts.close(store, rootID: rootID)
         }
         store = nil
         // A thread just read or answered changes the list's unread state.

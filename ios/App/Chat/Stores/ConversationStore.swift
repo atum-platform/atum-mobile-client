@@ -385,9 +385,8 @@ final class LiveConversationStore: ConversationStore {
         mentionPicks.register(token: inserted.token, userID: candidate.userID)
     }
 
-    /// Text the store puts back (a refused send): not an edit, so no typing
-    /// notice goes out for it.
-    private func restoreDraft(_ text: String) {
+    /// Restore saved or refused text without emitting a typing notice.
+    func restoreDraft(_ text: String) {
         guard text != draftValue else { return }
         draftValue = text
         core.draft = text

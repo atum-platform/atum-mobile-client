@@ -11,6 +11,81 @@ final class ChatBlipTimelineTests: XCTestCase {
     private let principal = "00000000-0000-4000-8000-000000000002"
     private let channel = "00000000-0000-4000-8000-000000000003"
 
+    func testThreadCloseSavesHeldRepliesAndCurrentComposerTextInOrder() {
+        let drafts = ThreadDrafts()
+        let root = "$root"
+        let first = threadStore(root)
+        drafts.present(first, rootID: root)
+        first.draft = "Held reply"
+        first.send() // Detached. Closing returns this reply to the composer.
+        XCTAssertEqual(first.draft, "")
+        first.draft = "Still typing"
+        drafts.close(first, rootID: root)
+
+        let other = threadStore("$other")
+        drafts.present(other, rootID: "$other")
+        XCTAssertEqual(other.draft, "")
+        drafts.close(other, rootID: "$other")
+
+        let reopened = threadStore(root)
+        drafts.present(reopened, rootID: root)
+        XCTAssertEqual(reopened.draft, "Held reply\nStill typing")
+        drafts.close(reopened, rootID: root)
+    }
+
+    func testRefusedThreadReplyReturnsToItsDraftAcrossBackAndReopen() async {
+        for reopenBeforeRefusal in [false, true] {
+            let drafts = ThreadDrafts()
+            let root = "$root"
+            let first = threadStore(root)
+            drafts.present(first, rootID: root)
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            let source = BlipTimelineSource(items: [message("prior", sender: agent)],
+                                            firstSendGate: gate, refuseFirstSend: true)
+            await first.attach(source: source)
+            await eventually { first.snapshot.rows.contains { $0.id == "prior" } }
+            first.draft = "Reply"
+            first.send()
+            await eventually { await source.sendEvents == [.began("Reply")] }
+            first.draft = "New draft"
+            drafts.close(first, rootID: root)
+
+            let reopened = threadStore(root)
+            if reopenBeforeRefusal { drafts.present(reopened, rootID: root) }
+            release.finish()
+            await eventually { await source.sendEvents.last == .stopped }
+            if !reopenBeforeRefusal { drafts.present(reopened, rootID: root) }
+            XCTAssertEqual(reopened.draft, "New draft\nReply")
+            drafts.close(reopened, rootID: root)
+        }
+    }
+
+    func testRetiredThreadDraftIgnoresLateRestorationAndClose() {
+        let drafts = ThreadDrafts()
+        let root = "$root"
+        let old = threadStore(root)
+        drafts.present(old, rootID: root)
+        old.draft = "Prior draft"
+        drafts.clear()
+        let current = threadStore(root)
+        drafts.present(current, rootID: root)
+        current.draft = "Current draft"
+        old.onUnsentAfterClose?("Late")
+        drafts.close(old, rootID: root)
+        drafts.close(current, rootID: root)
+        let reopened = threadStore(root)
+        drafts.present(reopened, rootID: root)
+        XCTAssertEqual(reopened.draft, "Current draft")
+        drafts.close(reopened, rootID: root)
+    }
+
+    private func threadStore(_ root: String) -> LiveConversationStore {
+        var roomInfo = info(RoomContext(kind: .group, ownUserID: own))
+        roomInfo.threadRootID = root
+        return LiveConversationStore(info: roomInfo)
+    }
+
     func testRapidSendsFinishInTapOrderAfterClosingAPublishedChat() async {
         let (gate, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
@@ -199,15 +274,18 @@ private actor BlipTimelineSource: UnreadFlagTimelineSource {
     private let items: [ChatItem]
     private let clearFailures: Int
     private let firstSendGate: AsyncStream<Void>?
+    private let refuseFirstSend: Bool
     private(set) var sendEvents = [SendEvent]()
     private(set) var starts = 0
     private(set) var clearAttempts = 0
     private(set) var receipts = [ChatReceipt]()
 
-    init(items: [ChatItem], clearFailures: Int = 0, firstSendGate: AsyncStream<Void>? = nil) {
+    init(items: [ChatItem], clearFailures: Int = 0, firstSendGate: AsyncStream<Void>? = nil,
+         refuseFirstSend: Bool = false) {
         self.items = items
         self.clearFailures = clearFailures
         self.firstSendGate = firstSendGate
+        self.refuseFirstSend = refuseFirstSend
         (outputs, continuation) = AsyncStream.makeStream(of: ChatTimelineOutput.self)
     }
 
@@ -235,6 +313,7 @@ private actor BlipTimelineSource: UnreadFlagTimelineSource {
             var iterator = firstSendGate.makeAsyncIterator()
             _ = await iterator.next()
         }
+        if isFirst, refuseFirstSend { throw CancellationError() }
         sendEvents.append(.finished(text))
     }
     func edit(_ item: ChatEventRef, text: String) async throws {}

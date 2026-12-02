@@ -3,6 +3,53 @@ import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 
+/// In-memory drafts shared by the group and company thread screens.
+@MainActor
+final class ThreadDrafts {
+    private struct Key: Hashable {
+        let roomID: String
+        let rootID: String
+    }
+
+    private final class Entry {
+        var text = ""
+        weak var openStore: LiveConversationStore?
+    }
+
+    private var entries = [Key: Entry]()
+
+    func present(_ store: LiveConversationStore, rootID: String) {
+        let key = Key(roomID: store.roomID, rootID: rootID)
+        let entry = entries[key] ?? Entry()
+        guard entry.openStore !== store else { return }
+        store.restoreDraft(entry.openStore?.draft ?? entry.text)
+        entries[key] = entry
+        entry.openStore = store
+        // A queued reply can be refused after Back. Retiring the account
+        // or discarding the room releases the entry and its recovery path.
+        store.onUnsentAfterClose = { [weak entry] text in
+            guard let entry else { return }
+            if let open = entry.openStore {
+                open.restoreUnsent(text)
+            } else {
+                entry.text = MobileComposerDraftPolicy.draftAfterRefusedSend(
+                    currentDraft: entry.text, sentBody: text, sameRoomOpen: true
+                ).draft
+            }
+        }
+    }
+
+    func close(_ store: LiveConversationStore, rootID: String) {
+        store.close() // Returns held replies to the composer before the draft is saved.
+        guard let entry = entries[Key(roomID: store.roomID, rootID: rootID)], entry.openStore === store else { return }
+        entry.text = store.draft
+        entry.openStore = nil
+    }
+
+    func discard(roomID: String) { entries = entries.filter { $0.key.roomID != roomID } }
+    func clear() { entries.removeAll() }
+}
+
 extension LiveAppModel {
     /// Uses the open chat's existing assistant/app classification and the
     /// roster's direct-chat distinction. Typed personal rooms, Notes and
@@ -39,12 +86,12 @@ extension LiveAppModel {
 
     /// A new group thread uses the same conversation store and SDK send path
     /// as Team Space. The owner of the pushed screen closes this store.
-    func openGroupThread(roomID: String, rootID: String, draft: String,
+    func openGroupThread(roomID: String, rootID: String,
                          focusEventID: String? = nil) async throws -> LiveConversationStore {
         let (session, room) = try await groupThreadRoom(roomID: roomID, rootID: rootID)
         guard let title = session.rooms.first(where: { $0.roomID == roomID })?.displayName,
               let store = makeThreadStore(session: session, roomID: roomID, title: title,
-                                          rootID: rootID, draft: draft, isPeopleGroup: true) else {
+                                          rootID: rootID, isPeopleGroup: true) else {
             throw RoomThreadsFailure.unavailable
         }
         store.searchTargetEventID = focusEventID
@@ -112,14 +159,14 @@ extension LiveAppModel {
 
     /// A chat store on the thread's own timeline (root, then replies), whose
     /// composer replies in the thread. The caller attaches and closes it.
-    func companyThreadStore(roomID: String, rootID: String, draft: String) -> LiveConversationStore? {
+    func companyThreadStore(roomID: String, rootID: String) -> LiveConversationStore? {
         guard offersCompanyThreads(roomID: roomID), let liveMatrix else { return nil }
         return makeThreadStore(session: liveMatrix, roomID: roomID, title: companyThreadPlace(roomID: roomID) ?? "",
-                               rootID: rootID, draft: draft, isPeopleGroup: false)
+                               rootID: rootID, isPeopleGroup: false)
     }
 
     private func makeThreadStore(session: LiveMatrixSession, roomID: String, title: String, rootID: String,
-                                 draft: String, isPeopleGroup: Bool) -> LiveConversationStore? {
+                                 isPeopleGroup: Bool) -> LiveConversationStore? {
         guard let own = try? session.companyOwnUserID(),
               var info = conversationInfo(roomID: roomID, title: title, ownUserID: own) else { return nil }
         info.threadRootID = rootID
@@ -128,7 +175,7 @@ extension LiveAppModel {
         if case .channel = info.context.companyTurnScope {
             info.context.companyTurnScope = .channel(threadRoot: rootID, binding: nil)
         }
-        let store = LiveConversationStore(info: info, draft: draft, history: .onScroll)
+        let store = LiveConversationStore(info: info, history: .onScroll)
         store.onMessageSent = { LiveReporting.shared.messageSent() }
         let roster = companyWorkspace.mentionRoster(roomID: roomID)
         Task { @MainActor [weak store, weak session] in
