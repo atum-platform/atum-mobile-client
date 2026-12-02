@@ -67,3 +67,18 @@ The timeline store previously mapped both parse dictionaries to plain text on ev
 The same deterministic fixture generator ran against the base and optimized AtumChat libraries, compiled in release mode with Swift 6.4.2. All 1,800 ordered row-array hashes matched across 144,820 input items and 118,248 projected rows. The fixtures exercise four room kinds, duplicate IDs, local echoes, receipts, hidden notices, day dividers, and nonmonotonic timestamps across four calendars and five time zones. This compares the values handed to the UI. Pixel layout and interactions are covered separately by the hosted UI tests.
 
 Run `SWIFT_DETERMINISTIC_HASHING=1 swift run --package-path benchmarks/chat -c release ChatBench --projection-parity` with the same benchmark source, machine and compiler against each revision. Compare the outputs directly. Swift hash values are toolchain-specific and are not stored as long-lived golden fixtures.
+
+### Hosted simulator results for the first optimization
+
+The [paired run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46819295894) tested base `c38ef94f` and candidate `67e25f54` on the same simulator, baseline first. Each value below is the median of five samples. This candidate has the first chat changes and benchmark driver. It predates the catalog-sharing and formatted-edit changes.
+
+| Measurement | Base | Candidate |
+| --- | ---: | ---: |
+| Store creation to first published chat snapshot | 2,370 ms | 1,713 ms |
+| Send handling to local-echo publication | 325 ms | 292 ms |
+| Roster launch to responsive first frame | 4.614 s | 5.043 s |
+| Scroll drag and deceleration duration | 2.645 s | 2.656 s |
+
+The app tests verified that the chat and sent message were accessible. Store and send probes measure publication. Responsive launch was 429 ms slower at the median, with overlapping ranges (base 3.984–5.864 s, candidate 4.829–6.526 s). Scroll duration differed by 11 ms. The hosted XCTest metric returned duration only, so no conclusion about dropped frames follows from it. A repeat on the [catalog-sharing revision](https://github.com/atum-platform/atum-mobile-client/actions/runs/46823532293) is pending.
+
+The [public checks](https://github.com/atum-platform/atum-mobile-client/actions/runs/46818201213) passed for the first implementation, including 693 app tests and an unsigned device Release build. The [focused UI run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46818506796) passed four first-paint and nine media/bot tests. The [subsequent focused build](https://github.com/atum-platform/atum-mobile-client/actions/runs/46820426602) passed 112 app tests against `092cb906`, including replacement of a bot link without changing its visible words.
