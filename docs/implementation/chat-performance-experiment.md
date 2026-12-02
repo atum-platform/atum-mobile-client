@@ -320,3 +320,5 @@ Local optimized Swift measurements compared the parent at `87d2dbfa` with the ca
 | 4,000 | 100 | 0 | 380.361 ms | 18.003 ms | 21.13× |
 
 The 100-bot fixture exercises the decoded catalog’s maximum size. Small fixtures with zero or one bot also improved in every pair. Across 1,000 generated snapshots, both implementations produced identical ordered Home rows, agent choices, duplicate-room counts and per-app room choices. Cases included missing and cross-bot pointers, tied timestamps, duplicate room IDs, private bindings, invitations, retired rooms, hidden rows and unknown encryption. Separate checks compared all four room-override types with and without suppressed invitations. Ten focused roster XCTest methods passed against the SDK-neutral production Swift sources on macOS, including the two-bot invitation and pointer regression.
+
+Xcode 27.2 successfully built the app, both extensions and the test bundles for a generic arm64 iPhone simulator at `1fa5a8f9`. The focused hosted run requests S2 state tests and Home chat state tests on that same revision. [Hosted roster regression run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46933971938)
