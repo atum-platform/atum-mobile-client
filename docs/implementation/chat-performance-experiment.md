@@ -530,3 +530,9 @@ The published echo arrived in 51.4% less time at the pooled median and XCTest fo
 All 707 app tests passed. Both UI runs recorded the same 22 distinct elements. Each of the 88 x, y, width and height values matched exactly, with a maximum difference of zero points. This covers the scripted Home roster, the folded chat, and the keyboard-open composer at standard text size on this simulator.
 
 The paired runner also accepts `optimize_swift=true` to measure both builds with `-O` and whole-module optimization. It checks the Swift driver invocations for the app and AtumChat before timing. The simulator still uses the Debug configuration to enable the scripted room and timing probes. A signed production build and live network delivery are outside this benchmark.
+
+### Abrupt process exit with queued messages
+
+The full hosted app-test lane now runs `benchmarks/ios/check-queue-restart.sh` after XCTest. Its simulator executable links the same Matrix framework as the app and shares the chat-action tests' loopback server and client builder. One client disables delivery, queues two messages in passphrase-protected SQLite, and calls `_exit` while the client, room and timeline are still live. Once that process exits, a fresh client opens the store and wakes the queues without opening a room. The server stays alive across both clients and checks the message bodies, order, fixture credential, exact number of PUT attempts and distinct transaction IDs.
+
+The probe linked locally for arm64 iOS Simulator. In a separate Mac check using synthetic HTTP requests, the fixture accepted two ordered sends from the restored client and rejected duplicated attempts, a writer delivery and reversed order. These local checks verify compilation and the server's acceptance criteria. The process-boundary SDK result comes from executing the simulator probe.

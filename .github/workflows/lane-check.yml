@@ -134,6 +134,9 @@ jobs:
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             -resultBundlePath "$RUNNER_TEMP/lane.xcresult" \
             "${args[@]}" test-without-building
+      - name: Restore the Matrix queue after abrupt process exit
+        if: inputs.app_tests == 'all' && hashFiles('benchmarks/ios/check-queue-restart.sh') != ''
+        run: bash benchmarks/ios/check-queue-restart.sh
       - name: Sample scripted app startup
         if: inputs.profile_chat
         run: bash benchmarks/chat/ui/profile-startup.sh
