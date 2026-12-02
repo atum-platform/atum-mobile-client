@@ -72,6 +72,8 @@ actor TimelinePipeline {
     /// Applies one source batch. Throws (state unchanged) on an index error.
     func apply(_ batch: ChatTimelineBatch, now: Date) throws -> TimelinePublication {
         let touched = batch.diffs.flatMap(\.carriedItems)
+        let echoProjectionStart = ProbeLog.isEnabled && touched.contains(where: \.isLocalEcho)
+            ? ProcessInfo.processInfo.systemUptime : nil
         let detailsBefore = projector.replyDetails
         for item in touched { projector.replyDetails[item.id] = batch.replyDetails[item.id] }
         let before = projector.buffer.items.count
@@ -87,9 +89,10 @@ actor TimelinePipeline {
             $0.item.companyTurn != nil && $0.item.interim ? ($0.id, $0.item) : nil
         })
         absorb(touched.map { acceptedCompanyItems[$0.id] ?? $0 })
-        if ProbeLog.isEnabled, touched.contains(where: \.isLocalEcho) {
+        if let echoProjectionStart {
             ProbeLog.mark(.timelineBatch, id: LiveFlowLog.fingerprint(roomID),
                           fields: ["ops": ChatDiff.probeShape(batch.diffs), "before": String(before),
+                                   "projectionStartMs": String(Int((echoProjectionStart * 1000).rounded())),
                                    "change": String(describing: projected.snapshot.change)])
         }
         return publication(projected)
@@ -423,6 +426,7 @@ final class TimelineController {
     /// the earlier message before this one and order holds (the hotfix's
     /// `before_send` rule, `SendQueueRules`).
     func send(text: String, replyToEventID: String?, mentions: OutgoingMentions = .none) async throws {
+        if ProbeLog.isEnabled { ProbeLog.mark(.sendDispatched, id: LiveFlowLog.fingerprint(roomID)) }
         try await SendQueueRules.send(text: text, replyTo: replyToEventID, mentions: mentions,
                                       on: source, woke: logWake)
     }

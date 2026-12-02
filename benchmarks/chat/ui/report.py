@@ -4,7 +4,8 @@ import statistics
 import sys
 from pathlib import Path
 
-SEND_STAGES = ("send.tap_to_projected_batch", "send.projected_batch_to_row")
+SEND_STAGES = ("send.tap_to_projected_batch", "send.projected_batch_to_row",
+               "send.tap_to_dispatch", "send.dispatch_to_projection", "send.projection_to_batch")
 
 
 def probe_durations(folder):
@@ -13,6 +14,7 @@ def probe_durations(folder):
     samples = {point: [] for point in pairs}
     room = None
     echo_batches = []
+    dispatches = []
     sends = []
     for name in ("atum-probe.1.jsonl", "atum-probe.jsonl"):
         path = folder / name
@@ -23,8 +25,11 @@ def probe_durations(folder):
             point, identity, ms = record["point"], record.get("id"), record["uptimeMs"]
             if point == "chat.open":
                 room = identity
-            if point == "timeline.batch" and "pushBack:echo" in record.get("fields", {}).get("ops", "").split(","):
-                echo_batches.append((identity, ms))
+            if point == "send.dispatch":
+                dispatches.append((identity, ms))
+            fields = record.get("fields", {})
+            if point == "timeline.batch" and "pushBack:echo" in fields.get("ops", "").split(","):
+                echo_batches.append((identity, ms, fields.get("projectionStartMs")))
             if point in pairs.values():
                 key = (point, identity)
                 if key in starts:
@@ -44,10 +49,17 @@ def probe_durations(folder):
     # only the newly appended echo, excluding later delivery-state updates.
     samples.update({stage: [] for stage in SEND_STAGES})
     for room, start, end in sends:
-        matching = [ms for identity, ms in echo_batches if identity == room and start <= ms <= end]
-        if room is not None and len(matching) == 1:
-            samples[SEND_STAGES[0]].append(matching[0] - start)
-            samples[SEND_STAGES[1]].append(end - matching[0])
+        batches = [(ms, before) for identity, ms, before in echo_batches if identity == room and start <= ms <= end]
+        if room is None or len(batches) != 1:
+            continue
+        batch, before = batches[0]
+        samples["send.tap_to_projected_batch"].append(batch - start)
+        samples["send.projected_batch_to_row"].append(end - batch)
+        dispatched = [ms for identity, ms in dispatches if identity == room and start <= ms <= batch]
+        if before is not None and len(dispatched) == 1 and dispatched[0] <= int(before) <= batch:
+            samples["send.tap_to_dispatch"].append(dispatched[0] - start)
+            samples["send.dispatch_to_projection"].append(int(before) - dispatched[0])
+            samples["send.projection_to_batch"].append(batch - int(before))
     return {(point, "ms"): values for point, values in samples.items()}
 
 

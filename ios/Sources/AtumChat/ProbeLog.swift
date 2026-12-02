@@ -7,6 +7,8 @@ import Foundation
 public enum ProbePoint: String, CaseIterable, Sendable {
     /// Send tapped. `id`: a per-tap ID the store also gives the echo.
     case sendTapped = "send.tap"
+    /// The main-actor controller is about to call the text send rules. Room fingerprint.
+    case sendDispatched = "send.dispatch"
     /// The sent message's row is first in a published snapshot (tap-to-row).
     case sendRowShown = "send.row"
     /// The first typing row after a send (tap-to-first-dots).
