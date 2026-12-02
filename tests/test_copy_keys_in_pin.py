@@ -130,6 +130,8 @@ PENDING = {
     # Relay honesty: desktop `workRelayCopy` unavailable states, not in the export yet
     "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable",
     "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable",
+    # Desktop #223: a Mac that did not answer in time, not in the export yet
+    "src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.mac_slow",
 }
 
 # These fallback tables declare their keys separately from their guarded readers.

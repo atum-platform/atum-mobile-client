@@ -19,7 +19,7 @@ import Foundation
 /// same line, never `relay.fallback`, which needs the Mac's receipt.
 public enum RelayTurnChrome: Equatable, Sendable {
     public enum FallbackReason: String, Equatable, Sendable {
-        case macOff = "mac_off", consentOff = "consent_off", switchOff = "switch_off", limit, other
+        case macOff = "mac_off", macSlow = "mac_slow", consentOff = "consent_off", switchOff = "switch_off", limit, other
     }
 
     case none
@@ -97,10 +97,16 @@ public enum RelayTurnLine {
         }
     }
 
-    /// The fallback's reason in a few words. `mac_off` never names the plan.
+    /// The fallback's reason in a few words. `mac_off` and `mac_slow` never
+    /// name the plan. The pin does not carry `fallbackWhy.mac_slow` yet
+    /// (desktop #223): its reader asks the pin first and falls back to the
+    /// desktop's words (`PhoneModelPickerPendingCopy`).
+    static let fallbackWhyPrefix = "src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy."
+
     static func reasonPhrase(_ reason: RelayTurnChrome.FallbackReason, plan: String) -> Phrase {
         switch reason {
         case .macOff: Phrase("src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.mac_off")
+        case .macSlow: Phrase(fallbackWhyPrefix + reason.rawValue)
         case .consentOff: Phrase("src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.consent_off", [.text(plan)])
         case .switchOff: Phrase("src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.switch_off", [.text(plan)])
         case .limit: Phrase("src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.limit", [.text(plan)])

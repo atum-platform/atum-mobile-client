@@ -313,13 +313,31 @@ final class AccountConnectionsTests: XCTestCase {
             .waiting(), .waiting(waitingForAnswer: true), .waiting(waitingForAnswer: true, invalidAnswer: true),
             .needsOK, .limit(resetsAt: "14:00"), .limit(resetsAt: nil), .stopping, .stopped, .queued,
             .late(finishedAt: "09:12"), .empty, .failed,
-        ] + ([.macOff, .consentOff, .switchOff, .limit, .other] as [RelayTurnChrome.FallbackReason])
+        ] + ([.macOff, .macSlow, .consentOff, .switchOff, .limit, .other] as [RelayTurnChrome.FallbackReason])
             .map(RelayTurnChrome.fallback)
         for locale in copy.locales {
-            for chrome in chromes {
+            // `mac_slow` is pending until the export carries it; the app reads it
+            // from `PhoneModelPickerPendingCopy` (RelayHonestCopyTests).
+            for chrome in chromes where chrome != .fallback(.macSlow) || copy.contains(Self.macSlowKey) {
                 let phrase = try XCTUnwrap(RelayTurnLine.phrase(chrome, plan: "Claude", model: "GPT-6 Luna"))
                 XCTAssertFalse(try resolve(copy, phrase, locale).isEmpty, "\(locale) \(chrome)")
             }
+        }
+    }
+
+    private static let macSlowKey = "src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.mac_slow"
+
+    /// Desktop #223 (owner 1 Dec): a Mac that was on but did not answer in time
+    /// has its own reason, never "your Mac was off", and never names the plan.
+    func testASlowMacIsNotCalledOff() throws {
+        let copy = try AtumCopy()
+        let phrase = try XCTUnwrap(RelayTurnLine.phrase(.fallback(.macSlow), plan: "ChatGPT", model: "GPT-6 Luna"))
+        guard case let .phrase(why)? = phrase.arguments.last else { return XCTFail("no reason phrase") }
+        XCTAssertEqual(why.key, Self.macSlowKey)
+        XCTAssertTrue(why.arguments.isEmpty)
+        if copy.contains(Self.macSlowKey) {
+            XCTAssertEqual(try resolve(copy, phrase, "en"), "GPT-6 Luna answered · your Mac didn’t answer in time")
+            XCTAssertEqual(try resolve(copy, phrase, "vi"), "GPT-6 Luna trả lời · máy Mac của bạn chưa trả lời kịp")
         }
     }
 
