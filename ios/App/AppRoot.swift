@@ -206,6 +206,9 @@ struct AppRoot: View {
         .atumDesign(design)
         // The account's beta features for every Store under the shell (W4-Z2).
         .environment(\.atumBetaFeatures, model.betaFeatures)
+        // identity-forward/1: share cards and "Send to a chat", only while
+        // `/me` advertises `Atum-Identity-Forward: 1`.
+        .modifier(DriveShareHosting(host: model.driveShareHost))
         .focusEffectDisabled()
         .task {
             configureRouter()

@@ -134,6 +134,18 @@ PENDING = {
     # Relay honesty: desktop `workRelayCopy` unavailable states, not in the export yet
     "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable",
     "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable",
+
+    # Drive "Share access" (identity-forward/1): proposed phone keys, read through
+    # `DriveShareCopy.pending` with `DriveSharePendingCopy` as the fallback
+    *(
+        "src.matrix.mobile-copy.mobilePhoneCopy.driveShare." + suffix
+        for suffix in (
+            "sendTitle", "shareAccess", "shareAccessNote", "shareAccessEncrypted", "sendCopy",
+            "sendCopyNote", "alreadyShared", "sending", "sharedFile", "sharedWithYou", "sharedByYou",
+            "pending", "open", "opening", "revoked", "unavailable", "stopSharing", "stopSharingTitle",
+            "stopSharingBody", "keepNote",
+        )
+    ),
 }
 
 # These fallback tables declare their keys separately from their guarded readers.

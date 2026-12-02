@@ -1,0 +1,6 @@
+{
+  "contract": "atum.identity-forward/1",
+  "source": "atum-platform spec/identity-forward/v1",
+  "sourceCommit": "494cecfa1e33f577fb63efc60d817b2522381d6e",
+  "note": "Verbatim copy of the pack minus README.md. PINNED-SHA256 is the pack digest the platform checker pins; refresh every file together."
+}

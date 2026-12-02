@@ -59,7 +59,10 @@ public struct ForwardContent: Equatable, Sendable {
         } else {
             latest = latestEnvelope
         }
+        // A Drive share (identity-forward/1) never travels onward: the grant
+        // names one recipient, and a forwarded copy would open nothing (§5).
         guard original["io.atum.company_file"] == nil, latest["io.atum.company_file"] == nil,
+              !ChatDriveShare.names(content: original), !ChatDriveShare.names(content: latest),
               let msgtype = latest["msgtype"] as? String,
               let kind = Kind(rawValue: msgtype == "m.notice" ? Kind.text.rawValue : msgtype),
               let rawBody = latest["body"] as? String else { throw ForwardFailure.invalidEvent }

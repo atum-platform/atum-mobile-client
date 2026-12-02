@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "prepared",
+      "to": "revoked",
+      "event": "grantor_revoked"
+    }
+  ]
+}

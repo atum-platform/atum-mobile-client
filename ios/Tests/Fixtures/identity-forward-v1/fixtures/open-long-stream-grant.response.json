@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "state": "ready",
+  "grantId": "91000000-0000-4000-8000-000000000001",
+  "revision": 2,
+  "item": {
+    "kind": "file",
+    "name": "Q4 budget.pdf",
+    "size": 482113,
+    "contentType": "application/pdf"
+  },
+  "streamGrant": {
+    "value": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+    "issuedAtMs": 1764547200000,
+    "expiresAtMs": 1764550800000
+  }
+}

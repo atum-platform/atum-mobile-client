@@ -149,6 +149,12 @@ final class ItemMapper {
             item.subscriptionFallback = ChatSubscriptionFallback.parse(
                 json: content.isEdited ? event.lazyProvider.debugInfo().originalJson : event.lazyProvider.latestJson())
         }
+        // identity-forward/1: a Drive share carries only its grant ID. An
+        // edited event is never a share (the platform's event is final).
+        // Only the one constant body can be a share, so other rows skip the JSON.
+        if kind == .message, !hiddenPlaintext, !content.isEdited, content.body == ChatDriveShare.fallbackBody {
+            item.driveShare = ChatDriveShare.parse(json: event.lazyProvider.latestJson())
+        }
         if room.context.showsGroupThreads, !hiddenPlaintext,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {

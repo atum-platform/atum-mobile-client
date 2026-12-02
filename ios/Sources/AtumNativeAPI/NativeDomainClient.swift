@@ -171,6 +171,13 @@ public struct AgentsRead: Sendable {
     /// Sign-in already reads /me to establish the binding. A restored grant
     /// can read it again and reconcile the answer against that same binding.
     public func me(for account: OIDCRestoredAccount) async throws -> OIDCMe {
+        try await meRead(for: account).me
+    }
+
+    /// `/me` plus the capabilities it advertises in response headers. Today
+    /// that is `Atum-Identity-Forward: 1` (identity-forward/1): Drive share
+    /// cards and "Share access" stay hidden unless it is present.
+    public func meRead(for account: OIDCRestoredAccount) async throws -> (me: OIDCMe, identityForward: Bool) {
         let result = try await response(url: MASHTTP.domainMeURL, method: "GET", body: nil,
                                         maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144,
                                         reportsAuthenticationFailure: false,
@@ -180,7 +187,7 @@ public struct AgentsRead: Sendable {
                                         retriesUnauthenticated: false)
         let me = try decode(OIDCMe.self, data: result.body)
         try account.reconcile(me)
-        return me
+        return (me, DriveShareWire.isAdvertised(result.headers))
     }
 
     public func appleProducts() async throws -> AppleProductsResponse {
@@ -1935,6 +1942,9 @@ public struct AgentsRead: Sendable {
                       return value == ChatGPTTraining.contract && url.path == ChatGPTTraining.url.path
                           && ["GET", "POST"].contains(method)
                   }
+                  if name == DriveShareWire.header {
+                      return value == DriveShareWire.version && DriveShareWire.isRoute(url.path, method: method)
+                  }
                   if name == CompanyInviteReadiness.profileHeader {
                       return value == CompanyInviteReadiness.profile && method == "GET"
                           && url.path == Self.companyCapabilitiesURL.path && companyWire == .v1_3
@@ -2053,6 +2063,10 @@ public struct AgentsRead: Sendable {
         let phoneTail = String(url.path.dropFirst((phoneRoot + "/").count))
         if url.path == phoneRoot || (url.path.hasPrefix(phoneRoot + "/") && UUID(uuidString: phoneTail) != nil) { return url.query == nil }
         if url.path == Self.baseURL.path + "/cloud/controller-keys" { return url.query == nil }
+        if url.path.hasPrefix(DriveShareWire.routeRoot + "/") {
+            return url.query == nil && (DriveShareWire.isRoute(url.path, method: "GET")
+                                        || DriveShareWire.isRoute(url.path, method: "POST"))
+        }
         let allowedPaths = [MASHTTP.domainMeURL.path, Self.agentsURL.path, Self.agentLifecycleURL.path,
                             Self.appsURL.path, Self.lookGalleryURL.path, Self.officialAccountsURL.path,
                             Self.storeCatalogURL.path,
@@ -2194,6 +2208,66 @@ public struct AgentsRead: Sendable {
         !value.isEmpty && value.utf8.count <= 8_192 && !value.unicodeScalars.contains {
             CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
         }
+    }
+
+    // MARK: Drive shares (identity-forward/1, §3)
+
+    public func driveSharePrepare(_ request: DriveSharePrepareRequest) async throws -> DriveSharePrepareResponse {
+        try await driveShare(DriveShareWire.prepareURL, body: try DriveShareWire.encode(request),
+                             decode: DriveSharePrepareResponse.decode)
+    }
+
+    public func driveShareConfirm(_ request: DriveShareConfirmRequest) async throws -> DriveShareConfirmResponse {
+        try await driveShare(DriveShareWire.url(grantID: request.grantId, action: "confirm"),
+                             body: try DriveShareWire.encode(request), decode: DriveShareConfirmResponse.decode)
+    }
+
+    public func driveShareOpen(_ grantID: NativeID) async throws -> DriveShareOpenResponse {
+        let opened = try await driveShare(DriveShareWire.url(grantID: grantID, action: "open"),
+                                          body: try DriveShareWire.encode(DriveShareOpenRequest(grantID: grantID)),
+                                          decode: DriveShareOpenResponse.decode)
+        guard opened.grantID == grantID else { throw DriveShareFailure.invalidResponse }
+        return opened
+    }
+
+    public func driveShareRevoke(_ request: DriveShareRevokeRequest) async throws -> DriveShareRevokeResponse {
+        let revoked = try await driveShare(DriveShareWire.url(grantID: request.grantId, action: "revoke"),
+                                           body: try DriveShareWire.encode(request),
+                                           decode: DriveShareRevokeResponse.decode)
+        guard revoked.grantID == request.grantId else { throw DriveShareFailure.invalidResponse }
+        return revoked
+    }
+
+    public func driveShareReceipt(_ grantID: NativeID) async throws -> DriveShareReceipt {
+        let receipt = try await driveShare(DriveShareWire.url(grantID: grantID, action: nil), body: nil,
+                                           decode: DriveShareReceipt.decode)
+        guard receipt.grantID == grantID else { throw DriveShareFailure.invalidResponse }
+        return receipt
+    }
+
+    /// One share route: the wire header always, the frozen error envelope read
+    /// here (the generic Shell envelope does not carry `reason` at the top),
+    /// 401 left to the client's single refresh path.
+    private func driveShare<T>(_ url: URL, body: Data?, decode: (Data) throws -> T) async throws -> T {
+        let method = body == nil ? "GET" : "POST"
+        guard DriveShareWire.isRoute(url.path, method: method) else { throw DriveShareFailure.invalidResponse }
+        let result: NativeDomainHTTPResponse
+        do {
+            result = try await response(url: url, method: method, body: body,
+                                        maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 65_536,
+                                        extraHeaders: [DriveShareWire.header: DriveShareWire.version],
+                                        acceptedStatuses: DriveShareWire.refusalStatuses.union([200]))
+        } catch NativeDomainClientFailure.cancelled {
+            throw DriveShareFailure.cancelled
+        } catch let NativeDomainClientFailure.http(failure) {
+            throw DriveShareFailure.refused(DriveShareRefusal(status: failure.response.error.status, reason: nil))
+        } catch {
+            throw DriveShareFailure.unavailable
+        }
+        guard result.status == 200 else {
+            throw DriveShareFailure.refused(DriveShareRefusal.decode(status: result.status, body: result.body))
+        }
+        do { return try decode(result.body) } catch { throw DriveShareFailure.invalidResponse }
     }
 }
 

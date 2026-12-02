@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		61AD67534CFA4B4AD47408DF /* DriveShareCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52AFC5EB464AE183BBBB352 /* DriveShareCard.swift */; };
+		C3E5462A7E2774220A365E95 /* DriveShareCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB3F99246C90FA58BBF700B /* DriveShareCopy.swift */; };
+		38F6E7440C65AE20D5FACD9A /* DriveShareHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7F57FFE8B996952C12C106 /* DriveShareHost.swift */; };
+		235008E62A15435F8B09B0A1 /* DriveSharePendingCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF12A72E3075B4DB682E2695 /* DriveSharePendingCopy.swift */; };
+		3CC797BD71479DCC52F6D404 /* DriveShareSendSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48053D10CA4353354462BDA2 /* DriveShareSendSheet.swift */; };
 		E67F4F242309499F97E81DE1 /* FixtureSignOutKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */; };
 		91C647C6211E2EEDE0438DC8 /* VoiceNoteUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */; };
 		6CA75B2938D3419DC2A09725 /* VoiceNoteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */; };
@@ -502,6 +507,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E52AFC5EB464AE183BBBB352 /* DriveShareCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveShareCard.swift; sourceTree = "<group>"; };
+		AAB3F99246C90FA58BBF700B /* DriveShareCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveShareCopy.swift; sourceTree = "<group>"; };
+		5E7F57FFE8B996952C12C106 /* DriveShareHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveShareHost.swift; sourceTree = "<group>"; };
+		BF12A72E3075B4DB682E2695 /* DriveSharePendingCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveSharePendingCopy.swift; sourceTree = "<group>"; };
+		48053D10CA4353354462BDA2 /* DriveShareSendSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveShareSendSheet.swift; sourceTree = "<group>"; };
 		E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Tests/Support/FixtureSignOutKeychain.swift; sourceTree = "<group>"; };
 		3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteUITests.swift; sourceTree = "<group>"; };
 		ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteViews.swift; sourceTree = "<group>"; };
@@ -974,6 +984,18 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		49D1E0861063AF191E3B5A5A /* DriveShare */ = {
+			isa = PBXGroup;
+			children = (
+				E52AFC5EB464AE183BBBB352 /* DriveShareCard.swift */,
+				AAB3F99246C90FA58BBF700B /* DriveShareCopy.swift */,
+				5E7F57FFE8B996952C12C106 /* DriveShareHost.swift */,
+				BF12A72E3075B4DB682E2695 /* DriveSharePendingCopy.swift */,
+				48053D10CA4353354462BDA2 /* DriveShareSendSheet.swift */,
+			);
+			path = DriveShare;
+			sourceTree = "<group>";
+		};
 		024A806B413742CED1546150 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -1071,6 +1093,7 @@
 				C94429F7038272B8F785ACF8 /* Actions */,
 				49815227F62C430A5C28B1AC /* AgentScreen */,
 				96C132C300E528E45BF97650 /* Dictation */,
+				49D1E0861063AF191E3B5A5A /* DriveShare */,
 				08670D0E3DB9150100076701 /* Media */,
 				3790A2024D758CE3F1732883 /* SDK */,
 				07D6A8BBA6E3B889C45EA600 /* SharedCollections */,
@@ -2283,6 +2306,11 @@
 				59400CBE8F4092249C6E9821 /* DeleteAccountRequestSheet.swift in Sources */,
 				8816CBA8C0C53E3BDA5915FD /* DeliveryLine.swift in Sources */,
 				AB17DBE050B20E6D6E44FD0F /* SubscriptionFallbackLine.swift in Sources */,
+				61AD67534CFA4B4AD47408DF /* DriveShareCard.swift in Sources */,
+				C3E5462A7E2774220A365E95 /* DriveShareCopy.swift in Sources */,
+				38F6E7440C65AE20D5FACD9A /* DriveShareHost.swift in Sources */,
+				235008E62A15435F8B09B0A1 /* DriveSharePendingCopy.swift in Sources */,
+				3CC797BD71479DCC52F6D404 /* DriveShareSendSheet.swift in Sources */,
 				75FC7DEC755FE6F8A2521357 /* DeviceVerificationPresenter.swift in Sources */,
 				DB34700CC01083C679DFB45E /* DeviceVerificationView.swift in Sources */,
 				47722B0DEC69D7BC9E36A537 /* DriveCopy.swift in Sources */,

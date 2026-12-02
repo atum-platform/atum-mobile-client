@@ -110,6 +110,9 @@ private struct DriveDirectoryView: View {
     @State private var recentsSort = DriveSort.recent
     @State private var query = ""
     @FocusState private var searchFocused: Bool
+    /// identity-forward/1: present only while the account advertises it.
+    @Environment(\.driveShareHost) private var driveShareHost
+    @State private var sendingItem: DriveItem?
     /// Desktop's view and Group By, kept on this iPhone under desktop's keys;
     /// the folder sort is kept too.
     @AppStorage(DriveLayout.storageKey) private var storedLayout = DriveLayout.icons.rawValue
@@ -171,6 +174,13 @@ private struct DriveDirectoryView: View {
                                         ToolbarItem(placement: .topBarTrailing) { viewMenu(inBar: true) }
                                     }))
         .refreshable { await refresh() }
+        .sheet(item: $sendingItem) { item in
+            if let driveShareHost {
+                DriveShareSendSheet(item: item, host: driveShareHost, design: design,
+                                    localFile: { try await model.localCopy(of: item) })
+                    .atumDesign(design)
+            }
+        }
         .task(id: parentID) {
             if route == nil { await model.start() }
             else {
@@ -396,6 +406,12 @@ private struct DriveDirectoryView: View {
             Label(copy.share, image: design.symbol("Share"))
         }
         .accessibilityIdentifier("drive.share." + item.id)
+        if driveShareHost != nil, item.kind == .file {
+            Button { sendingItem = item } label: {
+                Label(DriveShareCopy(design: design).sendTitle, image: design.symbol("Share"))
+            }
+            .accessibilityIdentifier("drive.sendToChat." + item.id)
+        }
         Button {
             Task { await model.toggleKeepOffline(item) }
         } label: {
@@ -779,7 +795,7 @@ extension DriveFileFamily {
     }
 }
 
-private struct DriveQuickLook: UIViewControllerRepresentable {
+struct DriveQuickLook: UIViewControllerRepresentable {
     let url: URL
     let name: String
 
