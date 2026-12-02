@@ -311,3 +311,15 @@ identifier, swipes the columns through `teamSpace.screen`, and proves the List
 view with any `company.board.row.*`, so it no longer depends on identifiers the
 tree never exposes. App code is unchanged. Verified here with `swiftc -parse`
 only; hosted CI runs the test.
+
+## Hosted CI fix: UI shard 2, round 2 (2026-12-02)
+
+The board test now passes on hosted CI (`TeamSpaceBoardUITests ... passed`).
+Shard 2 then failed in `PhoneApprovalsUITests.testApprovalsAtAccessibilitySizes`,
+a test this PR does not touch: `the audit did not finish for: elementDetection`
+(`MEASURE audit.type elementDetection TIMEOUT after 15.0 s`, no finding; the same
+test passed in 26.9 s on the previous run, 56 s here). `auditIgnoringScrollEdges`
+already accepts a contrast pass that times out with no finding; element
+detection is the other Xcode vision pass and now gets the same treatment.
+The other five audit types stay required, and a returned element-detection
+finding still fails. Verified with `swiftc -parse`; hosted CI runs the test.
