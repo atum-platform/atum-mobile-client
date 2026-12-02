@@ -28,6 +28,16 @@ final class StoreCommerceUITests: TranscriptUITestCase {
         static let lanAgent = "20000000-0000-4000-8000-0000000000b1"
     }
 
+    /// HDR2: Discover's catalog and an item sheet keep the soft top edge.
+    @MainActor
+    func testCatalogAndItemSheetKeepTheSoftTopEdge() {
+        let app = launchStore("store.acquire", extra: Self.scrollEdgeProbeArguments(probeFolder))
+        XCTAssertTrue(element(app, "store.catalog").waitForExistence(timeout: 15))
+        assertSoftTopEdges("store-catalog", in: app, probe: probeFolder, requiresScrollView: true)
+        openItem("pet/gigi", in: app)
+        assertSoftTopEdges("store-item-sheet", in: app, probe: probeFolder)
+    }
+
     @MainActor
     func testDetailReviewConfirmSucceedsOnce() {
         let app = launchStore("store.acquire")

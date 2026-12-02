@@ -9,15 +9,30 @@ import SwiftUI
 ///   closes the sheet.
 /// - Under it, 60 pt `surface` circles with `shadow-1`, a light glyph and a
 ///   `.footnote` label: Photos (the full picker) and Files (the file
-///   importer), plus an app's own composer action when the chat has one.
+///   importer). An app chat has the app's own composer actions instead
+///   (desktop's app-DM "+" menu), four to a row, each with its manifest glyph.
 ///   The board's Drive and Website destinations need phone flows that do not
 ///   exist yet (spec F8), so they are not drawn.
 /// - When attachments are closed for this chat, its reason replaces both.
 struct AttachSheet: View {
+    /// One of the app's composer actions.
+    struct AppAction: Identifiable {
+        /// The route id; it also names the button (`chat.attach.app.<id>`).
+        let id: String
+        let label: String
+        /// The manifest's glyph name, drawn as the app panel draws it.
+        let icon: String
+        let run: () -> Void
+    }
+
+    /// At most this many app actions to a row (four 72 pt columns and their
+    /// gaps fit the narrowest phone's sheet).
+    private static let appActionsPerRow = 4
+
     let design: LiveDesign
-    let appAction: (label: String, run: () -> Void)?
+    let appActions: [AppAction]
     let closedReason: String?
-    /// App-bot chats take no files; their sheet holds the app's action only.
+    /// App-bot chats take no files; their sheet holds the app's actions only.
     let offersFiles: Bool
     let isFull: Bool
     let photo: (PhotosPickerItem) -> Void
@@ -54,16 +69,29 @@ struct AttachSheet: View {
             }
             HStack(alignment: .top, spacing: 24) {
                 if closedReason == nil && offersFiles {
-                    destination(.photo, ChatCopy.text(design, ChatCopy.Key.photo),
+                    destination(design.symbol(AtumGlyph.photo.rawValue), ChatCopy.text(design, ChatCopy.Key.photo),
                                 id: "chat.attach.photos") { openPhotos() }
-                    destination(.folder, design.text("desktop.atum.workspace.launcherFiles"),
+                    destination(design.symbol(AtumGlyph.folder.rawValue),
+                                design.text("desktop.atum.workspace.launcherFiles"),
                                 id: "chat.attach.files") { openFiles() }
                 }
-                if let appAction {
-                    destination(.sparkles, appAction.label, id: "chat.attach.app") { appAction.run() }
+                if !appActions.isEmpty {
+                    VStack(spacing: kit.space(.s4)) {
+                        ForEach(appActionRows.indices, id: \.self) { row in
+                            HStack(alignment: .top, spacing: kit.space(.s6)) {
+                                ForEach(appActionRows[row]) { action in
+                                    destination(AppPanelGlyph.asset(action.icon, design: design), action.label,
+                                                id: "chat.attach.app." + action.id) { action.run() }
+                                        .frame(maxWidth: 72)
+                                }
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("chat.attach.app")
                 }
             }
-            .disabled(isFull && appAction == nil)
+            .disabled(isFull && appActions.isEmpty)
         }
         .padding(.top, 22)
         .padding(.bottom, 12)
@@ -74,12 +102,25 @@ struct AttachSheet: View {
             dismiss()
             photo(item)
         }
-        .presentationDetents([.height(closedReason == nil && offersFiles ? 236 : 170)])
+        .presentationDetents([.height(height)])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(44)
     }
 
-    private func destination(_ glyph: AtumGlyph, _ label: String, id: String,
+    private var appActionRows: [[AppAction]] {
+        stride(from: 0, to: appActions.count, by: Self.appActionsPerRow).map {
+            Array(appActions[$0..<min($0 + Self.appActionsPerRow, appActions.count)])
+        }
+    }
+
+    /// One row of destinations, or the closed line, at 170 pt; the recent
+    /// photos strip adds 66; each further row of app actions adds 110.
+    private var height: CGFloat {
+        let base: CGFloat = closedReason == nil && offersFiles ? 236 : 170
+        return base + CGFloat(max(0, appActionRows.count - 1)) * 110
+    }
+
+    private func destination(_ asset: String, _ label: String, id: String,
                              action: @escaping () -> Void) -> some View {
         Button {
             dismiss()
@@ -90,7 +131,7 @@ struct AttachSheet: View {
             }
         } label: {
             VStack(spacing: 6) {
-                Image(design.symbol(glyph.rawValue))
+                Image(asset)
                     .font(.system(size: 22))
                     .foregroundStyle(kit.color(.ink, scheme: scheme))
                     .frame(width: 60, height: 60)

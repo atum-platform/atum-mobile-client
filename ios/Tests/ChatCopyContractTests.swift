@@ -7,7 +7,9 @@ final class ChatCopyContractTests: XCTestCase {
         let copy = try AtumCopy()
         let statuses = ChatProgressPresentation.Activity.allCases.map(ChatProgressPresentation.toolActivity)
             + [.heartbeat(minutes: 1), .heartbeat(minutes: 4), .approvalWait]
+        let failureKey = try XCTUnwrap(ChatTurnStatus.failed.noticeCopyKey)
         for locale in copy.locales {
+            XCTAssertFalse(try copy.text(failureKey, locale: locale).isEmpty)
             for status in statuses {
                 let args: [AtumCopy.Argument] = status.minutes.map { [.number(Int64($0))] } ?? []
                 let value = try copy.text(status.exportKey, locale: locale, arguments: args)

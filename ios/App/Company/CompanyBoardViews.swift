@@ -97,7 +97,7 @@ struct CompanyBoardPage: View {
             guard let id = selectedCardID, let store, store.phase == .loaded, store.card(id) == nil else { return }
             if await store.refreshCard(id) == .refused, selectedCardID == id { selectedCardID = nil }
         }
-        .sheet(item: sheetSelection) { selection in
+        .atumSheet(item: sheetSelection) { selection in
             if let store {
                 CompanyBoardCardSheet(design: design, store: store, cardID: selection.id, viewer: viewer,
                                       members: members, channels: channels, features: features,

@@ -24,6 +24,7 @@ ATTENTION_COPY = "src.matrix.attention-copy.copies."
 RETIRED_KEYS = (
     WORK_COPY + "planRow",
     WORK_COPY + "consent",
+    "src.matrix.app-bots.panel.panelCopy",
     "shared.matrix-company-copy.copy.channelOpenFailed",
     ATTENTION_COPY + "items.disk_critical",
     ATTENTION_COPY + "items.disk_low",
@@ -58,11 +59,6 @@ PENDING = {
     "src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked",
     "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecovery",
     "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecoveryBody",
-
-    # App panel pages
-    "src.matrix.app-bots.panel.panelCopy.failed",
-    "src.matrix.app-bots.panel.panelCopy.noScreens",
-    "src.matrix.app-bots.panel.panelCopy.openIn",
 
     # Team Space Activity, Drafts, pinned messages, and saved messages
     "src.matrix.team-space.activity-copy.copy.all",
@@ -173,6 +169,8 @@ PENDING = {
     # Relay honesty: desktop `workRelayCopy` unavailable states, not in the export yet
     "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable",
     "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable",
+    # Desktop #223: a Mac that did not answer in time, not in the export yet
+    "src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.mac_slow",
 }
 
 # These fallback tables declare their keys separately from their guarded readers.
@@ -231,9 +229,9 @@ class CopyKeysInPinTests(unittest.TestCase):
     def test_catalog_matches_the_copy_pin(self):
         pin = json.loads((ROOT / "atum-design.lock").read_text())
         strings, _ = pin_key_sets()
-        self.assertEqual(pin["revision"], "a43bea6062245d0a22bf27bd6183b23c10bc748f")
-        self.assertEqual(pin["manifestSha256"], "a97df6927098ff8b40cd040b1fc7dd2e513a63536c5cb134d0166e175e3d9780")
-        self.assertEqual(len(strings), 4427)
+        self.assertEqual(pin["revision"], "1675822c8ac22823c27d2e112b55fd9339e2fa60")
+        self.assertEqual(pin["manifestSha256"], "193b3c38c7f31af0b7084141215c2d67b23ebb3ea36d813a372bc4036fcb644d")
+        self.assertEqual(len(strings), 4468)
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
         literals = list(key_literals())

@@ -31,7 +31,7 @@ struct ScriptedChatActionsCapture: ViewModifier {
             content
         case .forward?, .forwardFile?:
             content
-                .sheet(item: $forward) { request in
+                .atumSheet(item: $forward) { request in
                     ForwardPickerSheet(model: Self.picker(request, file: Self.mode == .forwardFile),
                                        design: design, refreshKey: 0, loadThumbnail: nil)
                         .atumDesign(design)

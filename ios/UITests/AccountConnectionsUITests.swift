@@ -98,6 +98,26 @@ final class AccountConnectionsUITests: TranscriptUITestCase {
                       "the row did not take the new read: \(antigravity.label)")
     }
 
+    /// Desktop's AI plans in-use row: the owner's assistants use ChatGPT, so
+    /// its line says so and its one action is Stop using, which turns the
+    /// account consent off and gives the row back its Mac.
+    @MainActor
+    func testAPlanInUseOffersStopUsing() {
+        let app = launchConnections("connections.in-use")
+        let codex = connection(app, "plan.codex")
+        XCTAssertTrue(waitFor(5) { codex.label.contains("ChatGPT, ChatGPT · your assistants use it") }, codex.label)
+        XCTAssertTrue(connection(app, "plan.claude").label.contains("Claude, Last seen on Mac mini"))
+        XCTAssertFalse(element(app, "account.settings.connections.plan.claude.stop-using").exists,
+                       "only a plan in use offers Stop using")
+        let stop = app.buttons["account.settings.connections.plan.codex.stop-using"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5), "no Stop using on the plan in use")
+        XCTAssertEqual(stop.label, "Stop using, ChatGPT")
+        evidence("in-use-en-light", of: app)
+        stop.tap()
+        XCTAssertTrue(waitFor(5) { codex.label.contains("ChatGPT, On MacBook Pro") }, codex.label)
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5), "Stop using stayed after the consent went off")
+    }
+
     /// A failed read says so with Try again; it never claims "Not connected".
     @MainActor
     func testAFailedReadOffersTryAgain() {

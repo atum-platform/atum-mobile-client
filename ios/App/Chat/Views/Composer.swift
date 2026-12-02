@@ -48,6 +48,13 @@ struct ChatComposer: View {
     /// R17 VN2: the room's voice-note engine (live chats only); nil draws no
     /// voice-note control.
     var voiceNotes: ChatVoiceNotes? = nil
+    /// PET-SEAT: where the glass surface (the pill, or the voice-note ledge
+    /// in its place) starts below the composer's own top, measured every
+    /// layout pass. The chat's companion stands on that edge.
+    var surfaceInset: Binding<CGFloat>? = nil
+
+    /// The composer's own coordinate space, from its outer (padded) top.
+    nonisolated static let space = "chat.composer"
 
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
@@ -76,7 +83,8 @@ struct ChatComposer: View {
          modelPickerPresented: Binding<Bool>,
          turnStopActions: AssistantTurnStopActions? = nil,
          placeholder: String? = nil,
-         voiceNotes: ChatVoiceNotes? = nil) {
+         voiceNotes: ChatVoiceNotes? = nil,
+         surfaceInset: Binding<CGFloat>? = nil) {
         self.store = store
         self.design = design
         self.haptics = haptics
@@ -87,6 +95,7 @@ struct ChatComposer: View {
         self.turnStopActions = turnStopActions
         self.placeholder = placeholder
         self.voiceNotes = voiceNotes
+        self.surfaceInset = surfaceInset
         self._dictation = State(initialValue: ComposerDictation(
             engine: SpeechDictationEngine(localeIdentifier: design.locale)
         ))
@@ -112,6 +121,13 @@ struct ChatComposer: View {
             }
             ComposerMentionPicker(store: store, design: design)
             composerSurface
+                // PET-SEAT: the glass's top below the composer's own top.
+                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(Self.space)).minY }) { _, top in
+                    let inset = CGFloat(PetSeat.floorDrop(composerTop: 0, surfaceTop: Double(top)))
+                    if let surfaceInset, abs(surfaceInset.wrappedValue - inset) > 0.25 {
+                        surfaceInset.wrappedValue = inset
+                    }
+                }
         }
         // Polish P3 (audit issue 2): the lines above the pill (a refusal, the
         // stop notice, the typing line, the @ picker) come and go with a quick
@@ -120,6 +136,7 @@ struct ChatComposer: View {
         .padding(.horizontal, design.kit.space(.s3))
         .padding(.top, 6)
         .padding(.bottom, design.kit.space(.s2))
+        .coordinateSpace(.named(Self.space))
         // B3: the composer growing (a new line, a chip, the typing line)
         // keeps the newest row visible while following. Handed over after
         // the layout pass: the store reads and writes its observed follow
@@ -409,6 +426,11 @@ struct ChatComposer: View {
             .disabled(!enabled)
             .opacity(enabled ? 1 : Self.disabledStopOpacity)
             .accessibilityLabel(ChatCopy.text(design, ChatCopy.Key.stopTurn))
+            // Desktop's tooltip on the disabled Stop when no exact target is
+            // known: the pointer tooltip (`help`) and VoiceOver's hint.
+            .modifier(StopTargetUnavailableHint(text: !enabled && turnStop.targetUnavailable
+                                                ? ChatCopy.text(design, ChatCopy.Key.stopTargetUnavailable)
+                                                : nil))
             .accessibilityIdentifier(Self.stopID)
             .chatMotionTransition(ChatMotion.controlSwap)
         case .stopping:
@@ -491,6 +513,7 @@ struct ChatComposer: View {
 
     private var stopControl: AssistantTurnStop.Control {
         guard store.canPresentTurnStop, let turnStopActions, store.editTarget == nil else { return .hidden }
+        if turnStop.presentsScheduledStop, !turnStopActions.supportsScheduledStop { return .hidden }
         if let target = turnStop.selection, turnStopActions.unavailableTargets.contains(target) { return .hidden }
         return turnStop.control(canSend: canSend)
     }
@@ -516,7 +539,7 @@ struct ChatComposer: View {
 
     private var showsAddButton: Bool {
         ComposerRules.showsAddButton(kind: store.kind, isEditing: store.editTarget != nil,
-                                     hasAppComposerAction: appBot?.composerAction != nil)
+                                     hasAppComposerActions: !(appBot?.composerActions.isEmpty ?? true))
     }
 
     private var showsMicButton: Bool { ComposerRules.showsMicButton(isEditing: store.editTarget != nil) }
@@ -532,7 +555,8 @@ struct ChatComposer: View {
     }
 
     /// The + opens the attach sheet (FlowPhone3 › Attach): recent photos,
-    /// then Photos and Files, and the app's own action in an app chat.
+    /// then Photos and Files; in an app chat, the app's own actions instead.
+    /// Its name is desktop's for an app chat's "+" ("App actions").
     private var addButton: some View {
         Button { attachSheetPresented = true } label: {
             Image(design.symbol("Plus"))
@@ -544,12 +568,12 @@ struct ChatComposer: View {
                 .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(appBot?.composerAction?.label ?? ChatCopy.text(design, .addFiles))
+        .accessibilityLabel(ChatCopy.text(design, store.kind == .appBot ? .appBotActions : .addFiles))
         .accessibilityIdentifier(AccessibilityID.mediaAdd)
         .chatMotionTransition(ChatMotion.controlSwap)
-        .sheet(isPresented: $attachSheetPresented) {
+        .atumSheet(isPresented: $attachSheetPresented) {
             AttachSheet(design: design,
-                        appAction: appComposerAction,
+                        appActions: appComposerActions,
                         closedReason: attachmentsClosedReason,
                         offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
                         isFull: store.mediaComposer.isFull,
@@ -560,14 +584,26 @@ struct ChatComposer: View {
         }
     }
 
-    private var appComposerAction: (label: String, run: () -> Void)? {
-        guard let appBot, let action = appBot.composerAction else { return nil }
+    /// Each of the app's actions opens its route through the signed launch.
+    /// An app still waiting for setup goes into setup instead, and a route the
+    /// phone cannot open hands off to the continue-on-computer sheet (as the
+    /// chat's notices do, `NoticeRow`).
+    private var appComposerActions: [AttachSheet.AppAction] {
+        guard let appBot else { return [] }
         let presenter = appBotPresenter
-        return (action.label, {
-            if presenter?.openRoute(appBot, action.routeID) != true {
-                presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .route)
+        return appBot.composerActions.map { action in
+            AttachSheet.AppAction(id: action.routeID, label: action.label, icon: action.icon) {
+                guard appBot.setupComplete else {
+                    if presenter?.beginSetup(appBot) != true {
+                        presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
+                    }
+                    return
+                }
+                if presenter?.openRoute(appBot, action.routeID) != true {
+                    presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .route)
+                }
             }
-        })
+        }
     }
 
     /// Dictation: tap to listen, tap again to stop. The recognised words are
@@ -797,7 +833,7 @@ private struct ComposerModelChoiceButton: View {
             try? await Task.sleep(for: WorkStartupHold.grace)
             if !Task.isCancelled { workGraceOver = true }
         }
-        .sheet(isPresented: $presented) {
+        .atumSheet(isPresented: $presented) {
             NavigationStack {
                 PhoneConversationModelPicker(
                     design: design, actions: actions, destinations: destinations,
@@ -1174,11 +1210,14 @@ extension ChatActions {
 /// reply is `.failed`.
 struct AssistantTurnStopActions {
     let unavailableTargets: Set<AssistantTurnStopIntent.Target>
+    let supportsScheduledStop: Bool
     let stop: @MainActor (AssistantTurnStopIntent) async -> AssistantTurnStopResult
 
     init(unavailableTargets: Set<AssistantTurnStopIntent.Target> = [],
+         supportsScheduledStop: Bool = true,
          stop: @escaping @MainActor (AssistantTurnStopIntent) async -> AssistantTurnStopResult) {
         self.unavailableTargets = unavailableTargets
+        self.supportsScheduledStop = supportsScheduledStop
         self.stop = stop
     }
 }
@@ -1280,5 +1319,18 @@ private extension View {
         } else {
             buttonStyle(.plain)
         }
+    }
+}
+
+/// The disabled Stop's "Stop target unavailable" (desktop `title`), when it applies.
+private struct StopTargetUnavailableHint: ViewModifier {
+    let text: String?
+
+    // Unconditional, so the control keeps its identity (and its swap
+    // transition) when the hint comes or goes; an empty hint says nothing.
+    func body(content: Content) -> some View {
+        content
+            .help(Text(verbatim: text ?? ""))
+            .accessibilityHint(Text(verbatim: text ?? ""))
     }
 }

@@ -69,7 +69,9 @@ public struct MASMetadata: Sendable {
 }
 
 public struct OIDCFlow: Sendable, CustomDebugStringConvertible {
-    public enum Kind: Equatable, Sendable { case matrix(deviceID: String), domain, drive }
+    /// `reauthentication`: account deletion's fresh sign-in
+    /// (`OIDCFlows.beginReauthentication`), never a stored grant.
+    public enum Kind: Equatable, Sendable { case matrix(deviceID: String), domain, drive, reauthentication }
     public let kind: Kind
     public let clientID, issuer, state, nonce, verifier: String
     public let authorizationURL, tokenEndpoint: URL
@@ -111,6 +113,7 @@ public struct OIDCAcceptedCallback: Sendable, CustomDebugStringConvertible {
             scope = "openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:" + id
         case .domain: client = clients.domain; scope = "openid"
         case .drive: client = MASPublicClients.drive; scope = "openid"
+        case .reauthentication: throw OIDCFailure.invalidConfiguration
         }
         let state = try Self.random(), nonce = try Self.random(), verifier = try Self.random()
         var url = URLComponents(url: metadata.authorizationEndpoint, resolvingAgainstBaseURL: false)!
@@ -120,6 +123,27 @@ public struct OIDCAcceptedCallback: Sendable, CustomDebugStringConvertible {
             .init(name: "code_challenge", value: Self.challenge(verifier))]
         guard let authorizationURL = url.url, issued[state] == nil else { throw OIDCFailure.randomUnavailable }
         let flow = OIDCFlow(kind: kind, clientID: client, issuer: metadata.issuer, state: state, nonce: nonce,
+                            verifier: verifier, authorizationURL: authorizationURL, tokenEndpoint: metadata.tokenEndpoint)
+        issued[state] = flow
+        return flow
+    }
+    /// Account deletion's fresh sign-in (atum-platform
+    /// `spec/account-deletion/d1-native-profile.md`, P1): the bearer's own
+    /// client, `openid` only, the server-issued one-use nonce and
+    /// `prompt=login`, presented in an ephemeral browser by the caller.
+    public func beginReauthentication(clientID: String, nonce: String, metadata: MASMetadata) throws -> OIDCFlow {
+        guard clientID.range(of: "\\A[0-9A-HJKMNP-TV-Z]{26}\\z", options: .regularExpression) != nil,
+              nonce.range(of: "\\A[A-Za-z0-9_-]{43}\\z", options: .regularExpression) != nil else {
+            throw OIDCFailure.invalidConfiguration
+        }
+        let state = try Self.random(), verifier = try Self.random()
+        var url = URLComponents(url: metadata.authorizationEndpoint, resolvingAgainstBaseURL: false)!
+        url.queryItems = [URLQueryItem(name: "response_type", value: "code"), .init(name: "client_id", value: clientID),
+            .init(name: "redirect_uri", value: MASPublicClients.callback.absoluteString), .init(name: "scope", value: "openid"),
+            .init(name: "state", value: state), .init(name: "nonce", value: nonce), .init(name: "prompt", value: "login"),
+            .init(name: "code_challenge_method", value: "S256"), .init(name: "code_challenge", value: Self.challenge(verifier))]
+        guard let authorizationURL = url.url, issued[state] == nil else { throw OIDCFailure.randomUnavailable }
+        let flow = OIDCFlow(kind: .reauthentication, clientID: clientID, issuer: metadata.issuer, state: state, nonce: nonce,
                             verifier: verifier, authorizationURL: authorizationURL, tokenEndpoint: metadata.tokenEndpoint)
         issued[state] = flow
         return flow

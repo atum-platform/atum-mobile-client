@@ -25,6 +25,19 @@ final class HostAgentDeskTests: XCTestCase {
         XCTAssertThrowsError(try schedule([job("a", "sleeping")]))
     }
 
+    /// Desktop's schema admits `remaining` and `globallyPaused` (optional):
+    /// a truncated read says how many routines it left out, or nothing.
+    func testATruncatedScheduleCarriesWhatTheHostLeftOut() throws {
+        let counted = try HostAgentDesk.schedule(Data(#"{"read":"schedule","observedAt":1,"truncated":true,"remaining":3,"globallyPaused":false,"jobs":[]}"#.utf8))
+        XCTAssertTrue(counted.truncated)
+        XCTAssertEqual(counted.remaining, 3)
+        let uncounted = try HostAgentDesk.schedule(Data(#"{"read":"schedule","observedAt":1,"truncated":true,"jobs":[]}"#.utf8))
+        XCTAssertNil(uncounted.remaining)
+        XCTAssertThrowsError(try HostAgentDesk.schedule(Data(#"{"read":"schedule","observedAt":1,"truncated":true,"remaining":-1,"jobs":[]}"#.utf8)))
+        XCTAssertThrowsError(try HostAgentDesk.schedule(Data(#"{"read":"schedule","observedAt":1,"truncated":true,"remaining":null,"jobs":[]}"#.utf8)))
+        XCTAssertThrowsError(try HostAgentDesk.schedule(Data(#"{"read":"schedule","observedAt":1,"truncated":false,"globallyPaused":"no","jobs":[]}"#.utf8)))
+    }
+
     func testAMalformedPausedReasonCostsOnlyThatReason() throws {
         let long = String(repeating: "x", count: 161)
         let read = try schedule([job("a", "paused", reason: long), job("b", "paused", reason: "  ")])

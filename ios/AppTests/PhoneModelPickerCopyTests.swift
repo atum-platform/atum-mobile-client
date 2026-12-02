@@ -11,7 +11,7 @@ final class PhoneModelPickerCopyTests: XCTestCase {
     /// The arguments the view passes with each key.
     private func arguments(for key: PhonePickerCopyKey) -> [AtumCopy.Argument] {
         switch key {
-        case .planAccount, .filterWith, .modelCountOne, .modelCountOther: [.text("X")]
+        case .planAccount, .filterWith, .modelCountOne, .modelCountOther, .machineOn, .machineOff: [.text("X")]
         case .planUnavailableNoMac: [.text("ChatGPT")]
         case .planUnavailableReconnect: [.text("OpenCode Go")]
         case .relayChipGreyedConnect, .relayChipGreyedUnavailable, .fallbackWhyOffline, .fallbackWhyLimit,
@@ -157,6 +157,30 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         XCTAssertEqual(copy.unavailable(.loading), try design.copy.text(loadingKey, locale: design.locale))
         XCTAssertEqual(copy.unavailable(.failed), try design.copy.text(failedKey, locale: design.locale))
         XCTAssertEqual(copy.unavailable(.signedOut), try design.copy.text(signedOutKey, locale: design.locale))
+    }
+
+    /// The plan cues come from the pin, in the desktop's words, in every
+    /// locale (wave 4 catch-up: `model-picker-copy.ts`).
+    func testThePlanCuesAreTheDesktopsPinnedWords() throws {
+        let pin = try AtumCopy()
+        let cues: [PhonePickerCopyKey] = [.chatgptSignedOut, .signInAgain, .modelSources, .macsOff,
+                                          .machineOn, .machineOff, .aMac]
+        XCTAssertTrue(Set(PhoneModelPickerPendingCopy.keys).isDisjoint(with: cues), "a cue is never a stand-in")
+        for locale in pin.locales {
+            for key in cues {
+                let value = try pin.text(key.rawValue, locale: locale, arguments: arguments(for: key))
+                XCTAssertFalse(value.isEmpty, "\(locale) \(key)")
+                XCTAssertFalse(value.contains("%"), "\(locale) \(key): \(value)")
+            }
+        }
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.chatgptSignedOut.rawValue, locale: "en"),
+                       "ChatGPT needs you to sign in again.")
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.macsOff.rawValue, locale: "vi"), "Các máy Mac của bạn đang tắt")
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.machineOn.rawValue, locale: "en",
+                                    arguments: [.text("MacBook Air")]), "MacBook Air is on")
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.machineOff.rawValue, locale: "vi",
+                                    arguments: [.text("Mac mini")]), "Mac mini đang tắt")
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.modelSources.rawValue, locale: "en"), "Model families")
     }
 
     @MainActor

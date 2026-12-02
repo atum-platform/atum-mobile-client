@@ -489,7 +489,8 @@ import XCTest
                         ListingHireCopy.nameRefused, ListingHireCopy.limitRefused, ListingHireCopy.accountRefused,
                         ListingHireCopy.back, ListingHireCopy.retry, ListingHireCopy.done,
                         ListingHireCopy.purchasesClosed, ListingHireCopy.newAssistant,
-                        "src.matrix.roster-create-copy.copies.createAssistant"] {
+                        "src.matrix.roster-create-copy.copies.createAssistant",
+                        "src.matrix.roster-create-copy.copies.makeYourOwn"] {
                 XCTAssertFalse(try copy.text(key, locale: locale, arguments: []).isEmpty, key)
             }
             for key in [ListingHireCopy.price, ListingHireCopy.hiring, ListingHireCopy.hired, ListingHireCopy.failed,

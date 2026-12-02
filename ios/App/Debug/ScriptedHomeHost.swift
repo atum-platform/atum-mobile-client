@@ -969,7 +969,11 @@ struct ScriptedHomeHost: View {
                               locale: catalog.locales.contains(locale) ? locale : "en")
         }
         let apps = catalog(roster.apps)
-        let input = LiveRosterRows.Input(agents: defaultAgents(), apps: apps, rooms: rooms,
+        // The capture roster only provisions Atum. Agents with no room would
+        // otherwise appear as pending rows through the normal roster policy.
+        let appStoreCapture = ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedAppStoreFlag)
+        let agents = appStoreCapture ? defaultAgents().filter(\.isDefault) : defaultAgents()
+        let input = LiveRosterRows.Input(agents: agents, apps: apps, rooms: rooms,
                                          invites: invites, pointers: roster.pointers,
                                          hiddenRooms: hiddenRooms,
                                          // Scripted fixtures have no account data; this is

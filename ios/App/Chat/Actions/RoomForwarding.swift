@@ -25,13 +25,16 @@ final class RoomForwarding {
     private let session: LiveMatrixSession
     private let scope: (LiveMatrixRoomRow, Bool) -> ForwardRoomScope
     private let isCurrent: () -> Bool
+    /// REL-B2 at delivery: the consent fence with the SDK membership proof.
+    private let admits: (String) async -> Bool
     private var inFlight = Set<String>()
     private var receipts = [String: Receipt]()
     private var unconfirmed = Set<String>()
 
     init(source: Room, eventID: String, timeline: Timeline, preview: ForwardContent,
          session: LiveMatrixSession, scope: @escaping (LiveMatrixRoomRow, Bool) -> ForwardRoomScope,
-         isCurrent: @escaping () -> Bool) {
+         isCurrent: @escaping () -> Bool, admits: @escaping (String) async -> Bool = { _ in true }) {
+        self.admits = admits
         self.source = source
         self.eventID = eventID
         self.timeline = timeline
@@ -113,6 +116,10 @@ final class RoomForwarding {
             guard latest == current else { throw ForwardFailure.sourceChanged }
             let (sourceEncryptedNow, destinationEncryptedNow) = try await validate(destination: destination)
             guard !sourceEncryptedNow, destinationEncryptedNow else { throw ForwardFailure.forbidden }
+            // R19 consent round 2 (F2): the fence admitted this room (in
+            // `validate`), so wake its queue if a session wake left it asleep.
+            // `destination.timeline()` above registered the queue.
+            if !destination.isSendQueueEnabled() { destination.enableSendQueue(enable: true) }
             let parameters = UploadParameters(
                 source: .file(filename: path), caption: current.filename == nil ? nil : current.body,
                 formattedCaption: current.formattedBody.map { FormattedBody(format: .html, body: $0) },
@@ -191,6 +198,9 @@ final class RoomForwarding {
               destination.membership() == .joined, destination.successorRoom() == nil,
               destination.encryptionState() != .encrypted || destinationEncrypted
         else { throw ForwardFailure.forbidden }
+        // REL-B2: the picker's consent check may be older than the room's
+        // members; recheck with proven members right before the send.
+        guard await admits(destination.id()) else { throw ForwardFailure.forbidden }
         try checkSession()
         return (sourceEncrypted, destinationEncrypted)
     }
@@ -240,11 +250,19 @@ extension LiveAppModel {
                                   self?.forwardScope(row, destination: destination) ?? .unavailable
                               }, isCurrent: { [weak self, weak session] in
                                   session != nil && self?.liveMatrix === session && stillCurrent()
+                              }, admits: { [weak self] roomID in
+                                  await self?.aiConsentAdmitsDispatch(roomID: roomID) ?? false
                               })
     }
 
     private func forwardScope(_ row: LiveMatrixRoomRow, destination: Bool) -> ForwardRoomScope {
         guard row.hasCreateState, row.legacyAppBotMove == nil else { return .unavailable }
+        // REL-B4/B2 finalize (b): no forwarding into any room an assistant
+        // reads (a group or team room with an assistant member) until Allow.
+        if destination, !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent),
+           aiConsentGatesRoom(roomID: row.roomID) {
+            return .unavailable
+        }
         switch companyWorkspace.roomClassification(row.roomID) {
         case .company(let claim):
             if destination {

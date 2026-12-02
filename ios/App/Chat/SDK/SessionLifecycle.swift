@@ -15,6 +15,14 @@ import SwiftUI
 // failure, and never while the session is not current (an expired 300 s
 // token would only park the request again; the keep-alive renews first).
 
+/// R19 consent round 2 (F2): which room queues a wake may resume. `all`
+/// only on an Allow a server read confirmed just now; otherwise the rooms
+/// proven to reach no assistant (`AIProviderConsentPolicy.wakesSendQueue`).
+enum SendQueueWakeScope: Equatable {
+    case all
+    case rooms(Set<String>)
+}
+
 /// What the chat UI reads.
 @MainActor
 protocol SessionLifecycleControlling: AnyObject {
@@ -69,6 +77,16 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private var backgroundTrip: UInt64 = 0
     @ObservationIgnored private var sdkTail: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    /// F2: the app's consent fence for queue wakes. `readsServer` asks for a
+    /// fresh read of the account's answer (wakes and answer changes); a
+    /// members or roster change re-evaluates without one.
+    @ObservationIgnored private let sendQueueWakeScope: @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope
+    /// The scope the last wake applied; nil before the first wake.
+    @ObservationIgnored private var lastWake: SendQueueWakeScope?
+    /// Rooms whose SDK queue the last admitted-only wake registered (a
+    /// room's synchronous queue call must never meet a cold queue).
+    @ObservationIgnored private var registeredQueueRoomIDs = Set<String>()
+    @ObservationIgnored private var reevaluationQueued = false
 
     /// - `sessionIsCurrent`: the custody ticket is current and not about to
     ///   expire (the model's `MobileMatrixSessionKeepAlivePolicy` check).
@@ -77,7 +95,9 @@ final class SessionLifecycle: SessionLifecycleControlling {
     init(client: Client, syncService: SyncService,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
          refreshDomainReads: @escaping @MainActor () -> Void,
-         transportChanged: @escaping @MainActor (SessionLifecyclePolicy.SyncState) -> Void) {
+         transportChanged: @escaping @MainActor (SessionLifecyclePolicy.SyncState) -> Void,
+         sendQueueWakeScope: @escaping @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope = { _ in .all }) {
+        self.sendQueueWakeScope = sendQueueWakeScope
         self.client = client
         self.syncService = syncService
         self.sessionIsCurrent = sessionIsCurrent
@@ -181,11 +201,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
                 let service = syncService
                 enqueue { await service.stop() }
             case let .wakeSendQueues(reason):
-                let client = client
-                enqueue {
-                    await client.enableAllSendQueues(enable: true)
-                    LiveFlowLog.sendQueue(.allEnabled, outcome: reason.rawValue, roomID: nil)
-                }
+                wakeSendQueues(reason: reason.rawValue)
             case .beginBackgroundTask:
                 backgroundTrip &+= 1
                 if backgroundTask == nil { backgroundTask = LiveBackgroundAssertion(name: "atum.sync-grace") }
@@ -207,6 +223,98 @@ final class SessionLifecycle: SessionLifecycleControlling {
             case .refreshDomainReads:
                 refreshDomainReads()
             }
+        }
+    }
+
+    /// F2: wakes only what the consent fence admits. A current Allow wakes
+    /// every queue, as before. Otherwise every known room's queue is
+    /// registered and put to sleep (`enableAllSendQueues(false)`, which runs
+    /// in the SDK's runtime), then only rooms proven to reach no assistant
+    /// wake; a message queued in an assistant room before an Off stays
+    /// queued. New sends still wake their room after the fence
+    /// (`SendQueueRules.send`). The consent read runs outside the SDK call
+    /// queue, so `stop()` (sign-out) never waits for it.
+    private func wakeSendQueues(reason: String) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let scope = await self.sendQueueWakeScope(true)
+            guard self.started else { return }
+            self.enqueue { [weak self] in await self?.apply(scope, reason: reason) }
+        }
+    }
+
+    private func apply(_ scope: SendQueueWakeScope, reason: String) async {
+        guard started else { return }
+        switch scope {
+        case .all:
+            await client.enableAllSendQueues(enable: true)
+            registeredQueueRoomIDs = []
+            LiveFlowLog.sendQueue(.allEnabled, outcome: reason, roomID: nil)
+        case let .rooms(admitted):
+            await client.enableAllSendQueues(enable: false)
+            let rooms = client.rooms()
+            registeredQueueRoomIDs = Set(rooms.map { $0.id() })
+            for room in rooms where admitted.contains(room.id()) { room.enableSendQueue(enable: true) }
+            LiveFlowLog.sendQueue(.allEnabled, outcome: reason + "_admitted_only", roomID: nil)
+        }
+        lastWake = scope
+    }
+
+    /// F2: the consent inputs changed, judged without a server read (the
+    /// app reads on its own and reports through `consentAnswerRead`). A
+    /// members or roster change wakes rooms now proven free of assistants;
+    /// `answerChanged` (an Off given here or adopted) also takes an `all`
+    /// back to admitted rooms only. A room that now reaches an assistant
+    /// without Allow goes back to sleep.
+    func reevaluateSendQueues(answerChanged: Bool) {
+        guard started, let previous = lastWake else { return }
+        // Without a fresh read nothing can reach `all`; an `all` stays until
+        // the answer changes or the next wake reads again.
+        if !answerChanged {
+            guard previous != .all, !reevaluationQueued else { return }
+            reevaluationQueued = true
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if !answerChanged { self.reevaluationQueued = false } }
+            guard self.started, self.sessionIsCurrent() else { return }
+            let scope = await self.sendQueueWakeScope(false)
+            guard self.started else { return }
+            self.enqueue { [weak self] in await self?.transition(to: scope) }
+        }
+    }
+
+    /// F2: the app just read the account's server copy. A current Allow
+    /// wakes every queue (the session-start wake may have run before the
+    /// session could read it); anything else takes an `all` back to
+    /// admitted rooms only.
+    func consentAnswerRead(allowed: Bool) {
+        guard started, let previous = lastWake else { return }
+        if allowed {
+            guard previous != .all, sessionIsCurrent() else { return }
+            enqueue { [weak self] in await self?.transition(to: .all) }
+        } else if previous == .all {
+            reevaluateSendQueues(answerChanged: true)
+        }
+    }
+
+    private func transition(to scope: SendQueueWakeScope) async {
+        guard started, let previous = lastWake, scope != previous else { return }
+        switch (previous, scope) {
+        case let (.rooms(old), .rooms(new)):
+            for room in client.rooms() {
+                let id = room.id()
+                guard registeredQueueRoomIDs.contains(id) else { continue }
+                if new.contains(id), !old.contains(id) {
+                    room.enableSendQueue(enable: true)
+                } else if old.contains(id), !new.contains(id) {
+                    room.enableSendQueue(enable: false)
+                }
+            }
+            lastWake = scope
+            LiveFlowLog.sendQueue(.roomEnabled, outcome: "consent_reevaluated", roomID: nil)
+        default:
+            await apply(scope, reason: "consent_changed")
         }
     }
 

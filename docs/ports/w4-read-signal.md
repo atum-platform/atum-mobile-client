@@ -15,7 +15,7 @@ This is a removal inside existing phone code; nothing new was built.
 | `send-state.tsx`: `matrixReceiptTick` and `MatrixReceiptTick` (Sent check with sr-only "Sent", double tick once read) removed | `DeliveryMark.sent` removed from `ios/Sources/AtumChat/Delivery.swift`; `Delivery.marks` no longer marks my newest settled message |
 | `app.tsx`: the bubble corner keeps the time, "edited" and the sending clock only | `ios/App/Chat/Views/DeliveryLine.swift` drops the `.sent` case (check + "Đã gửi"); the line keeps time, "đã sửa", clock, failed mark, Seen faces and Copy |
 | The read state stays announced through the faces' `aria-label` ("Seen"/"Seen by N") | `ChatRowText.delivery` no longer speaks "Đã gửi"; the bubble label and the `delivery.seen` button still say "Đã xem"/"Đã xem · N" |
-| `chat-copy.ts`: `sent` kept for the forward dialog's button, commented as never a receipt | `ChatCopyKey.sent` kept with the same comment; the phone has no forward dialog using it yet. No copy repin |
+| `chat-copy.ts`: `sent` kept for the forward dialog's button, commented as never a receipt | `ChatCopyKey.sent` was kept at first, then deleted in READ1 (2026-12-01): nothing on the phone uses it, and the forward picker shows a check glyph, not the word. No copy repin |
 
 `ChatDelivery.sent(eventID:)` (the item's server state) is unchanged: it still
 settles a send, ends the clock and carries the event ID.
@@ -40,11 +40,20 @@ draws no line, and in a bubble run draws just its time.
 - `S1MatrixUITests.testSendThenSeen`: sending, unread and seen screenshots per
   cell, asserting no "Đã gửi"/"Sent" in the bubble label.
 
-## Known difference
+## Known difference (resolved)
 
-Desktop draws the time inside the bubble's corner (#82); the phone keeps it on
-the quiet line under the bubble. That predates #89 and is out of this scope;
-the read signal itself (faces only, no ticks) now matches.
+Desktop draws the time inside the bubble's corner (#82). The phone first kept
+it on the quiet line under the bubble; Polish P7 (2026-11-28, `BubbleMeta`)
+moved it into the corner, so the line now holds only the failed mark and the
+readers' faces.
+
+## READ1 follow-up (2026-12-01)
+
+Lane READ1 re-audited the port against desktop as rendered. See
+`docs/plans/read1-one-read-signal.md`. One live difference was fixed: a
+person's or an app's chat spoke "Đã xem" in the bubble's label while its faces
+said "Đã xem · 1" (desktop says "Seen by N" everywhere but an assistant's
+chat). `ProjectionOptions.marksSentAndSeen` is now `marksSeen`.
 
 ## Verification
 

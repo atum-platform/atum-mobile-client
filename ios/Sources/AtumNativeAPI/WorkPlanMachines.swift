@@ -8,6 +8,14 @@ public struct WorkPlanMachine: Equatable, Sendable {
     public let name: String?
     public let online: Bool
     public let models: Set<String>?
+
+    public init(id: NativeID, plan: AccountPlan, name: String?, online: Bool, models: Set<String>?) {
+        self.id = id
+        self.plan = plan
+        self.name = name
+        self.online = online
+        self.models = models
+    }
 }
 
 struct WorkPlanMachinesReadRequest: Encodable {
@@ -16,7 +24,8 @@ struct WorkPlanMachinesReadRequest: Encodable {
 }
 
 /// The subset of the Work subscription read needed to match desktop's relay
-/// projection. The remaining fields describe owner consent and never leave the wire.
+/// projection and its Settings "in use" line. The remaining consent fields
+/// (named assistants, scheduled use) never leave the wire.
 struct WorkPlanMachinesSnapshot: Decodable {
     struct Consent: Decodable {
         enum State: String, Decodable { case on, off }
@@ -40,6 +49,14 @@ struct WorkPlanMachinesSnapshot: Decodable {
     let consent: Consent
     let facts: [Fact]
 
+    /// Desktop `usePlansInUse`: the owner's account consent for this plan is on.
+    func consentOn(for plan: AccountPlan) throws -> Bool {
+        guard consent.provider == plan, facts.allSatisfy({ $0.provider == plan }) else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return consent.state == .on
+    }
+
     func machines(for plan: AccountPlan, now: Date) throws -> [WorkPlanMachine] {
         guard consent.provider == plan, consent.devices.count <= 32, facts.count <= 64,
               facts.allSatisfy({ $0.provider == plan }),
@@ -56,4 +73,19 @@ struct WorkPlanMachinesSnapshot: Decodable {
                                    models: fact.models.map { Set($0.map(\.id)) })
         }
     }
+}
+
+/// Settings › Connections › AI plans' Stop using (desktop `revokePlanConsent`,
+/// gate 4b-2): the owner's account consent for one plan, revoked on every Mac.
+struct WorkPlanConsentRevokeRequest: Encodable {
+    let operation = "work_consent_revoke"
+    let provider: String
+}
+
+/// The `work.consent.record` reply to a revoke. Only an `off` record for the
+/// plan that was named counts as revoked.
+struct WorkPlanConsentRecord: Decodable {
+    enum State: String, Decodable { case on, off }
+    let provider: AccountPlan
+    let state: State
 }

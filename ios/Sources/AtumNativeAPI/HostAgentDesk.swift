@@ -129,20 +129,28 @@ public enum HostAgentDesk {
     public struct Schedule: Decodable, Equatable, Sendable {
         public var jobs: [Job]
         public let truncated: Bool
+        /// How many routines the host left out, when it says
+        /// (desktop `MatrixHostDeskScheduleSchema.remaining`, optional).
+        public let remaining: Int64?
 
-        public init(jobs: [Job], truncated: Bool = false) {
+        public init(jobs: [Job], truncated: Bool = false, remaining: Int64? = nil) {
             self.jobs = jobs
             self.truncated = truncated
+            self.remaining = remaining
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["read", "observedAt", "jobs", "truncated"])
+            // Desktop's strict schema also admits optional `remaining` and
+            // `globallyPaused`; a host that sends them must still read.
+            try c.closed(["read", "observedAt", "jobs", "truncated", "remaining", "globallyPaused"])
             guard try c.value("read", as: String.self) == "schedule" else { throw ContractViolation.invalidValue }
             _ = try c.integer("observedAt")
             jobs = try c.value("jobs")
             guard jobs.count <= 32 else { throw ContractViolation.invalidValue }
             truncated = try c.value("truncated")
+            remaining = c.contains(Field("remaining")) ? try c.integer("remaining") : nil
+            _ = try c.optional("globallyPaused", as: Bool.self)
         }
     }
 

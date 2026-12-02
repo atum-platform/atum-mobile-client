@@ -132,6 +132,12 @@
       ]
     },
     {
+      "source": "apps/desktop/src/matrix/app-bots/panel-copy.ts",
+      "tables": [
+        "panelCopy"
+      ]
+    },
+    {
       "source": "apps/desktop/src/matrix/app-copy.ts",
       "tables": [
         "matrixAppCopy"
@@ -376,9 +382,9 @@
       ]
     },
     {
-      "source": "apps/desktop/src/matrix/starter-copy.ts",
+      "source": "apps/desktop/src/matrix/store/discover-copy.ts",
       "tables": [
-        "copy"
+        "copies"
       ]
     },
     {

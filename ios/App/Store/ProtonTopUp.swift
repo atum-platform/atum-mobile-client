@@ -40,7 +40,7 @@ struct ProtonTopUpSheetHost: ViewModifier {
     @Environment(\.protonTopUp) private var context
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented) {
+        content.atumSheet(isPresented: $isPresented) {
             if let context {
                 ProtonTopUpSheet(design: design, context: context, finish: finish, onFinished: onFinished)
             }
@@ -74,7 +74,7 @@ struct ProtonTopUpEntry<Content: View>: View {
     var body: some View {
         if let context {
             content { presented = true }
-                .sheet(isPresented: $presented) {
+                .atumSheet(isPresented: $presented) {
                     ProtonTopUpSheet(design: design, context: context, finish: finish,
                                      onFinished: onFinished)
                 }

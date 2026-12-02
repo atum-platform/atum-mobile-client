@@ -28,7 +28,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testChipAndPickerNameTheWorkModelAndAPickWritesOnlyWork() {
-        let app = launch()
+        let app = launchPicker()
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
@@ -65,7 +65,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testAnExplicitCloudPickIsTheOnlyWriteThatClearsWork() {
-        let app = launch()
+        let app = launchPicker()
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
@@ -88,7 +88,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testCardModelRowNamesTheWorkModelWithoutWriting() {
-        let app = launch()
+        let app = launchPicker()
         let title = element(app, "chat.title")
         XCTAssertTrue(title.waitForExistence(timeout: 15)); title.tap()
         let model = app.buttons.matching(identifier: "assistant.card.model").firstMatch
@@ -104,17 +104,45 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         keepScreenshot("card-picker-\(tag)", of: app)
     }
 
+    /// W4-UI-A plan cues (desktop `bf9d4732`): each Work row names its Macs
+    /// for VoiceOver, and a model whose Macs are all off says "Your Macs are
+    /// off" and cannot be staged. Synthetic Macs (`macs-mixed`): the MacBook
+    /// Air is on and lists Sonnet; the Mac mini is off and alone lists Opus.
+    @MainActor
+    func testWorkRowsNameTheirMacsAndAModelWithEveryMacOffWaits() {
+        let app = launchPicker(language: "en", saved: "none", pickerReads: "macs-mixed")
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        let sonnetRow = reveal(app, sonnet)
+        XCTAssertTrue(waitFor(10) { sonnetRow.label.contains("MacBook Air is on") }, "sonnet: \(sonnetRow.label)")
+        XCTAssertTrue(sonnetRow.isEnabled)
+        let opusRow = reveal(app, opus)
+        XCTAssertTrue(waitFor(10) { opusRow.label.contains("Your Macs are off") }, "opus: \(opusRow.label)")
+        XCTAssertTrue(opusRow.label.contains("Mac mini is off"), "opus: \(opusRow.label)")
+        XCTAssertFalse(opusRow.isEnabled, "a model whose Macs are all off cannot be chosen")
+        keepScreenshot("picker-work-macs-\(tag)", of: app)
+        XCTAssertTrue(writes().isEmpty, "opening the picker wrote: \(writes())")
+    }
+
     // MARK: Helpers
 
+    /// Not named `launch`: with every parameter defaulted, `launch()` is
+    /// ambiguous with `AtumUITestCase.launch(_ scenario: = nil)`, and Swift
+    /// picked the base one (no scenario, no scripted work) once W4-UI-A gave
+    /// this helper defaults, so three tests ran the live app (r19 hosted).
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launchPicker(language: String = "vi", saved: String = "claude:claude-opus-5-5",
+                              pickerReads: String? = nil) -> XCUIApplication {
         let size = ProcessInfo.processInfo.environment["ATUM_PICKER_AX"] == "1"
             ? "UICTContentSizeCategoryAccessibilityXL" : "UICTContentSizeCategoryL"
         let app = XCUIApplication()
         app.launchArguments = AtumLaunchArguments.arguments(scenario: .chatEmpty)
-            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN", "-UIPreferredContentSizeCategoryName", size]
+            + ["-AppleLanguages", "(\(language))", "-AppleLocale", language == "vi" ? "vi_VN" : "en_US",
+               "-UIPreferredContentSizeCategoryName", size]
             + ["-AtumScriptedSubscriptions", "ready", "-AtumScriptedConnections", "work",
-               "-AtumScriptedWork", "claude:claude-opus-5-5"]
+               "-AtumScriptedWork", saved]
+            + (pickerReads.map { ["-AtumScriptedPickerReads", $0] } ?? [])
             + probeArguments
         app.launch()
         return app

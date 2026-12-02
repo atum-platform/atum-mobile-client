@@ -19,6 +19,9 @@ import UIKit
 /// `-AtumScriptedConnectionGlyph` shows B30's glyph, as when sync is offline
 /// (no sync runs here); the live root sets it from the session's lifecycle.
 struct ScriptedChatHost: View {
+    private static let appStoreCapture = ProcessInfo.processInfo.arguments
+        .contains(AtumLaunchArguments.scriptedAppStoreFlag)
+
     let script: ScriptedScript
 
     @State private var store: LiveConversationStore
@@ -29,6 +32,20 @@ struct ScriptedChatHost: View {
     /// without Allow, so an assistant chat shows the question for the composer.
     @State private var scriptedAIConsentAllowed = !ProcessInfo.processInfo.arguments
         .contains(AtumLaunchArguments.scriptedAIConsentDeclinedFlag)
+
+    /// REL-B4/B2 finalize: whether an assistant reads the scripted room, by
+    /// the live rule (`AIProviderConsentPolicy.roomReachesAssistant`). An
+    /// assistant chat always; a group only with `-AtumScriptedAssistantMember`.
+    private var scriptedRoomReachesAssistant: Bool {
+        var context = script.context
+        var members = context.agentUserIDs.union([context.ownUserID])
+        if ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedAssistantMemberFlag) {
+            let agent = "@scripted-assistant:atum.invalid"
+            context.knownAgentUserIDs = (context.knownAgentUserIDs ?? context.agentUserIDs).union([agent])
+            members.insert(agent)
+        }
+        return AIProviderConsentPolicy.roomReachesAssistant(context, memberUserIDs: members)
+    }
     /// S3: the scripted room's notification mode (inherited All at first).
     @State private var scriptedNotifications = ScriptedRoomNotifications()
     @State private var infoLowPriority = false
@@ -90,7 +107,16 @@ struct ScriptedChatHost: View {
         _scriptedModelDestinations = State(initialValue: Self.subscriptionDemo == nil
             ? Self.modelDestinations() : Self.subscriptionDestinations())
         _scriptedPresentation = State(initialValue: Self.presentation())
-        _scriptedRoutines = State(initialValue: Self.routines())
+        if Self.appStoreCapture {
+            let routine = Self.routine(
+                title: AssistantRoutinePolishCopy.text(.routineSuggestBrief, locale: design.locale),
+                instruction: AssistantRoutinePolishCopy.text(.routineSuggestBriefInstruction, locale: design.locale),
+                timezone: TimeZone.current.identifier
+            )
+            _scriptedRoutines = State(initialValue: Self.routines(rows: [routine]))
+        } else {
+            _scriptedRoutines = State(initialValue: Self.routines())
+        }
         let joining = script.name == ScriptedScenario.botMoonRoomJoin.rawValue
             || script.name == ScriptedScenario.botMoonRoomJoinFails.rawValue
         _scriptedOpeningPhase = State(initialValue: joining ? .joining : nil)
@@ -474,7 +500,9 @@ struct ScriptedChatHost: View {
                             agentScreen: ScriptedAgentScreen.entry(scenario: script.name),
                             headerSeed: headerSeed,
                             // REL-B2 (`-AtumScriptedAIConsentDeclined`): Allow is logged to `ai-consent.txt`.
-                            aiConsentAllow: scriptedAIConsentAllowed ? nil : {
+                            // REL-B4/B2 finalize: the same room rule as the live app
+                            // (`-AtumScriptedAssistantMember` puts an assistant in a group).
+                            aiConsentAllow: scriptedAIConsentAllowed || !scriptedRoomReachesAssistant ? nil : {
                                 scriptedAIConsentAllowed = true
                                 UITestProbe.append("allowed", to: "ai-consent.txt")
                             }
@@ -614,7 +642,8 @@ struct ScriptedChatHost: View {
             accentHex: fallback,
             verification: .official,
             purchaseRouteID: "purchase",
-            setupComplete: false
+            setupComplete: Self.appStoreCapture,
+            composerActions: ScriptedAppPanel.composerActions(locale: design.locale)
         )
     }
 
@@ -701,14 +730,15 @@ struct ScriptedChatHost: View {
                                    isAssistant: false, isCurrentUser: true)]
         }
         guard script.context.kind == .group else { return [] }
-        let userIDs = [ScriptedCast.me, ScriptedCast.huy, ScriptedCast.lan, ScriptedCast.quan]
+        let userIDs = [ScriptedCast.me, ScriptedCast.huy] + (Self.appStoreCapture
+            ? [ScriptedCast.hoa, ScriptedCast.atum] : [ScriptedCast.lan, ScriptedCast.quan])
         return userIDs.map { userID in
             ChatInfoMember(userID: userID,
                            name: userID == ScriptedCast.me
                                ? "Minh"
                                : script.names[userID] ?? userID,
                            matrixAvatarURI: Self.scriptedPhotoURI(userID),
-                           isAssistant: false,
+                           isAssistant: script.context.agentUserIDs.contains(userID),
                            isCurrentUser: userID == ScriptedCast.me)
         }
     }
@@ -873,7 +903,7 @@ struct ScriptedChatHost: View {
             ),
             save: { (_: ManagedModelDestinationSnapshot, source: ManagedModelDestinationSource, model: String,
                      effort: ManagedModelEffort, _: NativeID,
-                     _: ChatGPTTrainingConsent?, isSelectionCurrent: @escaping @MainActor () -> Bool)
+                     _: ChatGPTTrainingConsent?, isSelectionCurrent: @escaping NativeDispatchGate)
                 -> AssistantModelDestinationSaveResult in
                 guard isSelectionCurrent() else { return .cancelled }
                 let next = Self.subscriptionDestinations(
@@ -968,7 +998,25 @@ struct ScriptedChatHost: View {
                 UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)",
                                    to: "model-choice.txt")
                 return .saved(ScriptedChatHost.scriptedWork)
+            },
+            readMachines: { plan, isCurrent in
+                guard isCurrent() else { throw ScriptedReadFailure() }
+                return Self.scriptedWorkMachines(plan)
             })
+    }
+
+    /// `-AtumScriptedPickerReads macs-mixed` (W4-UI-A plan cues): the Claude
+    /// plan's Macs, synthetic. The MacBook Air is on and lists Sonnet; the
+    /// Mac mini is off and alone lists Opus, so Opus waits with "Your Macs
+    /// are off". Without the flag no Mac is known and every row is choosable.
+    private static func scriptedWorkMachines(_ plan: AccountPlan) -> [WorkPlanMachine] {
+        guard pickerReads.contains("macs-mixed"), plan == .claude else { return [] }
+        return [
+            WorkPlanMachine(id: try! NativeID("33333333-3333-4333-8333-33333333abcd"), plan: .claude,
+                            name: "MacBook Air", online: true, models: ["claude-sonnet-5-5"]),
+            WorkPlanMachine(id: try! NativeID("44444444-4444-4444-8444-44444444abcd"), plan: .claude,
+                            name: "Mac mini", online: false, models: ["claude-opus-5-5"]),
+        ]
     }
 
     private static let scriptedClaudeModels = [

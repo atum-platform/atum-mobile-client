@@ -43,6 +43,13 @@ enum Motion: CaseIterable, Sendable {
         .linear(duration: max(0, duration))
     }
 
+    /// The chat companion's fall when a carry ends (PET-DRAG): an ease-in
+    /// over her lift's fall time (`PetCarry.fallSeconds`), so the curve is not
+    /// a token. Never used under Reduce Motion: she lands in place then.
+    static func fall(duration: TimeInterval) -> Animation {
+        .easeIn(duration: max(0, duration))
+    }
+
     /// The transition to pair with a token: `base`, or a plain fade under Reduce Motion.
     static func transition(_ base: AnyTransition, reduceMotion: Bool) -> AnyTransition {
         reduceMotion ? .opacity : base

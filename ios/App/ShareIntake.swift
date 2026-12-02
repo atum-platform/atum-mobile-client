@@ -14,6 +14,9 @@ final class ShareIntake {
         let directory: ShareDirectory
         let session: LiveMatrixSession
         let canSend: (String) -> Bool
+        /// REL-B2 at delivery: the consent fence with the SDK membership
+        /// proof (`LiveAppModel.aiConsentAdmitsDispatch`).
+        let admits: (String) async -> Bool
     }
 
     private let drainer = ShareQueueDrainer()
@@ -32,13 +35,14 @@ final class ShareIntake {
         }
     }
 
-    func update(_ input: Input?, session: LiveMatrixSession?, canSend: @escaping (String) -> Bool) {
+    func update(_ input: Input?, session: LiveMatrixSession?, canSend: @escaping (String) -> Bool,
+                admits: @escaping (String) async -> Bool = { _ in true }) {
         guard let input, let session, input.sessionID == ObjectIdentifier(session) else {
             scope = nil
             worker?.cancel()
             return
         }
-        scope = Scope(directory: input.directory, session: session, canSend: canSend)
+        scope = Scope(directory: input.directory, session: session, canSend: canSend, admits: admits)
         resume()
     }
 
@@ -78,7 +82,8 @@ final class ShareIntake {
                 queue: queue, account: account,
                 prepare: { job, target in
                     try await delivery.prepare(job: job, delivery: target, queue: queue, session: scope.session,
-                                               eligible: { self.canSend(target.roomID, scope: scope) })
+                                               eligible: { self.canSend(target.roomID, scope: scope) },
+                                               admits: { await scope.admits(target.roomID) })
                 },
                 send: { job, target in
                     try await delivery.send(job: job, delivery: target, session: scope.session,

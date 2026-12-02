@@ -1,3 +1,4 @@
+import AtumChat
 import AtumNativeAPI
 import XCTest
 @testable import AtumMobile
@@ -62,6 +63,74 @@ final class AppSidePanelStateTests: XCTestCase {
         }
     }
 
+    /// The app chat's `+` (desktop `useAppBotComposerActions`): every composer
+    /// route but the chat itself and commerce, labelled in the app's language;
+    /// a setup still pending keeps them (the tap leads into setup).
+    func testComposerActionsComeFromTheManifestInTheAppsLanguage() throws {
+        let version = "00000000-0000-4000-8000-f1d11edf5c5c"
+        func route(_ id: String, _ en: String, _ vi: String, _ icon: String,
+                   _ placements: String, session: String = "required") -> String {
+            #"{"id":"\#(id)","label":{"vi":"\#(vi)","en":"\#(en)"},"icon":"\#(icon)","path":"/\#(id)","placements":\#(placements),"session":"\#(session)"}"#
+        }
+        let routes = [route("chat", "Chat", "Trò chuyện", "message", #"["menu","composer"]"#),
+                      route("readings", "Readings", "Luận Giải", "book-2", #"["menu","composer"]"#),
+                      route("library", "Library", "Thư viện", "books", #"["menu"]"#),
+                      route("about", "About", "Giới thiệu", "info", #"["composer"]"#, session: "none"),
+                      route("top-up", "Top up", "Nạp tin nhắn", "coin", #"["composer"]"#)]
+        let workspace = try NativeAPI.decode(AppWorkspaceSnapshot.self, from: Data("""
+        {"profile":"atum.app-workspace/1","descriptor":{"app":"moon","app_version_id":"\(version)"},
+         "manifest":{"profile":"atum.remote-app-manifest/1","app":{"slug":"moon","app_version_id":"\(version)"},
+          "launch":{"profile":"atum.app-launch/1","path":"/atum/launch"},"routes":[\(routes.joined(separator: ","))]},
+         "web_origin":"https://moon.atumplatform.com","network_origins":[]}
+        """.utf8))
+        func moon(consent: String) throws -> AppDescriptor {
+            let device = #"{"device_id":"MOON.1","ed25519":"\#(String(repeating: "A", count: 43))","curve25519":"\#(String(repeating: "B", count: 43))"}"#
+            return try NativeAPI.decode(AppCatalogResponse.self, from: Data("""
+            {"profile":"\(AppCatalogResponse.profile)","apps":[{
+             "app":"moon","app_id":"00000000-0000-4000-8000-00000000a001","app_version_id":"\(version)",
+             "name":{"vi":"Moon","en":"Moon"},"subtitle":null,"description":null,"icon":null,"accent":null,
+             "affiliation":"first_party","verified":true,"verification":"official","availability":"available",
+             "roster_default":true,"roster_order":0,"supported_modes":["direct"],
+             "matrix_room_context":"addressed_only","has_surface":true,
+             "link":{"mode":"external_account","state":"linked"},
+             "bot":{"v":1,"user_id":"@app-moon:atumplatform.com","handle":"moon_bot","display_name":"Moon",
+              "avatar":{"url":"https://moon.atumplatform.com/a.png","sha256":"\(String(repeating: "a", count: 64))"},
+              "device_generation":1,"device":\(device),"state":"active","groups":true,"consent":"\(consent)",
+              "disclosure_version":3,"open_route_id":"chat","open_shared_memory":false,
+              "purchase_route_id":"top-up"}}]}
+            """.utf8)).apps[0]
+        }
+
+        let ready = try XCTUnwrap(AppBotPresentation(app: try moon(consent: "accepted"), locale: "vi",
+                                                     workspace: workspace))
+        XCTAssertTrue(ready.setupComplete)
+        XCTAssertEqual(ready.composerActions.map(\.routeID), ["readings", "about"])
+        XCTAssertEqual(ready.composerActions.map(\.label), ["Luận Giải", "Giới thiệu"])
+        XCTAssertEqual(ready.composerActions.map(\.icon), ["book-2", "info"])
+        XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "en",
+                                          workspace: workspace)?.composerActions.map(\.label),
+                       ["Readings", "About"])
+
+        let pending = try XCTUnwrap(AppBotPresentation(app: try moon(consent: "required"), locale: "vi",
+                                                       workspace: workspace))
+        XCTAssertFalse(pending.setupComplete)
+        XCTAssertEqual(pending.composerActions.map(\.routeID), ["readings", "about"])
+        // No manifest yet: no `+` until the read lands.
+        XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "vi")?.composerActions, [])
+    }
+
+    /// The scripted Moon chat lists the fixture's composer routes only under
+    /// `-AtumScriptedAppPanel`; Top up never shows.
+    func testScriptedMoonComposerActions() {
+        let flag = AtumLaunchArguments.scriptedAppPanelFlag
+        XCTAssertEqual(ScriptedAppPanel.composerActions(locale: "vi", arguments: []), [])
+        XCTAssertEqual(ScriptedAppPanel.composerActions(locale: "vi", arguments: [flag, "pages"]).map(\.label),
+                       ["Luận Giải", "Nhân Duyên"])
+        XCTAssertEqual(ScriptedAppPanel.composerActions(locale: "vi", arguments: [flag, "empty"]), [])
+        XCTAssertEqual(ScriptedAppPanel.composerActions(locale: "vi", arguments: [flag, "failed"]), [])
+        XCTAssertEqual(ScriptedAppPanel.composerActions(locale: "vi", arguments: [flag, "connect"]), [])
+    }
+
     /// Desktop `appSurfaceGlyph`: the curated name itself first, then its legacy alias.
     func testPageGlyphTriesTheNameThenDesktopsAlias() {
         XCTAssertEqual(AppPanelGlyph.candidates("book-open-text"), ["book-open-text"])
@@ -71,22 +140,19 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(AppPanelGlyph.aliases.count, 24)
     }
 
-    /// Every exported key the card and the panel read is in the pinned design
-    /// export; every pending key is not (yet), and its desktop table covers the
-    /// export's five locales.
-    func testCopyKeysAreExportedOrPending() throws {
+    func testCopyKeysAreInThePinnedExport() throws {
         let design = try LiveDesign()
         for key in [AppCardCopy.done, AppCardCopy.appCaption, AppCardCopy.openApp, AppCardCopy.verified,
                     AppCardCopy.menuInfo, AppPanelCopy.connect,
-                    AppPanelCopy.unavailable, AppPanelCopy.retry, AppPanelCopy.loading] {
+                    AppPanelCopy.unavailable, AppPanelCopy.retry, AppPanelCopy.loading,
+                    AppPanelCopy.openIn, AppPanelCopy.noScreens, AppPanelCopy.failed] {
             XCTAssertTrue(design.copy.contains(key), key)
         }
-        for key in [AppPanelCopy.openIn, AppPanelCopy.noScreens, AppPanelCopy.failed] {
-            XCTAssertFalse(design.copy.contains(key), "\(key) is exported now: drop its pending table")
-            XCTAssertEqual(Set(AppPanelPendingCopy.tables[key]?.keys.map { $0 } ?? []),
-                           ["en", "vi", "ja", "zh", "zh-Hant"], key)
+        for locale in design.copy.locales {
+            let label = try design.copy.text(AppPanelCopy.openIn, locale: locale, arguments: [.text("Moon")])
+            XCTAssertTrue(label.contains("Moon"), locale)
         }
-        XCTAssertEqual(AppPanelPendingCopy.tables["src.matrix.app-bots.panel.panelCopy.openIn"]?["en"],
-                       "Open in {0}")
+        XCTAssertEqual(try design.copy.text(AppPanelCopy.openIn, locale: "en", arguments: [.text("Moon")]),
+                       "Open in Moon")
     }
 }

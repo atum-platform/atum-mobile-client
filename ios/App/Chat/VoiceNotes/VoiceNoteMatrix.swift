@@ -36,14 +36,43 @@ extension LiveMatrixSession {
     }
 
     func requireVoiceNotePeopleRoom(_ room: Room, knownNonPeople: Set<String>) async throws {
+        let members = try await provenMemberUserIDs(of: room)
+        guard members.isDisjoint(with: knownNonPeople) else { throw VoiceNoteMatrixError.unavailable }
+    }
+
+    /// The SDK membership proof: a synchronized read of joined and invited
+    /// members that covers the room's whole active count and includes this
+    /// account. Voice notes use it for their people-room check; REL-B2 uses
+    /// it before a send, Share or Forward reaches a room whose cached member
+    /// list was incomplete. Throws when the read cannot prove the list.
+    func provenMemberUserIDs(of room: Room) async throws -> Set<String> {
         let members = try await Self.cachedMembers(from: room, synchronize: true, includeInvited: true)
         try runtime.requireCurrent()
         guard room.membership() == .joined,
               UInt64(members.count) == room.activeMembersCount(),
-              members.contains(where: { $0.userID == room.ownUserId() }),
-              members.allSatisfy({ !knownNonPeople.contains($0.userID) }) else {
+              members.contains(where: { $0.userID == room.ownUserId() }) else {
             throw VoiceNoteMatrixError.unavailable
         }
+        return Set(members.map(\.userID))
+    }
+
+    /// REL-B2: the account's own global account data, read from the
+    /// homeserver rather than the SDK's local store, so an answer another
+    /// device gave since the last sync is seen. Nil when the account has no
+    /// such record (404 M_NOT_FOUND).
+    func serverGlobalAccountData(eventType: String) async throws -> String? {
+        let userID = try runtime.client.userId()
+        guard let user = Self.pathSegment(userID), let type = Self.pathSegment(eventType) else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        let (data, status) = try await authenticatedHomeserverRequest(
+            path: "/_matrix/client/v3/user/\(user)/account_data/\(type)"
+        )
+        if status == 200 { return String(data: data, encoding: .utf8) }
+        guard status == 404, VoiceNoteMatrixErrorResponse.code(in: data) == "M_NOT_FOUND" else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        return nil
     }
 
     func sendVoiceNote(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,

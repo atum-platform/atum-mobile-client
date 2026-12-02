@@ -31,7 +31,7 @@ struct DriveScreen: View {
             .sensoryFeedback(.success, trigger: model.connection) { old, new in
                 old == .connecting && new == .ready
             }
-            .sheet(item: $model.preview, onDismiss: {
+            .atumSheet(item: $model.preview, onDismiss: {
                 model.dismissPreview()
                 DriveShareFile.clear()
             }) { preview in
@@ -55,7 +55,7 @@ struct DriveScreen: View {
                 .ignoresSafeArea(edges: .bottom)
             }
             // Pictures and PDFs: desktop's gallery as a swipeable preview.
-            .sheet(item: $model.gallery, onDismiss: {
+            .atumSheet(item: $model.gallery, onDismiss: {
                 model.dismissGallery()
                 DriveShareFile.clear()
             }) { gallery in
@@ -77,18 +77,15 @@ struct DriveScreen: View {
     }
 }
 
-/// The root header's "…": plain, ink, on Home's 44 pt glass circle.
+/// The root header's "…": plain, ink, on Home's 44 pt glass circle
+/// (`PhoneRootHeaderGlass`).
 private struct DriveRootMenuGlass: ViewModifier {
     let design: LiveDesign
     let enabled: Bool
-    @Environment(\.colorScheme) private var scheme
 
     @ViewBuilder func body(content: Content) -> some View {
         if enabled {
-            content
-                .buttonStyle(.plain)
-                .foregroundStyle(AtumVisualSystem(design: design).color(.ink, scheme: scheme))
-                .modifier(LiveGlass(design: design, radius: 22))
+            content.modifier(PhoneRootHeaderGlass(design: design))
         } else {
             content
         }
@@ -109,7 +106,6 @@ private struct DriveDirectoryView: View {
     /// Desktop keeps Recents' order for the visit only (`sortChoice`).
     @State private var recentsSort = DriveSort.recent
     @State private var query = ""
-    @FocusState private var searchFocused: Bool
     /// Desktop's view and Group By, kept on this iPhone under desktop's keys;
     /// the folder sort is kept too.
     @AppStorage(DriveLayout.storageKey) private var storedLayout = DriveLayout.icons.rawValue
@@ -296,7 +292,7 @@ private struct DriveDirectoryView: View {
     /// the "…" in its 44 pt glass circle.
     private var header: some View {
         PhoneRootHeader(design: design, query: $query, prompt: copy.search, label: copy.search,
-                        identifier: "drive.search", focused: $searchFocused) {
+                        identifier: "drive.search") {
             viewMenu(inBar: false)
         }
     }

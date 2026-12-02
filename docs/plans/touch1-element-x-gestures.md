@@ -175,7 +175,10 @@ covers everything outside the sheet, and any tap on it dismisses the sheet.
 - **Visual tokens.** The sheet uses the Kit's colours, glyphs and words, not
   Compound's. That is the same behaviour in our design language.
 - **Reduce Motion.** Element X scales the bubble regardless. We keep the shadow
-  and skip the scale when Reduce Motion is on.
+  and skip the scale when Reduce Motion is on. *Superseded by TOUCH2
+  (`docs/plans/touch2-element-x.md`, spec M1):* Element X's hold spring turns
+  itself off under Reduce Motion, so the lift and shadow just appear. We now do
+  the same.
 
 ## 7. Verification (1 Dec 2026, worker run)
 

@@ -343,3 +343,11 @@ hosted simulator; the English passes had passed). The Agent desk is not in this 
 (the avatar, Home host and Team Space board changes do not touch `AgentDeskPage`). The wait is
 now 10 s, then a scroll to the row, like the controls below it. Verified with `swiftc -parse`
 only (no Xcode on this Mac). Shards 0 and 3 were still running when this was written.
+
+## R19 merge preparation
+
+Merged public `main` at `184f30ed`.
+
+Keep Board source and UI test project membership alongside R19's App Store capture fixture. Present Board cards with R19's `atumSheet` so the card sheet gets the common soft scroll edge. The original Board branch and Team Space wave 1 share a merge base; Board was independent before the local integration.
+
+The public workflow's Python checks, offline export and copy inventory verification, design lint, and project plist lint passed locally. Full discovery includes tests for private SDK tooling and legacy pins that already fail on public main. App and UI builds still need the hosted macOS lane.

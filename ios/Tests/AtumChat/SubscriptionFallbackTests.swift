@@ -207,7 +207,7 @@ final class SubscriptionFallbackTests: XCTestCase {
 
     func testTheRelayReasonIsDesktopsWorkRelayFallbackReason() {
         let expected: [ChatSubscriptionFallback.Reason: RelayTurnChrome.FallbackReason] = [
-            .offline: .macOff, .timeout: .macOff, .consentOff: .consentOff, .switchOff: .switchOff,
+            .offline: .macOff, .timeout: .macSlow, .consentOff: .consentOff, .switchOff: .switchOff,
             .rateLimited: .limit, .refused: .other, .grantInvalid: .other, .unattended: .other,
         ]
         for reason in ChatSubscriptionFallback.Reason.allCases {

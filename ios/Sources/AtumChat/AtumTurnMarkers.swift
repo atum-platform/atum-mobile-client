@@ -7,11 +7,14 @@ public struct AtumTurnMarkers: Equatable, Sendable {
     public var interim: Bool
     public var progress: ChatProgress?
     public var company: CompanyTurnMarker?
+    public var outcome: ChatTurnStatus?
 
-    public init(interim: Bool = false, progress: ChatProgress? = nil, company: CompanyTurnMarker? = nil) {
+    public init(interim: Bool = false, progress: ChatProgress? = nil, company: CompanyTurnMarker? = nil,
+                outcome: ChatTurnStatus? = nil) {
         self.interim = interim
         self.progress = progress
         self.company = company
+        self.outcome = outcome
     }
 
     /// Use the same mapping for original events and the SDK's replacement view.
@@ -19,6 +22,7 @@ public struct AtumTurnMarkers: Equatable, Sendable {
         item.interim = interim
         item.progress = progress
         item.companyTurn = company
+        item.turnStatus = outcome
     }
 
     /// Legacy result routing belongs to the original message. An edit can
@@ -40,7 +44,15 @@ public struct AtumTurnMarkers: Equatable, Sendable {
             return companyMarkers(envelope, outer: outer, shown: shown, original: original, edited: replacement != nil)
         }
 
-        var markers = AtumTurnMarkers(interim: jsonBool(shown["io.atum.interim"]) == true)
+        let msgtype = shown["msgtype"] as? String
+        let result = shown["io.atum.result"] as? [String: Any]
+        let outcome = msgtype == "m.notice"
+            ? (result?["status"] as? String).flatMap(ChatTurnStatus.init(rawValue:)) : nil
+        var markers = AtumTurnMarkers(
+            interim: msgtype == "m.text" && jsonBool(shown["io.atum.interim"]) == true
+                && shown["io.atum.progress"] == nil && shown["io.atum.result"] == nil,
+            outcome: outcome
+        )
         guard let raw = shown["io.atum.progress"] as? [String: Any] else { return markers }
         var progress = Self.progress(raw, presentation: shown["io.atum.presentation"])
         if raw["profile"] as? String == "atum.agent-turns/1.3", raw["scope"] as? String == "owner_private",

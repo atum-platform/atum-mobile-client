@@ -163,13 +163,14 @@ class TranscriptUITestCase: AtumUITestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    /// Team Space's company switcher: the open company's logo leading the bar,
-    /// named by the company (owner decision 4; it replaced the title menu when
-    /// screen titles left the phone, owner 29 Nov 2026).
+    /// Team Space's company switcher: the open company's logo leading the
+    /// root header row (SMALL1; it led the bar before), named by the company
+    /// (owner decision 4; it replaced the title menu when screen titles left
+    /// the phone, owner 29 Nov 2026).
     @MainActor func companyTitle(_ app: XCUIApplication, _ company: String) -> XCUIElement {
         // The open company's name is the switcher's label, so "Studio" does
         // not match while Anka is open.
-        app.navigationBars.buttons.matching(NSPredicate(
+        element(app, "phone.rootHeader").buttons.matching(NSPredicate(
             format: "identifier == 'company.switcher' AND label BEGINSWITH %@", company)).firstMatch
     }
 
@@ -535,6 +536,10 @@ class TranscriptUITestCase: AtumUITestCase {
     /// bottom scroll edge fades (69 pt measured; rounded up).
     static let tabBarScrollEdgePocket: CGFloat = 72
 
+    /// How far below a bar's bottom the soft top scroll edge still fades
+    /// content (as the chat's `visibleTop + 24`).
+    static let topScrollEdgePocket: CGFloat = 24
+
     static let auditTypes: [(String, XCUIAccessibilityAuditType)] = [
         ("contrast", .contrast), ("elementDetection", .elementDetection), ("hitRegion", .hitRegion),
         ("sufficientElementDescription", .sufficientElementDescription), ("dynamicType", .dynamicType),
@@ -631,6 +636,16 @@ class TranscriptUITestCase: AtumUITestCase {
             // (`AtumAvatar.cappedPointSize`). The person's name beside it
             // carries the readable text. Home search's People row.
             print("MEASURE audit.dynamicType ignored decorative avatar monogram \(label) \(frame)")
+            return true
+        }
+        if issue.auditType == .dynamicType,
+           element?.identifier.hasPrefix("home.section.") == true {
+            // Home's section labels are `.footnote.weight(.semibold)`, a text
+            // style: the same run's AX5 screenshot draws "Chats" at the large
+            // size. The audit reports them "partially unsupported" only when
+            // it completes (hosted HomeShellUITests class runs; the same two
+            // audits run alone end in untargeted findings and pass).
+            print("MEASURE audit.dynamicType ignored scaling Home section label \(label) \(frame)")
             return true
         }
         if issue.auditType == .dynamicType,
@@ -794,7 +809,12 @@ class TranscriptUITestCase: AtumUITestCase {
         let header = element(app, "phone.rootHeader")
         var chrome = app.navigationBars.allElementsBoundByIndex.map(\.frame)
         if header.exists { chrome.append(header.frame) }
-        guard let edge = chrome.filter({ !$0.isEmpty }).map(\.maxY).max(), frame.minY < edge else { return false }
+        // The soft edge fades a little below the bar's own bottom (the chat
+        // reads 24 pt, `top` above): a first section header resting 1 pt
+        // under the root header (Home's "Trợ lý" at y 101 under a bar ending
+        // at 100) is content under the edge, not a contrast defect.
+        guard let edge = chrome.filter({ !$0.isEmpty }).map(\.maxY).max(),
+              frame.minY < edge + Self.topScrollEdgePocket else { return false }
         guard !identifier.isEmpty else { return true }
         if header.exists, header.descendants(matching: .any).matching(identifier: identifier).count > 0 {
             return false

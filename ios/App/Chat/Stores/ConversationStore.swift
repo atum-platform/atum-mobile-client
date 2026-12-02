@@ -40,6 +40,8 @@ struct ConversationRoomInfo: Sendable {
     /// TS-6b: the thread this store shows (its root's event ID); nil for the
     /// room's own timeline.
     var threadRootID: String? = nil
+    /// Immutable directory claim for a focused Company channel thread.
+    var companyChannelClaim: CompanyRoomClaim? = nil
     /// Decision 7: the platform authority desktop's `mentionRoom` asks for
     /// (channel owner or company owner/admin). Only read in a company channel.
     var roomMentionAuthority = false
@@ -193,6 +195,12 @@ final class LiveConversationStore: ConversationStore {
                        room: Room, matrix: LiveMatrixSession, isCurrent: @MainActor () -> Bool) async throws {
         guard allowsVoiceNoteComposer, let controller, roomIsCurrent?() == true, isCurrent()
         else { throw VoiceNoteMatrixError.unavailable }
+        // REL-B2: a voice note meets the same dispatch fence as text.
+        if let fence = aiConsentDispatch, await fence(info.context) != .admit {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        guard self.controller === controller, roomIsCurrent?() == true, isCurrent()
+        else { throw VoiceNoteMatrixError.unavailable }
         try await matrix.sendVoiceNote(note, provider: provider, room: room, verifiedEncrypted: verifiedEncrypted) {
             self.allowsVoiceNoteComposer && self.controller === controller
                 && self.roomIsCurrent?() == true && isCurrent()
@@ -222,6 +230,8 @@ final class LiveConversationStore: ConversationStore {
 
     private(set) var snapshot = Snapshot.empty
     private(set) var agentScreenAskEventID: String?
+    private(set) var channelTurnRefreshRevision: UInt64 = 0
+    @ObservationIgnored private var channelTurnRefresh = CompanyTurnBindingRefresh()
     /// Set only when its state or pill changes (`publishFollow()`).
     private(set) var follow = FollowPolicy()
     private(set) var scrollRequest = ScrollRequest.initial
@@ -427,11 +437,38 @@ final class LiveConversationStore: ConversationStore {
         run(core.markedUnreadChanged(marked, now: clock()))
     }
 
-    /// A send refused after the chat closed: the app keeps its text in the
-    /// room's draft (B8: never lost).
-    @ObservationIgnored var onUnsentAfterClose: (@MainActor (String) -> Void)?
+    /// R19 consent round 2 (F6): one outgoing item that did not reach the
+    /// SDK, whole: its text (or caption), reply target and media.
+    struct UnsentSend: Equatable {
+        var text: String
+        var replyToEventID: String?
+        var attachments: [OutgoingChatAttachment] = []
+    }
+
+    /// A send refused (or held) after the chat closed: the app keeps the
+    /// whole item for the room's or thread's next composer (B8: never lost).
+    /// Nil: the item is restored into this store's own composer.
+    @ObservationIgnored var onUnsentAfterClose: (@MainActor (UnsentSend) -> Void)?
     /// One accepted send, for the app's first-message product event.
     @ObservationIgnored var onMessageSent: (@MainActor () -> Void)?
+    /// REL-B2 (R19 fix round), the dispatch fence: asked with this store's
+    /// own context (a focused thread's company binding included) right
+    /// before a send, an edit, a failed send's retry, a token-parked retry
+    /// or a queue wake reaches the SDK (`LiveAppModel.aiConsentDispatch`).
+    /// `.restore` puts the whole item back in the composer; `.hold` keeps a
+    /// text as a held row, retried when the app's consent inputs change
+    /// (`retryHeldDispatch`) and on a backoff; a refused retry does nothing;
+    /// an abort still removes its request but leaves a disabled queue
+    /// asleep. Nil: no fence (scripted hosts).
+    @ObservationIgnored var aiConsentDispatch: (@MainActor (RoomContext) async -> AIProviderConsentDispatch)?
+    /// This store's own room context, for the consent card's gate: a focused
+    /// Team Space thread's company binding lives here, not in the room's.
+    /// Observable through `contextRevision`.
+    var aiConsentContext: RoomContext {
+        _ = contextRevision
+        return info.context
+    }
+    private var contextRevision: UInt64 = 0
 
     #if DEBUG
     /// Scripted hosts replace only the final report transport, after the real
@@ -476,8 +513,11 @@ final class LiveConversationStore: ConversationStore {
     private(set) var initialTimelineState = InitialChatTimelineState.waiting
     private var generation: UInt64 = 0
     @ObservationIgnored private var lastSequence: UInt64 = 0
-    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private(set) var isClosed = false
     @ObservationIgnored private var sendTail: Task<Void, Never>?
+    /// R19 consent round 2 (F4): the backoff retry of sends the fence held.
+    @ObservationIgnored private var heldRetry: Task<Void, Never>?
+    @ObservationIgnored private var heldRetryAttempt = 0
     @ObservationIgnored private var readWake: Task<Void, Never>?
     @ObservationIgnored private var pageWake: Task<Void, Never>?
     @ObservationIgnored private var noAnswerWake: Task<Void, Never>?
@@ -556,6 +596,7 @@ final class LiveConversationStore: ConversationStore {
                 && updated.context.kind == .appBot)
             || (relevantSenders.map { !$0.isDisjoint(with: changedSenders) } ?? !changedSenders.isEmpty)
         info = updated
+        if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
         if !mappingChanged {
             if scopeChanged {
@@ -584,6 +625,7 @@ final class LiveConversationStore: ConversationStore {
 
     func updateChannelThreadBinding(_ binding: CompanyTurnBinding?) {
         guard let rootID = info.threadRootID, case .channel = info.context.companyTurnScope else { return }
+        if let binding { channelTurnRefresh.recordBinding(binding) }
         updateCompanyTurnScope(.channel(threadRoot: rootID, binding: binding))
     }
 
@@ -595,6 +637,7 @@ final class LiveConversationStore: ConversationStore {
     private func updateCompanyTurnScope(_ scope: RoomContext.CompanyTurnScope) {
         guard info.context.companyTurnScope != scope else { return }
         info.context.companyTurnScope = scope
+        contextRevision &+= 1
         core.updateCompanyTurnScope(scope)
         sync()
         updateTimelinePresentation()
@@ -703,10 +746,50 @@ final class LiveConversationStore: ConversationStore {
     /// B22.
     func toggleReaction(_ itemID: String, key: String) { run(core.toggleReaction(itemID, key: key)) }
 
-    /// A send refused after a previous visit closed, while this one is open.
-    func restoreUnsent(_ text: String) {
-        restoreDraft(MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: draftValue, sentBody: text,
-                                                                     sameRoomOpen: true).draft)
+    /// A send refused after a previous visit closed, while this one is open
+    /// (or kept for this room's next composer): text, reply target and media
+    /// come back, nothing twice.
+    func restoreUnsent(_ item: UnsentSend) {
+        if !item.text.isEmpty {
+            restoreDraft(MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: draftValue,
+                                                                         sentBody: item.text,
+                                                                         sameRoomOpen: true).draft)
+        }
+        if replyTargetValue == nil, editTarget == nil, let reply = item.replyToEventID {
+            core.setReplyTarget(reply)
+        }
+        if !item.attachments.isEmpty {
+            localMediaDraft.removePending(ids: Set(item.attachments.map(\.id)))
+            mediaComposer.restore(item.attachments)
+        }
+        sync()
+    }
+
+    /// R19 consent round 2 (F4): the app's consent inputs changed (the
+    /// answer, a member list, the agent roster), or the backoff came: held
+    /// sends meet the fence again, in tap order.
+    func retryHeldDispatch() {
+        guard !isClosed, core.isAttached, !core.pendingSends.isEmpty else { return }
+        run(core.releaseHeldSends(now: clock()))
+    }
+
+    /// The fence's answer for a request already in the SDK's queue (the
+    /// token-parked retry): only `.admit` lets it go.
+    func admitsQueuedDispatch() async -> Bool {
+        guard let fence = aiConsentDispatch else { return true }
+        return await fence(info.context) == .admit
+    }
+
+    private func scheduleHeldRetry() {
+        guard heldRetry == nil, !isClosed else { return }
+        let delay = AIProviderConsentPolicy.heldRetryDelay(attempt: heldRetryAttempt)
+        heldRetryAttempt += 1
+        heldRetry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.heldRetry = nil
+            self.retryHeldDispatch()
+        }
     }
 
     /// B20 "Sao chép": the raw text, as sent.
@@ -854,6 +937,9 @@ final class LiveConversationStore: ConversationStore {
             let controller = try await TimelineController.make(room: room, mapperRoom: mapperRoom,
                                                                generation: generation, aliases: identityAliases,
                                                                threadRootID: info.threadRootID,
+                                                               parkedRetryAdmits: { [weak self] in
+                                                                   await self?.admitsQueuedDispatch() ?? false
+                                                               },
                                                                clock: clock)
             guard generation == self.generation, !isClosed, isCurrent(), !Task.isCancelled else {
                 controller.close()
@@ -985,8 +1071,15 @@ final class LiveConversationStore: ConversationStore {
     /// sends; B8: never lost).
     func close() {
         guard !isClosed else { return }
+        // F6: a held reply keeps its target in the room's next composer.
+        let heldReply = core.pendingSends.lazy.compactMap(\.replyToEventID).first
         let leaving = core.leaving()
         isClosed = true
+        heldRetry?.cancel()
+        heldRetry = nil
+        if heldReply != nil, let reply = core.replyTarget, let keep = onUnsentAfterClose {
+            keep(UnsentSend(text: "", replyToEventID: reply))
+        }
         voiceNoteEngine?.cancel()
         voiceNoteEngine = nil
         // A note scrolled out of view keeps playing while the chat is open;
@@ -1032,6 +1125,12 @@ final class LiveConversationStore: ConversationStore {
         guard !isClosed, roomIsCurrent?() != false,
               projected.snapshot.generation == generation, projected.sequence > lastSequence else { return }
         lastSequence = projected.sequence
+        if !publication.channelTurnItems.isEmpty, let claim = info.companyChannelClaim, let root = info.threadRootID,
+           channelTurnRefresh.needsRefresh(for: publication.channelTurnItems, companyID: claim.companyID,
+                                           channelID: claim.channelID, roomID: claim.roomID, threadRoot: root) {
+            updateChannelThreadBinding(nil)
+            channelTurnRefreshRevision &+= 1
+        }
         if agentScreenAskEventID != publication.agentScreenAskEventID {
             agentScreenAskEventID = publication.agentScreenAskEventID
         }
@@ -1147,15 +1246,41 @@ final class LiveConversationStore: ConversationStore {
         case let .send(text, replyToEventID):
             enqueueSend(text: text, replyToEventID: replyToEventID)
         case let .edit(ref, text):
-            act("edit") { try await $0.edit(ref, text: text) }
+            // F2: an edit reaches whoever reads the room, so it meets the
+            // fence too; a refused edit's text goes back to the composer.
+            let fence = aiConsentDispatch
+            let context = info.context
+            let roomID = roomID
+            act("edit") { [weak self] controller in
+                if let fence, await fence(context) != .admit {
+                    LiveFlowLog.send(outcome: "edit_consent_held", roomKind: context.kind.rawValue, roomID: roomID)
+                    self?.sendRefused(text, replyToEventID: nil, roomKind: context.kind.rawValue)
+                    return
+                }
+                try await controller.edit(ref, text: text)
+            }
         case let .redact(ref):
             act("redact") { try await $0.redact(ref) }
         case let .toggleReaction(ref, key):
             act("reaction") { try await $0.toggleReaction(ref, key: key) }
         case let .repair(repair):
-            act("retry") { try await $0.repair(repair) }
+            let fence = aiConsentDispatch
+            let context = info.context
+            let roomID = roomID
+            act("retry") { controller in
+                if let fence, await fence(context) != .admit {
+                    LiveFlowLog.send(outcome: "retry_consent_held", roomKind: context.kind.rawValue, roomID: roomID)
+                    return
+                }
+                try await controller.repair(repair)
+            }
         case let .abortSend(ref):
-            act("abort") { try await $0.abort(ref) }
+            let fence = aiConsentDispatch
+            let context = info.context
+            act("abort") { controller in
+                let wakes = (await fence?(context) ?? .admit) == .admit
+                try await controller.abort(ref, wakesQueue: wakes)
+            }
         case let .paginateBackwards(events):
             guard let controller else {
                 run(core.paginationFinished(hitTimelineStart: nil, now: clock()))
@@ -1205,8 +1330,36 @@ final class LiveConversationStore: ConversationStore {
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
+        let fence = aiConsentDispatch
+        let context = info.context
         sendTail = Task { @MainActor [self] in
             await previous?.value
+            // A send whose timeline went away is held for the next one,
+            // where it meets the fence again.
+            if let fence, controller ?? closingController != nil {
+                // F4: a send never overtakes one the fence still holds.
+                var decision = AIProviderConsentDispatch.hold
+                if isClosed || !core.isAttached || core.pendingSends.isEmpty { decision = await fence(context) }
+                switch decision {
+                case .admit:
+                    break
+                case .restore:
+                    LiveFlowLog.send(outcome: "consent_held", roomKind: roomKind, roomID: roomID)
+                    sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
+                    return
+                case .hold:
+                    guard !isClosed else {
+                        sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
+                        return
+                    }
+                    LiveFlowLog.send(outcome: "consent_unresolved_held", roomKind: roomKind, roomID: roomID)
+                    core.holdSend(text: text, replyToEventID: replyToEventID, now: clock())
+                    sync()
+                    scheduleHeldRetry()
+                    return
+                }
+                if core.pendingSends.isEmpty { heldRetryAttempt = 0 }
+            }
             guard let controller = controller ?? closingController else {
                 sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind)
                 return
@@ -1226,7 +1379,7 @@ final class LiveConversationStore: ConversationStore {
                 if !isClosed, self.controller !== controller {
                     sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind)
                 } else {
-                    sendRefused(text, roomKind: roomKind)
+                    sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
                 }
             }
         }
@@ -1238,8 +1391,25 @@ final class LiveConversationStore: ConversationStore {
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
+        let fence = aiConsentDispatch
+        let context = info.context
         sendTail = Task { @MainActor [self] in
             await previous?.value
+            if let fence {
+                switch await fence(context) {
+                case .admit:
+                    break
+                case .restore:
+                    restoreAttachments(attachments, caption: caption,
+                                       replyToEventID: replyToEventID, outcome: "media_consent_held")
+                    return
+                case .hold:
+                    // Media has no held row: it waits in the composer, whole.
+                    restoreAttachments(attachments, caption: caption,
+                                       replyToEventID: replyToEventID, outcome: "media_consent_unresolved")
+                    return
+                }
+            }
             guard let controller = controller ?? closingController else {
                 restoreAttachments(attachments, caption: caption,
                                    replyToEventID: replyToEventID, outcome: "media_no_timeline")
@@ -1274,6 +1444,14 @@ final class LiveConversationStore: ConversationStore {
     private func restoreAttachments(_ attachments: [OutgoingChatAttachment],
                                     caption: String?, replyToEventID: String?, outcome: String) {
         localMediaDraft.removePending(ids: Set(attachments.map(\.id)))
+        // F6: after Back the app keeps the whole item for the next composer
+        // (the room's shared media composer is restored there, once).
+        if isClosed, let keep = onUnsentAfterClose {
+            LiveFlowLog.send(outcome: outcome + "_kept_in_draft", roomKind: info.context.kind.rawValue,
+                             roomID: roomID)
+            keep(UnsentSend(text: caption ?? "", replyToEventID: replyToEventID, attachments: attachments))
+            return
+        }
         mediaComposer.restore(attachments)
         if let caption, !caption.isEmpty {
             let restored = MobileComposerDraftPolicy.draftAfterRefusedSend(
@@ -1289,7 +1467,7 @@ final class LiveConversationStore: ConversationStore {
 
     private func sendLostTimeline(_ text: String, replyToEventID: String?, roomKind: String) {
         guard !isClosed else {
-            sendRefused(text, roomKind: roomKind)
+            sendRefused(text, replyToEventID: replyToEventID, roomKind: roomKind)
             return
         }
         LiveFlowLog.send(outcome: "held_after_renewal", roomKind: roomKind, roomID: roomID)
@@ -1297,10 +1475,10 @@ final class LiveConversationStore: ConversationStore {
         sync()
     }
 
-    private func sendRefused(_ text: String, roomKind: String) {
+    private func sendRefused(_ text: String, replyToEventID: String?, roomKind: String) {
         guard !isClosed else {
             LiveFlowLog.send(outcome: "refused_kept_in_draft", roomKind: roomKind, roomID: roomID)
-            onUnsentAfterClose?(text)
+            onUnsentAfterClose?(UnsentSend(text: text, replyToEventID: replyToEventID))
             return
         }
         let outcome = MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: draftValue, sentBody: text,
@@ -1308,6 +1486,8 @@ final class LiveConversationStore: ConversationStore {
         LiveFlowLog.send(outcome: "refused_restored", roomKind: roomKind, roomID: roomID)
         core.sendRefused(text: text)
         restoreDraft(outcome.draft)
+        // F6: the reply target comes back with its text.
+        if replyTargetValue == nil, editTarget == nil, let replyToEventID { core.setReplyTarget(replyToEventID) }
         mentionPicks.refused(text: text, draft: draftValue)
         sync()
     }
@@ -1453,5 +1633,42 @@ final class LiveConversationStore: ConversationStore {
             tapSeenShown = true
             ProbeLog.mark(.seenShown, id: tapID)
         }
+    }
+}
+
+/// R19 consent round 2 (F6): a thread host's unsent items, keyed like its
+/// drafts (`room#root`). A refused or held thread send after Back lands in
+/// the thread's open composer, or waits whole for its next one: text in the
+/// host's draft, reply target and media here until the next store opens.
+@MainActor
+final class ThreadUnsentDrafts {
+    private var kept = [String: LiveConversationStore.UnsentSend]()
+    private let open = NSMapTable<NSString, LiveConversationStore>.strongToWeakObjects()
+
+    /// The host made `store` for `key`: it takes any kept reply and media,
+    /// and later refusals after it closes come back here.
+    func adopt(_ store: LiveConversationStore, key: String, drafts: @escaping @MainActor (String) -> String?,
+               setDraft: @escaping @MainActor (String) -> Void) {
+        open.setObject(store, forKey: key as NSString)
+        if let item = kept.removeValue(forKey: key) { store.restoreUnsent(item) }
+        store.onUnsentAfterClose = { [weak self] item in
+            self?.keep(item, key: key, drafts: drafts, setDraft: setDraft)
+        }
+    }
+
+    private func keep(_ item: LiveConversationStore.UnsentSend, key: String,
+                      drafts: @MainActor (String) -> String?, setDraft: @MainActor (String) -> Void) {
+        if let store = open.object(forKey: key as NSString), !store.isClosed {
+            store.restoreUnsent(item)
+            return
+        }
+        if !item.text.isEmpty {
+            setDraft(MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: drafts(key) ?? "",
+                                                                     sentBody: item.text, sameRoomOpen: true).draft)
+        }
+        var next = kept[key] ?? LiveConversationStore.UnsentSend(text: "")
+        if next.replyToEventID == nil { next.replyToEventID = item.replyToEventID }
+        next.attachments += item.attachments
+        if next.replyToEventID != nil || !next.attachments.isEmpty { kept[key] = next }
     }
 }
