@@ -19,6 +19,13 @@ final class SwipeToReplyTests: XCTestCase {
         XCTAssertFalse(SwipeToReply.shouldBegin(velocityX: 40, velocityY: 300), "a vertical scroll wins")
         XCTAssertFalse(SwipeToReply.shouldBegin(velocityX: 200, velocityY: -200), "a diagonal is not sideways")
         XCTAssertFalse(SwipeToReply.shouldBegin(velocityX: -300, velocityY: 0), "a leftward pan is not a reply")
+        XCTAssertTrue(SwipeToReply.shouldBegin(velocityX: 0, velocityY: 0, translationX: 12, translationY: 2),
+                      "no velocity yet: a rightward travel still starts the reply")
+        XCTAssertFalse(SwipeToReply.shouldBegin(velocityX: 0, velocityY: 0, translationX: 2, translationY: 12),
+                       "no velocity yet: a vertical travel is a scroll")
+        XCTAssertFalse(SwipeToReply.shouldBegin(velocityX: 0, velocityY: 0), "no movement at all starts nothing")
+        XCTAssertFalse(SwipeToReply.shouldBegin(velocityX: -300, velocityY: 0, translationX: 40, translationY: 0),
+                       "a known velocity wins over travel")
     }
 
     func testTheLeadingEdgeStripBelongsToTheBackSwipe() {

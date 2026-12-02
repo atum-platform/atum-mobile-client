@@ -314,7 +314,9 @@ private struct MessageSwipeRecognizer: UIGestureRecognizerRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
-            return SwipeToReply.shouldBegin(velocityX: velocity.x, velocityY: velocity.y)
+            let translation = pan.translation(in: pan.view)
+            return SwipeToReply.shouldBegin(velocityX: velocity.x, velocityY: velocity.y,
+                                            translationX: translation.x, translationY: translation.y)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

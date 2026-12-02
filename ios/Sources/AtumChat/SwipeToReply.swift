@@ -30,9 +30,16 @@ public enum SwipeToReply {
     }
 
     /// Whether a pan may start: it moves to the right, and more sideways than
-    /// up or down.
-    public static func shouldBegin(velocityX: Double, velocityY: Double) -> Bool {
-        velocityX > 0 && abs(velocityX) > abs(velocityY)
+    /// up or down. The direction comes from the velocity; when UIKit has no
+    /// velocity yet (a slow start, or a synthesized drag), it comes from the
+    /// finger's travel so far. Without that fallback the pan fails, and the
+    /// iOS 26 content back swipe, which waits for it, closes the chat.
+    public static func shouldBegin(velocityX: Double, velocityY: Double,
+                                   translationX: Double = 0, translationY: Double = 0) -> Bool {
+        if velocityX != 0 || velocityY != 0 {
+            return velocityX > 0 && abs(velocityX) > abs(velocityY)
+        }
+        return translationX > 0 && translationX > abs(translationY)
     }
 
     /// Whether a touch at `x` (window points from the leading edge) starts
