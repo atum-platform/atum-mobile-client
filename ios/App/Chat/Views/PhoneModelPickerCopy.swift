@@ -86,6 +86,9 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case relayGreyedUnavailable = "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable"
     case relayChipGreyedConnect = "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.connect"
     case relayChipGreyedUnavailable = "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable"
+    /// Desktop #223 `relay.fallbackWhy.mac_slow`: the Mac was on but did not
+    /// answer in time (`RelayTurnLine.reasonPhrase`). Pending like the two above.
+    case relayFallbackWhyMacSlow = "src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.mac_slow"
     /// The chip's warning after a saved cloud plan's fallback answer
     /// (desktop `words.fallbackWhy`, `model-picker-copy.ts`).
     case fallbackWhyOffline = "src.matrix.model-picker-copy.COPY.fallbackWhy.offline"
@@ -156,13 +159,17 @@ struct PhoneModelPickerCopy {
             guard let phrase = RelayTurnLine.phrase(.fallback(reason), plan: plan.productName, model: model)
             else { return "" }
             return phrase.resolve { key, arguments in
-                design.text(key, arguments: arguments.map { argument -> AtumCopy.Argument in
+                let values = arguments.map { argument -> AtumCopy.Argument in
                     switch argument {
                     case let .text(value): .text(value)
                     case let .number(value): .number(value)
                     case .phrase: .text("")
                     }
-                })
+                }
+                if !design.copy.contains(key), let pending = PhonePickerCopyKey(rawValue: key) {
+                    return PhoneModelPickerPendingCopy.text(pending, arguments: values, locale: design.locale)
+                }
+                return design.text(key, arguments: values)
             }
         case let .planUnavailable(reason):
             return planWarning(reason)
@@ -231,7 +238,7 @@ enum PhoneModelPickerPendingCopy {
         .taglineEveryday, .taglineHard, .taglineFlagship, .subscriptions,
         .options, .provider, .allProviders, .unavailable, .modelLoading,
         .modelCountOne, .modelCountOther,
-        .relayGreyedUnavailable, .relayChipGreyedUnavailable,
+        .relayGreyedUnavailable, .relayChipGreyedUnavailable, .relayFallbackWhyMacSlow,
     ]
 
     private static let tables: [String: [PhonePickerCopyKey: String]] = [
@@ -253,6 +260,7 @@ enum PhoneModelPickerPendingCopy {
             .modelCountOther: "%1$@ models",
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
+            .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
         ],
         "vi": [
             .badgeDefault: "Mặc định",
@@ -272,6 +280,7 @@ enum PhoneModelPickerPendingCopy {
             .modelCountOther: "%1$@ mô hình",
             .relayGreyedUnavailable: "Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ chưa khả dụng",
+            .relayFallbackWhyMacSlow: "máy Mac của bạn chưa trả lời kịp",
         ],
         "ja": [
             .badgeDefault: "デフォルト",
@@ -291,6 +300,7 @@ enum PhoneModelPickerPendingCopy {
             .modelCountOther: "%1$@ 個のモデル",
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
+            .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
         ],
         "zh": [
             .badgeDefault: "默认",
@@ -310,6 +320,7 @@ enum PhoneModelPickerPendingCopy {
             .modelCountOther: "%1$@ 个模型",
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
+            .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
         ],
         "zh-Hant": [
             .badgeDefault: "預設",
@@ -329,6 +340,7 @@ enum PhoneModelPickerPendingCopy {
             .modelCountOther: "%1$@ 個模型",
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
+            .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
         ],
     ]
 
