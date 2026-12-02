@@ -25,7 +25,7 @@ class CaptureLocalizationTests(unittest.TestCase):
     def test_import_replaces_stub_and_requires_every_locale(self):
         prefix = GENERATOR["PREFIX"]
         values = dict.fromkeys(("en", "vi", "ja", "zh", "zh-Hant"), "Fixture")
-        keys = {prefix + suffix: None for suffix in GENERATOR["PLACEHOLDERS"]}
+        keys = {prefix + suffix: () for suffix in GENERATOR["PLACEHOLDERS"]}
         strings = {key: translations(values) for key in keys}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

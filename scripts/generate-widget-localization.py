@@ -22,12 +22,12 @@ REUSED = (
     "desktop.dm.noMessages",
 )
 NEW_KEYS = {
-    "chatsDescription": None, "chatDisplayName": None, "chatDescription": None,
-    "chooseChat": None, "allCaughtUp": None, "updatedAt": "string",
-    "unreadCount": "number", "askAtum": None, "a11yChatsUnread": "number",
-    "a11yChatUnread": None,
+    "chatsDescription": (), "chatDisplayName": (), "chatDescription": (),
+    "chooseChat": (), "allCaughtUp": (), "updatedAt": ("string",),
+    "unreadCount": ("number",), "askAtum": (), "a11yChatsUnread": ("number",),
+    "a11yChatUnread": (), "a11yNamedUnread": ("string", "number"),
 }
-KEYS = dict.fromkeys(REUSED) | {PREFIX + key: kind for key, kind in NEW_KEYS.items()}
+KEYS = dict.fromkeys(REUSED, ()) | {PREFIX + key: kinds for key, kinds in NEW_KEYS.items()}
 
 # Buildable placeholders on the current pin until the five-locale import lands.
 PLACEHOLDERS = {
@@ -41,8 +41,65 @@ PLACEHOLDERS = {
     "askAtum": ("Ask Atum", "Hỏi Atum"),
     "a11yChatsUnread": ("Chats, %1$lld unread", "Trò chuyện, %1$lld chưa đọc"),
     "a11yChatUnread": ("Chat, unread", "Trò chuyện, có tin chưa đọc"),
+    "a11yNamedUnread": ("%1$@, %2$lld unread", "%1$@, %2$lld chưa đọc"),
 }
-FORMAT = {"number": r"%(?:1\$)?lld", "string": r"%(?:1\$)?@"}
+FORMAT = {"number": "lld", "string": "@"}
+FORMAT_TOKEN = re.compile(r"%(?:([1-9][0-9]*)\$)?(lld|@)|%")
+PLURAL_CATEGORIES = {"zero", "one", "two", "few", "many", "other"}
+
+
+def translated_value(localization, context):
+    unit = localization["stringUnit"]
+    value = unit["value"]
+    if unit["state"] != "translated" or not value.strip():
+        raise ValueError(f"{context}: missing translation")
+    return value
+
+
+def validate_format(value, kinds, context, optional_arg=None):
+    tokens = FORMAT_TOKEN.findall(value)
+    if all(not position for position, _ in tokens):
+        tokens = [(str(index), specifier) for index, (_, specifier) in enumerate(tokens, 1)]
+    expected = [(str(index), FORMAT[kind]) for index, kind in enumerate(kinds, 1)]
+    if optional_arg is not None and len(tokens) == len(expected) - 1:
+        del expected[optional_arg - 1]
+    if sorted(tokens) != sorted(expected):
+        raise ValueError(f"{context}: incorrect format specifier")
+
+
+def validate_translation(localization, kinds, context):
+    value = translated_value(localization, context)
+    if "variations" in localization:
+        raise ValueError(f"{context}: expected variations inside a substitution")
+    if "substitutions" not in localization:
+        validate_format(value, kinds, context)
+        return
+
+    # The export uses one numeric substitution for the entire plural message.
+    substitutions = localization["substitutions"]
+    selector = re.fullmatch(r"%#@(\w+)@", value)
+    if not selector or set(substitutions) != {selector[1]}:
+        raise ValueError(f"{context}: incorrect plural substitution")
+    substitution = substitutions[selector[1]]
+    arg_num = substitution.get("argNum")
+    if (
+        type(arg_num) is not int
+        or not 1 <= arg_num <= len(kinds)
+        or kinds[arg_num - 1] != "number"
+        or substitution.get("formatSpecifier") != FORMAT["number"]
+    ):
+        raise ValueError(f"{context}: incorrect plural argument")
+
+    variations = substitution.get("variations", {})
+    plurals = variations.get("plural", {})
+    if set(variations) != {"plural"} or "other" not in plurals or not plurals.keys() <= PLURAL_CATEGORIES:
+        raise ValueError(f"{context}: incorrect plural variations")
+    for category, variant in plurals.items():
+        variant_context = f"{context} plural {category}"
+        if set(variant) != {"stringUnit"}:
+            raise ValueError(f"{variant_context}: expected a single string unit")
+        count_placeholder = None if category == "other" else arg_num
+        validate_format(translated_value(variant, variant_context), kinds, variant_context, count_placeholder)
 
 
 def generate_catalog(vendor, keys, placeholders, output_key=lambda key: key):
@@ -61,7 +118,7 @@ def generate_catalog(vendor, keys, placeholders, output_key=lambda key: key):
     catalog = imported["Localizable.xcstrings"]
     parameters = imported["copy-contract.json"]["parameters"]
     strings = {}
-    for key, kind in sorted(keys.items()):
+    for key, kinds in sorted(keys.items()):
         if is_pre_wave and key not in catalog["strings"] and key in placeholders:
             source = "Temporary pre-import copy"
             localizations = {
@@ -70,21 +127,14 @@ def generate_catalog(vendor, keys, placeholders, output_key=lambda key: key):
             }
         else:
             source = "Generated from pinned phone copy"
-            if [parameter["kind"] for parameter in parameters[key]] != ([kind] if kind else []):
+            if tuple(parameter["kind"] for parameter in parameters[key]) != kinds:
                 raise ValueError(f"{key}: incorrect parameter contract")
             localizations = {
                 native: catalog["strings"][key]["localizations"][original]
                 for original, native in LOCALES.items()
             }
-        for locale, unit in localizations.items():
-            value = unit["stringUnit"]["value"]
-            if unit["stringUnit"]["state"] != "translated" or not value.strip():
-                raise ValueError(f"{key} ({locale}): missing translation")
-            tokens = re.findall(r"%(?:\d+\$)?(?:lld|@)|%", value)
-            if (kind and (len(tokens) != 1 or not re.fullmatch(FORMAT[kind], tokens[0]))) or (not kind and tokens):
-                raise ValueError(f"{key} ({locale}): incorrect format specifier")
-            if "substitutions" in unit or "variations" in unit:
-                raise ValueError(f"{key} ({locale}): expected a single string unit")
+        for locale, localization in localizations.items():
+            validate_translation(localization, kinds, f"{key} ({locale})")
         strings[output_key(key)] = {"comment": f"{source}: {key}", "extractionState": "manual",
                                     "localizations": localizations}
     result = {"sourceLanguage": catalog["sourceLanguage"], "version": "1.0", "strings": strings}

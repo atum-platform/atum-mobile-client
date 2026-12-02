@@ -217,6 +217,24 @@
         }
       }
     },
+    "shared.matrix-phone-widget-copy.copy.a11yNamedUnread": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.a11yNamedUnread",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$lld unread"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$lld chưa đọc"
+          }
+        }
+      }
+    },
     "shared.matrix-phone-widget-copy.copy.allCaughtUp": {
       "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.allCaughtUp",
       "extractionState": "manual",

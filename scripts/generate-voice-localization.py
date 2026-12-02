@@ -29,7 +29,7 @@ PLACEHOLDERS = {
 
 
 def generate(vendor=VENDOR):
-    keys = {PREFIX + key: None for key in PLACEHOLDERS}
+    keys = dict.fromkeys((PREFIX + key for key in PLACEHOLDERS), ())
     placeholders = {PREFIX + key: value for key, value in PLACEHOLDERS.items()}
     return widget_localization["generate_catalog"](
         vendor, keys, placeholders, output_key=lambda key: "capture." + key.removeprefix(PREFIX)

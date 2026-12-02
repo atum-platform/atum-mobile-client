@@ -11,7 +11,7 @@ GENERATOR = runpy.run_path(str(Path(__file__).resolve().parents[1] / "generate-w
 def write_export(path, strings, kinds):
     catalog = {"sourceLanguage": "vi", "strings": strings}
     contract = {"parameters": {
-        key: [{"kind": kind}] if kind else [] for key, kind in kinds.items()
+        key: [{"kind": kind} for kind in signature] for key, signature in kinds.items()
     }}
     files = {}
     for name, document in (("Localizable.xcstrings", catalog), ("copy-contract.json", contract)):
@@ -28,6 +28,20 @@ def translations(values):
         locale: {"stringUnit": {"state": "translated", "value": value}}
         for locale, value in values.items()
     }}
+
+
+def count_plural(arg_num, one, other):
+    return {
+        "stringUnit": {"state": "translated", "value": "%#@count@"},
+        "substitutions": {"count": {
+            "argNum": arg_num,
+            "formatSpecifier": "lld",
+            "variations": {"plural": {
+                category: {"stringUnit": {"state": "translated", "value": value}}
+                for category, value in (("one", one), ("other", other))
+            }},
+        }},
+    }
 
 
 class WidgetLocalizationTests(unittest.TestCase):
@@ -48,8 +62,9 @@ class WidgetLocalizationTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            write_export(path, {key: translations(variants)}, {key: "number"})
-            result = json.loads(GENERATOR["generate_catalog"](path, {key: "number"}, {}))
+            keys = {key: ("number",)}
+            write_export(path, {key: translations(variants)}, keys)
+            result = json.loads(GENERATOR["generate_catalog"](path, keys, {}))
         units = result["strings"][key]["localizations"]
         for original, native in GENERATOR["LOCALES"].items():
             with self.subTest(locale=native):
@@ -58,17 +73,61 @@ class WidgetLocalizationTests(unittest.TestCase):
                 for count in (0, 1, 2):
                     self.assertIn(str(count), pattern.replace("%1$lld", str(count)))
 
+    def test_preserves_exported_plural_substitutions_and_all_five_locales(self):
+        cases = {
+            "unreadCount": count_plural(1, "1 unread", "%1$lld unread"),
+            "a11yChatsUnread": count_plural(1, "Chats, 1 unread", "Chats, %1$lld unread"),
+            "a11yNamedUnread": count_plural(2, "%1$@, 1 unread", "%1$@, %2$lld unread"),
+        }
+        keys = {GENERATOR["PREFIX"] + suffix: GENERATOR["NEW_KEYS"][suffix] for suffix in cases}
+        strings = {}
+        for key in keys:
+            english = cases[key.removeprefix(GENERATOR["PREFIX"])]
+            other = english["substitutions"]["count"]["variations"]["plural"]["other"]["stringUnit"]["value"]
+            strings[key] = translations(dict.fromkeys(GENERATOR["LOCALES"], other))
+            strings[key]["localizations"]["en"] = english
+        named_key = GENERATOR["PREFIX"] + "a11yNamedUnread"
+        strings[named_key]["localizations"]["ja"]["stringUnit"]["value"] = "未読 %2$lld 件、%1$@"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            write_export(path, strings, keys)
+            result = json.loads(GENERATOR["generate_catalog"](path, keys, {}))
+        for key in keys:
+            with self.subTest(key=key):
+                self.assertEqual(result["strings"][key]["localizations"], {
+                    native: strings[key]["localizations"][original]
+                    for original, native in GENERATOR["LOCALES"].items()
+                })
+
+    def test_rejects_wrong_plural_argument_and_incorrect_variant_format(self):
+        key = GENERATOR["PREFIX"] + "a11yNamedUnread"
+        keys = {key: ("string", "number")}
+        localizations = translations(dict.fromkeys(GENERATOR["LOCALES"], "%1$@, %2$lld unread"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            for english, error in (
+                (count_plural(1, "%1$@, 1 unread", "%1$@, %2$lld unread"), "plural argument"),
+                (count_plural(2, "%2$@, 1 unread", "%1$@, %2$lld unread"), "plural one: incorrect format specifier"),
+                (count_plural(2, "%1$@, 1 unread", "%1$@ unread"), "plural other: incorrect format specifier"),
+            ):
+                with self.subTest(error=error):
+                    localizations["localizations"]["en"] = english
+                    write_export(path, {key: localizations}, keys)
+                    with self.assertRaisesRegex(ValueError, error):
+                        GENERATOR["generate_catalog"](path, keys, {})
+
     def test_rejects_format_and_parameter_drift(self):
         key = GENERATOR["PREFIX"] + "unreadCount"
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             invalid = dict.fromkeys(GENERATOR["LOCALES"], "%@ unread")
-            write_export(path, {key: translations(invalid)}, {key: "number"})
+            keys = {key: ("number",)}
+            write_export(path, {key: translations(invalid)}, keys)
             with self.assertRaisesRegex(ValueError, "format specifier"):
-                GENERATOR["generate_catalog"](path, {key: "number"}, {})
-            write_export(path, {key: translations(invalid)}, {key: "string"})
+                GENERATOR["generate_catalog"](path, keys, {})
+            write_export(path, {key: translations(invalid)}, {key: ("string",)})
             with self.assertRaisesRegex(ValueError, "parameter contract"):
-                GENERATOR["generate_catalog"](path, {key: "number"}, {})
+                GENERATOR["generate_catalog"](path, keys, {})
 
     def test_incomplete_new_pin_fails_with_placeholders_available(self):
         key = GENERATOR["PREFIX"] + "askAtum"
@@ -76,4 +135,4 @@ class WidgetLocalizationTests(unittest.TestCase):
             path = Path(directory)
             write_export(path, {}, {})
             with self.assertRaises(KeyError):
-                GENERATOR["generate_catalog"](path, {key: None}, {key: ("Ask Atum", "Hỏi Atum")})
+                GENERATOR["generate_catalog"](path, {key: ()}, {key: ("Ask Atum", "Hỏi Atum")})

@@ -44,6 +44,18 @@ locales. The new strings use English and Vietnamese placeholders tied to the
 current export manifest. After the wave 5a import, regenerate both tables and
 require five translated locales, with Simplified Chinese mapped to
 `zh-Hans`. An incomplete import fails generation.
+
+The widget copy generator validates ordered format arguments and preserves the
+export's English singular and plural variants for `unreadCount`,
+`a11yChatsUnread`, and `a11yNamedUnread`. The named label takes a chat name
+followed by the unread count. Its English and Vietnamese placeholders allow
+generation on the current pin.
+
+Python verification passed 13 generator tests and both localization drift
+checks on the current pin. Generation against the committed Wave 5a export at
+`28a51aa0` produced 17 widget keys across five locales and retained the
+English plural substitutions for all three unread labels.
+
 The capture table generator is `scripts/generate-voice-localization.py`.
 The public guard reserves script paths containing `capture`.
 
