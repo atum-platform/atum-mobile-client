@@ -250,3 +250,11 @@ The release benchmark applies a local echo and then its accepted state to retain
 | 10,000 | 4.734 → 1.437 ms | 39.472 → 35.721 ms |
 
 All 2,390 Swift package tests passed, including single-operation equivalence with compound batches, retained-buffer isolation and invalid-index rollback. The 40-message UI fixture previously measured about 293 ms from send to echo. These local measurements cover only buffer updates and row projection. The simulator benchmark can now split the send interval at the existing echo-batch probe when it can match one append to each send.
+
+A separate differential replay compared the parent and candidate reducers across 512 deterministic histories of 96 updates each. All 49,152 operations matched on change classification or error, prior-buffer contents and resulting items.
+
+### Restoring queued messages without reopening the chat
+
+The app builds the Matrix client with a passphrase-protected SQLite store. On entering the foreground with a current session it calls `enableAllSendQueues(enable: true)`. The pinned SDK implementation loads room IDs with pending requests from its state store and resumes their queues. Its upstream recovery test creates two clients sharing a memory store. [SDK queue recovery](https://github.com/matrix-org/matrix-rust-sdk/blob/97a1589b70bd122c1d66e0d68ea008d8554076a5/crates/matrix-sdk/src/send_queue/mod.rs#L225) · [Upstream test](https://github.com/matrix-org/matrix-rust-sdk/blob/97a1589b70bd122c1d66e0d68ea008d8554076a5/crates/matrix-sdk/tests/integration/send_queue.rs#L2209)
+
+The new iPhone SDK test queues two messages while delivery is disabled, pauses and releases that client, opens the same encrypted SQLite store with a fresh client and issues the foreground wake. The restored client never opens the room or resubmits the messages. The loopback server checks the ordered bodies, unique transaction IDs and which client sent them. Both SDK clients run in one XCTest process. Hosted execution is pending.

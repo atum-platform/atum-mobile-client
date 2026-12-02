@@ -127,6 +127,42 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
+    func testRestoredClientDeliversPersistedQueueWithoutOpeningTheRoom() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bodies = ["Queued first", "Queued second"]
+
+        func queueWhileOffline() async throws {
+            let writer = try await fixtureClient(endpoint: endpoint, directory: directory, token: "fixture-writer")
+            let room = try await writer.joinRoomById(roomId: "!fixture:example.test")
+            let timeline = try await room.timeline()
+            await writer.enableAllSendQueues(enable: false)
+            for body in bodies {
+                _ = try await timeline.send(msg: RoomMentionMatrix.message(body, mentions: .none, in: room))
+            }
+            XCTAssertTrue(server.transactionAttempts.isEmpty)
+            try await writer.pause()
+        }
+        try await queueWhileOffline()
+
+        // Use the foreground wake that SessionLifecycle sends. Opening the
+        // room or creating a timeline here would wake its queue on its own.
+        let reader = try await fixtureClient(endpoint: endpoint, directory: directory, token: "fixture-restored")
+        await reader.enableAllSendQueues(enable: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while server.sendCount < bodies.count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(server.acceptedBodies, bodies)
+        XCTAssertEqual(server.acceptedByRestoredClient, bodies.count)
+        XCTAssertEqual(Set(server.transactionAttempts).count, bodies.count)
+        try await reader.pause()
+    }
+
     func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
@@ -217,16 +253,20 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
-    private func fixtureClient(endpoint: String) async throws -> Client {
-        let client = try await ClientBuilder().homeserverUrl(url: endpoint)
+    private func fixtureClient(endpoint: String, directory: URL? = nil, token: String = "fixture") async throws -> Client {
+        var builder = ClientBuilder().homeserverUrl(url: endpoint)
             .disableWellKnownLookup(disableWellKnownLookup: true)
             .autoEnableCrossSigning(autoEnableCrossSigning: false)
             .autoEnableBackups(autoEnableBackups: false)
             .requestConfig(config: RequestConfig(retryLimit: 0, timeout: 10_000,
                                                   maxConcurrentRequests: 2, maxRetryTime: 10_000))
-            .build()
+        if let directory {
+            builder = builder.sqliteStore(config: SqliteStoreBuilder(dataPath: directory.path, cachePath: directory.path)
+                .passphrase(passphrase: "fixture"))
+        }
+        let client = try await builder.build()
         try await client.restoreSession(session: Session(
-            accessToken: "fixture", refreshToken: nil, userId: "@me:example.test", deviceId: "PHONE",
+            accessToken: token, refreshToken: nil, userId: "@me:example.test", deviceId: "PHONE",
             homeserverUrl: endpoint, oauthData: nil, slidingSyncVersion: .native
         ))
         return client
@@ -294,6 +334,7 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
     private let dropFirstSendAcknowledgment: Bool
     private var eventIDsByTransaction = [String: String]()
     private var attempts = [String]()
+    private var restoredAcceptances = 0
 
     init(dropFirstSendAcknowledgment: Bool = false) throws {
         self.dropFirstSendAcknowledgment = dropFirstSendAcknowledgment
@@ -307,6 +348,7 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
     var sendCount: Int { queue.sync { sends.count } }
     var transactionAttempts: [String] { queue.sync { attempts } }
     var acceptedBodies: [String] { queue.sync { sends.compactMap { $0["body"] as? String } } }
+    var acceptedByRestoredClient: Int { queue.sync { restoredAcceptances } }
     var authenticatedPreviews: Int { queue.sync { previews } }
     var mentionFlags: [String: String] {
         queue.sync {
@@ -399,6 +441,9 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
                 response = ["event_id": id]
             } else if let content = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
                 sends.append(content)
+                if headers.contains(where: { $0.lowercased() == "authorization: bearer fixture-restored" }) {
+                    restoredAcceptances += 1
+                }
                 let id = sends.count == 1 ? "$forwarded" : "$message\(sends.count)"
                 eventIDsByTransaction[transaction] = id
                 if dropFirstSendAcknowledgment && attempts.count == 1 { connection.cancel(); return }
