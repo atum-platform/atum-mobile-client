@@ -187,6 +187,8 @@ The Xcode project, resolved package lock and bundled app notice selected Matrix 
 
 The selection test owns the exact runtime revision. Historical source-pack tests check their patch inputs and upstream lineage. All 25 SDK selection, source-pack and project-source tests passed. Two isolated negative checks rejected the stale inventory revision and an altered phone patch. The desktop design import, copy-key checks, design lint, push fixtures and purchase-contract checks also passed, along with provenance checks on 24 auth fixture responses. These changes affect repository verification and source documentation only.
 
+The public `resources` job runs the six offline SDK selection checks on its existing Ubuntu runner. A local XcodeGen regeneration also matched the committed project’s 22 target build phases, 16 target configurations, package references and target dependencies after resolving object references. The public Megolm fixtures imported with the locked libolm and produced their expected session IDs.
+
 ## Integrated simulator result
 
 The [integrated run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46848203032) built `c38ef94f` and `bdcfa058` before measuring either one. It ran base/candidate and then candidate/base on a single hosted iPhone simulator, with three measurements per block. All 694 app tests passed using that same candidate build. The exact production sources also passed 2,389 local Swift package tests. A separate Swift 6 strict-concurrency executable edited 16,000 independent copies of a populated message across 32 tasks and verified that the original values survived.
