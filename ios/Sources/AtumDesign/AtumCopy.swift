@@ -110,6 +110,10 @@ public struct AtumCopy {
                 values[key] = format
             }
         }
+        // Let the app select the source catalog before it starts using a stale or incomplete table.
+        if let missing = contract.parameters.keys.first(where: { values[$0] == nil }) {
+            throw CopyError.missingKey(missing)
+        }
         tables = .compiled(NativeTables(languages: languages, primaryLocale: primaryLocale, primaryStrings: values))
         self.locales = locales
     }
@@ -135,7 +139,8 @@ public struct AtumCopy {
 
     public func text(_ key: String, locale: String, arguments: [Argument] = []) throws -> String {
         guard locales.contains(locale) else { throw CopyError.unsupportedLocale(locale) }
-        guard contains(key), let parameters = contract.parameters[key] else {
+        guard let parameters = contract.parameters[key] else { throw CopyError.missingKey(key) }
+        if case let .source(catalog) = tables, catalog.strings[key] == nil {
             throw CopyError.missingKey(key)
         }
         guard parameters.count == arguments.count else { throw CopyError.invalidArguments(key) }

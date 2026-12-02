@@ -2,6 +2,20 @@ import XCTest
 @testable import AtumDesign
 
 final class AtumCopyTests: XCTestCase {
+    func testCompiledPrimaryTableRejectsAMissingContractKeyEvenWithAnExtraKey() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let english = root.appendingPathComponent("en.lproj")
+        try FileManager.default.createDirectory(at: english, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let table = try PropertyListEncoder().encode(["present": "Present", "obsolete": "Obsolete"])
+        try table.write(to: english.appendingPathComponent("Localizable.strings"))
+        let contract = Data(#"{"schemaVersion":1,"parameters":{"present":[],"needed":[]},"exactValues":{},"arrayLengths":{}}"#.utf8)
+        XCTAssertThrowsError(try AtumCopy(compiledTablesAt: root, contractData: contract,
+                                         locales: ["en"], primaryLocale: "en")) {
+            XCTAssertEqual($0 as? AtumCopy.CopyError, .missingKey("needed"))
+        }
+    }
+
     func testEveryCommittedPlainStringRemainsLiteral() throws {
         let copy = try AtumCopy()
         let raw = try JSONSerialization.jsonObject(with: AtumDesign.data(for: "Localizable.xcstrings")) as! [String: Any]
