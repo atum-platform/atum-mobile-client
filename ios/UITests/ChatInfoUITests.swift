@@ -232,6 +232,10 @@ final class ChatInfoUITests: TranscriptUITestCase {
         if keyboardDone.waitForExistence(timeout: 3) { keyboardDone.tap() }
         let hint = element(app, "assistant.card.long-persona")
         _ = hint.waitForExistence(timeout: 3)
+        let editorDone = app.buttons.matching(identifier: "assistant.card.about.done").firstMatch
+        var trace = ["opened: editor \(editorDone.exists), purpose \(element(app, "assistant.card.purpose").exists), "
+                     + "hint \(hint.exists)"]
+        XCTAssertTrue(editorDone.exists, "the About editor did not open on Edit at AX5")
         // At AX5 the editor is taller than the screen (W4-UI-B; this step
         // never ran before the crash fix): scroll it by its margin, clear of
         // its fields, until the hint is whole on screen, down first, then up.
@@ -242,12 +246,13 @@ final class ChatInfoUITests: TranscriptUITestCase {
             let from = app.coordinate(withNormalizedOffset: CGVector(dx: 24 / app.frame.width, dy: up ? 0.7 : 0.3))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
                        withVelocity: .slow, thenHoldForDuration: 0.1)
+            trace.append("\(up ? "up" : "down"): editor \(editorDone.exists), hint \(hint.exists)"
+                         + (hint.exists ? " \(hint.frame)" : ""))
         }
-        for _ in 0..<5 where !(hint.exists && hint.isHittable) { dragEditor(up: true) }
-        for _ in 0..<5 where !(hint.exists && hint.isHittable) { dragEditor(up: false) }
+        for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: true) }
+        for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: false) }
         XCTAssertTrue(hint.exists && hint.isHittable,
-                      "the length hint is not reachable at AX5: \(hint.exists ? "\(hint.frame)" : "absent")\n"
-                      + boundedHierarchy(app, limit: 60_000))
+                      "the length hint is not reachable at AX5: \(trace.joined(separator: " | "))")
         XCTAssertTrue(app.staticTexts["Trợ lý có thể chỉ đọc một phần hướng dẫn này."].exists)
         keepScreenshot("w4-e4-persona-long-dark-ax5", of: app)
         closeAboutEditor(app)
