@@ -130,6 +130,26 @@ final class LiveAppModel {
         guard case .signedIn = stage, !signOutInProgress else { return false }
         return betaFeatureState.isEnabled
     }
+    /// identity-forward/1: `/me` answered `Atum-Identity-Forward: 1` for this
+    /// account in this run. Not persisted: off until the current read says on
+    /// (it is off in production today), and cleared with the account.
+    private var identityForwardAdvertised = false
+    @ObservationIgnored private let driveShareOutbox = DriveShareOutbox()
+    @ObservationIgnored private var driveShareHostStorage: DriveShareHost?
+    /// Drive "Share access": the one gate for every share surface (transcript
+    /// cards, Drive's "Send to a chat"). Nil unless the capability is
+    /// advertised and the account's domain client and Matrix session are live.
+    var driveShareHost: DriveShareHost? {
+        guard identityForwardAdvertised, case let .signedIn(account) = stage, !signOutInProgress,
+              let client = domainClient, let session = liveMatrix else { return nil }
+        if let host = driveShareHostStorage, host.isBound(client: client, session: session) { return host }
+        driveShareOutbox.beginAccountScope(account.matrixUserID)
+        let host = DriveShareHost(client: client, session: session, outbox: driveShareOutbox,
+                                  targets: { [weak self] in self?.driveShareTargets() ?? [] })
+        driveShareHostStorage = host
+        Task { @MainActor in await host.resume() }
+        return host
+    }
     /// Settings › Your devices › Approve on this iPhone for the signed-in
     /// account (phone approvals slice 2b). Nil without a domain client.
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
@@ -310,6 +330,9 @@ final class LiveAppModel {
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
+                identityForwardAdvertised = false
+                driveShareHostStorage = nil
+                driveShareOutbox.endAccountScope()
             }
         }
     }
@@ -6816,9 +6839,10 @@ final class LiveAppModel {
         Task { @MainActor [weak self] in
             guard let self, self.domainClient === client, !self.signOutInProgress else { return }
             await self.betaFeatureState.refresh {
-                let me = try await client.me(for: account)
+                let read = try await client.meRead(for: account)
                 guard self.domainClient === client, !self.signOutInProgress else { throw CancellationError() }
-                return me.betaFeatures
+                self.identityForwardAdvertised = read.identityForward
+                return read.me.betaFeatures
             }
         }
     }
@@ -8604,6 +8628,22 @@ final class LiveAppModel {
     }
 
     /// The chat list's rows (`LiveRosterRows`, pure) from the live values.
+    /// Two-person chats with another person for Drive "Share access" and
+    /// "Send a copy": people rows only (no assistant, app bot, group or
+    /// invitation), whose one other member is known.
+    private func driveShareTargets() -> [DriveShareHost.Target] {
+        let matrixRooms = Dictionary((liveMatrix?.rooms ?? []).map { ($0.roomID, $0) }, uniquingKeysWith: { a, _ in a })
+        let agents = knownAgentAndBotUserIDs
+        return productRooms().compactMap { room in
+            guard room.kind == .people, room.canOpen, !room.isInvitation, !room.isAppBotRoom,
+                  !room.claimsConversationType, let row = matrixRooms[room.id], row.memberCount == 2,
+                  row.memberUserIDs.count == 1, let recipient = row.memberUserIDs.first,
+                  !agents.contains(recipient) else { return nil }
+            return DriveShareHost.Target(id: room.id, name: room.title, avatarURL: row.heroAvatarURL ?? row.avatarURL,
+                                         recipient: recipient, isEncrypted: row.isEncrypted)
+        }
+    }
+
     private func productRooms() -> [LiveProductRoom] {
         let output = LiveRosterRows.rows(LiveRosterRows.Input(
             agents: agentsRead.value?.agents ?? [],

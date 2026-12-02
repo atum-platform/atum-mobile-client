@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "operation": "read",
+  "grantId": "91000000-0000-4000-8000-000000000001",
+  "revision": 2,
+  "resource": {
+    "storage": "storage-users",
+    "space": "a-space-id",
+    "opaque": "8c1f4b7e-0000-4000-8000-000000000001"
+  },
+  "name": "Q4 budget.pdf",
+  "owner": "91000000-0000-4000-8000-0000000000c3"
+}

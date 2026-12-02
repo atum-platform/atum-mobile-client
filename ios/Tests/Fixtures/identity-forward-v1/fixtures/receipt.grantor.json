@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "grantId": "91000000-0000-4000-8000-000000000001",
+  "role": "grantor",
+  "state": "revoked",
+  "revision": 3,
+  "kind": "file",
+  "counterpartMatrixUser": "@user-b1b2c3d4:atum.test",
+  "name": "Q4 budget.pdf",
+  "createdAtMs": 1764547200000,
+  "activatedAtMs": 1764547201000,
+  "endedAtMs": 1764547205000
+}

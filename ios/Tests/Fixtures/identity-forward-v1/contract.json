@@ -1,0 +1,918 @@
+{
+  "contract_id": "atum.identity-forward",
+  "version": 1,
+  "status": "frozen",
+  "pack_files": [
+    "README.md",
+    "contract.json",
+    "fixtures/confirm.request.json",
+    "fixtures/confirm.response.json",
+    "fixtures/error.grant-exists.response.json",
+    "fixtures/error.share-unavailable.response.json",
+    "fixtures/event-with-extra-key.content.json",
+    "fixtures/event-with-name.content.json",
+    "fixtures/event-with-token.content.json",
+    "fixtures/event-with-url.content.json",
+    "fixtures/event.content.json",
+    "fixtures/grant-delivered-then-revoked.sequence.json",
+    "fixtures/grant-orphan-cancelled.sequence.json",
+    "fixtures/grant-prepared-straight-to-revoked.sequence.json",
+    "fixtures/grant-revoked-then-active.sequence.json",
+    "fixtures/ingress-check-names-owner.response.json",
+    "fixtures/ingress-check.response.json",
+    "fixtures/list.response.json",
+    "fixtures/open-leaks-webdav.response.json",
+    "fixtures/open-long-stream-grant.response.json",
+    "fixtures/open.request.json",
+    "fixtures/open.response.json",
+    "fixtures/prepare-bad-transaction.response.json",
+    "fixtures/prepare-event-other-grant.response.json",
+    "fixtures/prepare-names-path.request.json",
+    "fixtures/prepare-names-principal.request.json",
+    "fixtures/prepare.request.json",
+    "fixtures/prepare.response.json",
+    "fixtures/receipt-unknown-state.json",
+    "fixtures/receipt.grantor.json",
+    "fixtures/receipt.recipient.json",
+    "fixtures/revoke.request.json",
+    "fixtures/revoke.response.json",
+    "vectors/forward-share.vector.json"
+  ],
+  "dependencies": [
+    {
+      "contract": "atum.drive-identity/2",
+      "path": "../../drive-identity/v2",
+      "sha256": "3dac3c255832992b8ddf149c0c615e4059399c55cb03166b9e96b26750b85cd7"
+    },
+    {
+      "contract": "atum.company-drive-files/1.2",
+      "path": "../../company-drive-files/v1.2",
+      "sha256": "6feb7318848b6337364bc92e336e43491ec52aefb312f66962f78ef3263b01ef"
+    }
+  ],
+  "types": {
+    "uuid": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    },
+    "matrix_user": {
+      "type": "string",
+      "min": 4,
+      "max": 512,
+      "pattern": "@[!-9;-~]{1,255}:[!-~]{1,255}"
+    },
+    "room_id": {
+      "type": "string",
+      "min": 4,
+      "max": 512,
+      "pattern": "![!-9;-~]{1,255}:[!-~]{1,255}"
+    },
+    "event_id": {
+      "type": "string",
+      "min": 2,
+      "max": 512,
+      "pattern": "[$][!-~]{1,511}"
+    },
+    "transaction_id": {
+      "type": "string",
+      "min": 44,
+      "max": 44,
+      "pattern": "atum-ds-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    },
+    "drive_item_id": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "[!-~]+"
+    },
+    "item_kind": {
+      "enum": [
+        "file"
+      ]
+    },
+    "grant_state": {
+      "enum": [
+        "prepared",
+        "active",
+        "revoked",
+        "cancelled"
+      ]
+    },
+    "revision": {
+      "type": "integer",
+      "min": 1,
+      "max": 9007199254740991
+    },
+    "epoch_ms": {
+      "type": "integer",
+      "min": 0,
+      "max": 9007199254740991
+    },
+    "size": {
+      "type": "integer",
+      "min": 0,
+      "max": 9007199254740991
+    },
+    "display_name": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[^/\\\\\\u0000-\\u001f]+"
+    },
+    "content_type": {
+      "type": "string",
+      "min": 3,
+      "max": 128,
+      "pattern": "[A-Za-z0-9!#$&^_.+-]{1,64}/[A-Za-z0-9!#$&^_.+-]{1,63}"
+    },
+    "stream_grant_value": {
+      "type": "string",
+      "min": 43,
+      "max": 43,
+      "pattern": "[A-Za-z0-9_-]{43}"
+    },
+    "resource": {
+      "type": "object",
+      "required": {
+        "storage": {
+          "type": "string",
+          "min": 1,
+          "max": 255,
+          "pattern": "[!-~]+"
+        },
+        "space": {
+          "type": "string",
+          "min": 1,
+          "max": 255,
+          "pattern": "[!-~]+"
+        },
+        "opaque": {
+          "type": "string",
+          "min": 1,
+          "max": 255,
+          "pattern": "[!-~]+"
+        }
+      }
+    },
+    "event_marker": {
+      "type": "object",
+      "required": {
+        "v": {
+          "const": 1
+        },
+        "grant_id": {
+          "ref": "uuid"
+        },
+        "kind": {
+          "ref": "item_kind"
+        }
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "required": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "grantId": {
+          "ref": "uuid"
+        },
+        "role": {
+          "enum": [
+            "grantor",
+            "recipient"
+          ]
+        },
+        "state": {
+          "ref": "grant_state"
+        },
+        "revision": {
+          "ref": "revision"
+        },
+        "kind": {
+          "ref": "item_kind"
+        },
+        "counterpartMatrixUser": {
+          "ref": "matrix_user"
+        },
+        "createdAtMs": {
+          "ref": "epoch_ms"
+        }
+      },
+      "optional": {
+        "name": {
+          "ref": "display_name"
+        },
+        "activatedAtMs": {
+          "ref": "epoch_ms"
+        },
+        "endedAtMs": {
+          "ref": "epoch_ms"
+        }
+      }
+    },
+    "error_name": {
+      "enum": [
+        "matrix_400",
+        "matrix_401",
+        "matrix_403",
+        "matrix_404",
+        "matrix_409",
+        "matrix_410",
+        "matrix_429",
+        "matrix_503"
+      ]
+    },
+    "error_reason": {
+      "enum": [
+        "recipient_unavailable",
+        "room_not_direct",
+        "item_not_owned",
+        "item_unavailable",
+        "grant_exists",
+        "delivery_unconfirmed",
+        "share_unavailable",
+        "share_revoked",
+        "grant_state_conflict",
+        "stream_grant_expired",
+        "revision_stale",
+        "rate_limited",
+        "provider_unavailable"
+      ]
+    }
+  },
+  "directions": {
+    "client_to_platform": {
+      "forbidden_fields": [
+        "owner",
+        "principal",
+        "grantor",
+        "recipient",
+        "recipientPrincipal",
+        "payer",
+        "spaceId",
+        "space",
+        "storage",
+        "path",
+        "url",
+        "webDavUrl",
+        "permissionId",
+        "role",
+        "rights",
+        "opencloudUserId",
+        "*token*",
+        "*secret*"
+      ]
+    },
+    "platform_to_grantor": {
+      "forbidden_fields": [
+        "principal",
+        "owner",
+        "payer",
+        "spaceId",
+        "storage",
+        "path",
+        "url",
+        "webDavUrl",
+        "permissionId",
+        "opencloudUserId",
+        "*token*",
+        "*secret*",
+        "rawError",
+        "stderr",
+        "providerMessage"
+      ]
+    },
+    "platform_to_recipient": {
+      "forbidden_fields": [
+        "principal",
+        "owner",
+        "payer",
+        "spaceId",
+        "storage",
+        "path",
+        "url",
+        "webDavUrl",
+        "permissionId",
+        "opencloudUserId",
+        "*token*",
+        "*secret*",
+        "rawError",
+        "stderr",
+        "providerMessage"
+      ]
+    },
+    "room_event": {
+      "forbidden_fields": [
+        "url",
+        "file",
+        "info",
+        "filename",
+        "name",
+        "title",
+        "path",
+        "size",
+        "mimetype",
+        "contentType",
+        "etag",
+        "resource",
+        "webDavUrl",
+        "ticket",
+        "*token*",
+        "*secret*",
+        "*key*"
+      ]
+    },
+    "platform_to_ingress": {
+      "forbidden_fields": [
+        "principal",
+        "owner",
+        "payer",
+        "opencloudUserId",
+        "*token*",
+        "*secret*"
+      ]
+    }
+  },
+  "messages": {
+    "share.prepare.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "requestId": {
+            "ref": "uuid"
+          },
+          "roomId": {
+            "ref": "room_id"
+          },
+          "recipientMatrixUser": {
+            "ref": "matrix_user"
+          },
+          "itemId": {
+            "ref": "drive_item_id"
+          }
+        }
+      }
+    },
+    "share.event.content": {
+      "direction": "room_event",
+      "schema": {
+        "type": "object",
+        "required": {
+          "msgtype": {
+            "const": "m.text"
+          },
+          "body": {
+            "const": "Shared a Drive item with you in Atum."
+          },
+          "io.atum.drive_share": {
+            "ref": "event_marker"
+          }
+        }
+      }
+    },
+    "share.prepare.response": {
+      "direction": "platform_to_grantor",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "state": {
+            "enum": [
+              "prepared",
+              "active"
+            ]
+          },
+          "grantId": {
+            "ref": "uuid"
+          },
+          "requestId": {
+            "ref": "uuid"
+          },
+          "revision": {
+            "ref": "revision"
+          },
+          "kind": {
+            "ref": "item_kind"
+          },
+          "matrixTransactionId": {
+            "ref": "transaction_id"
+          },
+          "event": {
+            "type": "object",
+            "required": {
+              "msgtype": {
+                "const": "m.text"
+              },
+              "body": {
+                "const": "Shared a Drive item with you in Atum."
+              },
+              "io.atum.drive_share": {
+                "ref": "event_marker"
+              }
+            }
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "share.confirm.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "grantId": {
+            "ref": "uuid"
+          },
+          "roomId": {
+            "ref": "room_id"
+          },
+          "eventId": {
+            "ref": "event_id"
+          },
+          "matrixTransactionId": {
+            "ref": "transaction_id"
+          }
+        }
+      }
+    },
+    "share.confirm.response": {
+      "direction": "platform_to_grantor",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "state": {
+            "const": "active"
+          },
+          "grantId": {
+            "ref": "uuid"
+          },
+          "revision": {
+            "ref": "revision"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "share.open.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "grantId": {
+            "ref": "uuid"
+          }
+        }
+      }
+    },
+    "share.open.response": {
+      "direction": "platform_to_recipient",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "state": {
+            "const": "ready"
+          },
+          "grantId": {
+            "ref": "uuid"
+          },
+          "revision": {
+            "ref": "revision"
+          },
+          "item": {
+            "type": "object",
+            "required": {
+              "kind": {
+                "ref": "item_kind"
+              },
+              "name": {
+                "ref": "display_name"
+              },
+              "size": {
+                "ref": "size"
+              }
+            },
+            "optional": {
+              "contentType": {
+                "ref": "content_type"
+              }
+            }
+          },
+          "streamGrant": {
+            "type": "object",
+            "required": {
+              "value": {
+                "ref": "stream_grant_value"
+              },
+              "issuedAtMs": {
+                "ref": "epoch_ms"
+              },
+              "expiresAtMs": {
+                "ref": "epoch_ms"
+              }
+            }
+          }
+        }
+      }
+    },
+    "share.revoke.request": {
+      "direction": "client_to_platform",
+      "schema": {
+        "type": "object",
+        "required": {
+          "grantId": {
+            "ref": "uuid"
+          },
+          "requestId": {
+            "ref": "uuid"
+          }
+        }
+      }
+    },
+    "share.revoke.response": {
+      "direction": "platform_to_grantor",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "state": {
+            "enum": [
+              "revoked",
+              "cancelled"
+            ]
+          },
+          "grantId": {
+            "ref": "uuid"
+          },
+          "revision": {
+            "ref": "revision"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "share.receipt": {
+      "direction": "platform_to_recipient",
+      "schema": {
+        "ref": "receipt"
+      }
+    },
+    "share.list.response": {
+      "direction": "platform_to_grantor",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "items": {
+            "type": "array",
+            "min": 0,
+            "max": 100,
+            "items": {
+              "ref": "receipt"
+            }
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "min": 1,
+                "max": 512,
+                "pattern": "[!-~]+"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "share.error.response": {
+      "direction": "platform_to_recipient",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "error": {
+            "ref": "error_name"
+          },
+          "reason": {
+            "ref": "error_reason"
+          }
+        },
+        "optional": {
+          "grantId": {
+            "ref": "uuid"
+          },
+          "retryAfterSeconds": {
+            "type": "integer",
+            "min": 1,
+            "max": 86400
+          }
+        }
+      }
+    },
+    "share.ingress_check.response": {
+      "direction": "platform_to_ingress",
+      "schema": {
+        "type": "object",
+        "required": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "operation": {
+            "const": "read"
+          },
+          "grantId": {
+            "ref": "uuid"
+          },
+          "revision": {
+            "ref": "revision"
+          },
+          "resource": {
+            "ref": "resource"
+          },
+          "name": {
+            "ref": "display_name"
+          }
+        }
+      }
+    }
+  },
+  "invariants": [
+    {
+      "id": "prepare.event_names_the_grant",
+      "message": "share.prepare.response",
+      "op": "same",
+      "left": [
+        "event",
+        "io.atum.drive_share",
+        "grant_id"
+      ],
+      "right": "grantId",
+      "required": true
+    },
+    {
+      "id": "prepare.event_names_the_kind",
+      "message": "share.prepare.response",
+      "op": "same",
+      "left": [
+        "event",
+        "io.atum.drive_share",
+        "kind"
+      ],
+      "right": "kind",
+      "required": true
+    },
+    {
+      "id": "open.stream_grant_is_short_lived",
+      "message": "share.open.response",
+      "op": "le",
+      "left": "streamGrant.expiresAtMs",
+      "right": [
+        "streamGrant.issuedAtMs"
+      ],
+      "offset": 120000,
+      "required": true
+    }
+  ],
+  "state_machines": {
+    "drive_share_grant": {
+      "states": [
+        "prepared",
+        "active",
+        "revoked",
+        "cancelled"
+      ],
+      "initial": [
+        "prepared"
+      ],
+      "terminal": [
+        "revoked",
+        "cancelled"
+      ],
+      "transitions": [
+        [
+          "prepared",
+          "active",
+          "delivery_confirmed"
+        ],
+        [
+          "prepared",
+          "cancelled",
+          "grantor_cancelled"
+        ],
+        [
+          "prepared",
+          "cancelled",
+          "orphan_reconciled"
+        ],
+        [
+          "active",
+          "revoked",
+          "grantor_revoked"
+        ],
+        [
+          "active",
+          "revoked",
+          "system_revoked"
+        ]
+      ]
+    }
+  },
+  "require_illegal_transition_per_machine": true,
+  "fixtures": [
+    {
+      "file": "fixtures/prepare.request.json",
+      "message": "share.prepare.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/event.content.json",
+      "message": "share.event.content",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/prepare.response.json",
+      "message": "share.prepare.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/confirm.request.json",
+      "message": "share.confirm.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/confirm.response.json",
+      "message": "share.confirm.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/open.request.json",
+      "message": "share.open.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/open.response.json",
+      "message": "share.open.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/revoke.request.json",
+      "message": "share.revoke.request",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/revoke.response.json",
+      "message": "share.revoke.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/receipt.recipient.json",
+      "message": "share.receipt",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/receipt.grantor.json",
+      "message": "share.receipt",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/list.response.json",
+      "message": "share.list.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.share-unavailable.response.json",
+      "message": "share.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/error.grant-exists.response.json",
+      "message": "share.error.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/ingress-check.response.json",
+      "message": "share.ingress_check.response",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/event-with-url.content.json",
+      "message": "share.event.content",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/event-with-name.content.json",
+      "message": "share.event.content",
+      "expect": "reject",
+      "violation": "const"
+    },
+    {
+      "file": "fixtures/event-with-extra-key.content.json",
+      "message": "share.event.content",
+      "expect": "reject",
+      "violation": "unknown_field"
+    },
+    {
+      "file": "fixtures/event-with-token.content.json",
+      "message": "share.event.content",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/prepare-names-principal.request.json",
+      "message": "share.prepare.request",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/prepare-names-path.request.json",
+      "message": "share.prepare.request",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/prepare-bad-transaction.response.json",
+      "message": "share.prepare.response",
+      "expect": "reject",
+      "violation": "pattern"
+    },
+    {
+      "file": "fixtures/prepare-event-other-grant.response.json",
+      "message": "share.prepare.response",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/open-leaks-webdav.response.json",
+      "message": "share.open.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/open-long-stream-grant.response.json",
+      "message": "share.open.response",
+      "expect": "reject",
+      "violation": "invariant"
+    },
+    {
+      "file": "fixtures/receipt-unknown-state.json",
+      "message": "share.receipt",
+      "expect": "reject",
+      "violation": "enum"
+    },
+    {
+      "file": "fixtures/ingress-check-names-owner.response.json",
+      "message": "share.ingress_check.response",
+      "expect": "reject",
+      "violation": "forbidden_field"
+    },
+    {
+      "file": "fixtures/grant-delivered-then-revoked.sequence.json",
+      "machine": "drive_share_grant",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/grant-orphan-cancelled.sequence.json",
+      "machine": "drive_share_grant",
+      "expect": "accept"
+    },
+    {
+      "file": "fixtures/grant-revoked-then-active.sequence.json",
+      "machine": "drive_share_grant",
+      "expect": "reject",
+      "violation": "transition"
+    },
+    {
+      "file": "fixtures/grant-prepared-straight-to-revoked.sequence.json",
+      "machine": "drive_share_grant",
+      "expect": "reject",
+      "violation": "transition"
+    }
+  ]
+}

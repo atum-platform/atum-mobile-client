@@ -1,0 +1,9 @@
+{
+  "steps": [
+    {
+      "from": "prepared",
+      "to": "cancelled",
+      "event": "orphan_reconciled"
+    }
+  ]
+}

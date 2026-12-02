@@ -2408,6 +2408,82 @@ private func text(from content: TimelineItemContent) -> String? {
     }
 }
 
+// MARK: Drive shares (identity-forward/1)
+
+extension LiveMatrixSession {
+    /// The room is still the private two-person room with `recipient`, as
+    /// the platform will check at prepare and confirm. Returns its encryption
+    /// (true, false), or throws when it is not such a room or is unknown.
+    func driveShareRoomIsEncrypted(roomID: String, recipient: String) async throws -> Bool {
+        let room = try room(id: roomID)
+        let own = room.ownUserId()
+        guard own != recipient, room.membership() == .joined, room.activeMembersCount() == 2,
+              try await room.roomInfo().joinRule == .invite else { throw DriveShareFailure.refused(
+                  DriveShareRefusal(status: 403, reason: .roomNotDirect)) }
+        let members = try await Self.cachedMembers(from: room, synchronize: true)
+        guard members.count == 2, Set(members.map(\.userID)) == [own, recipient] else {
+            throw DriveShareFailure.refused(DriveShareRefusal(status: 403, reason: .roomNotDirect))
+        }
+        switch try await room.latestEncryptionState() {
+        case .notEncrypted: return false
+        case .encrypted: return true
+        case .unknown: throw DriveShareFailure.unavailable
+        }
+    }
+
+    /// §4.2: the platform's exact event with `atum-ds-<requestId>`. Plain rooms
+    /// only: the pinned SDK cannot set a transaction ID, and a raw PUT into an
+    /// encrypted room would be plaintext. A lost reply throws `.unavailable`;
+    /// the outbox resends the same transaction and Matrix answers the same event.
+    func sendDriveShareEvent(roomID: String, recipient: String, transactionID: String,
+                             content: Data) async throws -> String {
+        guard try await driveShareRoomIsEncrypted(roomID: roomID, recipient: recipient) == false else {
+            throw DriveShareFailure.refused(DriveShareRefusal(status: 403, reason: .roomNotDirect))
+        }
+        try Task.checkCancellation()
+        try runtime.requireCurrent()
+        let session = try runtime.client.session()
+        let request = try DriveShareMatrixSend.request(homeserver: session.homeserverUrl,
+                                                       accessToken: session.accessToken, roomID: roomID,
+                                                       transactionID: transactionID, content: content)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForResource = 27
+        let transport = URLSession(configuration: configuration, delegate: LiveMatrixNoRedirect(), delegateQueue: nil)
+        defer { transport.finishTasksAndInvalidate() }
+        let bytes: Data
+        let response: URLResponse
+        do { (bytes, response) = try await transport.data(for: request) }
+        catch { throw DriveShareFailure.unavailable }
+        try runtime.requireCurrent()
+        guard let eventID = DriveShareMatrixSend.eventID(status: (response as? HTTPURLResponse)?.statusCode,
+                                                         body: bytes) else { throw DriveShareFailure.unavailable }
+        return eventID
+    }
+
+    /// "Send a copy": the Drive file as an ordinary Matrix file, through the
+    /// SDK so an encrypted room stays encrypted. The SDK owns the upload and
+    /// its retry from here; the staged copy is removed once it has gone.
+    func sendDriveCopy(roomID: String, file: URL, mimetype: String, size: UInt64) async throws {
+        let room = try room(id: roomID)
+        guard room.membership() == .joined else { throw DriveShareFailure.unavailable }
+        let timeline = try await room.timeline()
+        let parameters = UploadParameters(source: .file(filename: file.path), caption: nil, formattedCaption: nil,
+                                          mentions: nil, inReplyTo: nil)
+        let handle = try timeline.sendAttachment(
+            params: parameters,
+            attachment: .file(fileInfo: FileInfo(mimetype: mimetype, size: size,
+                                                 thumbnailInfo: nil, thumbnailSource: nil)))
+        let directory = file.deletingLastPathComponent()
+        Task.detached {
+            try? await handle.join()
+            try? FileManager.default.removeItem(at: directory)
+        }
+    }
+}
+
 /// HC-7: the private Rename's one request never follows a redirect.
 private final class LiveMatrixNoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,

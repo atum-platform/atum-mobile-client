@@ -153,6 +153,10 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// in this account's company-private CoS room (desktop
     /// `privateCosAgentPill` / `privateCosBoardLink`). Nil everywhere else.
     public var privateCosGreeting: PrivateCosGreeting?
+    /// The `atum.identity-forward/1` marker of a Drive share event (grant ID
+    /// only). The row draws a share card from the authenticated read when the
+    /// account advertises the capability, and the plain line otherwise.
+    public var driveShare: ChatDriveShare? = nil
 
     /// The Markdown the bubble renders: the greeting's safe projection
     /// (desktop `privateCosGreetingMarkdown`), else the body as sent. Copy

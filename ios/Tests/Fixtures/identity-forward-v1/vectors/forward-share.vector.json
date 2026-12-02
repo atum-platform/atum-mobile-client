@@ -1,0 +1,529 @@
+{
+  "vector": "atum.identity-forward/1",
+  "note": "One fixture for platform, desktop and mobile. Clients replay the scenarios against their own transport; the platform replays them against real SQL and Matrix. Times are fixture-clock milliseconds.",
+  "actors": {
+    "A": {
+      "role": "grantor, owns the Drive item",
+      "matrixUser": "@user-a1b2c3d4:atum.test"
+    },
+    "B": {
+      "role": "named recipient, other member of the A-B direct room",
+      "matrixUser": "@user-b1b2c3d4:atum.test"
+    },
+    "C": {
+      "role": "any other signed-in person who obtains a copy of the room event",
+      "matrixUser": "@user-c1b2c3d4:atum.test"
+    }
+  },
+  "ids": {
+    "grant": "91000000-0000-4000-8000-000000000001",
+    "request": "91000000-0000-4000-8000-0000000000a1",
+    "revokeRequest": "91000000-0000-4000-8000-0000000000a2",
+    "txn": "atum-ds-91000000-0000-4000-8000-0000000000a1",
+    "room": "!dmab0001:atum.test",
+    "event": "$confirmedEvent0001",
+    "copiedEvent": "$copiedByB0002",
+    "A": "@user-a1b2c3d4:atum.test",
+    "B": "@user-b1b2c3d4:atum.test",
+    "C": "@user-c1b2c3d4:atum.test",
+    "item": "a-space-id!8c1f4b7e-0000-4000-8000-000000000001"
+  },
+  "clock": {
+    "startMs": 1764547200000,
+    "streamGrantTtlMs": 120000,
+    "preparedOrphanAfterSeconds": 86400
+  },
+  "messages": {
+    "share.prepare.request": {
+      "requestId": "91000000-0000-4000-8000-0000000000a1",
+      "roomId": "!dmab0001:atum.test",
+      "recipientMatrixUser": "@user-b1b2c3d4:atum.test",
+      "itemId": "a-space-id!8c1f4b7e-0000-4000-8000-000000000001"
+    },
+    "share.prepare.response": {
+      "schemaVersion": 1,
+      "state": "prepared",
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "requestId": "91000000-0000-4000-8000-0000000000a1",
+      "revision": 1,
+      "kind": "file",
+      "matrixTransactionId": "atum-ds-91000000-0000-4000-8000-0000000000a1",
+      "event": {
+        "msgtype": "m.text",
+        "body": "Shared a Drive item with you in Atum.",
+        "io.atum.drive_share": {
+          "v": 1,
+          "grant_id": "91000000-0000-4000-8000-000000000001",
+          "kind": "file"
+        }
+      },
+      "replayed": false
+    },
+    "share.event.content": {
+      "msgtype": "m.text",
+      "body": "Shared a Drive item with you in Atum.",
+      "io.atum.drive_share": {
+        "v": 1,
+        "grant_id": "91000000-0000-4000-8000-000000000001",
+        "kind": "file"
+      }
+    },
+    "share.confirm.request": {
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "roomId": "!dmab0001:atum.test",
+      "eventId": "$confirmedEvent0001",
+      "matrixTransactionId": "atum-ds-91000000-0000-4000-8000-0000000000a1"
+    },
+    "share.confirm.response": {
+      "schemaVersion": 1,
+      "state": "active",
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "revision": 2,
+      "replayed": false
+    },
+    "share.open.request": {
+      "grantId": "91000000-0000-4000-8000-000000000001"
+    },
+    "share.open.response": {
+      "schemaVersion": 1,
+      "state": "ready",
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "revision": 2,
+      "item": {
+        "kind": "file",
+        "name": "Q4 budget.pdf",
+        "size": 482113,
+        "contentType": "application/pdf"
+      },
+      "streamGrant": {
+        "value": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+        "issuedAtMs": 1764547200000,
+        "expiresAtMs": 1764547320000
+      }
+    },
+    "share.revoke.request": {
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "requestId": "91000000-0000-4000-8000-0000000000a2"
+    },
+    "share.revoke.response": {
+      "schemaVersion": 1,
+      "state": "revoked",
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "revision": 3,
+      "replayed": false
+    },
+    "share.receipt.recipient": {
+      "schemaVersion": 1,
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "role": "recipient",
+      "state": "active",
+      "revision": 2,
+      "kind": "file",
+      "counterpartMatrixUser": "@user-a1b2c3d4:atum.test",
+      "name": "Q4 budget.pdf",
+      "createdAtMs": 1764547200000,
+      "activatedAtMs": 1764547201000
+    },
+    "share.receipt.grantor": {
+      "schemaVersion": 1,
+      "grantId": "91000000-0000-4000-8000-000000000001",
+      "role": "grantor",
+      "state": "revoked",
+      "revision": 3,
+      "kind": "file",
+      "counterpartMatrixUser": "@user-b1b2c3d4:atum.test",
+      "name": "Q4 budget.pdf",
+      "createdAtMs": 1764547200000,
+      "activatedAtMs": 1764547201000,
+      "endedAtMs": 1764547205000
+    },
+    "share.error.response": {
+      "schemaVersion": 1,
+      "error": "matrix_404",
+      "reason": "share_unavailable"
+    }
+  },
+  "scenarios": [
+    {
+      "id": "b_opens",
+      "title": "B opens a delivered share",
+      "steps": [
+        {
+          "actor": "A",
+          "call": "prepare",
+          "send": "share.prepare.request",
+          "expect": {
+            "status": 200,
+            "state": "prepared",
+            "providerWrites": 0
+          }
+        },
+        {
+          "actor": "A",
+          "call": "matrix_send",
+          "expect": {
+            "eventContent": "share.event.content",
+            "txnId": "atum-ds-91000000-0000-4000-8000-0000000000a1"
+          }
+        },
+        {
+          "actor": "A",
+          "call": "confirm",
+          "send": "share.confirm.request",
+          "expect": {
+            "status": 200,
+            "state": "active"
+          }
+        },
+        {
+          "actor": "B",
+          "call": "open",
+          "send": "share.open.request",
+          "expect": {
+            "status": 200,
+            "state": "ready",
+            "streamGrantTtlMs": 120000
+          }
+        },
+        {
+          "actor": "B",
+          "call": "stream",
+          "header": "Atum-Drive-Share-Grant",
+          "expect": {
+            "status": 200,
+            "bytes": "item bytes",
+            "noStore": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "c_copied_event_cannot_open",
+      "title": "C holds a copy of the room event and cannot open it",
+      "steps": [
+        {
+          "actor": "A",
+          "call": "prepare_confirm_active",
+          "expect": {
+            "state": "active"
+          }
+        },
+        {
+          "actor": "C",
+          "call": "open",
+          "send": "share.open.request",
+          "note": "same body, same grant id C copied from the event",
+          "expect": {
+            "status": 404,
+            "error": "matrix_404",
+            "reason": "share_unavailable"
+          }
+        },
+        {
+          "actor": "C",
+          "call": "stream",
+          "note": "C cannot mint a stream grant; a stream grant of B presented by C is refused because it binds B",
+          "expect": {
+            "status": 403
+          }
+        },
+        {
+          "actor": "B",
+          "call": "open",
+          "note": "B is unaffected",
+          "expect": {
+            "status": 200,
+            "state": "ready"
+          }
+        }
+      ]
+    },
+    {
+      "id": "retry_creates_one_share",
+      "title": "Retries create one grant, one event, one provider read path",
+      "steps": [
+        {
+          "actor": "A",
+          "call": "prepare",
+          "send": "share.prepare.request",
+          "expect": {
+            "status": 200,
+            "grantId": "91000000-0000-4000-8000-000000000001",
+            "replayed": false
+          }
+        },
+        {
+          "actor": "A",
+          "call": "prepare",
+          "send": "share.prepare.request",
+          "note": "lost response retried with the same requestId and body",
+          "expect": {
+            "status": 200,
+            "grantId": "91000000-0000-4000-8000-000000000001",
+            "replayed": true
+          }
+        },
+        {
+          "actor": "A",
+          "call": "prepare",
+          "send": "share.prepare.request",
+          "note": "new requestId, same item and recipient",
+          "expect": {
+            "status": 409,
+            "error": "matrix_409",
+            "reason": "grant_exists",
+            "grantId": "91000000-0000-4000-8000-000000000001"
+          }
+        },
+        {
+          "actor": "A",
+          "call": "confirm",
+          "send": "share.confirm.request",
+          "expect": {
+            "status": 200,
+            "state": "active",
+            "replayed": false
+          }
+        },
+        {
+          "actor": "A",
+          "call": "confirm",
+          "send": "share.confirm.request",
+          "note": "lost confirm retried",
+          "expect": {
+            "status": 200,
+            "state": "active",
+            "replayed": true
+          }
+        },
+        {
+          "actor": "*",
+          "call": "count",
+          "expect": {
+            "grants": 1,
+            "matrixEventsWithGrantId": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "revoke_prevents_next_open",
+      "title": "After revoke B cannot open or continue a stream",
+      "steps": [
+        {
+          "actor": "A",
+          "call": "prepare_confirm_active",
+          "expect": {
+            "state": "active"
+          }
+        },
+        {
+          "actor": "B",
+          "call": "open",
+          "send": "share.open.request",
+          "expect": {
+            "status": 200,
+            "state": "ready",
+            "revision": 2
+          }
+        },
+        {
+          "actor": "A",
+          "call": "revoke",
+          "send": "share.revoke.request",
+          "expect": {
+            "status": 200,
+            "state": "revoked",
+            "revision": 3
+          }
+        },
+        {
+          "actor": "A",
+          "call": "revoke",
+          "send": "share.revoke.request",
+          "expect": {
+            "status": 200,
+            "state": "revoked",
+            "replayed": true
+          }
+        },
+        {
+          "actor": "B",
+          "call": "stream",
+          "note": "stream grant minted at revision 2 is refused at revision 3, before any byte is read",
+          "expect": {
+            "status": 403,
+            "reason": "revision_stale"
+          }
+        },
+        {
+          "actor": "B",
+          "call": "open",
+          "send": "share.open.request",
+          "expect": {
+            "status": 410,
+            "error": "matrix_410",
+            "reason": "share_revoked"
+          }
+        },
+        {
+          "actor": "C",
+          "call": "open",
+          "send": "share.open.request",
+          "expect": {
+            "status": 404,
+            "reason": "share_unavailable"
+          }
+        }
+      ]
+    },
+    {
+      "id": "prior_independent_access_survives",
+      "title": "Revoking a share removes only the access that share conferred",
+      "steps": [
+        {
+          "actor": "*",
+          "call": "arrange",
+          "expect": {
+            "note": "B already reads A's item through another route, such as a company Space membership or an earlier provider grant"
+          }
+        },
+        {
+          "actor": "A",
+          "call": "prepare_confirm_active",
+          "expect": {
+            "state": "active",
+            "providerWrites": 0
+          }
+        },
+        {
+          "actor": "A",
+          "call": "revoke",
+          "expect": {
+            "status": 200,
+            "state": "revoked",
+            "providerWrites": 0
+          }
+        },
+        {
+          "actor": "B",
+          "call": "open",
+          "send": "share.open.request",
+          "expect": {
+            "status": 410,
+            "reason": "share_revoked"
+          }
+        },
+        {
+          "actor": "*",
+          "call": "assert",
+          "expect": {
+            "independentAccessUnchanged": true,
+            "providerAclWritesByThisContract": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "orphan_prepared_is_cancelled",
+      "title": "A prepared grant whose event never arrived is cancelled and opens nothing",
+      "steps": [
+        {
+          "actor": "A",
+          "call": "prepare",
+          "send": "share.prepare.request",
+          "expect": {
+            "status": 200,
+            "state": "prepared"
+          }
+        },
+        {
+          "actor": "B",
+          "call": "open",
+          "send": "share.open.request",
+          "note": "a prepared grant is never openable",
+          "expect": {
+            "status": 404,
+            "reason": "share_unavailable"
+          }
+        },
+        {
+          "actor": "*",
+          "call": "advance",
+          "expect": {
+            "seconds": 86401
+          }
+        },
+        {
+          "actor": "*",
+          "call": "reconcile",
+          "expect": {
+            "grantState": "cancelled",
+            "event": "orphan_reconciled",
+            "matrixEventFound": false
+          }
+        },
+        {
+          "actor": "A",
+          "call": "confirm",
+          "send": "share.confirm.request",
+          "expect": {
+            "status": 409,
+            "reason": "grant_state_conflict"
+          }
+        }
+      ]
+    },
+    {
+      "id": "confirm_needs_the_real_event",
+      "title": "Confirm succeeds only for the exact event the grantor sent",
+      "steps": [
+        {
+          "actor": "A",
+          "call": "prepare",
+          "send": "share.prepare.request",
+          "expect": {
+            "status": 200
+          }
+        },
+        {
+          "actor": "A",
+          "call": "confirm",
+          "send": "share.confirm.request",
+          "note": "the event is missing from the room, was not sent by the grantor, or the room is not the exact two-person direct room",
+          "expect": {
+            "status": 409,
+            "reason": "delivery_unconfirmed"
+          }
+        },
+        {
+          "actor": "B",
+          "call": "confirm",
+          "send": "share.confirm.request",
+          "note": "only the grantor can confirm",
+          "expect": {
+            "status": 404,
+            "reason": "share_unavailable"
+          }
+        },
+        {
+          "actor": "A",
+          "call": "matrix_send",
+          "expect": {
+            "eventContent": "share.event.content",
+            "txnId": "atum-ds-91000000-0000-4000-8000-0000000000a1"
+          }
+        },
+        {
+          "actor": "A",
+          "call": "confirm",
+          "send": "share.confirm.request",
+          "expect": {
+            "status": 200,
+            "state": "active"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "state": "prepared",
+  "grantId": "91000000-0000-4000-8000-000000000001",
+  "requestId": "91000000-0000-4000-8000-0000000000a1",
+  "revision": 1,
+  "kind": "file",
+  "matrixTransactionId": "atum-cf-91000000-0000-4000-8000-0000000000a1",
+  "event": {
+    "msgtype": "m.text",
+    "body": "Shared a Drive item with you in Atum.",
+    "io.atum.drive_share": {
+      "v": 1,
+      "grant_id": "91000000-0000-4000-8000-000000000001",
+      "kind": "file"
+    }
+  },
+  "replayed": false
+}

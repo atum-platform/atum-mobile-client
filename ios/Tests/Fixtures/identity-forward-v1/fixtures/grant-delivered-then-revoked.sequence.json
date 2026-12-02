@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "from": "prepared",
+      "to": "active",
+      "event": "delivery_confirmed"
+    },
+    {
+      "from": "active",
+      "to": "revoked",
+      "event": "grantor_revoked"
+    }
+  ]
+}

@@ -47,6 +47,7 @@ struct MessageBubbleRow: View {
     @Environment(\.chatRowInteractions) private var interactions
     /// W4-AH2: a look's bubbles (desktop PR #188); nil keeps the phone's own.
     @Environment(\.chatBubbleLook) private var bubbleLook
+    @Environment(\.driveShareHost) private var driveShareHost
     /// Bumped by the fold toggle: the session's fold book is not observed.
     @State private var foldTick = 0
 
@@ -186,6 +187,8 @@ struct MessageBubbleRow: View {
     @ViewBuilder private func flatContent(_ theme: ChatTheme) -> some View {
         let speech = ChatRowText.speech(row, kind: kind, roomTitle: roomTitle, theme: theme)
         switch row.item.kind {
+        case .message where row.item.driveShare != nil && driveShareHost != nil:
+            bubble(theme)
         case .message:
             VStack(alignment: .leading, spacing: 6) {
                 if row.showsQuote {
@@ -302,6 +305,12 @@ struct MessageBubbleRow: View {
                     .rowSpeech(speech)
             }
             .overlay(shape.strokeBorder(theme.color("frame", scheme), lineWidth: 1))
+        case .message where row.item.driveShare != nil && driveShareHost != nil:
+            // identity-forward/1: the card, from the authenticated read only.
+            if let marker = row.item.driveShare, let driveShareHost {
+                DriveShareCard(marker: marker, host: driveShareHost, design: theme.design,
+                               isOwn: row.item.isOwn, fill: fill, shape: AnyShape(shape))
+            }
         default:
             textBubble(theme, shape: shape, fill: fill, speech: speech)
         }

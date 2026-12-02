@@ -295,6 +295,18 @@ public final class DriveFeatureModel {
         await transfer(item, sharing: true)
     }
 
+    /// The file on this iPhone, downloaded if needed, for "Send a copy" into a
+    /// chat (identity-forward/1). The caller stages its own named copy.
+    public func localCopy(of item: DriveItem) async throws -> URL {
+        guard item.kind == .file else { throw DriveFailure.invalidRequest }
+        busyItemIDs.insert(item.id)
+        defer {
+            busyItemIDs.remove(item.id)
+            transferProgress[item.id] = nil
+        }
+        return try await localFile(for: item, keepOffline: false, token: generation).url
+    }
+
     private func transfer(_ item: DriveItem, sharing: Bool) async {
         guard item.kind == .file, transferTasks[item.id] == nil else { return }
         let task = Task<Void, Never> { @MainActor [weak self] in
