@@ -239,15 +239,20 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // At AX5 the editor is taller than the screen (W4-UI-B; this step
         // never ran before the crash fix): scroll it by its margin, clear of
         // its fields, until the hint is whole on screen, down first, then up.
+        // As `scrollCardList`: by the form's own side margin (6 pt in from its
+        // frame), which belongs to the list; a drag from the middle can start
+        // on the long main field and scroll only its text.
+        let form = app.collectionViews.containing(.any, identifier: "assistant.card.purpose").firstMatch
+        let purpose = element(app, "assistant.card.purpose")
         func dragEditor(up: Bool) {
-            // x 24 pt: inside the floating sheet's own margin (its edge is at
-            // 16). Outside it, a drag lands on the dimmed backdrop and
-            // dismisses the sheet (run 46781676311).
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 24 / app.frame.width, dy: up ? 0.7 : 0.3))
-            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
-                       withVelocity: .slow, thenHoldForDuration: 0.1)
-            trace.append("\(up ? "up" : "down"): editor \(editorDone.exists), hint \(hint.exists)"
-                         + (hint.exists ? " \(hint.frame)" : ""))
+            guard form.exists else { trace.append("no form"); return }
+            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: up ? 0.75 : 0.25))
+                .withOffset(CGVector(dx: 6, dy: 0))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
+                        withVelocity: .slow, thenHoldForDuration: 0.1)
+            trace.append("\(up ? "up" : "down"): form \(form.frame), purpose "
+                         + (purpose.exists ? "\(purpose.frame)" : "absent")
+                         + ", hint \(hint.exists ? "\(hint.frame)" : "absent")")
         }
         for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: true) }
         for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: false) }
