@@ -181,6 +181,12 @@ The upstream room-list defaults also omit the app-specific Atum state requests, 
 
 The 66 files under `sdk/` occupy 1,022,748 bytes of tracked source and provenance data. The app and extension project inputs and Swift package resource declarations do not package those patch packs. Removing them would discard reproducibility records without reducing the shipped client.
 
+### Dependency inventory reconciliation
+
+The Xcode project, resolved package lock and bundled app notice selected Matrix distribution `26.10.15-atum.3-rc2`. The source inventory and selection tests still named `26.10.15-atum.2`. The producer’s rc2 tag resolved to the exact app pin `60db161a`. The cached XCFramework ZIP matched the checksum in both the pinned producer manifest and build receipt. Both producer patches matched the receipt, and the phone patch matched the tracked source pack byte for byte. The source inventory now matches the entire Xcode lock. The root notice also includes the T3 Code picker attribution already present in the shipped notice. [Pinned producer manifest](https://github.com/atum-platform/atum-matrix-rust-components-swift/blob/60db161abd5fce4c768dcdec2881db1a16c87dce/Package.swift) · [Producer build receipt](https://github.com/atum-platform/atum-matrix-rust-components-swift/blob/60db161abd5fce4c768dcdec2881db1a16c87dce/patches/atum-oauth-custody-build-receipt.json)
+
+The selection test owns the exact runtime revision. Historical source-pack tests check their patch inputs and upstream lineage. All 25 SDK selection, source-pack and project-source tests passed. Two isolated negative checks rejected the stale inventory revision and an altered phone patch. The desktop design import, copy-key checks, design lint, push fixtures and purchase-contract checks also passed, along with provenance checks on 24 auth fixture responses. These changes affect repository verification and source documentation only.
+
 ## Integrated simulator result
 
 The [integrated run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46848203032) built `c38ef94f` and `bdcfa058` before measuring either one. It ran base/candidate and then candidate/base on a single hosted iPhone simulator, with three measurements per block. All 694 app tests passed using that same candidate build. The exact production sources also passed 2,389 local Swift package tests. A separate Swift 6 strict-concurrency executable edited 16,000 independent copies of a populated message across 32 tasks and verified that the original values survived.

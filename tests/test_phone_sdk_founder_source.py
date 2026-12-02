@@ -28,7 +28,7 @@ def digest(path):
 
 
 class FounderPhoneSDKSourceTests(unittest.TestCase):
-    def test_founder_pack_keeps_the_historical_source_pack_and_is_the_app_pin(self):
+    def test_founder_pack_keeps_the_historical_source_inputs(self):
         selected = json.loads((ROOT / "sdk/phone-26.10.15/source.json").read_text())
         pending = json.loads(PENDING.read_text())
         self.assertFalse(pending["runtimeSelected"])
@@ -44,9 +44,7 @@ class FounderPhoneSDKSourceTests(unittest.TestCase):
             "crates/matrix-sdk/src/error.rs",
             "crates/matrix-sdk/tests/integration/send_queue.rs",
         })
-        project = (ROOT / "ios/project.yml").read_text()
-        self.assertIn("66c18d378d44d9ad61946f08b926514cccb14fb5", project)
-        self.assertNotIn("cf18be30f10f0a6cea89d3aae93c6799af7edcde", project)
+        self.assertEqual(pending["swiftDistribution"], selected["swiftDistribution"])
 
     def test_generated_source_manifest_records_the_exact_patch_and_hashes(self):
         pending = json.loads(PENDING.read_text())

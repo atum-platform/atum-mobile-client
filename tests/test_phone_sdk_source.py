@@ -30,13 +30,6 @@ class PhoneSDKSourceTests(unittest.TestCase):
             "phone-26.10.15": self.manifest,
         })
         project = (ROOT / "ios/project.yml").read_text()
-        self.assertEqual(
-            project.count(
-                "    url: https://github.com/atum-platform/atum-matrix-rust-components-swift.git\n"
-                "    revision: 66c18d378d44d9ad61946f08b926514cccb14fb5\n"
-            ),
-            1,
-        )
         self.assertNotIn("phone-26.10.15", project)
 
     def test_phone_patch_license_and_target_provenance_are_exact(self):
