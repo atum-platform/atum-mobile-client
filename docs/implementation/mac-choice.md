@@ -102,3 +102,14 @@ that, the Shell ignores the header and sends no `machines`, so the section
 stays hidden and the icon keeps today's rules: the slice is safe to ship first.
 The served marker needs lane A (agent) to publish it; until then no receipt
 arrives and the icon predicts.
+
+## Hosted CI fix: ambiguous `launch` in the picker UI tests (2026-12-02)
+
+"App target and AppTests" failed to compile `PhoneModelPickerWorkUITests.swift`
+(`:31`, `:68`, `:91`: `ambiguous use of 'launch'`). The test class derives from
+`AtumUITestCase`, which has `launch(_ scenario: ScriptedScenario? = nil)`; the
+slice's private `launch(macs: String? = nil)` gave `launch()` two equally good
+candidates. The private helper is now `launchPicker(macs:)`, so every call is
+unambiguous and the base helper is left alone. Every UI shard on this PR failed
+as a consequence of the build failure, not on its own.
+Verified here with `swiftc -parse` only (no Xcode on this Mac); hosted CI builds it.

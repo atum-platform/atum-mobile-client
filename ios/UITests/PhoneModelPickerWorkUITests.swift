@@ -28,7 +28,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testChipAndPickerNameTheWorkModelAndAPickWritesOnlyWork() {
-        let app = launch()
+        let app = launchPicker()
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
@@ -65,7 +65,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testAnExplicitCloudPickIsTheOnlyWriteThatClearsWork() {
-        let app = launch()
+        let app = launchPicker()
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         XCTAssertTrue(waitFor(10) { chip.label.hasPrefix("Claude Opus 5.5") }, "chip: \(chip.label)")
@@ -88,7 +88,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testCardModelRowNamesTheWorkModelWithoutWriting() {
-        let app = launch()
+        let app = launchPicker()
         let title = element(app, "chat.title")
         XCTAssertTrue(title.waitForExistence(timeout: 15)); title.tap()
         let model = app.buttons.matching(identifier: "assistant.card.model").firstMatch
@@ -111,7 +111,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
     /// null. With one Mac there is no section.
     @MainActor
     func testRunsOnShowsWithTwoMacsAndRoundTripsTheChoice() {
-        let app = launch(macs: "two")
+        let app = launchPicker(macs: "two")
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         chip.tap()
@@ -146,7 +146,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
 
     @MainActor
     func testRunsOnIsHiddenWithOneMac() {
-        let app = launch(macs: "one")
+        let app = launchPicker(macs: "one")
         let chip = element(app, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
         chip.tap()
@@ -159,7 +159,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
     // MARK: Helpers
 
     @MainActor
-    private func launch(macs: String? = nil) -> XCUIApplication {
+    private func launchPicker(macs: String? = nil) -> XCUIApplication {
         let size = ProcessInfo.processInfo.environment["ATUM_PICKER_AX"] == "1"
             ? "UICTContentSizeCategoryAccessibilityXL" : "UICTContentSizeCategoryL"
         let app = XCUIApplication()
