@@ -819,8 +819,7 @@ final class LiveConversationStore: ConversationStore {
 
     /// The parsed markdown for a row, if its body has not changed since.
     func parsedBody(for row: ChatRow) -> AttributedString? {
-        guard let parsed = parsedBodies[row.id], parsed.body == row.item.body,
-              parsed.markdownBody == row.item.markdownBody else { return nil }
+        guard let parsed = parsedBodies[row.id], parsed.matches(row.item) else { return nil }
         return parsed.attributed
     }
 
@@ -1038,7 +1037,7 @@ final class LiveConversationStore: ConversationStore {
         identityAliases = publication.echoAliases
         mappedSenderIDs = publication.mappedSenderIDs
         rebuildsAfterFailure = 0
-        if parsedBodies.mapValues(\.body) != publication.parsedBodies.mapValues(\.body) {
+        if parsedBodies != publication.parsedBodies {
             parsedBodies = publication.parsedBodies
         }
         let effects = core.receive(projected, now: clock(),

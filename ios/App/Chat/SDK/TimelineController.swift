@@ -45,6 +45,11 @@ struct ParsedBody: Equatable, Sendable {
     let botAPIFormattedBody: String?
     let isBotAPI: Bool
     let attributed: AttributedString
+
+    func matches(_ item: ChatItem) -> Bool {
+        body == item.body && markdownBody == item.markdownBody
+            && botAPIFormattedBody == item.botAPI?.formattedBody && isBotAPI == (item.botAPI != nil)
+    }
 }
 
 /// The projector task's state for one timeline, whatever its source.
@@ -140,10 +145,7 @@ actor TimelinePipeline {
         for item in touched {
             if item.isOwn || !Self.rendersMarkdown(item.kind) {
                 parsedBodies[item.id] = nil
-            } else if parsedBodies[item.id]?.body != item.body
-                        || parsedBodies[item.id]?.markdownBody != item.markdownBody
-                        || parsedBodies[item.id]?.botAPIFormattedBody != item.botAPI?.formattedBody
-                        || parsedBodies[item.id]?.isBotAPI != (item.botAPI != nil) {
+            } else if parsedBodies[item.id]?.matches(item) != true {
                 let attributed: AttributedString
                 if let botAPI = item.botAPI {
                     attributed = botAPI.formattedBody.map {

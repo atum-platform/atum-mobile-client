@@ -298,7 +298,7 @@ final class LiveAppModel {
     @ObservationIgnored private let sdkMatrixExchanges: MatrixSDKExchangeStore?
     @ObservationIgnored private weak var domainRefreshForClient: OIDCGrantRefresh?
     /// The vendored copy pack, read once for the roster's waiting line.
-    private let copyCatalog = try? AtumCopy()
+    private let copyCatalog: AtumCopy?
     private var clients: MASPublicClients?
     private var metadata: MASMetadata?
     private var context: Context? {
@@ -363,7 +363,8 @@ final class LiveAppModel {
         applyWalletRefresh(result, request: request, client: client)
     }
 
-    init(domainClient: NativeDomainClient? = nil) {
+    init(domainClient: NativeDomainClient? = nil, copyCatalog: AtumCopy? = try? AtumCopy()) {
+        self.copyCatalog = copyCatalog
         let marker = OIDCInstallationMarker()
         self.marker = marker
         recovery = MatrixRecoveryKeychain()
@@ -407,6 +408,7 @@ final class LiveAppModel {
              PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
                                         unresolvedAttempt: false, keysSuffice: true)
          }) {
+        copyCatalog = try? AtumCopy()
         self.marker = marker
         self.recovery = recovery
         self.strandedArchive = strandedArchive

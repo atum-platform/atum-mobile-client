@@ -51,7 +51,7 @@ struct ScriptedHomeHost: View {
     init(roster: ScriptedRoster) {
         self.roster = roster
         design = try! LiveDesign()
-        let productRows = Self.rows(roster, locale: Self.locale)
+        let productRows = Self.rows(roster, locale: Self.locale, copy: design.copy)
         // Screenshot-only focus for reviewing avatar rows: keep the
         // assistants and the catalog app bots (Moon, Andy) without scrolling
         // the full home.roster fixture. Release compiles none of this host.
@@ -905,7 +905,7 @@ struct ScriptedHomeHost: View {
         return identifier.split(separator: "-", maxSplits: 1).first.map(String.init) ?? identifier
     }
 
-    static func rows(_ roster: ScriptedRoster, locale: String) -> [LiveProductRoom] {
+    static func rows(_ roster: ScriptedRoster, locale: String, copy: AtumCopy? = try? AtumCopy()) -> [LiveProductRoom] {
         let bots = Set(roster.apps.map(\.botUserID))
         let serverID = { (id: String) in bots.contains(id) ? botID(id) : id }
         var rooms = [LiveMatrixRoomRow]()
@@ -957,7 +957,6 @@ struct ScriptedHomeHost: View {
             let latest = rooms.first { $0.roomID == roomID }?.latestTimestamp
             hiddenRooms.hide(roomID: roomID, latestTimestamp: latest, nowMillis: hiddenAt ?? latest ?? 0)
         }
-        let copy = try? AtumCopy()
         let waitingDetail = copy.flatMap { catalog in
             try? catalog.text(LiveRosterRows.waitingCopyKey,
                               locale: catalog.locales.contains(locale) ? locale : "en")

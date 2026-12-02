@@ -95,6 +95,29 @@ final class ChatBlipTimelineTests: XCTestCase {
         XCTAssertEqual(receiptsAfterRemark.count, 1)
     }
 
+    func testBotLinkEditWithUnchangedWordsReplacesParseAndRefusesItForTheOldRow() async throws {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .appBot, ownUserID: own)))
+        var item = message("answer", sender: agent)
+        item.botAPI = BotAPIMessage(botID: agent, publicMessageID: 1,
+                                    formattedBody: #"<a href="https://example.org/before">Message</a>"#)
+        let source = BlipTimelineSource(items: [item])
+        await store.attach(source: source)
+        defer { store.close() }
+        await eventually { store.snapshot.rows.contains { $0.id == item.id } }
+        let before = try XCTUnwrap(store.snapshot.rows.first { $0.id == item.id })
+        XCTAssertEqual(store.parsedBody(for: before)?.runs.compactMap { $0.link?.path }.first, "/before")
+
+        item.botAPI?.formattedBody = #"<a href="https://example.org/after">Message</a>"#
+        await source.replaceFirst(with: item)
+        await eventually {
+            store.snapshot.rows.first { $0.id == item.id }?.item.botAPI == item.botAPI
+        }
+        let after = try XCTUnwrap(store.snapshot.rows.first { $0.id == item.id })
+        XCTAssertEqual(before.item.body, after.item.body)
+        XCTAssertEqual(store.parsedBody(for: after)?.runs.compactMap { $0.link?.path }.first, "/after")
+        XCTAssertNil(store.parsedBody(for: before))
+    }
+
     func testDuplicateTypingNamesDoNotAdvanceTheProjector() async {
         let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
         let pipeline = TimelinePipeline(roomID: room, context: context, generation: 1,

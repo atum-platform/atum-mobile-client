@@ -113,11 +113,13 @@ struct AppRoot: View {
     @State private var companyThreads = CompanyThreadsCoordinator()
     /// Chat parity S4/S5: pushed group threads and shared pins (`GroupThreadsHost`).
     @State private var groupThreads = GroupThreadsCoordinator()
-    private let design = try! LiveDesign()
+    private let design: LiveDesign
     @Environment(\.colorScheme) private var scheme
 
     init(model: LiveAppModel? = nil) {
-        _model = State(initialValue: model ?? LiveAppModel())
+        let design = try! LiveDesign()
+        self.design = design
+        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy))
     }
 
     var body: some View {
