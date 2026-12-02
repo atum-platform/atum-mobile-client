@@ -70,7 +70,11 @@ final class AgentDeskBellUITests: TranscriptUITestCase {
         XCTAssertTrue(element(app, "desk.page").waitForExistence(timeout: 3), "the panel closed: \(boundedHierarchy(app))")
         XCTAssertTrue(element(app, "desk.files.own").waitForExistence(timeout: 3), "no own files")
         let folder = element(app, "desk.own.folder.reports")
-        XCTAssertTrue(folder.waitForExistence(timeout: 3), boundedHierarchy(app))
+        // On a loaded hosted simulator the lazy list can still be growing, or
+        // the folder row can sit under the fold, after 3 s (CI run 46856104402,
+        // shard 1, vi-light): wait longer, then scroll to it as a person does.
+        XCTAssertTrue(folder.waitForExistence(timeout: 10)
+                      || revealByScrolling(folder, in: element(app, "desk.page")), boundedHierarchy(app))
         folder.tap()
         XCTAssertTrue(element(app, "desk.own.file.q3-summary.md").waitForExistence(timeout: 3), boundedHierarchy(app))
         element(app, "desk.own.back").tap()

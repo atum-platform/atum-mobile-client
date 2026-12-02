@@ -2,37 +2,15 @@ import AtumChat
 import AtumNativeAPI
 import SwiftUI
 
-// Wave 2 Team Space structure: the company pages (Chat · Board), the Board's
-// honest state, the Company overview sheet, the Activity inbox and Saved.
+// Wave 2 Team Space structure: the company pages (Chat · Board), the Company
+// overview sheet, the Activity inbox and Saved. The Board page itself is
+// `CompanyBoardViews.swift`.
 
 // MARK: Pages (TS-10)
 
 // Chat · Board (then Marketplace while the company Store answers) is the
 // Team Space bar's view menu (`TeamSpaceScreen.viewMenu`, P6), the phone's
 // form of the desktop's title-bar tabs (`company-space-tabs.tsx`).
-
-/// The Board page. The phone has no board read yet (the platform's `board-*`
-/// native routes, TS later), so it shows the desktop board's own unavailable
-/// state rather than an empty board that would look real. Board · List and Mine
-/// are in the bar's view menu (P6), as the desktop draws its header over the
-/// unavailable board (W4-E7).
-struct CompanyBoardPage: View {
-    let design: LiveDesign
-    let companyID: String
-    /// The card a board link names (desktop `selectedCardId`).
-    @Binding var selectedCardID: String?
-    @Environment(\.colorScheme) private var scheme
-    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-
-    var body: some View {
-        ContentUnavailableView {
-            Text(verbatim: TeamSpaceCopy(design: design).boardUnavailable)
-                .font(.body)
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-        }
-        .accessibilityIdentifier("company.board.unavailable")
-    }
-}
 
 // MARK: Company overview (TS-8)
 

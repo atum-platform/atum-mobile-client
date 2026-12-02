@@ -33,6 +33,8 @@ struct CompanyChannelRow: Identifiable, Equatable {
     var isFavourite = false
     /// The platform's channel state is archived (TS-13 Archived, collapsed).
     var isArchived = false
+    /// Wave 1: a private channel (channel admission on); drawn with a lock instead of "#".
+    var isPrivate = false
 
     var isBold: Bool { TeamSpaceBadges.isBold(badge) }
 }
@@ -182,6 +184,9 @@ final class CompanyWorkspaceModel {
     /// Company DMs and group DMs (wire 1.5). The directory it keeps is the only authority for
     /// "this Matrix room is a conversation".
     let conversations = CompanyConversationStore()
+    /// Team Space wave 1: channel admission (wire 1.4). While it is on, its admitted
+    /// directory is the only authority for which channels this person sees.
+    let channelAdmission = TeamSpaceChannelStore()
     private(set) var privateCosBindings = CompanyPrivateCosBindings()
     /// The latest board link tapped in any chat, until Team space shows its board.
     private(set) var boardLinkRequest: CompanyBoardLinkRequest?
@@ -198,6 +203,8 @@ final class CompanyWorkspaceModel {
     /// Set by the root: the production client, the Matrix presence the
     /// convergence asks about, and the existing chat's join.
     @ObservationIgnored var clientProvider: () -> CompanyWorkspaceAPI? = { nil }
+    /// The same client's company board routes (`CompanyBoardAPI`).
+    @ObservationIgnored var boardProvider: () -> CompanyBoardAPI? = { nil }
     /// Read-only private-CoS discovery and views, using the same account client.
     @ObservationIgnored var privateCosProvider: () -> CompanyPrivateCosAPI? = { nil }
     /// Existing Matrix room content, never a new untranslated label.
@@ -206,8 +213,13 @@ final class CompanyWorkspaceModel {
     @ObservationIgnored var conversationsProvider: () -> CompanyConversationsAPI? = { nil }
     /// The same client's invite, invite-link and channel-create calls (TS-11, TS-13).
     @ObservationIgnored var invitesProvider: () -> CompanyInvitesAPI? = { nil }
+    /// The same client's channel admission and email invitation calls (wave 1).
+    @ObservationIgnored var channelAdmissionProvider: () -> CompanyChannelAdmissionAPI? = { nil }
     /// Invite readiness profile 1, read after each probe that says team admin is on.
     var inviteReadiness: CompanyInviteReadiness?
+    /// Wire 1.10 discovery: owners and admins may invite an existing account picked
+    /// from the people directory (by Matrix user ID, no handle needed).
+    var directoryInvitations = false
     /// A channel create in flight or whose answer was lost, by company and name, so the
     /// same press replays the same request instead of making a second channel.
     @ObservationIgnored var channelCreateRequests = [String: String]()
@@ -269,6 +281,25 @@ final class CompanyWorkspaceModel {
         conversations.fallbackName = { [weak self] in
             self?.copy?.text(CompanyCopyKey("someone")) ?? "…"
         }
+        channelAdmission.clientProvider = { [weak self] in self?.channelAdmissionProvider() }
+        channelAdmission.profile = { [weak self] in self?.teamSpaceProfile ?? .legacy }
+        channelAdmission.viewer = { [weak self] companyID in
+            let me = self?.snapshotsByCompany[companyID]?.members.first(where: \.isSelf)
+            return (me?.memberRef, me?.role == .admin && me?.state == .active)
+        }
+        channelAdmission.applyDirectory = { [weak self] companyID, directory in
+            self?.applyAdmittedDirectory(directory, companyID: companyID)
+        }
+        channelAdmission.presence = { [weak self] in self?.presence($0) ?? .unknown }
+        channelAdmission.join = { [weak self] roomID in
+            guard let self else { return false }
+            // The store joins only a room the current admitted directory claims. A group DM
+            // converted to a private channel keeps its conversation create type (group DM
+            // addendum), so that join is directory-confirmed, as the conversation convergence's is.
+            if self.roomDirectory.isCompanyChannel(roomID) { return await self.conversationJoin(roomID) }
+            return await self.join(roomID)
+        }
+        channelAdmission.afterChange = { [weak self] companyID in await self?.refreshCompany(companyID) }
     }
 
     // MARK: Reads
@@ -315,12 +346,22 @@ final class CompanyWorkspaceModel {
         async let snapshot = readSnapshot(id: id, companyID: companyID, client: client, scope: scope)
         let (directory, _) = await (channels, snapshot)
         guard scope == generation, self.client() === client else { return }
+        // Wave 1: after the members (the viewer's own ref), the admitted directory takes
+        // over the company's channel rooms; a removed device loses them here. A transient
+        // failure leaves classification incomplete (never "settled" on old authority); a
+        // definitive refusal settles it with no channel admitted.
+        var admittedRead = true
+        if teamSpaceProfile.channels {
+            await channelAdmission.refresh(companyID: companyID)
+            admittedRead = channelAdmission.isSettled(companyID: companyID)
+        }
+        guard scope == generation, self.client() === client else { return }
         // The members are read first: a conversation's title needs to know who "me" is.
         let conversationsRead = await conversations.read(companyID: companyID)
         guard scope == generation, self.client() === client else { return }
         await readPrivateCos(companies: [companyID], scope: scope)
         guard scope == generation, self.client() === client else { return }
-        if wasComplete, directory != nil, conversationsRead { setClassificationComplete(true) }
+        if wasComplete, directory != nil, admittedRead, conversationsRead { setClassificationComplete(true) }
     }
 
     private func applyList(_ value: CompanyList, client: CompanyWorkspaceAPI, scope: UInt64) async {
@@ -349,6 +390,7 @@ final class CompanyWorkspaceModel {
         }
         quarantinedCompanyRoomIDs.formUnion(removedRooms)
         conversations.retain(companies: companies)
+        channelAdmission.retain(companies: companies)
         if !removedRooms.isEmpty { onLeft(removedRooms) }
         channelsByCompany = channelsByCompany.filter { companies.contains($0.key) }
         snapshotsByCompany = snapshotsByCompany.filter { companies.contains($0.key) }
@@ -367,6 +409,10 @@ final class CompanyWorkspaceModel {
             if directory == nil { directoriesComplete = false }
             _ = await readSnapshot(id: company.id, companyID: company.id.rawValue,
                                    client: client, scope: scope)
+            if teamSpaceProfile.channels {
+                await channelAdmission.refresh(companyID: company.id.rawValue)
+                if !channelAdmission.isSettled(companyID: company.id.rawValue) { directoriesComplete = false }
+            }
             // After the members: the picker and the titles need the caller's own ref.
             if !(await conversations.read(companyID: company.id.rawValue)) { directoriesComplete = false }
         }
@@ -530,6 +576,10 @@ final class CompanyWorkspaceModel {
             case let .v1_1(value):
                 channelsByCompany[companyID] = value
                 roomDirectory.absorb(value, companyID: id)
+                // Channel admission on: the 1.1 list never widens what the admitted directory allows.
+                if let admitted = channelAdmission.directory(companyID: companyID) {
+                    roomDirectory.replaceAdmitted(admitted, companyID: id)
+                }
                 let rooms = Set(value.channels.compactMap { entry in
                     entry.room.state == "ready" ? entry.room.roomId : nil
                 })
@@ -543,6 +593,56 @@ final class CompanyWorkspaceModel {
             if CompanyWireDegrade.shouldDegrade(error) { hideForDowngrade() }
             return nil
         }
+    }
+
+    /// Wave 1: a fresh admitted directory (wire 1.4) for a company. It replaces the
+    /// company's channel claims (a private channel becomes a company room for its
+    /// members; a channel this person was removed from, or left, stops being one)
+    /// and closes any open chat of a room whose admission ended (Mattermost
+    /// `handleKickFromChannel`: the removed member is taken out of the channel).
+    func applyAdmittedDirectory(_ directory: CompanyAdmittedChannelDirectory, companyID: String) {
+        guard let id = try? NativeID(companyID), list?.companies.contains(where: { $0.id == id }) == true else { return }
+        let revoked = roomDirectory.replaceAdmitted(directory, companyID: id)
+        let admitted = roomDirectory.roomIDs(companyID: companyID)
+        knownPersonalRoomIDs.subtract(admitted)
+        quarantinedCompanyRoomIDs.subtract(admitted)
+        // A room this person no longer belongs to is never shown as personal either.
+        quarantinedCompanyRoomIDs.formUnion(revoked)
+        classificationBase &+= 1
+        if !revoked.isEmpty { onLeft(revoked) }
+    }
+
+    /// The channel rows while channel admission is on: only admitted channels,
+    /// private ones included (with their lock), the default channel first. Nil
+    /// keeps the 1.1 rows (admission off, or its directory not read yet).
+    private func admittedRows(companyID: String, signals: CompanyRoomSignals, favourites: Set<String>,
+                              copy: CompanyCopy) -> [CompanyChannelRow]? {
+        guard let directory = channelAdmission.directory(companyID: companyID) else { return nil }
+        return directory.channels
+            .filter { $0.selfAdmission.state == .active }
+            .sorted { left, right in
+                if left.channel.isDefault != right.channel.isDefault { return left.channel.isDefault }
+                return left.channel.displayName.compare(right.channel.displayName,
+                                                        options: [.caseInsensitive, .diacriticInsensitive],
+                                                        locale: Locale(identifier: copy.design.locale))
+                    == .orderedAscending
+            }
+            .map { snapshot in
+                let roomID = snapshot.readyRoomID
+                let input = roomID.flatMap { signals[$0] }
+                return CompanyChannelRow(
+                    id: snapshot.channel.id.rawValue,
+                    title: copy.channelName(snapshot.channel.displayName, isDefault: snapshot.channel.isDefault),
+                    state: copy.channelState(snapshot.channel.state.rawValue),
+                    roomID: roomID,
+                    memberCount: snapshot.memberCount,
+                    canOpen: roomID != nil,
+                    badge: input.map(Badge.mark(for:)) ?? .none,
+                    isMuted: input?.isMuted ?? false,
+                    isFavourite: roomID.map(favourites.contains) ?? false,
+                    isArchived: snapshot.channel.state == .archived,
+                    isPrivate: snapshot.channel.visibility == .private)
+            }
     }
 
     @discardableResult
@@ -581,6 +681,7 @@ final class CompanyWorkspaceModel {
         classificationBase &+= 1
         // A downgrade ends every conversation's authority: their open chats close.
         conversations.reset(notify: true)
+        channelAdmission.reset()
         leavePending.removeAll()
         noticeCompanies.removeAll()
         channelsLoading.removeAll()
@@ -641,7 +742,9 @@ final class CompanyWorkspaceModel {
         privateCosVisited.removeAll()
         notesSelfRooms.removeAll()
         conversations.reset()
+        channelAdmission.reset()
         inviteReadiness = nil
+        directoryInvitations = false
         channelCreateRequests.removeAll()
         inviteEpoch &+= 1
         conversationTypeClaims.removeAll()
@@ -697,6 +800,8 @@ final class CompanyWorkspaceModel {
         if let claim = roomDirectory.claim(roomID: roomID) { return .company(claim) }
         // Only the platform's directory makes a room a conversation.
         if let claim = conversations.claim(roomID: roomID) { return .conversation(claim) }
+        // A room whose company or channel admission ended is never shown as Personal.
+        if quarantinedCompanyRoomIDs.contains(roomID) { return .quarantined }
         if conversationTypeClaims.contains(roomID) { return .quarantined }
         if knownPersonalRoomIDs.contains(roomID) { return .personal }
         return .unknown
@@ -1136,6 +1241,31 @@ final class CompanyWorkspaceModel {
             && !roomDirectory.isCompanyChannel(roomID)
     }
 
+    /// A Team Space room this account holds no current authority for: a room
+    /// whose channel admission or company ended on this phone, or a room whose
+    /// Matrix create type claims a company channel or conversation that no
+    /// directory confirms (a cold or not yet classified room). Nothing of it
+    /// opens, notifies in the foreground or is searched.
+    func isWithheldTeamSpaceRoom(_ roomID: String) -> Bool {
+        if privateCosBindings.roomIDs.contains(roomID) || notesSelfRooms.values.contains(roomID)
+            || roomDirectory.isCompanyChannel(roomID) || conversations.claim(roomID: roomID) != nil {
+            return false
+        }
+        return quarantinedCompanyRoomIDs.contains(roomID) || conversationTypeClaims.contains(roomID)
+    }
+
+    /// Every room `isWithheldTeamSpaceRoom` holds back, for the notification extension.
+    func withheldTeamSpaceRoomIDs() -> Set<String> {
+        quarantinedCompanyRoomIDs.union(conversationTypeClaims).filter(isWithheldTeamSpaceRoom)
+    }
+
+    /// A channel room may be searched only while its company's admitted directory
+    /// is current (admission off: the 1.1 claim is the authority, as before).
+    func channelContentAllowed(_ roomID: String) -> Bool {
+        guard let claim = roomDirectory.claim(roomID: roomID) else { return false }
+        return !channelAdmission.isOn || channelAdmission.isVerified(companyID: claim.companyID)
+    }
+
     /// A quarantined conversation-type room whose directory has not settled
     /// yet: it may still be a company conversation, so a notification for it
     /// waits (it never opens under Chats). A downgrade or an unavailable
@@ -1165,6 +1295,31 @@ final class CompanyWorkspaceModel {
             companyID: companyID, sourceConversationID: sourceConversationID, others: others,
             isCurrent: { [weak self] in self?.isStillSelected(companyID, captured: selected) ?? false })
         return fenced(outcome, companyID: companyID, selected: selected)
+    }
+
+    /// Group DM addendum: add one person by converting the group to a private
+    /// channel in place, then refresh both directories until the *same* room is
+    /// this company's admitted channel (bounded; "setting up" after that).
+    func convertGroupConversation(companyID: String, conversationID: String, memberRef: String,
+                                  name: String) async -> ConversationStartOutcome {
+        let selected = activeCompanyID
+        let result = await conversations.convert(companyID: companyID, conversationID: conversationID,
+                                                 memberRef: memberRef, name: name)
+        let roomID: String
+        switch result {
+        case let .failed(refusal): return .failed(refusal)
+        case let .converted(room): roomID = room
+        }
+        for attempt in 0..<CompanyConvergence.attempts {
+            guard isStillSelected(companyID, captured: selected), !Task.isCancelled else { return .settingUp }
+            await refreshCompany(companyID)
+            if claim(roomID: roomID)?.companyID == companyID { return .opened(roomID: roomID) }
+            if attempt + 1 < CompanyConvergence.attempts {
+                do { try await Task.sleep(for: .milliseconds(CompanyConvergence.delayMilliseconds)) }
+                catch { return .settingUp }
+            }
+        }
+        return .settingUp
     }
 
     /// The company the person was in when they acted is still the one shown, after every await.
@@ -1219,7 +1374,8 @@ final class CompanyWorkspaceModel {
               let company = list?.companies.first(where: { $0.id == companyIDValue })
         else { return nil }
         let directory = channelsByCompany[companyID]
-        let channels = (directory?.channels ?? [])
+        let channels = admittedRows(companyID: companyID, signals: signals, favourites: favourites, copy: copy)
+            ?? (directory?.channels ?? [])
             .sorted { left, right in
                 if left.channel.isDefault != right.channel.isDefault { return left.channel.isDefault }
                 return left.channel.displayName.compare(right.channel.displayName,
@@ -1249,7 +1405,8 @@ final class CompanyWorkspaceModel {
             title: company.displayName,
             channels: channels,
             members: members,
-            channelsLoading: channelsLoading.contains(companyID) && directory == nil,
+            channelsLoading: channelsLoading.contains(companyID) && directory == nil
+                && channelAdmission.directory(companyID: companyID) == nil,
             membersLoading: membersLoading.contains(companyID) && snapshotsByCompany[companyID] == nil,
             leavePending: leavePending.contains(companyID),
             notice: noticeCompanies.contains(companyID) ? copy.convergeFailed : nil,
@@ -1503,11 +1660,15 @@ final class CompanyWorkspaceModel {
     func viewerMayMentionChannel(roomID: String) -> Bool {
         guard isCompanyChannel(roomID), let claim = roomDirectory.claim(roomID: roomID),
               let me = snapshotsByCompany[claim.companyID]?.members.first(where: \.isSelf) else { return false }
+        // Channel admission names the channel's owner (its creator), who may mention it too.
+        if me.state == .active,
+           channelAdmission.snapshot(roomID: roomID)?.snapshot.channel.ownerMemberRef == me.memberRef { return true }
         return me.role == .admin && me.state == .active
     }
 
     /// A company channel's platform member count (desktop's capsule count).
     func channelMemberCount(roomID: String) -> Int? {
+        if let admitted = channelAdmission.snapshot(roomID: roomID) { return admitted.snapshot.memberCount }
         guard let claim = roomDirectory.claim(roomID: roomID),
               let entry = channelsByCompany[claim.companyID]?.channels.first(where: { $0.room.roomId == roomID })
         else { return nil }

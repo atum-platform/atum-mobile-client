@@ -30,6 +30,8 @@ struct ScriptedHomeHost: View {
     @State private var router = Router()
     @State private var rows: [LiveProductRoom]
     @State private var scriptedCompany = "anka"
+    /// Wave 1 (`-AtumScriptedChannelAdmission`): Browse, the admission create and email invites.
+    @State private var scriptedAdmission = ScriptedHomeHost.makeScriptedAdmission()
     @State private var scriptedMuted = [String: Bool]()
     @State private var scriptedLater = Set<String>()
     @State private var scriptedBlocked = Set<String>()
@@ -38,6 +40,8 @@ struct ScriptedHomeHost: View {
     @State private var scriptedLeftRooms = Set<String>()
     /// W4-E7: #design fails to open once, so the walk sees the failed line and Try again.
     @State private var scriptedChannelFailures: Set<String> = ["!design:atum.test"]
+    /// `-AtumScriptedBoard`: the phone board with synthetic cards (`ScriptedCompanyBoard`).
+    @State private var scriptedBoard = ScriptedCompanyBoard()
     /// `-AtumScriptedHire <free|paid|retry|short|capacity>`: the open Researcher
     /// listing on the New assistant sheet (desktop D9). Without it the sheet
     /// has no shelf, as for an account the platform offers none.
@@ -285,6 +289,7 @@ struct ScriptedHomeHost: View {
                                 ? try? AtumDesign.data(for: "app-icon/atum-app-icon-1024.png") : nil
                         },
                         invites: scriptedInvites,
+                        boardClient: ScriptedCompanyBoard.enabled ? scriptedBoard : nil,
                         messageSearch: scriptedMessageSearch,
                         openChannel: { roomID, _ in
                             UITestProbe.append("open-channel \(roomID)", to: "team-actions.txt")
@@ -292,7 +297,12 @@ struct ScriptedHomeHost: View {
                             router.openTeamSpace(roomId: roomID)
                             return .opened
                         },
-                        settingsRequestShown: { router.teamSpaceSettingsShown($0) }
+                        settingsRequestShown: { router.teamSpaceSettingsShown($0) },
+                        channelAdmission: Self.channelAdmissionScripted
+                            ? TeamSpaceChannelListHooks(store: scriptedAdmission,
+                                                        roster: { _ in Self.scriptedChannelRoster },
+                                                        canCreate: { _ in true })
+                            : nil
                     )
                 )
                 .navigationDestination(for: String.self) { roomID in
@@ -476,7 +486,8 @@ struct ScriptedHomeHost: View {
             return CompanyChannelRow(id: channel.id, title: channel.title, state: "Ready",
                                      roomID: "!" + channel.id + ":atum.test", memberCount: 3,
                                      canOpen: true, badge: Badge.mark(for: input), isMuted: input.isMuted,
-                                     isFavourite: channel.isFavourite, isArchived: channel.isArchived)
+                                     isFavourite: channel.isFavourite, isArchived: channel.isArchived,
+                                     isPrivate: Self.channelAdmissionScripted && channel.id == "design")
         }
         let entries = ["anka": "Anka", "studio": "Studio"].sorted { $0.key < $1.key }.map { key, title in
             CompanySwitcherEntry(
@@ -492,11 +503,14 @@ struct ScriptedHomeHost: View {
                                title: "Labs", subtitle: nil),
             ],
             workspace: CompanyWorkspacePresentation(
-                id: scriptedCompany, title: scriptedCompany == "anka" ? "Anka" : "Studio",
+                // The scripted board answers for one company ID, which a board read must match.
+                id: ScriptedCompanyBoard.enabled ? ScriptedCompanyBoard.companyID : scriptedCompany,
+                title: scriptedCompany == "anka" ? "Anka" : "Studio",
                 channels: channels,
                 // The viewer's own member, so the Board page offers Mine (W4-E7).
-                members: [CompanyMemberRow(id: "member-me", name: Self.accountName, handle: "ban",
-                                           role: "owner", state: nil, isSelf: true, isAdmin: true)],
+                members: ScriptedCompanyBoard.enabled ? ScriptedCompanyBoard.members(meName: Self.accountName)
+                    : [CompanyMemberRow(id: "member-me", name: Self.accountName, handle: "ban",
+                                        role: "owner", state: nil, isSelf: true, isAdmin: true)],
                 channelsLoading: false, membersLoading: false,
                 leavePending: false, notice: nil, error: nil),
             switcher: entries,
@@ -509,7 +523,8 @@ struct ScriptedHomeHost: View {
             menu: CompanyMenuAllowed(overview: true, invite: true, members: Self.retainedChannel,
                                      create: true, leave: true),
             inviteAbilities: CompanyInviteAbilities(invite: true, method: .admin, inviteLink: true,
-                                                    revokeInviteLink: true),
+                                                    revokeInviteLink: true,
+                                                    inviteEmail: Self.channelAdmissionScripted),
             canCreateChannel: true,
             // The section captures show the desktop's C2 channels mode.
             sectionsChannels: true,
@@ -563,7 +578,11 @@ struct ScriptedHomeHost: View {
             createChannel: { _, name in
                 UITestProbe.append("create-channel \(name)", to: "team-actions.txt")
                 return .created(roomID: nil)
-            })
+            },
+            inviteEmail: Self.channelAdmissionScripted ? { _, _ in
+                UITestProbe.append("invite-email", to: "team-actions.txt")
+                return .invited
+            } : nil)
     }
 
     static let scriptedLogoURI = "mxc://atum.test/studio-logo"
@@ -1094,4 +1113,155 @@ enum ScriptedHandles {
 
 /// The scripted host's one search "session" identity (`HomeSearchKey`).
 private final class ScriptedSearchSession {}
+// MARK: Team Space wave 1 (`-AtumScriptedChannelAdmission`)
+
+/// Synthetic channel admission for the simulator captures: Browse lists
+/// #general (joined), #marketing (not joined) and an archived #launch-2025;
+/// joining or creating answers at once and the room is "joined", so the
+/// screen lands in the channel. Every command is probed.
+@MainActor
+final class ScriptedChannelAdmissionClient: CompanyChannelAdmissionAPI, @unchecked Sendable {
+    static let companies = ["anka": "00000000-0000-4000-8000-0000000a0001",
+                            "studio": "00000000-0000-4000-8000-0000000a0002"]
+    static let meRef = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+    static let lanRef = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI"
+    static let baoRef = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+    private static let general = "00000000-0000-4000-8000-0000000ca001"
+    private static let design = "00000000-0000-4000-8000-0000000ca002"
+    private static let marketing = "00000000-0000-4000-8000-0000000ca003"
+    private static let archived = "00000000-0000-4000-8000-0000000ca004"
+    private static let created = "00000000-0000-4000-8000-0000000ca005"
+
+    private var joined: Set<String> = [general, design]
+
+    private func channelJSON(_ id: String, _ company: String, _ name: String, _ visibility: String,
+                             default isDefault: Bool = false) -> String {
+        #"{"id":""# + id + #"","companyId":""# + company + #"","displayName":""# + name
+            + #"","visibility":""# + visibility + #"","topic":"Weekly review","purpose":"Where "# + name
+            + #" happens","state":"active","ownerMemberRef":""# + Self.meRef + #"","#
+            + (isDefault ? #""systemKey":"default","# : "")
+            + #""authorityGeneration":2,"channelGeneration":4,"metadataRevision":1}"#
+    }
+
+    private func snapshotJSON(_ id: String, _ company: String, _ name: String, _ visibility: String,
+                              default isDefault: Bool = false) -> String {
+        #"{"schemaVersion":5,"channel":"# + channelJSON(id, company, name, visibility, default: isDefault)
+            + #","selfAdmission":{"memberRef":""# + Self.meRef
+            + #"","state":"active","admissionEpoch":1,"admissionGeneration":3},"memberCount":3,"#
+            + #""room":{"state":"ready","roomId":"!"# + name + #":atum.test"},"#
+            + #""actions":["invite","update_metadata","leave","archive","remove"]}"#
+    }
+
+    private func rows(_ company: String) -> [String] {
+        var rows = [snapshotJSON(Self.general, company, "general", "public", default: true),
+                    snapshotJSON(Self.design, company, "design", "private")]
+        if joined.contains(Self.marketing) { rows.append(snapshotJSON(Self.marketing, company, "marketing", "public")) }
+        if joined.contains(Self.created) { rows.append(snapshotJSON(Self.created, company, "new-channel", "private")) }
+        return rows
+    }
+
+    func companyAdmittedChannels(companyID: NativeID) async throws -> CompanyAdmittedChannelDirectory {
+        try NativeAPI.decode(CompanyAdmittedChannelDirectory.self, from: Data(
+            (#"{"schemaVersion":5,"channels":["# + rows(companyID.rawValue).joined(separator: ",") + "]}").utf8))
+    }
+
+    func companyAdmittedChannel(companyID: NativeID, channelID: NativeID) async throws
+        -> CompanyAdmittedChannelSnapshot {
+        guard let row = try await companyAdmittedChannels(companyID: companyID).channels
+            .first(where: { $0.channel.id == channelID }) else {
+            throw CompanyAPIError.refused(.missing, reason: "channel_not_admitted", retryAfter: nil)
+        }
+        return row
+    }
+
+    func companyPublicChannels(companyID: NativeID) async throws -> CompanyPublicChannelBrowse {
+        func row(_ id: String, _ name: String, _ state: String, purpose: String) -> String {
+            #"{"id":""# + id + #"","companyId":""# + companyID.rawValue + #"","displayName":""# + name
+                + #"","visibility":"public","topic":"","purpose":""# + purpose + #"","state":""# + state
+                + #"","memberCount":4,"joined":"# + (joined.contains(id) ? "true" : "false")
+                + #","channelGeneration":7}"#
+        }
+        let list = [row(Self.general, "general", "active", purpose: "Company-wide announcements"),
+                    row(Self.marketing, "marketing", "active", purpose: "Campaigns, launches and the content calendar"),
+                    row(Self.archived, "launch-2025", "archived", purpose: "Last year's launch")]
+        return try NativeAPI.decode(CompanyPublicChannelBrowse.self, from: Data(
+            (#"{"schemaVersion":7,"channels":["# + list.joined(separator: ",") + "]}").utf8))
+    }
+
+    func companyChannelMembers(companyID: NativeID, channelID: NativeID) async throws -> CompanyChannelMembers {
+        let rows = [(Self.meRef, "active"), (Self.lanRef, "active"), (Self.baoRef, "invited")].map { ref, state in
+            #"{"memberRef":""# + ref + #"","state":""# + state + #"","admissionEpoch":1,"admissionGeneration":1}"#
+        }
+        return try NativeAPI.decode(CompanyChannelMembers.self, from: Data(
+            (#"{"schemaVersion":5,"channelId":""# + channelID.rawValue + #"","channelGeneration":4,"members":["#
+                + rows.joined(separator: ",") + "]}").utf8))
+    }
+
+    func companyChannelCommand(companyID: NativeID, channelID: NativeID?, requestID: NativeID,
+                               command: CompanyChannelCommand) async throws -> CompanyChannelCommandAnswer {
+        UITestProbe.append("channel-command \(command.operation)", to: "team-actions.txt")
+        let id: String
+        if case .create = command {
+            id = Self.created
+        } else {
+            id = channelID?.rawValue ?? Self.general
+        }
+        if case .join = command { joined.insert(id) }
+        if case .create = command { joined.insert(id) }
+        if case .leave = command { joined.remove(id) }
+        let receipt = #"{"schemaVersion":5,"operation":""# + command.operation + #"","channelId":""# + id
+            + #"","authorityGeneration":2,"channelGeneration":5,"admission":null,"replayed":false}"#
+        if case let .add(memberRef, _) = command {
+            return .admissions(try NativeAPI.decode(CompanyChannelAdmissionsReceipt.self, from: Data(
+                (#"{"schemaVersion":6,"operation":"add","channelId":""# + id
+                    + #"","authorityGeneration":2,"channelGeneration":5,"admissions":[{"memberRef":""# + memberRef
+                    + #"","state":"active","admissionEpoch":1,"admissionGeneration":1}],"replayed":false}"#).utf8)))
+        }
+        if case .create(_, _, _, _, .some) = command {
+            return .admissions(try NativeAPI.decode(CompanyChannelAdmissionsReceipt.self, from: Data(
+                (#"{"schemaVersion":6,"operation":"create","channelId":""# + id
+                    + #"","authorityGeneration":2,"channelGeneration":1,"admissions":[],"replayed":false}"#).utf8)))
+        }
+        return .receipt(try NativeAPI.decode(CompanyChannelReceipt.self, from: Data(receipt.utf8)))
+    }
+
+    func createCompanyEmailInvitation(companyID: NativeID, request: CompanyEmailInvitationCreateRequest)
+        async throws -> CompanyEmailInvitationAnswer {
+        UITestProbe.append("email-invite", to: "team-actions.txt")
+        return try NativeAPI.decode(CompanyEmailInvitationAnswer.self, from: Data(
+            (#"{"schemaVersion":10,"invitationId":"00000000-0000-4000-8000-00000000a11a","state":"accepted","#
+                + #""mailStatus":"accepted","expiresAt":4102444800,"replayed":false}"#).utf8))
+    }
+}
+
+extension ScriptedHomeHost {
+    static var channelAdmissionScripted: Bool {
+        ProcessInfo.processInfo.arguments.contains("-AtumScriptedChannelAdmission")
+    }
+
+    /// The scripted company roster the create and add-people screens pick from.
+    static let scriptedChannelRoster: [CompanyMemberRow] = [
+        CompanyMemberRow(id: ScriptedChannelAdmissionClient.meRef, name: "Bạn", handle: "ban", role: "owner",
+                         state: nil, isSelf: true, isAdmin: true),
+        CompanyMemberRow(id: ScriptedChannelAdmissionClient.lanRef, name: "Lan", handle: "lan", role: "member",
+                         state: nil, isSelf: false),
+        CompanyMemberRow(id: ScriptedChannelAdmissionClient.baoRef, name: "Bao", handle: "bao", role: "member",
+                         state: nil, isSelf: false),
+    ]
+
+    @MainActor
+    static func makeScriptedAdmission() -> TeamSpaceChannelStore {
+        let store = TeamSpaceChannelStore()
+        let client = ScriptedChannelAdmissionClient()
+        store.clientProvider = { client }
+        store.profile = { CompanyTeamSpaceProfile(admin: true, channels: true, rooms: true) }
+        store.viewer = { _ in (ScriptedChannelAdmissionClient.meRef, true) }
+        store.nativeID = { company in
+            ScriptedChannelAdmissionClient.companies[company].flatMap { try? NativeID($0) } ?? (try? NativeID(company))
+        }
+        store.presence = { _ in .joined }
+        store.sleep = { _ in }
+        return store
+    }
+}
 #endif

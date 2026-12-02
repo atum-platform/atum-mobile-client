@@ -1274,15 +1274,15 @@ final class LiveAppModel {
     }
 
     func canOpenPushedRoom(_ roomID: String) -> Bool {
-        // A room that only claims the conversation type has no directory record: it never opens.
-        !companyWorkspace.isQuarantinedConversation(roomID)
+        // A Team Space room without current authority (revoked, or only claiming the type) never opens.
+        !companyWorkspace.isWithheldTeamSpaceRoom(roomID)
             && productRooms().contains { $0.id == roomID && $0.canOpen && !$0.isInvitation }
     }
 
     /// Whether a notification for this room may be shown in the foreground. A room that only claims
     /// the company conversation type has no directory record behind it, so nothing of it shows.
     func presentsNotification(roomID: String) -> Bool {
-        !companyWorkspace.isQuarantinedConversation(roomID)
+        !companyWorkspace.isWithheldTeamSpaceRoom(roomID)
     }
 
     var canAddFriend: Bool {
@@ -4431,7 +4431,7 @@ final class LiveAppModel {
                   stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
         // Claiming the conversation type is not authority: such a room has no transcript here.
         guard !signOutInProgress, stillCurrent(),
-              !companyWorkspace.isQuarantinedConversation(roomID) else { return nil }
+              !companyWorkspace.isWithheldTeamSpaceRoom(roomID) else { return nil }
         discardPreparedChatRestore(keeping: nil)
         let rows = productRooms()
         guard let row = rows.first(where: { $0.id == roomID && $0.canOpen }) else { return nil }
@@ -5278,6 +5278,7 @@ final class LiveAppModel {
         guard !companyConfigured else { return }
         companyConfigured = true
         companyWorkspace.clientProvider = { [weak self] in self?.domainClient }
+        companyWorkspace.boardProvider = { [weak self] in self?.domainClient }
         companyWorkspace.privateCosProvider = { [weak self] in self?.domainClient }
         companyWorkspace.privateCosRoomTitle = { [weak self] roomID in
             self?.liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.displayName
@@ -5285,6 +5286,7 @@ final class LiveAppModel {
         }
         companyWorkspace.conversationsProvider = { [weak self] in self?.domainClient }
         companyWorkspace.invitesProvider = { [weak self] in self?.domainClient }
+        companyWorkspace.channelAdmissionProvider = { [weak self] in self?.domainClient }
         companyWorkspace.presence = { [weak self] roomID in
             guard let self, let matrix = self.liveMatrix else { return .unknown }
             if matrix.rooms.contains(where: { $0.roomID == roomID }) { return .joined }
@@ -5372,8 +5374,9 @@ final class LiveAppModel {
         return ConversationChatPresentation(
             companyID: claim.companyID, conversationID: claim.conversationID, title: claim.title,
             isReadOnly: readOnly, isStale: stale,
-            canAddPeople: !readOnly && !stale && record.state == .active
-                && record.participants.count < CompanyConversation.maximumParticipants,
+            canAddPeople: !readOnly && !stale
+                && companyWorkspace.conversations.addPeopleMode(roomID: roomID) != .none,
+            addPeopleMode: companyWorkspace.conversations.addPeopleMode(roomID: roomID),
             canHide: !stale,
             note: showsNote ? text.note : nil,
             banner: stale ? text.failed : (readOnly ? text.readOnlyBanner : nil),

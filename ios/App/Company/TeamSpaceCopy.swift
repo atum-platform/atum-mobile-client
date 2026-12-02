@@ -24,6 +24,7 @@ struct TeamSpaceCopy {
     /// The wave 2 and wave 3 generated desktop tables.
     private static func pending(_ key: String) -> [String: String]? {
         TeamSpacePendingCopy.tables[key] ?? TeamSpaceWave3PendingCopy.tables[key]
+            ?? TeamSpaceWave1PendingCopy.tables[key] ?? TeamSpaceWave1Round2Copy.tables[key]
     }
 
     /// A two-argument phrase ({0}, {1} in the pending table, `%1$@`, `%2$@` in the export).
@@ -179,7 +180,8 @@ struct TeamSpaceCopy {
     var working: String { text(Self.team + "working") }
     func refusal(_ reason: String) -> String? {
         let key = Self.team + "refusal." + reason
-        return design.copy.contains(key) || TeamSpaceWave3PendingCopy.tables[key] != nil ? text(key) : nil
+        return design.copy.contains(key) || TeamSpaceWave3PendingCopy.tables[key] != nil
+            || TeamSpaceWave1PendingCopy.tables[key] != nil ? text(key) : nil
     }
 
     // MARK: Invite links (TS-11)

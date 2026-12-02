@@ -49,6 +49,10 @@ enum NotificationRoomPublisher {
         /// Entries without `faceFile`; `publish` adds it once the face exists.
         let rooms: [String: NotificationRoomEntry]
         let faces: [Face]
+        /// Team Space rooms with no current authority: their pushes stay generic.
+        var withheldRoomIDs: [String] = []
+        /// Each company's last successful admitted read (seconds since 1970).
+        var teamSpaceVerifiedAt: [String: Double] = [:]
     }
 
     static func input(ownUserID: String?, rooms: [LiveProductRoom],
@@ -76,11 +80,21 @@ enum NotificationRoomPublisher {
                                       sha256: room.avatarSHA256, candidates: room.avatarCandidates))
                 }
             } else if workspace.isCompanyChannel(room.id) {
-                entries[room.id] = NotificationRoomEntry(kind: .teamChannel, groupName: groupName,
-                                                         companyLogoURI: logo, companyName: company)
+                let admitted = workspace.channelAdmission.snapshot(roomID: room.id)
+                entries[room.id] = NotificationRoomEntry(
+                    kind: .teamChannel, groupName: groupName, companyLogoURI: logo, companyName: company,
+                    companyID: workspace.claim(roomID: room.id)?.companyID,
+                    isPrivate: admitted.map { $0.snapshot.channel.visibility == .private })
             }
         }
-        return Input(ownUserID: ownUserID, rooms: entries, faces: faces)
+        var input = Input(ownUserID: ownUserID, rooms: entries, faces: faces)
+        let withheld = workspace.withheldTeamSpaceRoomIDs().sorted()
+        input.withheldRoomIDs = Array(withheld.prefix(NotificationRoomDirectory.maximumRooms))
+        let admission = workspace.channelAdmission
+        for (companyID, date) in admission.verifiedAt where admission.isVerified(companyID: companyID) {
+            input.teamSpaceVerifiedAt[companyID] = date.timeIntervalSince1970.rounded()
+        }
+        return input
     }
 
     /// Draws any face not already on disk, then writes the directory naming
@@ -102,7 +116,9 @@ enum NotificationRoomPublisher {
             rooms[face.roomID]?.faceFile = name
         }
         guard !Task.isCancelled else { return }
-        try? store.writeDirectory(NotificationRoomDirectory(ownUserID: input.ownUserID, rooms: rooms))
+        try? store.writeDirectory(NotificationRoomDirectory(
+            ownUserID: input.ownUserID, rooms: rooms, withheldRoomIDs: input.withheldRoomIDs,
+            teamSpaceVerifiedAt: input.teamSpaceVerifiedAt))
         store.pruneFaces(keeping: kept)
     }
 

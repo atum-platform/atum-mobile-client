@@ -592,6 +592,7 @@ struct AppRoot: View {
                     loadSavedRows: { await model.companySavedRows($0) },
                     invites: companyInviteActions,
                     clearBoardLink: { model.companyWorkspace.clearBoardLink($0) },
+                    boardClient: model.companyWorkspace.boardProvider(),
                     threads: CompanyThreadsActions(
                         load: { await model.companyThreadRows(companyID: $0) },
                         follow: { thread, followed in
@@ -612,7 +613,8 @@ struct AppRoot: View {
                             model.liveMatrix?.observeCompanySearchMembership(rooms, onChange: onChange)
                         }),
                     openChannel: { roomID, companyID in await openTeamSpaceChannel(roomID, companyID: companyID) },
-                    settingsRequestShown: { router.teamSpaceSettingsShown($0) }
+                    settingsRequestShown: { router.teamSpaceSettingsShown($0) },
+                    channelAdmission: model.companyWorkspace.channelListHooks
                 )
             )
             .navigationDestination(for: String.self) { roomID in
@@ -1085,7 +1087,12 @@ struct AppRoot: View {
                     sharedCollections: model.sharedCollectionsOpener(roomID: roomID),
                     companyChannel: CompanyChannelActions(
                         loadFacts: { await model.companyChannelFacts(roomID: $0) },
-                        loadPinned: { await model.companyPinnedRows(roomID: $0) }),
+                        loadPinned: { await model.companyPinnedRows(roomID: $0) },
+                        // Wave 1: the channel's admission controls; leaving closes the channel.
+                        admission: model.companyWorkspace.channelHooks(
+                            roomID: roomID,
+                            openRoom: { routeFromRootDestination($0) },
+                            onExit: { router.popHomeToRoot() })),
                     appPanel: model.appPanelActions(roomID: roomID),
                     agentDesk: model.agentDeskActions(roomID: roomID),
                     // HC-7: Rename from the panel (desktop conversation menu).
@@ -1333,7 +1340,11 @@ struct AppRoot: View {
             revokeLink: { await company.revokeInviteLink(companyID: $0, linkID: $1) },
             preview: { await company.previewInviteLink($0) },
             redeem: { await company.redeemInviteLink($0, requestID: $1, preview: $2) },
-            createChannel: { await company.createChannel(companyID: $0, named: $1) })
+            createChannel: { await company.createChannel(companyID: $0, named: $1) },
+            inviteEmail: { await company.inviteByEmail(companyID: $0, email: $1) },
+            offersDirectory: { company.offersDirectoryInvitations(companyID: $0) },
+            searchPeople: { await model.searchPeople($0) },
+            inviteMatrixUser: { await company.invite(companyID: $0, matrixUserID: $1) })
     }
 
     /// Direct messages on the Workplace list. Every call goes to the company
@@ -1386,6 +1397,10 @@ struct AppRoot: View {
             addPeople: { companyID, sourceID, others in
                 await model.companyWorkspace.addConversationPeople(
                     companyID: companyID, sourceConversationID: sourceID, others: others)
+            },
+            convert: { companyID, conversationID, memberRef, name in
+                await model.companyWorkspace.convertGroupConversation(
+                    companyID: companyID, conversationID: conversationID, memberRef: memberRef, name: name)
             },
             hide: { companyID, conversationID in
                 if await store.setHidden(companyID: companyID, conversationID: conversationID, hidden: true),

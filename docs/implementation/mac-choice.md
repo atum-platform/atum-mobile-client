@@ -152,3 +152,7 @@ Merged public `main` at `184f30ed`.
 Keep R19's Work row availability and accessibility cues and let Runs on use the same per-plan Mac facts. Keep the Mac write on the existing fenced queue. The selectable-plan read still powers Work row cues with one Mac; Runs on still requires two ranked Macs. Preserve both scripted Mac modes and their UI tests with one launch helper, both picker copy sets and their format args, and apply whitespace-only fallback-notice handling in R19's shared `RowPreview.LatestEvent` instead of restoring its former app-local type.
 
 The public workflow's Python checks, offline export and copy inventory verification, design lint, and project plist lint passed locally. Full discovery includes tests for private SDK tooling and legacy pins that already fail on public main. App and UI builds still need the hosted macOS lane.
+
+## Team Space and Board integration
+
+Merged the prepared Board head `a9ed686c`, which incorporates Team Space wave 1. The copy inventory keeps all three features' pending registrations and guarded table readers. Chat combines group-DM conversion and served-marker place updates with R19's presentation and dispatch behavior.

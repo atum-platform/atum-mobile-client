@@ -138,7 +138,9 @@ final class ConversationTests: XCTestCase {
             "schemaVersion": 4, "wireVersion": "1.3", "supportedWireVersions": wires,
             "features": ["ownership": true, "invitationLifecycle": true, "capabilityDiscovery": true,
                          "channelAdmission": true, "companyConversations": feature],
-            "activation": ["teamAdmin": "active", "channelAdmission": "active",
+            // Channel admission (wire 1.4) is off here: these models wire no admission client,
+            // and an advertised directory that is never read keeps classification open.
+            "activation": ["teamAdmin": "active", "channelAdmission": "inactive",
                            "companyConversations": active ? "active" : "inactive"],
             "controller": ["roomReconciliation": "ready"],
         ]))
@@ -464,8 +466,9 @@ final class ConversationTests: XCTestCase {
         await subject.refresh()
         let none = await subject.conversations.start(companyID: company, others: [])
         XCTAssertEqual(none, .failed(.plain(.invalid)))
-        let nine = (0..<9).map { String(repeating: String(UnicodeScalar(UInt8(65 + $0))), count: 43) }
-        let over = await subject.conversations.start(companyID: company, others: nine)
+        // Eight others is nine in all: over the new-group limit of eight.
+        let eight = (0..<8).map { String(repeating: String(UnicodeScalar(UInt8(65 + $0))), count: 43) }
+        let over = await subject.conversations.start(companyID: company, others: eight)
         XCTAssertEqual(over, .failed(.plain(.invalid)))
         XCTAssertTrue(stub.opens.isEmpty)
     }

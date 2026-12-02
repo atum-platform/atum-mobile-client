@@ -32,8 +32,11 @@ struct ConversationChatPresentation: Equatable {
     /// The directory read behind this chat failed transiently: shown, but the composer, Add people
     /// and Hide are closed until a read succeeds.
     let isStale: Bool
-    /// Add people is not offered on a read-only conversation, or one already at nine.
+    /// Add people is not offered on a read-only or stale conversation, a DM already
+    /// at eight, or a group whose platform does not advertise conversion.
     let canAddPeople: Bool
+    /// What Add people does here: a new group from a DM, or converting a group in place.
+    var addPeopleMode: ConversationAddPeople = .newGroup
     let canHide: Bool
     /// The privacy note above the composer, until the person's first message.
     let note: String?
@@ -48,6 +51,8 @@ struct ConversationChatActions {
     var people: (String, Set<String>) -> [ConversationPerson] = { _, _ in [] }
     /// A new conversation with the larger set; the source is untouched.
     var addPeople: (String, String, [String]) async -> ConversationStartOutcome = { _, _, _ in .failed(.lost) }
+    /// Group DM addendum: company, conversation, the one new person, the channel name.
+    var convert: (String, String, String, String) async -> ConversationStartOutcome = { _, _, _, _ in .failed(.lost) }
     var hide: (String, String) async -> Void = { _, _ in }
     var routeToRoom: (String, String) -> Void = { _, _ in }
 }
@@ -717,5 +722,163 @@ struct ConversationReadOnlyBanner: View {
             .padding(.vertical, 8)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("chat.conversation.readonly")
+    }
+}
+
+// MARK: Convert a group DM (group DM addendum)
+
+/// Add one person to a group DM (Mattermost mobile `convert_gm_to_channel`):
+/// the group becomes a private channel in the same room, so the new person can
+/// read earlier messages and files. One person, a channel name (prefilled with
+/// the group's title) and the disclosure before the one button.
+struct ConversationConvertSheet: View {
+    let design: LiveDesign
+    let kept: ConversationKept
+    let people: [ConversationPerson]
+    /// The one new member ref and the channel name.
+    let convert: (String, String) async -> ConversationStartOutcome
+    let routeToRoom: (String) -> Void
+
+    @State private var picked: String?
+    @State private var name: String
+    @State private var query = ""
+    @State private var working = false
+    @State private var failure: ConversationRefusal?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    init(design: LiveDesign, kept: ConversationKept, people: [ConversationPerson],
+         convert: @escaping (String, String) async -> ConversationStartOutcome,
+         routeToRoom: @escaping (String) -> Void) {
+        self.design = design
+        self.kept = kept
+        self.people = people
+        self.convert = convert
+        self.routeToRoom = routeToRoom
+        _name = State(initialValue: String(kept.title.prefix(80)))
+    }
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var copy: ConversationCopy { ConversationCopy(design: design) }
+    private var team: TeamSpaceCopy { TeamSpaceCopy(design: design) }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSubmit: Bool { picked != nil && (1...80).contains(trimmedName.count) && !working }
+    private var visible: [ConversationPerson] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return people }
+        return people.filter { person in
+            [person.name, person.handle.map { "@" + $0 } ?? ""].contains {
+                $0.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(verbatim: team.groupConvertBody)
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("conversation.convert.disclosure")
+                    TextField(team.text("shared.matrix-team-space-copy.copy.channelNameLabel"), text: $name)
+                        .accessibilityIdentifier("conversation.convert.name")
+                }
+                .listRowBackground(atum.color(.cell, scheme: scheme))
+                Section {
+                    TextField(copy.searchPeople, text: $query)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("conversation.convert.search")
+                    if people.isEmpty {
+                        Text(verbatim: copy.nobody)
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    }
+                    ForEach(visible) { person in
+                        Button { picked = picked == person.id ? nil : person.id; failure = nil } label: {
+                            HStack(spacing: atum.kit.space(.s3)) {
+                                AtumAvatar(kind: .person, name: person.name, size: 32)
+                                VStack(alignment: .leading, spacing: 2) { // design-lint: allow: 2 pt name/detail text stack, below the 4 pt grid
+                                    Text(verbatim: person.name).foregroundStyle(atum.color(.ink, scheme: scheme))
+                                    if let handle = person.handle {
+                                        Text(verbatim: "@" + handle)
+                                            .font(.footnote)
+                                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Image(atum.symbol(picked == person.id ? .checkCircle : .circle))
+                                    .font(.title3)
+                                    .foregroundStyle(atum.color(picked == person.id ? .actionStrong : .muted,
+                                                                scheme: scheme))
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(picked == person.id ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityIdentifier("conversation.convert.person." + person.id)
+                    }
+                } footer: {
+                    if let failure {
+                        Text(verbatim: copy.refusal(failure))
+                            .foregroundStyle(atum.color(.danger, scheme: scheme))
+                            .accessibilityIdentifier("conversation.convert.error")
+                    }
+                }
+                .listRowBackground(atum.color(.cell, scheme: scheme))
+            }
+            .scrollContentBackground(.hidden)
+            .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+            .phoneScreenName(copy.addPeople)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(copy.cancel) { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button(action: submit) {
+                    HStack(spacing: atum.kit.space(.s2)) {
+                        if working { ProgressView() }
+                        Text(verbatim: failure == .lost ? copy.retry : team.groupConvertSubmit)
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(atum.color(.actionStrong, scheme: scheme))
+                .disabled(!canSubmit)
+                .padding(.horizontal, atum.kit.space(.s4))
+                .padding(.vertical, 10) // design-lint: allow: composer-bar optical inset, same 10 pt as the thread composer
+                .background(atum.color(.ground, scheme: scheme))
+                .accessibilityIdentifier("conversation.convert.submit")
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .accessibilityIdentifier("conversation.convert")
+    }
+
+    private func submit() {
+        guard canSubmit, let memberRef = picked else { return }
+        working = true
+        failure = nil
+        let channelName = trimmedName
+        Task { @MainActor in
+            let outcome = await convert(memberRef, channelName)
+            working = false
+            switch outcome {
+            case let .opened(roomID):
+                dismiss()
+                routeToRoom(roomID)
+            case .settingUp:
+                dismiss()
+            case let .failed(refusal):
+                failure = refusal
+            }
+        }
     }
 }
