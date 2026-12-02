@@ -2270,7 +2270,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                     isOwn: event.isOwn, isNotice: isNotice(event.content), timestamp: UInt64(event.timestamp)),
                 redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil,
                 // agent-turns/1.7: the strict descriptor on someone else's empty notice.
-                fallbackNotice: !event.isOwn && isNotice(event.content) && content == .text("")
+                fallbackNotice: !event.isOwn && isNotice(event.content) && content.isBlankText
                     && ChatSubscriptionFallback.parse(json: event.lazyProvider.latestJson()) != nil
             )
         }
@@ -2335,7 +2335,7 @@ struct LiveLatestEventPreview {
 
     /// Someone else's notice with an empty body: only the cached timeline's
     /// raw content can tell whether it is a fallback notice.
-    var mayBeFallbackNotice: Bool { !isOwn && isNotice && content == .text("") }
+    var mayBeFallbackNotice: Bool { !isOwn && isNotice && content.isBlankText }
 
     var text: String?
     var content: RowPreview.Content
@@ -2413,4 +2413,13 @@ private final class LiveMatrixNoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
         -> URLRequest? { nil }
+}
+
+
+extension RowPreview.Content {
+    /// agent-turns/1.7 notices may carry a whitespace-only body (the spec requires a non-empty one).
+    var isBlankText: Bool {
+        if case let .text(value) = self { return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return false
+    }
 }
