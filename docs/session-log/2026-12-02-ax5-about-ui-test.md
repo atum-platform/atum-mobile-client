@@ -15,3 +15,8 @@ personality, cross-device purpose, conflict, localized hint, and write-count
 checks. The test rejoins the hosted suite through `ui-tests.yml`.
 
 Verification uses the workflow's exact method selector on hosted macOS.
+
+The first verification run, 46925219627, built and ran the method. It reached
+the hint check, but the gesture at `(12, 529)` was still in the keyboard's
+glass above its reported keys. The next revision leaves room for the glass
+and anchors the gesture to the form padding beside the purpose field.

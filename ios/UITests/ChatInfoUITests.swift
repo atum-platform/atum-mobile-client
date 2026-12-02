@@ -243,7 +243,9 @@ final class ChatInfoUITests: TranscriptUITestCase {
         let hint = element(app, "assistant.card.long-persona")
         func visibleEditorFrame() -> CGRect {
             let top = editorDone.frame.maxY
-            let bottom = keyboard.exists ? keyboard.frame.minY : screen.maxY - 34
+            // XCTest reports the frame of the keys. The keyboard's glass
+            // extends above it and can intercept a drag in that band.
+            let bottom = keyboard.exists ? keyboard.frame.minY - 48 : screen.maxY - 34
             return CGRect(x: screen.minX, y: top, width: screen.width, height: bottom - top)
         }
         func hintIsVisible(in frame: CGRect) -> Bool {
@@ -253,7 +255,8 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // Edit focuses the purpose and the AX5 keyboard can appear without
         // the keyboard toolbar. Start above the keys, in the form gutter
         // beside the multiline field, so the drag scrolls the outer form.
-        let gutterX = min(12, (purpose.frame.minX - screen.minX) / 2)
+        let purposeFrame = purpose.frame
+        let gutterX = purposeFrame.minX - screen.minX - 8
         for _ in 0..<5 {
             let visible = visibleEditorFrame()
             if hintIsVisible(in: visible) { break }
@@ -265,7 +268,9 @@ final class ChatInfoUITests: TranscriptUITestCase {
                         withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         XCTAssertTrue(hintIsVisible(in: visibleEditorFrame()),
-                      "the length hint is not reachable above the keyboard at AX5: \(boundedHierarchy(app))")
+                      "the length hint is not reachable at AX5: viewport \(visibleEditorFrame()), "
+                      + "purpose \(purposeFrame) → \(purpose.exists ? purpose.frame.debugDescription : "absent"), "
+                      + "hint \(hint.exists ? hint.frame.debugDescription : "absent")")
         XCTAssertTrue(app.staticTexts["Trợ lý có thể chỉ đọc một phần hướng dẫn này."].exists)
         keepScreenshot("w4-e4-persona-long-dark-ax5", of: app)
         closeAboutEditor(app)
