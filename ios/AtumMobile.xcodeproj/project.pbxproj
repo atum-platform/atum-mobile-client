@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C6C74F7C7085F98F5066FDBE /* AppStoreCaptureUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDD998A751DE15F60B742024 /* AppStoreCaptureUITests.swift */; };
 		E67F4F242309499F97E81DE1 /* FixtureSignOutKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */; };
 		91C647C6211E2EEDE0438DC8 /* VoiceNoteUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */; };
 		6CA75B2938D3419DC2A09725 /* VoiceNoteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */; };
@@ -507,6 +508,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		FDD998A751DE15F60B742024 /* AppStoreCaptureUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreCaptureUITests.swift; sourceTree = "<group>"; };
 		E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Tests/Support/FixtureSignOutKeychain.swift; sourceTree = "<group>"; };
 		3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteUITests.swift; sourceTree = "<group>"; };
 		ACAB2DAB8217C5AD9581574F /* VoiceNoteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteViews.swift; sourceTree = "<group>"; };
@@ -1404,6 +1406,7 @@
 				1C2105D3DD1E69141E4E0DA1 /* AgentPlacePetUITests.swift */,
 				5BC90126B61ED7B1D9D95402 /* AgentScreenUITests.swift */,
 				4C87AE2438AF5DBDEE71EA62 /* AppSidePanelUITests.swift */,
+				FDD998A751DE15F60B742024 /* AppStoreCaptureUITests.swift */,
 				A4A2C0DE10F0000000000A06 /* ChatLookUITests.swift */,
 				B6028943595228B4448671AF /* AssistantsWave3UITests.swift */,
 				F215437C0382312CF51317D2 /* AtumUITestCase.swift */,
@@ -2147,6 +2150,7 @@
 				2B4DBAC57D5952CEFBD7DBF2 /* AgentPlacePetUITests.swift in Sources */,
 				FF4A3F894DB7CB26795D5390 /* AgentScreenUITests.swift in Sources */,
 				211BF435A9160708E2F74C3B /* AppSidePanelUITests.swift in Sources */,
+				C6C74F7C7085F98F5066FDBE /* AppStoreCaptureUITests.swift in Sources */,
 				A4A2C0DE10F0000000000A05 /* ChatLookUITests.swift in Sources */,
 				DD072BF4D46A295A0DF7590B /* AssistantsWave3UITests.swift in Sources */,
 				9625EE68D6AF6865416044CC /* AtumUITestCase.swift in Sources */,

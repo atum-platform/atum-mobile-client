@@ -164,6 +164,9 @@ final class ListingHireUITests: TranscriptUITestCase {
         XCTAssertTrue(app.staticTexts[words.title].exists, "the listing's title is not \(words.title)")
         XCTAssertTrue(element(app, "home.newAssistant.readyToHire").exists)
         XCTAssertTrue(element(app, "home.newAssistant.own").exists)
+        // Desktop's heading over the sheet's own fields (W4-UI-B).
+        XCTAssertEqual(element(app, "home.newAssistant.own").label,
+                       language == "vi" ? "Tự tạo trợ lý" : "Make your own")
         XCTAssertTrue(element(app, "home.newAssistant.name").exists, "the make-your-own form is gone")
         keepScreenshot(prefix + "-1-list", of: app)
 

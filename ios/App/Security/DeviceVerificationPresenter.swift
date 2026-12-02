@@ -55,7 +55,7 @@ private struct DeviceVerificationPresenter: ViewModifier {
             .task(id: ListenKey(driver: driver.map { ObjectIdentifier($0) })) {
                 await driver?.listen()
             }
-            .sheet(item: $sheet) { item in
+            .atumSheet(item: $sheet) { item in
                 if let driver {
                     NavigationStack {
                         DeviceVerificationView(

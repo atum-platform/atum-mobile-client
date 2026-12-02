@@ -94,7 +94,11 @@ struct AssistantCard: View {
     @State private var whatEdit = AssistantCardEdit(saved: "")
     @State private var whoEdit = AssistantCardEdit(saved: "")
     @State private var instructionsEdit = AssistantCardEdit(saved: "")
-    @State private var personalityExpanded = false
+    /// The About editor sheet is open, on this field (desktop `AboutEditor`'s
+    /// `focus`): the personality from its row, the main field from Edit.
+    @State private var aboutEditing: Field?
+    /// The field focused inside the About editor, which has its own focus.
+    @State private var editorFocus: Field?
     @State private var skillsExpanded = false
     @FocusState private var focused: Field?
     @State private var queued: [Field] = []
@@ -339,7 +343,14 @@ struct AssistantCard: View {
                 ModelNameMemory.remember(shown, for: modelFaceKey)
             }
         }
-        .sheet(isPresented: $modelPresented) {
+        // On the card, not its lazily built About row, so scrolling never
+        // tears the editor down.
+        .atumSheet(isPresented: Binding(get: { aboutEditing != nil },
+                                        set: { if !$0 { aboutEditing = nil } }),
+                   onDismiss: closeAboutEditor) {
+            if let persona { aboutEditor(persona) }
+        }
+        .atumSheet(isPresented: $modelPresented) {
             NavigationStack {
                 if let models {
                     PhoneConversationModelPicker(
@@ -362,7 +373,7 @@ struct AssistantCard: View {
                 }
             }
         }
-        .sheet(isPresented: $destinationsPresented) {
+        .atumSheet(isPresented: $destinationsPresented) {
             NavigationStack {
                 if let modelDestinations {
                     PhoneModelDestinationsPicker(design: design, actions: modelDestinations)
@@ -374,7 +385,7 @@ struct AssistantCard: View {
                 }
             }
         }
-        .sheet(isPresented: $routinesPresented) {
+        .atumSheet(isPresented: $routinesPresented) {
             NavigationStack {
                 if let routines {
                     AssistantRoutinesView(design: design, assistantName: displayName,
@@ -601,8 +612,10 @@ struct AssistantCard: View {
         .listRowBackground(rowBackground)
     }
 
-    /// What it helps with (or its hand-written instructions) and its
-    /// personality, with the card's grey help lines as the group's footer.
+    /// About (desktop agent card revamp 2026-11-28, `about-section.tsx`):
+    /// what it helps with as up to three lines of plain text, and its
+    /// personality as a row. Edit, or the row, opens the About editor with
+    /// the persona's fields; the raw text only ever appears there.
     @ViewBuilder private var personaSection: some View {
         if loadFailed, snapshot == nil {
             Section {
@@ -616,34 +629,26 @@ struct AssistantCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, kit.space(.s1))
+            } header: {
+                aboutHeader(showsEdit: false)
             }
             .listRowBackground(rowBackground)
         } else if let persona {
             Section {
-                if persona.kind == .custom {
-                    instructionField
-                } else {
-                    purposeField
-                }
+                aboutSummary(persona)
                 personalityRow
-                if personalityExpanded {
-                    personalityField
-                }
+            } header: {
+                aboutHeader(showsEdit: true)
             } footer: {
-                VStack(alignment: .leading, spacing: kit.space(.s2)) {
-                    Text(copy.text(.footnote))
-                    if AssistantPersonaPolicy.exceedsContextBudget(snapshot?.definition?.soul ?? "") {
-                        // Desktop's quiet length hint, under the footnote in the same voice.
-                        Text(copy.text(.longPersona))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("assistant.card.long-persona")
-                    }
-                    if loading, snapshot == nil {
-                        ProgressView().controlSize(.small)
-                    }
-                    if snapshot?.definition == nil, !loading, !loadFailed {
-                        Text(copy.text(.setupRowNotReady))
-                            .accessibilityIdentifier("assistant.card.setup")
+                if (loading && snapshot == nil) || (snapshot?.definition == nil && !loading && !loadFailed) {
+                    VStack(alignment: .leading, spacing: kit.space(.s2)) {
+                        if loading, snapshot == nil {
+                            ProgressView().controlSize(.small)
+                        }
+                        if snapshot?.definition == nil, !loading, !loadFailed {
+                            Text(copy.text(.setupRowNotReady))
+                                .accessibilityIdentifier("assistant.card.setup")
+                        }
                     }
                 }
             }
@@ -651,48 +656,40 @@ struct AssistantCard: View {
         }
     }
 
-    private var purposeField: some View {
-        VStack(alignment: .leading, spacing: kit.space(.s2)) {
-            Text(copy.text(.purposeLabel, [.text(displayName)]))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-            TextField(copy.text(.purposePlaceholder), text: $whatEdit.draft, axis: .vertical)
-                .lineLimit(fieldLines(3...10))
-                .focused($focused, equals: .what)
-                .disabled(!editable)
-                .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .accessibilityIdentifier("assistant.card.purpose")
+    /// "About" with its Edit action (desktop `atum-settings-section-head`).
+    private func aboutHeader(showsEdit: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: kit.space(.s2)) {
+            Text(copy.text(.sectionAbout))
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: kit.space(.s2))
+            if showsEdit {
+                Button(copy.text(.aboutEdit)) { openAboutEditor(on: mainField) }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .buttonStyle(.borderless)
+                    .disabled(!editable)
+                    .accessibilityIdentifier("assistant.card.about.edit")
+            }
         }
-        .padding(.vertical, kit.space(.s1))
+        .textCase(nil)
     }
 
-    private var instructionField: some View {
-        VStack(alignment: .leading, spacing: kit.space(.s2)) {
-            // Desktop labels a hand-written persona's text like any other
-            // assistant's main field (`PersonaFields`, `purposeLabel`).
-            Text(copy.text(.purposeLabel, [.text(displayName)]))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-            TextField(copy.text(.purposePlaceholder), text: $instructionsEdit.draft, axis: .vertical)
-                .lineLimit(fieldLines(3...12))
-                .focused($focused, equals: .instructions)
-                .disabled(!editable)
-                .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .accessibilityIdentifier("assistant.card.instructions")
-        }
-        .padding(.vertical, kit.space(.s1))
+    /// The summary, or "Not set yet." quietly (desktop `data-empty`).
+    private func aboutSummary(_ persona: AssistantPersona) -> some View {
+        let summary = AssistantAboutSummary.text(persona)
+        return Text(verbatim: summary.isEmpty ? copy.text(.aboutEmpty) : summary)
+            .foregroundStyle(summary.isEmpty ? atum.color(.soft, scheme: scheme)
+                                             : atum.color(.ink, scheme: scheme))
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 6 : 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, kit.space(.s1))
+            .accessibilityIdentifier("assistant.card.about")
     }
 
-    /// Personality, folded to its value; it opens its field in the row below.
+    /// Personality and its value; it opens the editor on the personality.
     private var personalityRow: some View {
         Button {
-            if personalityExpanded {
-                focused = nil
-                enqueue(.who)
-            }
-            withMotion(.standard) {
-                personalityExpanded.toggle()
-            }
+            openAboutEditor(on: .who)
         } label: {
             HStack(spacing: kit.space(.s2)) {
                 Text(copy.text(.personality))
@@ -702,8 +699,7 @@ struct AssistantCard: View {
                     .font(.footnote)
                     .foregroundStyle(atum.color(.soft, scheme: scheme))
                     .lineLimit(1)
-                Image(atum.symbol(personalityExpanded ? .chevronDown
-                                                               : .chevronRight))
+                Image(atum.symbol(.chevronRight))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(atum.color(.muted, scheme: scheme))
                     .accessibilityHidden(true)
@@ -711,31 +707,172 @@ struct AssistantCard: View {
             .contentShape(Rectangle())
         }
         .disabled(!editable)
+        .accessibilityLabel(Text(verbatim: copy.text(.personality) + ", " + whoValue))
         .accessibilityIdentifier("assistant.card.personality")
-    }
-
-    private var personalityField: some View {
-        TextField(copy.text(.personalityPlaceholder), text: $whoEdit.draft, axis: .vertical)
-            .lineLimit(fieldLines(2...8))
-            .focused($focused, equals: .who)
-            .disabled(!editable)
-            .foregroundStyle(atum.color(.ink, scheme: scheme))
-            .accessibilityIdentifier("assistant.card.personality.field")
-    }
-
-    /// The persona fields' visible lines. At the accessibility text sizes a
-    /// field stops growing at four lines and scrolls its own text, so its row
-    /// stays shorter than the list: a row taller than the screen fills the
-    /// viewport with the field, and a drag there scrolls only the field's text,
-    /// never the list past it (PR #110, AX5).
-    private func fieldLines(_ lines: ClosedRange<Int>) -> ClosedRange<Int> {
-        guard dynamicTypeSize.isAccessibilitySize else { return lines }
-        return lines.lowerBound...min(lines.upperBound, 4)
     }
 
     private var whoValue: String {
         let value = whoEdit.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? copy.text(.personalityEmpty) : value
+    }
+
+    /// A hand-written persona's main field is its Instructions.
+    private var mainField: Field { persona?.kind == .custom ? .instructions : .what }
+
+    private func openAboutEditor(on field: Field) {
+        focused = nil
+        aboutEditing = field
+    }
+
+    /// Closing, by Done or otherwise, keeps what was typed (desktop): each
+    /// field still holding an unsent edit saves. A field whose save already
+    /// failed waits for the band's Retry instead of retrying on its own.
+    private func closeAboutEditor() {
+        aboutEditing = nil
+        editorFocus = nil
+        let failed = Set(saveBand.failures.map(\.field))
+        for (field, edit) in [(Field.what, whatEdit), (.who, whoEdit), (.instructions, instructionsEdit)]
+        where edit.isDirty && !failed.contains(field) {
+            enqueue(field)
+        }
+    }
+
+    private func aboutEditor(_ persona: AssistantPersona) -> some View {
+        let custom = persona.kind == .custom
+        return AboutEditor(
+            design: design,
+            title: copy.text(.editorTitle, [.text(displayName)]),
+            mainLabel: custom ? copy.text(.instructions) : copy.text(.editorWhat, [.text(displayName)]),
+            mainField: custom ? .instructions : .what,
+            main: custom ? $instructionsEdit.draft : $whatEdit.draft,
+            who: $whoEdit.draft,
+            longPersona: AssistantPersonaPolicy.exceedsContextBudget(snapshot?.definition?.soul ?? ""),
+            editable: editable,
+            start: aboutEditing ?? (custom ? .instructions : .what),
+            focusChanged: { old, new in
+                editorFocus = new
+                if let old, old != new { enqueue(old) }
+            },
+            revert: { revert($0) },
+            close: { aboutEditing = nil }
+        )
+    }
+
+    /// The About editor (desktop `AboutEditor`): a tall sheet titled "About
+    /// {name}" with what it helps with (or, for a hand-written persona, its
+    /// whole Instructions) and its personality, the quiet length hint under
+    /// the main field and the footnote at its foot. Leaving a field saves;
+    /// Undo on the keyboard puts back what was saved; closing keeps typing.
+    private struct AboutEditor: View {
+        let design: LiveDesign
+        let title: String
+        let mainLabel: String
+        let mainField: Field
+        @Binding var main: String
+        @Binding var who: String
+        let longPersona: Bool
+        let editable: Bool
+        let start: Field
+        let focusChanged: (Field?, Field?) -> Void
+        let revert: (Field) -> Void
+        let close: () -> Void
+
+        @FocusState private var focused: Field?
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+        private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+        private var copy: AssistantCardCopy { AssistantCardCopy(design: design) }
+
+        var body: some View {
+            NavigationStack {
+                ScrollViewReader { proxy in
+                Form {
+                    Section {
+                        TextField(copy.text(.purposePlaceholder), text: $main, axis: .vertical)
+                            .lineLimit(lines(8...24))
+                            .focused($focused, equals: mainField)
+                            .disabled(!editable)
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .accessibilityIdentifier(mainField == .instructions ? "assistant.card.instructions"
+                                                                                : "assistant.card.purpose")
+                    } header: {
+                        Text(verbatim: mainLabel).textCase(nil)
+                    } footer: {
+                        if longPersona {
+                            // Desktop's quiet length hint, under the main field.
+                            Text(copy.text(.longPersona))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("assistant.card.long-persona")
+                        }
+                    }
+                    Section {
+                        TextField(copy.text(.personalityPlaceholder), text: $who, axis: .vertical)
+                            .lineLimit(lines(2...8))
+                            .focused($focused, equals: .who)
+                            .disabled(!editable)
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .accessibilityIdentifier("assistant.card.personality.field")
+                            .id(Field.who)
+                    } header: {
+                        Text(copy.text(.personality)).textCase(nil)
+                    } footer: {
+                        Text(copy.text(.footnote))
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .background(atum.color(.ground, scheme: scheme))
+                .task {
+                    // The field it was opened for, once the sheet has settled.
+                    // The form is lazy: at the accessibility sizes the
+                    // personality field is below the fold and not built, so
+                    // it is brought into view first or it cannot take focus.
+                    guard editable else { return }
+                    try? await Task.sleep(for: .milliseconds(350))
+                    if start == .who {
+                        proxy.scrollTo(Field.who, anchor: .top)
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                    focused = start
+                }
+                .navigationTitle(Text(verbatim: title))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(copy.text(.done)) {
+                            focused = nil
+                            close()
+                        }
+                        .accessibilityIdentifier("assistant.card.about.done")
+                    }
+                    ToolbarItemGroup(placement: .keyboard) {
+                        if let focused {
+                            Button(copy.text(.undo)) {
+                                revert(focused)
+                                self.focused = nil
+                            }
+                            .accessibilityIdentifier("assistant.card.keyboard.revert")
+                            Spacer()
+                            Button(copy.text(.done)) { self.focused = nil }
+                                .accessibilityIdentifier("assistant.card.keyboard.done")
+                        }
+                    }
+                }
+                }
+            }
+            .presentationDetents([.large])
+            .onChange(of: focused) { old, new in focusChanged(old, new) }
+        }
+
+        /// At the accessibility sizes a field stops at four lines and scrolls
+        /// its own text, so a drag still reaches the form (PR #110, AX5). The
+        /// lower bound is capped too: the main field asks for 8...24, and
+        /// `8...4` is an invalid range that trapped the app when the editor
+        /// opened at an accessibility size (r19 hosted, ChatInfoUITests AX5).
+        private func lines(_ lines: ClosedRange<Int>) -> ClosedRange<Int> {
+            guard dynamicTypeSize.isAccessibilitySize else { return lines }
+            return min(lines.lowerBound, 4)...min(lines.upperBound, 4)
+        }
     }
 
     // MARK: Rows
@@ -1358,7 +1495,7 @@ struct AssistantCard: View {
             }
             let settles = field == settled
                 || (settled.map { AssistantPersonaMerge.visibleField(parsed, $0) } == field)
-            guard settles || !current.isDirty, focused != Field(field) else { continue }
+            guard settles || !current.isDirty, focused != Field(field), editorFocus != Field(field) else { continue }
             switch field {
             case .what: whatEdit.accept(latest)
             case .who: whoEdit.accept(latest)
@@ -1476,6 +1613,12 @@ enum AssistantCardCopyKey: String {
     case personalityPlaceholder = "src.matrix.assistant-card.copy.assistantCardCopies.personalityPlaceholder"
     case instructions = "src.matrix.assistant-card.copy.assistantCardCopies.instructions"
     case footnote = "src.matrix.assistant-card.copy.assistantCardCopies.footnote"
+    /// Desktop's About section and editor (agent card revamp 2026-11-28).
+    case sectionAbout = "src.matrix.assistant-card.copy.assistantCardCopies.sectionAbout"
+    case aboutEdit = "src.matrix.assistant-card.copy.assistantCardCopies.aboutEdit"
+    case aboutEmpty = "src.matrix.assistant-card.copy.assistantCardCopies.aboutEmpty"
+    case editorTitle = "src.matrix.assistant-card.copy.assistantCardCopies.editorTitle"
+    case editorWhat = "src.matrix.assistant-card.copy.assistantCardCopies.editorWhat"
     /// Desktop PR #95's quiet length hint and per-field conflict line.
     case longPersona = "src.matrix.assistant-card.copy.assistantCardCopies.longPersona"
     case personaConflict = "src.matrix.assistant-card.copy.assistantCardCopies.personaConflict"

@@ -67,10 +67,13 @@ public enum SendQueueRules {
     }
 
     /// Rule 2, "Xóa": the request never went out; nothing is kept on the
-    /// phone.
-    public static func abort(_ ref: ChatEventRef, on source: any ChatTimelineSource,
+    /// phone. `wakesQueue` false (REL-B2's dispatch fence refused the room)
+    /// removes the request but leaves a disabled queue asleep, so what waited
+    /// behind it does not go out to an assistant without consent.
+    public static func abort(_ ref: ChatEventRef, on source: any ChatTimelineSource, wakesQueue: Bool = true,
                              woke: @Sendable (Wake) -> Void = { _ in }) async throws {
         try await source.abortSend(ref)
+        guard wakesQueue else { return }
         await wakeIfDisabled(source, .afterAbort, woke)
     }
 

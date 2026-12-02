@@ -21,8 +21,6 @@ final class AppOnboardingTests: XCTestCase {
         XCTAssertTrue(AppOnboardingPolicy.allowsLaunch(slug: "moon", routeID: "history"))
         XCTAssertTrue(AppOnboardingPolicy.allowsLaunch(slug: "andy", routeID: "settings"))
         XCTAssertFalse(AppOnboardingPolicy.allowsLaunch(slug: "andy", routeID: ""))
-        XCTAssertTrue(AppOnboardingPolicy.allowsComposerRoute(slug: "moon", routeID: "readings"))
-        XCTAssertFalse(AppOnboardingPolicy.allowsComposerRoute(slug: "andy", routeID: "chat"))
     }
 
     func testAssociatedDomainReturnIsExactAndBoundToNonceAndInitiation() throws {

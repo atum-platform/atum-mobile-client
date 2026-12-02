@@ -742,20 +742,22 @@ private struct SharedCollectionsPresentations: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fullScreenCover(item: $presenter.viewer) { viewer in
+            .atumFullScreenCover(item: $presenter.viewer) { viewer in
                 MediaViewer(request: viewer.request, design: context.design, access: viewer.access,
                             namespace: context.namespace) {
                     presenter.viewer = nil
                 }
             }
-            .fullScreenCover(item: $presenter.page) { page in
-                SafariView(url: page.url).ignoresSafeArea()
+            .atumFullScreenCover(item: $presenter.page) { page in
+                // REL-B4: a known Atum app's page never reaches its checkout.
+                ChatLinkPage(page: page, design: context.design) { presenter.page = nil }
+                    .ignoresSafeArea()
             }
             .quickLookPreview(Binding(
                 get: { presenter.quickLook?.url },
                 set: { if $0 == nil { presenter.quickLook = nil } }
             ))
-            .sheet(item: $presenter.shareItem) { item in
+            .atumSheet(item: $presenter.shareItem) { item in
                 SharedActivityView(url: item.file.url)
                     .presentationDetents([.medium, .large])
                     .ignoresSafeArea()

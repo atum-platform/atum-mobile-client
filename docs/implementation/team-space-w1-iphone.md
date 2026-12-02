@@ -356,3 +356,11 @@ Verification on this Mac (no Xcode, disk ~5 GiB): the CI Python set
 (`import-design-exports --verify`, `test_copy_keys_in_pin`, `design_lint` and its
 test, `test_ios_project_sources`), `plutil -lint` on the project file, and
 `swiftc -parse` on the merged Swift files. Xcode build and tests run on hosted CI.
+
+## R19 merge preparation
+
+Merged public `main` at `184f30ed`.
+
+Keep group-DM conversion and the existing add-people picker inside R19's `atumSheet`. Keep Team Space's squircle environment and R19's page identifier inside the root header boundary. Route the channel chrome, Browse and Create sheets through the same soft-edge helper. Keep the pending Team Space copy registrations beside the upstream slow-Mac fallback key.
+
+The public workflow's Python checks, offline export and copy inventory verification, design lint, and project plist lint passed locally. Full discovery includes tests for private SDK tooling and legacy pins that already fail on public main. App and UI builds still need the hosted macOS lane.

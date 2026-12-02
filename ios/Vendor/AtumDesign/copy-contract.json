@@ -284,6 +284,18 @@
       "key": "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.minutes.count=1",
       "value": 1
     },
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=1",
+      "value": 1
+    },
     "shared.matrix-company-copy.copy.members": {
       "alternatives": [
         {
@@ -2788,6 +2800,30 @@
     ],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.more": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreControls": [],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines": [
+      {
+        "kind": "number",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=0": [
+      {
+        "kind": "number",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=1": [
+      {
+        "kind": "number",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines.n=null": [
+      {
+        "kind": "number",
+        "nullable": true
+      }
+    ],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.nextRun": [
       {
         "kind": "string",
@@ -2867,9 +2903,15 @@
       }
     ],
     "shared.matrix-agent-screen-copy.copy.youControl": [],
+    "shared.matrix-agent-status-copy.checkingLine": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.accessFinal": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.accessRemedy": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.attachmentUnreadable": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.attachmentUnsupported": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.couldntConfirm": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.couldntVerifyMac": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.dailyCap": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.dailyCapWarning": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.deadline": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.failed": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.mayHaveRun": [
@@ -2880,6 +2922,7 @@
     ],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.memoryNotSaved": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.queueFull": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.reminderMissed": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.replyUnreadable": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.resumingOnDevice": [
       {
@@ -2891,8 +2934,10 @@
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.savedAsCopy": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.savedToDrive": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.stopped": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.stuck": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.threadUnsupported": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.trialExpired": [],
+    "shared.matrix-agent-status-copy.matrixAgentStatusCopy.turnLimit": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.unfunded": [],
     "shared.matrix-alias-copy.copy.assigned": [],
     "shared.matrix-alias-copy.copy.assistant": [],
@@ -3998,6 +4043,7 @@
     "shared.matrix-starmap-copy.matrixStarmapCopy.skills": [],
     "shared.matrix-starmap-copy.matrixStarmapCopy.title": [],
     "shared.matrix-status-line-copy.matrixApprovalWaitCopy": [],
+    "shared.matrix-status-line-copy.matrixProgressCopy.done": [],
     "shared.matrix-status-line-copy.matrixProgressCopy.heartbeat": [
       {
         "kind": "number",
@@ -4025,6 +4071,7 @@
     "shared.matrix-status-line-copy.matrixToolActivityCopy.run": [],
     "shared.matrix-status-line-copy.matrixToolActivityCopy.web": [],
     "shared.matrix-status-line-copy.matrixToolActivityCopy.write": [],
+    "shared.matrix-status-line-copy.matrixVideoConsentWaitCopy": [],
     "shared.matrix-team-space-copy.copy.addChannels": [],
     "shared.matrix-team-space-copy.copy.addPeopleSearch": [],
     "shared.matrix-team-space-copy.copy.addPeopleTitle": [],
@@ -4513,6 +4560,14 @@
     ],
     "src.matrix.agent-place-copy.COPY.macs": [],
     "src.matrix.agent-place-copy.COPY.macsOff": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.failed": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.noScreens": [],
+    "src.matrix.app-bots.panel-copy.panelCopy.openIn": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
     "src.matrix.app-copy.matrixAppCopy.addShortcut": [],
     "src.matrix.app-copy.matrixAppCopy.addToGroup": [
       {
@@ -4553,6 +4608,8 @@
     "src.matrix.app-copy.matrixAppCopy.title": [],
     "src.matrix.app-copy.matrixAppCopy.unavailable": [],
     "src.matrix.app-copy.matrixAppCopy.verified": [],
+    "src.matrix.assistant-card.copy.assistantCardCopies.aboutEdit": [],
+    "src.matrix.assistant-card.copy.assistantCardCopies.aboutEmpty": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.addRoutine": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.appCaption": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.avatarBand": [],
@@ -4591,6 +4648,18 @@
       }
     ],
     "src.matrix.assistant-card.copy.assistantCardCopies.done": [],
+    "src.matrix.assistant-card.copy.assistantCardCopies.editorTitle": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.assistant-card.copy.assistantCardCopies.editorWhat": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
     "src.matrix.assistant-card.copy.assistantCardCopies.findSkills": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.footnote": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.founderCaption": [],
@@ -4884,6 +4953,7 @@
     "src.matrix.assistant-card.copy.assistantCardCopies.saveFailed": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.saved": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.saving": [],
+    "src.matrix.assistant-card.copy.assistantCardCopies.sectionAbout": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.setUp": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.setupRow": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.setupRowNotReady": [],
@@ -5567,6 +5637,7 @@
     "src.matrix.drive-copy.matrixDriveCopy.filesUnavailable": [],
     "src.matrix.drive-copy.matrixDriveCopy.galleryView": [],
     "src.matrix.drive-copy.matrixDriveCopy.gettingReady": [],
+    "src.matrix.drive-copy.matrixDriveCopy.gridView": [],
     "src.matrix.drive-copy.matrixDriveCopy.groups.dates.month": [],
     "src.matrix.drive-copy.matrixDriveCopy.groups.dates.today": [],
     "src.matrix.drive-copy.matrixDriveCopy.groups.dates.week": [],
@@ -5611,6 +5682,7 @@
     "src.matrix.drive-copy.matrixDriveCopy.itemKinds.presentation": [],
     "src.matrix.drive-copy.matrixDriveCopy.itemKinds.spreadsheet": [],
     "src.matrix.drive-copy.matrixDriveCopy.itemKinds.text": [],
+    "src.matrix.drive-copy.matrixDriveCopy.listView": [],
     "src.matrix.drive-copy.matrixDriveCopy.listing.current": [],
     "src.matrix.drive-copy.matrixDriveCopy.listing.loading": [],
     "src.matrix.drive-copy.matrixDriveCopy.listing.partial": [],
@@ -5621,6 +5693,9 @@
     "src.matrix.drive-copy.matrixDriveCopy.name": [],
     "src.matrix.drive-copy.matrixDriveCopy.openAgain": [],
     "src.matrix.drive-copy.matrixDriveCopy.outputName": [],
+    "src.matrix.drive-copy.matrixDriveCopy.preview.error": [],
+    "src.matrix.drive-copy.matrixDriveCopy.preview.loading": [],
+    "src.matrix.drive-copy.matrixDriveCopy.preview.unavailable": [],
     "src.matrix.drive-copy.matrixDriveCopy.problem.engine": [],
     "src.matrix.drive-copy.matrixDriveCopy.problem.folder_home": [],
     "src.matrix.drive-copy.matrixDriveCopy.problem.folder_in_drive": [],
@@ -5641,6 +5716,8 @@
     "src.matrix.drive-copy.matrixDriveCopy.resume": [],
     "src.matrix.drive-copy.matrixDriveCopy.retry": [],
     "src.matrix.drive-copy.matrixDriveCopy.reveal": [],
+    "src.matrix.drive-copy.matrixDriveCopy.search": [],
+    "src.matrix.drive-copy.matrixDriveCopy.searchEmpty": [],
     "src.matrix.drive-copy.matrixDriveCopy.searchScope.drive": [],
     "src.matrix.drive-copy.matrixDriveCopy.searchScope.searching": [],
     "src.matrix.drive-copy.matrixDriveCopy.searchScope.title": [],
@@ -5674,6 +5751,7 @@
     "src.matrix.drive-copy.matrixDriveCopy.turnOn": [],
     "src.matrix.drive-copy.matrixDriveCopy.useConversation": [],
     "src.matrix.drive-copy.matrixDriveCopy.useRead": [],
+    "src.matrix.drive-copy.matrixDriveCopy.viewMode": [],
     "src.matrix.drive-copy.matrixDriveCopy.waiting.body": [],
     "src.matrix.drive-copy.matrixDriveCopy.waiting.title": [],
     "src.matrix.drive-import-copy.matrixDriveImportCopy.about": [],
@@ -6508,7 +6586,9 @@
     "src.matrix.mobile-copy.mobileScreensCopy.assistantCard.personaWhat": [],
     "src.matrix.mobile-copy.mobileScreensCopy.assistantCard.personaWho": [],
     "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopRefused": [],
+    "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopTargetUnavailable": [],
     "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopping": [],
+    "src.matrix.mobile-copy.mobileScreensCopy.connections.aiPlans": [],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.connect": [],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.dataAndTools": [],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.homeTools.line": [],
@@ -7411,6 +7491,7 @@
     "src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeBody": [],
     "src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeStatesLoadingText": [],
     "src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeTitle": [],
+    "src.matrix.model-picker-copy.COPY.aMac": [],
     "src.matrix.model-picker-copy.COPY.accountFilter": [],
     "src.matrix.model-picker-copy.COPY.allConnections": [],
     "src.matrix.model-picker-copy.COPY.atumProvider": [],
@@ -7419,6 +7500,7 @@
     "src.matrix.model-picker-copy.COPY.changesCloudAssistant": [],
     "src.matrix.model-picker-copy.COPY.changesConversation": [],
     "src.matrix.model-picker-copy.COPY.chatgptInWork": [],
+    "src.matrix.model-picker-copy.COPY.chatgptSignedOut": [],
     "src.matrix.model-picker-copy.COPY.chooseModel": [],
     "src.matrix.model-picker-copy.COPY.clearSearch": [],
     "src.matrix.model-picker-copy.COPY.cloud": [],
@@ -7490,7 +7572,21 @@
       }
     ],
     "src.matrix.model-picker-copy.COPY.keyAccount": [],
+    "src.matrix.model-picker-copy.COPY.machineOff": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.model-picker-copy.COPY.machineOn": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.model-picker-copy.COPY.macsOff": [],
     "src.matrix.model-picker-copy.COPY.modelList": [],
+    "src.matrix.model-picker-copy.COPY.modelSources": [],
     "src.matrix.model-picker-copy.COPY.modelsFailed": [],
     "src.matrix.model-picker-copy.COPY.modelsLoading": [],
     "src.matrix.model-picker-copy.COPY.modelsMore": [],
@@ -7527,6 +7623,7 @@
     "src.matrix.model-picker-copy.COPY.reconnectOpencode": [],
     "src.matrix.model-picker-copy.COPY.searchPlaceholder": [],
     "src.matrix.model-picker-copy.COPY.shelfCostlyDetail": [],
+    "src.matrix.model-picker-copy.COPY.signInAgain": [],
     "src.matrix.model-picker-copy.COPY.subscriptions": [],
     "src.matrix.model-picker-copy.COPY.switchProblem.busy": [],
     "src.matrix.model-picker-copy.COPY.switchProblem.failed": [],
@@ -7840,6 +7937,7 @@
     ],
     "src.matrix.roster-create-copy.copies.historyRule": [],
     "src.matrix.roster-create-copy.copies.historyShared": [],
+    "src.matrix.roster-create-copy.copies.makeYourOwn": [],
     "src.matrix.roster-create-copy.copies.members": [
       {
         "kind": "number",

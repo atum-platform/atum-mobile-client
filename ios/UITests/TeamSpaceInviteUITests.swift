@@ -135,13 +135,20 @@ final class TeamSpaceInviteUITests: TranscriptUITestCase {
         XCTAssertTrue(app.buttons.matching(identifier: "company.channel.launch").firstMatch.exists)
         let archived = app.buttons.matching(identifier: "company.channels.archived").firstMatch
         let list = app.collectionViews.firstMatch
-        for _ in 0..<4 where !archived.isHittable { list.swipeUp() }
+        // Archived is the list's last row. The floating tab bar covers the
+        // list's foot, so bring the row above it before the tap, and reveal
+        // the archived channel it opens below (r19 hosted shard 3).
+        let tabBar = app.tabBars.firstMatch
+        func clear(_ row: XCUIElement) -> Bool {
+            row.exists && row.isHittable && (!tabBar.exists || row.frame.maxY <= tabBar.frame.minY)
+        }
+        for _ in 0..<5 where !clear(archived) { list.swipeUp() }
         XCTAssertTrue(archived.waitForExistence(timeout: 3), boundedHierarchy(app))
-        XCTAssertFalse(app.buttons.matching(identifier: "company.channel.retro-2025").firstMatch.exists,
-                       "Archived starts collapsed")
+        let retro = app.buttons.matching(identifier: "company.channel.retro-2025").firstMatch
+        XCTAssertFalse(retro.exists, "Archived starts collapsed")
         archived.tap()
-        XCTAssertTrue(app.buttons.matching(identifier: "company.channel.retro-2025").firstMatch
-            .waitForExistence(timeout: 3))
+        for _ in 0..<3 where !retro.waitForExistence(timeout: 1) { list.swipeUp() }
+        XCTAssertTrue(retro.waitForExistence(timeout: 3), boundedHierarchy(app))
         keepScreenshot("ts13-channel-sections-en", of: app)
 
         for _ in 0..<4 where !element(app, "company.channel.add").isHittable { list.swipeDown() }

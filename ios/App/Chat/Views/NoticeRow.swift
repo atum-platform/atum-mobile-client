@@ -57,12 +57,22 @@ struct NoticeRow: View {
                         .transition(.opacity)
                     }
                 } else {
-                    let line = MobileAppBotRoomPolicy.noticeLine(
-                        body: row.item.body,
-                        senderIsCatalogBot: kind == .appBot && !row.item.isOwn,
-                        isNotice: true,
-                        languageCode: theme.design.locale
-                    )
+                    let line: String = if let coded = ChatTurnStatus.noticeLine(
+                        status: row.item.turnStatus, body: row.item.body,
+                        exported: { key, argument in
+                            theme.design.copy.contains(key)
+                                ? theme.design.text(key, arguments: argument.map { [.text($0)] } ?? [])
+                                : nil
+                        }) {
+                        coded
+                    } else {
+                        MobileAppBotRoomPolicy.noticeLine(
+                            body: row.item.body,
+                            senderIsCatalogBot: kind == .appBot && !row.item.isOwn,
+                            isNotice: true,
+                            languageCode: theme.design.locale
+                        )
+                    }
                     NativeRichText(bodyText: line,
                                    parsed: line == row.item.body ? parsedBody : nil,
                                    font: .footnote)

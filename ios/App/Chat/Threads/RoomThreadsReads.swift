@@ -127,9 +127,13 @@ extension LiveAppModel {
         if isPeopleGroup { info.context.kind = .group }
         if case .channel = info.context.companyTurnScope {
             info.context.companyTurnScope = .channel(threadRoot: rootID, binding: nil)
+            info.companyChannelClaim = companyWorkspace.claim(roomID: roomID)
         }
         let store = LiveConversationStore(info: info, draft: draft, history: .onScroll)
         store.onMessageSent = { LiveReporting.shared.messageSent() }
+        // REL-B2: a focused thread meets the same dispatch fence as the main
+        // chat, with its own context (a Team Space thread's agent binding).
+        registerAIConsentFence(store, roomID: roomID)
         let roster = companyWorkspace.mentionRoster(roomID: roomID)
         Task { @MainActor [weak store, weak session] in
             guard let session, let members = await session.members(roomID: roomID), let store else { return }

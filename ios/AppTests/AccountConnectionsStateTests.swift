@@ -483,6 +483,35 @@ final class AccountConnectionsStateTests: XCTestCase {
         XCTAssertEqual(laterFailure.toolRows, [.ownerChats, .homeHub(id: "home_hub:strap", name: "Strap", connected: true)])
     }
 
+    /// Desktop `usePlansInUse` and `stopUsing`: the page reads each plan's
+    /// account consent after the registry, a failed read is not in use, and
+    /// Stop using revokes that plan, then reads every plan again.
+    func testInUseReadsEachPlansConsentAndStopUsingRevokesThenRereads() async {
+        var consent: [AccountPlan: Bool?] = [.codex: true, .claude: nil, .antigravity: false]
+        var revoked: [AccountPlan] = []
+        var current = self.actions(registry: { self.registry([.codex: true]) })
+        current.readConsent = { plan in consent[plan] ?? nil }
+        current.revokeConsent = { plan in
+            revoked.append(plan)
+            consent[plan] = false
+            return true
+        }
+        let model = AccountConnectionsModel()
+        await model.reload(current)
+        XCTAssertEqual(model.inUse, [.codex])
+        await model.stopUsing(.codex, actions: current)
+        XCTAssertEqual(revoked, [.codex])
+        XCTAssertEqual(model.inUse, [])
+        XCTAssertEqual(model.stopping, [])
+    }
+
+    /// Without a consent reader (an older host), nothing reads "in use".
+    func testNoConsentReaderMeansNoPlanInUse() async {
+        let model = AccountConnectionsModel()
+        await model.reload(actions(registry: { self.registry([.codex: true]) }))
+        XCTAssertEqual(model.inUse, [])
+    }
+
     func testTheConnectSheetFollowsAtTheDesktopsPace() {
         XCTAssertEqual(AccountPlanConnectSheet.pollInterval, .seconds(3))
         XCTAssertEqual(AccountPlanConnectSheet.waitLimit, .seconds(600))

@@ -35,6 +35,7 @@ struct TimelinePublication: Sendable {
     let agentScreenAskEventID: String?
     let companyTurnScope: RoomContext.CompanyTurnScope?
     let mappedSenderIDs: Set<String>
+    var channelTurnItems: [ChatItem] = []
     var followsChanges = true
 }
 
@@ -87,7 +88,11 @@ actor TimelinePipeline {
                           fields: ["ops": ChatDiff.probeShape(batch.diffs), "before": String(before),
                                    "change": String(describing: projected.snapshot.change)])
         }
-        return publication(projected)
+        var next = publication(projected)
+        if case .channel(.some, _) = projector.context.companyTurnScope {
+            next.channelTurnItems = touched.filter { $0.companyTurn != nil }
+        }
+        return next
     }
 
     func setTyping(_ names: [String], now: Date) -> TimelinePublication? {
@@ -244,9 +249,11 @@ final class TimelineController {
     /// to nobody. `aliases`: the previous timeline's `echoAliases`.
     static func make(room: Room, mapperRoom: ItemMapperRoom, generation: UInt64,
                      aliases: [String: String], calendar: Calendar = .current, threadRootID: String? = nil,
+                     parkedRetryAdmits: @escaping @Sendable () async -> Bool = { true },
                      clock: @escaping @Sendable () -> Date) async throws -> TimelineController {
         let source = try await SDKTimelineSource.make(room: room, mapperRoom: mapperRoom, aliases: aliases,
-                                                      calendar: calendar, threadRootID: threadRootID)
+                                                      calendar: calendar, threadRootID: threadRootID,
+                                                      parkedRetryAdmits: parkedRetryAdmits)
         return TimelineController(source: source, roomID: mapperRoom.roomID, context: mapperRoom.context,
                                   generation: generation, echoAliases: aliases, calendar: calendar, clock: clock)
     }
@@ -453,8 +460,8 @@ final class TimelineController {
     /// B8 "Xóa": the request never went out; nothing is kept on the phone. A
     /// disabled queue is woken afterwards, or what waited behind the aborted
     /// request would stay sending (`SendQueueRules`).
-    func abort(_ ref: ChatEventRef) async throws {
-        try await SendQueueRules.abort(ref, on: source, woke: logWake)
+    func abort(_ ref: ChatEventRef, wakesQueue: Bool = true) async throws {
+        try await SendQueueRules.abort(ref, on: source, wakesQueue: wakesQueue, woke: logWake)
     }
 
     /// B5. The core owns the page slot for search, scrolling and background

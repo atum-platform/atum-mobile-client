@@ -1444,6 +1444,8 @@ final class MatrixSecurityTests: XCTestCase {
                             if scenario == .domainMalformed && failAttempt { throw OIDCFailure.authorizationDenied }
                         case .drive:
                             XCTFail("Unexpected Drive authorization")
+                        case .reauthentication:
+                            XCTFail("Unexpected reauthentication")
                         }
                         return try script.authorize(flow, flows: flows,
                             failDomainRead: [.domainNetwork, .domainMatrixExpired, .domainMatrixRotated].contains(scenario)

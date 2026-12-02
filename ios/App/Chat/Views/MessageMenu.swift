@@ -5,6 +5,10 @@ import SwiftUI
 import Textual
 import UIKit
 
+// TOUCH2 (docs/plans/touch2-element-x.md) adds the sender's face to the
+// sheet's header and an "add reaction" button that opens the reaction picker
+// (`EmojiReactionPicker`), and makes the Reduce Motion lift match Element X.
+//
 // The long-press menu (revamp plan B20–B22, §2.7, §3.5). TOUCH1 (owner,
 // 1 Dec 2026) matches Element X's behaviour: a hold of 0.25 s that never runs
 // beside the transcript's scroll lifts the bubble, the menu opens half a
@@ -36,6 +40,8 @@ final class MessageActionsPresenter {
     var reportRequest: ReportMessageRequest?
     /// The message-actions sheet on screen, if any.
     var actionsOverlay: MessageOverlayRequest?
+    /// TOUCH2: the reaction picker the sheet's "add reaction" button opened.
+    var emojiPicker: EmojiPickerRequest?
     /// What a menu item still has to do once the sheet has gone: another sheet
     /// or the delete alert can only be presented then (the sheet's `onDismiss`).
     @ObservationIgnored var afterOverlay: (() -> Void)?
@@ -70,7 +76,7 @@ final class MessageActionsPresenter {
     /// not count as visible, so no receipt goes out meanwhile (B13).
     var covers: Bool {
         actionsOverlay != nil || selectText != nil || deleteRequest != nil || failedSend != nil
-            || reportRequest != nil
+            || reportRequest != nil || emojiPicker != nil
     }
 
     /// B8: tapping "Chưa gửi được" under a failed bubble (the row view's
@@ -79,6 +85,12 @@ final class MessageActionsPresenter {
         failedSend = FailedSendRequest(itemID: row.id, body: row.item.body,
                                        kind: row.item.kind, media: row.item.media)
     }
+}
+
+/// TOUCH2 (spec R1): the reaction picker for one message.
+struct EmojiPickerRequest: Identifiable, Equatable {
+    let itemID: String
+    var id: String { itemID }
 }
 
 /// "Báo cáo" on one message: the sheet asks for an optional reason first.
@@ -136,6 +148,11 @@ struct MessageOverlayRequest: Identifiable {
     var pins: ChatPinMenu? = nil
     /// The chat's Forward route when the menu opened (S10). Nil where it has none.
     var forward: ChatForwardMenu? = nil
+    /// TOUCH2 (spec H1): the sender's face for the header, and the chat's
+    /// Matrix thumbnail loader. The sheet is presented outside the chat's
+    /// environment, so the row hands both over when it opens the menu.
+    var face: ChatFace? = nil
+    var loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
     var id: String { row.id }
 }
 
@@ -157,6 +174,9 @@ private struct MessageMenuModifier: ViewModifier {
     @Environment(\.chatPinMenu) private var pinMenu
     @Environment(\.chatForwardMenu) private var forwardMenu
     @Environment(\.chatReducesMotion) private var reduceMotion
+    @Environment(\.chatRoomFace) private var roomFace
+    @Environment(\.chatMembers) private var members
+    @Environment(\.chatLoadMatrixThumbnail) private var loadMatrixThumbnail
     /// The hold was recognised and the finger is still down.
     @State private var holding = false
     /// Opens the menu once the hold has lasted `openDelay`.
@@ -182,8 +202,9 @@ private struct MessageMenuModifier: ViewModifier {
                 .compositingGroup()
                 .shadow(color: .black.opacity(holding ? 0.2 : 0), radius: holding ? 12 : 0)
                 .shadow(color: .black.opacity(holding ? 0.1 : 0), radius: holding ? 3 : 0)
-                // Under Reduce Motion the shadow alone marks the hold.
-                .scaleEffect(holding && !reduceMotion ? Self.liftedScale : 1)
+                // TOUCH2 (spec M1): under Reduce Motion the bubble still lifts,
+                // but at once, with no spring, as Element X does.
+                .scaleEffect(holding ? Self.liftedScale : 1)
                 .animation(liftAnimation, value: holding)
                 .gesture(MessageHoldRecognizer(threshold: Self.holdThreshold) { held in
                     hold(held, items: items)
@@ -209,10 +230,12 @@ private struct MessageMenuModifier: ViewModifier {
     }
 
     /// A slow spring, starting a beat after the hold is recognised; back
-    /// without the beat. Nothing moves under the UI-test flag.
+    /// without the beat. No animation under Reduce Motion (the lift and the
+    /// shadow just appear, as in Element X) or the UI-test flag.
     private var liftAnimation: Animation? {
         // Element X's hold spring, matched for TOUCH1 (spec X2).
-        ChatMotion.disabledForUITests ? nil : .spring(response: 0.7).delay(holding ? 0.1 : 0) // design-lint: allow: TOUCH1 X2
+        ChatMotion.disabledForUITests || reduceMotion
+            ? nil : .spring(response: 0.7).delay(holding ? 0.1 : 0) // design-lint: allow: TOUCH1 X2
     }
 
     private func hold(_ held: Bool, items: [MessageMenuItem]) {
@@ -229,9 +252,12 @@ private struct MessageMenuModifier: ViewModifier {
 
     private func open(_ items: [MessageMenuItem]) {
         guard presenter.actionsOverlay == nil else { return }
+        let face = ChatFace.menuSender(row.item, kind: kind, roomTitle: roomTitle, roomFace: roomFace,
+                                       members: members, ownName: ChatCopy.text(design, ChatCopy.Key.you))
         presenter.actionsOverlay = MessageOverlayRequest(row: row, kind: kind, roomTitle: roomTitle,
                                                          ownUserID: ownUserID, parsedBody: parsedBody,
-                                                         items: items, pins: pinMenu, forward: forwardMenu)
+                                                         items: items, pins: pinMenu, forward: forwardMenu,
+                                                         face: face, loadMatrixThumbnail: loadMatrixThumbnail)
     }
 }
 
@@ -441,6 +467,12 @@ struct MessageActionsSheet: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: kit.space(.s2)) {
+            // TOUCH2 (spec H1): the sender's face, as Element X's header has.
+            if let face = request.face {
+                ChatFaceView(face: face, size: Self.headerFace)
+                    .environment(\.chatLoadMatrixThumbnail, request.loadMatrixThumbnail)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 if let senderName {
                     Text(verbatim: senderName)
@@ -462,13 +494,18 @@ struct MessageActionsSheet: View {
     }
 
     /// The sender's name; in a 1:1 chat with no name on the event, the chat's
-    /// title. My own messages carry no name unless the event has one.
+    /// title. My own message without a name on the event says "Bạn" beside my
+    /// face (TOUCH2: Element X always names the sender).
     private var senderName: String? {
         let item = request.row.item
         if let name = item.senderName, !name.isEmpty { return name }
-        guard !item.isOwn, request.kind != .group, !request.roomTitle.isEmpty else { return nil }
+        if item.isOwn { return ChatCopy.text(design, ChatCopy.Key.you) }
+        guard request.kind != .group, !request.roomTitle.isEmpty else { return nil }
         return request.roomTitle
     }
+
+    /// Element X's timeline avatar size in its menu header.
+    static let headerFace: CGFloat = 32
 
     /// One line saying what the message is.
     private var summary: String {
@@ -492,9 +529,28 @@ struct MessageActionsSheet: View {
 
     // MARK: Reactions
 
+    /// The quick reactions, then the "add reaction" button that opens the
+    /// emoji picker (TOUCH2, spec R1), as Element X lays out its row.
     private var reactions: some View {
-        let choices = MessageMenuRules.reactionChoices(for: request.row.item, ownUserID: request.ownUserID)
         let target = min(reactionTarget, 52)
+        return HStack(spacing: kit.space(.s2)) {
+            quickReactions(target: target)
+            Button(action: openPicker) {
+                Image(design.symbol(AtumGlyph.smiley.rawValue))
+                    .font(.title2)
+                    .foregroundStyle(design.color("soft", scheme: scheme))
+                    .frame(width: target, height: target)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, kit.space(.s2))
+            .accessibilityLabel(ChatCopy.text(design, ChatCopy.Key.react))
+            .accessibilityIdentifier(Self.addReactionID)
+        }
+    }
+
+    private func quickReactions(target: CGFloat) -> some View {
+        let choices = MessageMenuRules.reactionChoices(for: request.row.item, ownUserID: request.ownUserID)
         return ScrollView(.horizontal) {
             HStack(spacing: kit.space(.s2)) {
                 ForEach(choices, id: \.key) { choice in
@@ -531,6 +587,14 @@ struct MessageActionsSheet: View {
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
         actions.toggleReaction(request.row.id, key)
         close()
+    }
+
+    /// The menu closes first; the picker opens from its `onDismiss`, once it
+    /// has gone (Element X waits a fixed beat instead).
+    private func openPicker() {
+        let presenter = presenter
+        let itemID = request.row.id
+        close { presenter.emojiPicker = EmojiPickerRequest(itemID: itemID) }
     }
 
     // MARK: Items
@@ -596,6 +660,7 @@ struct MessageActionsSheet: View {
 
     /// The sheet's parts, for UI tests (beside the frozen row IDs).
     static let reactionsID = "menu.reactions"
+    static let addReactionID = "menu.addReaction"
     static let previewID = "menu.preview"
     static let menuID = "menu.items"
 }
@@ -646,10 +711,14 @@ private struct MessageActionSheets: ViewModifier {
     func body(content: Content) -> some View {
         content
             // TOUCH1: a system sheet (spec X5); its own dim closes it on any tap.
-            .sheet(item: $presenter.actionsOverlay, onDismiss: { presenter.overlayDismissed() }) { request in
+            .atumSheet(item: $presenter.actionsOverlay, onDismiss: { presenter.overlayDismissed() }) { request in
                 MessageActionsSheet(request: request, design: design, actions: actions, presenter: presenter)
             }
-            .sheet(item: $presenter.selectText, onDismiss: {
+            // TOUCH2: the reaction picker, once the menu has gone.
+            .atumSheet(item: $presenter.emojiPicker) { request in
+                EmojiReactionPicker(request: request, design: design, actions: actions)
+            }
+            .atumSheet(item: $presenter.selectText, onDismiss: {
                 guard let link = presenter.linkAfterSelectText else { return }
                 presenter.linkAfterSelectText = nil
                 actions.openLink(link)
@@ -658,10 +727,10 @@ private struct MessageActionSheets: ViewModifier {
                     presenter.openLinkFromSelectText(url)
                 }
             }
-            .sheet(item: $presenter.failedSend) { request in
+            .atumSheet(item: $presenter.failedSend) { request in
                 FailedSendSheet(request: request, design: design, actions: actions)
             }
-            .sheet(item: $presenter.reportRequest) { request in
+            .atumSheet(item: $presenter.reportRequest) { request in
                 ReportSheet(design: design, subject: .message) { reason in
                     await actions.report(request.itemID, reason)
                 }
@@ -684,6 +753,121 @@ private struct MessageActionSheets: ViewModifier {
         guard let name = request.assistantName, !name.isEmpty else { return body }
         // Two exported sentences, one per line: no separator is written here.
         return body + "\n" + ChatCopy.text(design, ChatCopy.Key.deleteMessageAssistantNote, [.text(name)])
+    }
+}
+
+/// TOUCH2 (docs/plans/touch2-element-x.md, spec R1–R4): the reaction picker
+/// that the menu's "add reaction" button opens. Element X shows its own emoji
+/// grid in a sheet, with search and frequently used emoji first. We use the
+/// system emoji keyboard instead. It has the same parts (search, frequently
+/// used first, categories, skin tones), the person already knows it, and
+/// Apple's own Messages opens it from its tapback row. So the sheet is only a
+/// bar with Cancel (its name is not drawn, as on every phone screen) over the
+/// keyboard. The emoji picked toggles my reaction through the chat's reaction
+/// action, with Element X's heavy tick, and the sheet closes. Text typed from
+/// another keyboard is ignored (`EmojiReactionInput`).
+struct EmojiReactionPicker: View {
+    let request: EmojiPickerRequest
+    let design: LiveDesign
+    let actions: ChatActions
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    /// The bar's height grows with Dynamic Type.
+    @ScaledMetric(relativeTo: .body) private var barHeight: CGFloat = 88
+
+    private var kit: AtumKit { design.kit }
+    private var title: String { ChatCopy.text(design, ChatCopy.Key.react) }
+
+    var body: some View {
+        NavigationStack {
+            EmojiKeyboardField(label: title) { pick($0) }
+                .frame(width: 1, height: 1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .phoneScreenName(title)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(ChatCopy.text(design, ChatCopy.Key.cancel)) { dismiss() }
+                            .accessibilityIdentifier(Self.cancelID)
+                    }
+                }
+        }
+        .presentationDetents([.height(barHeight)])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(kit.color(.surface, scheme: scheme))
+        .atumDesign(design)
+        .accessibilityIdentifier(Self.sheetID)
+    }
+
+    private func pick(_ emoji: String) {
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        actions.toggleReaction(request.itemID, emoji)
+        dismiss()
+    }
+
+    static let sheetID = "emojiPicker.sheet"
+    static let fieldID = "emojiPicker.field"
+    static let cancelID = "emojiPicker.cancel"
+}
+
+/// The picker's input: a caretless text field that takes focus as soon as
+/// it is on screen and asks for the system emoji keyboard. Each emoji typed
+/// is handed to `picked` at once, and the field is cleared.
+private struct EmojiKeyboardField: UIViewRepresentable {
+    let label: String
+    let picked: @MainActor (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(picked: picked) }
+
+    func makeUIView(context: Context) -> EmojiKeyboardTextField {
+        let field = EmojiKeyboardTextField()
+        field.tintColor = .clear
+        field.textColor = .clear
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.smartInsertDeleteType = .no
+        field.accessibilityLabel = label
+        field.accessibilityIdentifier = EmojiReactionPicker.fieldID
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ field: EmojiKeyboardTextField, context: Context) {
+        context.coordinator.picked = picked
+        field.accessibilityLabel = label
+    }
+
+    final class Coordinator: NSObject {
+        var picked: @MainActor (String) -> Void
+        /// One pick per opening: a second emoji typed while the sheet closes
+        /// would toggle another reaction.
+        private var done = false
+
+        init(picked: @escaping @MainActor (String) -> Void) {
+            self.picked = picked
+        }
+
+        @MainActor @objc func changed(_ field: UITextField) {
+            let text = field.text ?? ""
+            field.text = ""
+            guard !done, let emoji = EmojiReactionInput.reaction(in: text) else { return }
+            done = true
+            picked(emoji)
+        }
+    }
+}
+
+/// A text field whose keyboard is the system emoji keyboard when the person
+/// has it (it is on by default), else their current keyboard. It takes focus
+/// once it is in a window.
+private final class EmojiKeyboardTextField: UITextField {
+    override var textInputMode: UITextInputMode? {
+        UITextInputMode.activeInputModes.first { $0.primaryLanguage == "emoji" } ?? super.textInputMode
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, !isFirstResponder { becomeFirstResponder() }
     }
 }
 

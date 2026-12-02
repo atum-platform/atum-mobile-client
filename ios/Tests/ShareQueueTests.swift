@@ -40,6 +40,22 @@ final class ShareQueueTests: XCTestCase {
                        ["!person:example.com", "!group:example.com", "!moon:example.com", "!legacy:example.com"])
         XCTAssertEqual(directory.admittingAssistants(false).account, account)
     }
+
+    /// REL-B4/B2 finalize (b): a group or team room an assistant reads leaves
+    /// the Share sheet until Allow; a people-only group stays.
+    func testGroupsAnAssistantReadsNeedAIProviderConsent() {
+        let account = ShareAccount(userID: "@owner:example.com", generation: UUID())
+        let chats = [
+            ShareChat(id: "!people:example.com", name: "Family", isGroup: true, recipients: [], face: .group),
+            ShareChat(id: "!withagent:example.com", name: "Plans", isGroup: true, recipients: [], face: .group),
+            ShareChat(id: "!person:example.com", name: "Lan", isGroup: false, recipients: [], face: .person)
+        ]
+        let directory = ShareDirectory(account: account, chats: chats)
+        let gated: Set<String> = ["!withagent:example.com"]
+        XCTAssertEqual(directory.admittingAssistants(false, gatedRoomIDs: gated).chats.map(\.id),
+                       ["!people:example.com", "!person:example.com"])
+        XCTAssertEqual(directory.admittingAssistants(true, gatedRoomIDs: gated), directory)
+    }
     func testUncommittedJobIsInvisible() throws {
         let (queue, account, _) = try fixture()
         XCTAssertEqual(try queue.jobs(account: account), [])

@@ -1,4 +1,5 @@
 import AtumChat
+import Combine
 import SwiftUI
 import UIKit
 
@@ -62,7 +63,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         .atumDesign(design)
         // Settings › Team Space hands the company sheet off only once this
         // sheet has finished dismissing (both present from this root).
-        .sheet(isPresented: accountPresentation, onDismiss: { router.accountSheetDismissed() }) {
+        .atumSheet(isPresented: accountPresentation, onDismiss: { router.accountSheetDismissed() }) {
             NavigationStack {
                 // The sheet is Settings; Account is its first destination, as
                 // on the desktop (2026-10-25 reorg).
@@ -355,7 +356,7 @@ extension View {
 /// row draws no background: an opaque band there is the ledge the owner
 /// reported. While the field has focus or a query, Cancel replaces the
 /// root's controls, as on Home.
-struct PhoneRootHeader<Trailing: View>: View {
+struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     let design: LiveDesign
     @Binding var query: String
     let prompt: String
@@ -363,25 +364,61 @@ struct PhoneRootHeader<Trailing: View>: View {
     let label: String
     /// The field's accessibility identifier; Clear and Cancel extend it.
     let identifier: String
-    var focused: FocusState<Bool>.Binding
+    /// What Return does before editing ends (Team Space: company message
+    /// search); nil only ends editing.
+    var submit: (() -> Void)?
+    /// Before the field, like Home's account face (Team Space's company
+    /// switcher); hidden while searching, as Home hides the face.
+    @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
+    /// The field's focus lives here, in the bar's own view tree; no caller
+    /// reads or sets it from outside.
+    @FocusState private var focused: Bool
+    /// UIKit's own word on whether the field is being edited. Inside a root
+    /// `safeAreaBar` a tap gives the field the keyboard but no SwiftUI focus
+    /// state turned true, owned by the screen (r19 hosted, run 46717868773)
+    /// or by this header (run 46764152270): Team Space kept its switcher and
+    /// menus with no Cancel until text was typed. The text input's begin and
+    /// end editing notifications are the reliable signal.
+    @State private var editing = false
+    /// The field's frame in the window, to tell its notifications from any
+    /// other text input's (a sheet's, a pushed screen's).
+    @State private var fieldFrame = CGRect.null
     @Environment(\.colorScheme) private var scheme
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-    private var searching: Bool { focused.wrappedValue || !query.isEmpty }
+    private var searching: Bool { focused || editing || !query.isEmpty }
+
+    init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
+         submit: (() -> Void)? = nil,
+         @ViewBuilder leading: @escaping () -> Leading, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.design = design
+        _query = query
+        self.prompt = prompt
+        self.label = label
+        self.identifier = identifier
+        self.submit = submit
+        self.leading = leading
+        self.trailing = trailing
+    }
 
     var body: some View {
         // The field is one stable child of the row in every state; only the
         // controls beside it change (Home: rebuilding it on focus dropped
         // the keyboard).
         HStack(spacing: 10) { // design-lint: allow: Home header's control gap, moved unchanged
-            HomeSearchField(query: $query, prompt: prompt, label: label, focused: focused,
-                            identifier: identifier)
+            if !searching {
+                leading()
+            }
+            HomeSearchField(query: $query, prompt: prompt, label: label, focused: $focused,
+                            identifier: identifier, submit: submit)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { fieldFrame = $0 }
             if searching {
                 Button(design.text("src.matrix.chat-copy.copies.cancel")) {
                     query = ""
-                    focused.wrappedValue = false
+                    focused = false
+                    editing = false
                     // Inside the root `safeAreaBar` the focus binding alone
                     // left the field first responder: the keyboard stayed
                     // up, and the next tap ("…") handed focus back, swapping
@@ -401,12 +438,77 @@ struct PhoneRootHeader<Trailing: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
         .motion(.quick, value: searching)
+        .onReceive(TextInputEditing.changes) { change in
+            guard ownsField(change.input) else { return }
+            editing = change.began
+        }
+    }
+
+    /// The field's own input: it carries the field's identifier, or sits
+    /// where the field is drawn.
+    private func ownsField(_ input: UIView) -> Bool {
+        if input.accessibilityIdentifier == identifier { return true }
+        guard !fieldFrame.isNull, let window = input.window else { return false }
+        let frame = input.convert(input.bounds, to: window)
+        let mid = CGPoint(x: frame.midX, y: frame.midY)
+        return fieldFrame.insetBy(dx: -8, dy: -8).contains(mid)
     }
 
     /// Ends editing in the root header's field: the keyboard goes down and
     /// the field gives up first responder, as the focus binding intends.
     @MainActor static func endEditing() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        HomeSearchField.endEditing()
+    }
+}
+
+extension PhoneRootHeader where Leading == EmptyView {
+    /// A root header with nothing before the field (Discover, Drive).
+    init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
+         submit: (() -> Void)? = nil,
+         @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.init(design: design, query: query, prompt: prompt, label: label, identifier: identifier,
+                  submit: submit, leading: { EmptyView() }, trailing: trailing)
+    }
+}
+
+/// Begin and end editing of any text input in the app (UITextView backs the
+/// search field's vertical axis, UITextField the rest). Not in
+/// `PhoneRootHeader`, which is generic and cannot hold a static.
+@MainActor enum TextInputEditing {
+    struct Change {
+        let input: UIView
+        let began: Bool
+    }
+
+    static let changes: AnyPublisher<Change, Never> = {
+        let center = NotificationCenter.default
+        func publisher(_ name: Notification.Name, began: Bool) -> AnyPublisher<Change, Never> {
+            center.publisher(for: name)
+                .compactMap { ($0.object as? UIView).map { Change(input: $0, began: began) } }
+                .eraseToAnyPublisher()
+        }
+        return Publishers.MergeMany([
+            publisher(UITextView.textDidBeginEditingNotification, began: true),
+            publisher(UITextField.textDidBeginEditingNotification, began: true),
+            publisher(UITextView.textDidEndEditingNotification, began: false),
+            publisher(UITextField.textDidEndEditingNotification, began: false),
+        ]).eraseToAnyPublisher()
+    }()
+}
+
+/// A root header's own control on Home's 44 pt glass: plain, ink, and on
+/// `LiveGlass` (opaque under Reduce Transparency). Drive's "…" and Team
+/// Space's menus.
+struct PhoneRootHeaderGlass: ViewModifier {
+    let design: LiveDesign
+    var radius: Double = 22
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(.plain)
+            .foregroundStyle(AtumVisualSystem(design: design).color(.ink, scheme: scheme))
+            .modifier(LiveGlass(design: design, radius: radius))
     }
 }
 

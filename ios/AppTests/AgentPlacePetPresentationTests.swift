@@ -78,15 +78,20 @@ import AtumChat
     }
 
     /// Wave 4s: every bundled pet draws its pinned, digest-checked sheet at
-    /// desktop's chat-stage size, feet on the line.
+    /// the phone's whole-pixel size (PET-SEAT: 69⅓ pt on 3x, 52 pt on 2x),
+    /// feet on the line.
     func testBundledSheetsDrawOnlyWhenTheirPinnedDigestMatches() throws {
         let tuning = try XCTUnwrap(AgentPetArt.tuning)
-        for (slug, height) in [("gigi", 96.0), ("cookie", 90), ("bailey", 214), ("mochi", 92)] {
+        for slug in ["gigi", "cookie", "bailey", "mochi"] {
             let art = try XCTUnwrap(AgentPetArt.art(for: .bundled(slug: slug)), "\(slug) has no installed sheet")
             guard case let .sheet(sprite, sheet) = art.kind else { return XCTFail("\(slug) draws a still") }
-            let layout = art.layout(scale: 1, tuning: tuning)
-            XCTAssertEqual(layout.height, height, "\(slug)")
+            let layout = art.layout(scale: 1, tuning: tuning, displayScale: 3)
+            let height: CGFloat = 208.0 / 3
+            XCTAssertEqual(layout.height, height, accuracy: 0.001, "\(slug)")
+            XCTAssertEqual(layout.width, 64, accuracy: 0.001, "\(slug)")
+            XCTAssertEqual(art.layout(scale: 1, tuning: tuning, displayScale: 2).height, 52, accuracy: 0.001)
             XCTAssertEqual(layout.belowFeet, height * (208 - 195) / 208, accuracy: 0.01)
+            XCTAssertEqual(layout.footY, height * 195 / 208, accuracy: 0.01)
             XCTAssertLessThan(layout.lane, layout.height)
             let paint = sprite.paint(pose: .run, direction: 1, mirror: false, tuning: tuning)
             for frame in 0..<paint.frames {

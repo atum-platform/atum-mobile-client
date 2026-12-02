@@ -7,6 +7,8 @@ import XCTest
     private static let agent = "a"
     private let petID = "f825dafd-70d2-47cb-be2b-f2ea3d587dc5"
     private let contentHash = String(repeating: "ab", count: 32)
+    private var activeAccount = "old"
+    private var signedIn = true
 
     func testBundledSelectionUsesTheKnownAssetAndScale() throws {
         let data = Data(#"{"agent":"a","revision":1,"pet":{"ref":{"kind":"bundled","slug":"cookie"},"enabled":true,"scale":1.5}}"#.utf8)
@@ -117,16 +119,16 @@ import XCTest
     }
 
     func testLateCatalogFromAReplacedAccountCannotPublish() async throws {
-        var account = "old"
         var pending: CheckedContinuation<AgentPetCatalog, Never>?
-        let reader = AgentPetReader(agentPrincipal: Self.agent, isPrimary: true, isCurrent: { account == "old" },
+        let reader = AgentPetReader(agentPrincipal: Self.agent, isPrimary: true,
+                                    isCurrent: { self.activeAccount == "old" },
                                     readSelection: { Self.selection(nil) },
                                     readCatalog: { await withCheckedContinuation { pending = $0 } })
         let read = Task { await reader.refresh() }
         defer { pending?.resume(returning: .init(agent: Self.agent, items: [], personal: [])) }
         try await waitUntil { pending != nil }
         XCTAssertEqual(reader.value, .loading)
-        account = "replacement"
+        activeAccount = "replacement"
         reader.retire()
         let response = AgentPetCatalog(agent: Self.agent, items: [
             .init(ref: .bundled(slug: "gigi"), name: "Gigi", access: .owned),
@@ -135,15 +137,14 @@ import XCTest
         pending = nil
         await read.value
         XCTAssertNil(reader.value)
-        account = "old"
+        activeAccount = "old"
         XCTAssertNil(reader.value)
     }
 
     func testPendingRetryCannotReenterAfterSignOut() async throws {
         let clock = ManualClock()
-        var signedIn = true
         var attempts = 0
-        let reader = AgentPetReader(agentPrincipal: Self.agent, isPrimary: false, isCurrent: { signedIn },
+        let reader = AgentPetReader(agentPrincipal: Self.agent, isPrimary: false, isCurrent: { self.signedIn },
                                     readSelection: {
                                         attempts += 1
                                         throw URLError(.notConnectedToInternet)

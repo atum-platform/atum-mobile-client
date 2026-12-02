@@ -30,13 +30,10 @@ public enum ChatProgressPresentation: Equatable, Hashable, Sendable {
     }
 }
 
-/// The supplied lookup reads the current language from the pinned export.
-/// Video consent still uses the desktop English line until the key is exported.
+/// Missing export keys fall back to the publisher body or the typing atom.
 public enum TurnStatusPendingCopy {
     public static func text(_ status: ChatProgressPresentation,
                             exported: (String, Int?) -> String?) -> String? {
-        if let value = exported(status.exportKey, status.minutes) { return value }
-        guard status == .videoConsentRequired else { return nil }
-        return "Waiting for you to allow video…"
+        exported(status.exportKey, status.minutes)
     }
 }

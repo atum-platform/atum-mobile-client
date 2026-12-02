@@ -81,7 +81,7 @@ struct AssistantHomeCardControl: View {
         // row that swaps for the other never cancels the read or the sheet.
         row
             .task { await load() }
-            .sheet(isPresented: $showsSheet) {
+            .atumSheet(isPresented: $showsSheet) {
                 NavigationStack {
                     AssistantHomeMoveSheet(design: design, assistantName: assistantName,
                                            actions: actions, initialValue: value) { next in

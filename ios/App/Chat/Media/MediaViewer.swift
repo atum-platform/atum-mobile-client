@@ -301,6 +301,9 @@ struct ZoomableMediaImage: UIViewRepresentable {
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         scroll.panGestureRecognizer.isEnabled = !pansOnlyWhenZoomed
+        // HDR2: a UIKit scroll view under the viewer's bar; the SwiftUI edge
+        // style does not reach it.
+        scroll.atumSoftScrollEdges()
 
         let view = UIImageView(image: image)
         view.contentMode = .scaleAspectFit

@@ -1,4 +1,5 @@
 @testable import AtumMobile
+import AtumDesign
 import XCTest
 
 /// Drive's share staging (review finding 4): a named file exists only while
@@ -43,10 +44,18 @@ final class DriveShareFileTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: two.path))
     }
 
-    func testThePageFailureWordsExistInEveryLocale() {
-        for key in ["preview.error", "preview.unavailable", "preview.loading"] {
-            let locales = Set(DrivePendingCopy.desktop[key].map { Array($0.keys) } ?? [])
-            XCTAssertEqual(locales, ["en", "vi", "ja", "zh", "zh-Hant"], key)
+    /// The preview, search and view words come from the pin in every locale
+    /// (wave 4 catch-up); only the phone-only folder line has a stand-in.
+    func testThePageFailureWordsExistInEveryLocale() throws {
+        let copy = try AtumCopy()
+        for suffix in ["preview.error", "preview.unavailable", "preview.loading", "search", "searchEmpty",
+                       "viewMode", "listView", "gridView"] {
+            let key = "src.matrix.drive-copy.matrixDriveCopy." + suffix
+            XCTAssertTrue(copy.contains(key), key)
+            for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
+                XCTAssertFalse(try copy.text(key, locale: locale).isEmpty, "\(locale) \(key)")
+            }
         }
+        XCTAssertEqual(Set(DrivePendingCopy.searchFolderOnly.keys), ["en", "vi", "ja", "zh", "zh-Hant"])
     }
 }

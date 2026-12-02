@@ -15,6 +15,12 @@ struct AccountConnectionsActions {
     let read: @MainActor () async -> AccountConnections?
     let readReadiness: @MainActor () async -> WorkPlanReadinessRead
     let makePoll: AccountPlanPollFactory
+    /// The owner's account consent for one plan (desktop `readPlanConsent`):
+    /// true while the owner's assistants use it; nil when it could not be read.
+    var readConsent: (@MainActor (AccountPlan) async -> Bool?)?
+    /// Stop using (desktop `revokePlanConsent`): true once the platform
+    /// recorded the plan off on every Mac.
+    var revokeConsent: (@MainActor (AccountPlan) async -> Bool)?
 }
 
 typealias AccountPlanPollFactory = @MainActor () -> AccountPlanPoll
@@ -87,11 +93,16 @@ struct AccountPlanMark: View {
 final class AccountConnectionsModel {
     private(set) var load = AccountConnectionsLoad.loading
     private(set) var readiness: WorkPlanReadiness?
+    /// Plans the owner's assistants use now (desktop `usePlansInUse`).
+    private(set) var inUse: Set<AccountPlan> = []
+    /// Plans whose Stop using is in flight.
+    private(set) var stopping: Set<AccountPlan> = []
     private(set) var scope: AccountConnectionsActions.Scope?
     var connecting: AccountPlanConnectRequest?
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var registryRequest = 0
     @ObservationIgnored private var readinessRequest = 0
+    @ObservationIgnored private var consentRequest = 0
 
     func reload(_ actions: AccountConnectionsActions) async {
         guard actions.isCurrent(), !Task.isCancelled else { return }
@@ -99,6 +110,8 @@ final class AccountConnectionsModel {
             scope = actions.scope
             load = .loading
             readiness = nil
+            inUse = []
+            stopping = []
             connecting = nil
         } else if case .failed = load {
             load = .loading
@@ -118,6 +131,33 @@ final class AccountConnectionsModel {
         readinessRequest = order
         let result = await actions.readReadiness()
         applyReadiness(result.snapshot, order: order, actions: actions)
+        await refreshInUse(actions)
+    }
+
+    /// Desktop `usePlansInUse`: each plan's account consent. A plan whose
+    /// read fails is not in use, as on the desktop. A newer read or a scope
+    /// change discards this one.
+    func refreshInUse(_ actions: AccountConnectionsActions) async {
+        guard let read = actions.readConsent, isCurrent(actions) else { return }
+        let order = nextRequest()
+        consentRequest = order
+        var on: Set<AccountPlan> = []
+        for plan in AccountPlan.allCases {
+            if await read(plan) == true { on.insert(plan) }
+            guard order == consentRequest, isCurrent(actions) else { return }
+        }
+        inUse = on
+    }
+
+    /// Stop using: the account consent for this plan is revoked on every Mac,
+    /// then every plan's consent is read again (desktop `stopUsing`).
+    func stopUsing(_ plan: AccountPlan, actions: AccountConnectionsActions) async {
+        guard let revoke = actions.revokeConsent, isCurrent(actions), !stopping.contains(plan) else { return }
+        stopping.insert(plan)
+        _ = await revoke(plan)
+        guard isCurrent(actions) else { return }
+        stopping.remove(plan)
+        await refreshInUse(actions)
     }
 
     func follow(_ poll: AccountPlanPoll, request: AccountPlanConnectRequest, actions: AccountConnectionsActions,
@@ -183,10 +223,11 @@ struct AccountConnectionsContent {
     var toolRows: [AccountToolRow] { AccountConnectionsView.toolRows(registry) }
 }
 
-/// Settings › Connections, Subscriptions and Data and tools (desktop
-/// `AccountSubscriptionsSection` and `AccountToolsSection`, #106): every plan
-/// the account can use, one row each (its mark, where it runs, at most one
-/// action), the OpenCode Go key, then your chats and the home hubs.
+/// Settings › Connections, AI plans and Apps & data (desktop
+/// `AccountSubscriptionsSection` and `AccountToolsSection`): every plan the
+/// account can use, one row each (its mark, where it runs or that the owner's
+/// assistants use it, at most one action), the OpenCode Go key, then your
+/// chats and the home hubs.
 struct AccountConnectionsSections: View {
     let design: LiveDesign
     let actions: AccountConnectionsActions
@@ -232,7 +273,7 @@ struct AccountConnectionsSections: View {
                         ? AnyHashable(AccountSettingsRow.plans) : AnyHashable("opencode-go"))
             }
         } header: {
-            Text(words(AccountConnectionsCopy.subscriptions))
+            Text(words(AccountConnectionsCopy.aiPlans))
         }
         .task(id: expiry) {
             guard let expiry else { return }
@@ -252,7 +293,11 @@ struct AccountConnectionsSections: View {
     // MARK: Rows
 
     private func planRow(_ row: AccountPlanRow) -> some View {
-        let line = words(AccountConnectionsCopy.line(AccountConnectionsView.line(row)))
+        // Desktop: a ready plan the assistants use reads "{Plan} · your
+        // assistants use it" with Stop using; otherwise where it runs.
+        let inUse = row.isReady && model.inUse.contains(row.plan) && actions.revokeConsent != nil
+        let line = words(inUse ? AccountConnectionsCopy.inUse(row.plan)
+                         : AccountConnectionsCopy.line(AccountConnectionsView.line(row)))
         return connectionRow(
             // The 28 pt lead column the tool glyphs share keeps the titles aligned.
             lead: AnyView(AccountPlanMark(design: design, plan: row.plan).frame(minWidth: 28)),
@@ -266,6 +311,14 @@ struct AccountConnectionsSections: View {
                 .buttonStyle(.atumSecondary)
                 .accessibilityLabel(words(AccountConnectionsCopy.sheetTitle(row.plan)))
                 .accessibilityIdentifier("account.settings.connections.plan." + row.plan.rawValue + ".connect")
+            } else if inUse {
+                Button(words(AccountConnectionsCopy.stopUsing)) {
+                    Task { await model.stopUsing(row.plan, actions: actions) }
+                }
+                .buttonStyle(.atumSecondary)
+                .disabled(model.stopping.contains(row.plan))
+                .accessibilityLabel(words(AccountConnectionsCopy.stopUsing) + ", " + row.plan.productName)
+                .accessibilityIdentifier("account.settings.connections.plan." + row.plan.rawValue + ".stop-using")
             }
         }
     }

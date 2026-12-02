@@ -196,7 +196,7 @@ struct CompanyChannelMenu: View {
         }
         .accessibilityLabel(Text(verbatim: ChatCopy.text(design, .infoOpen)))
         .accessibilityIdentifier("chat.company.menu")
-        .sheet(item: $sheet) { sheet in
+        .atumSheet(item: $sheet) { sheet in
             if let admission {
                 NavigationStack {
                     switch sheet {

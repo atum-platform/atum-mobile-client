@@ -1,0 +1,80 @@
+"""HDR2: no header ledge. Every app presentation goes through the one seam.
+
+iOS 26 resolves a scroll view's `automatic` top edge under a bar to the hard
+style: a divider over a flat opaque band (the "ledge" the owner reported on
+every page, 1 Dec 2026). `atumDesign` pins the soft edge for the tabs and
+pushed screens; sheets and full-screen covers are separate presentation
+hierarchies, so the app presents them only through `atumSheet` /
+`atumFullScreenCover` (ios/App/DesignSystem/AtumKitAppSupport.swift), which
+put the soft edge on the presented root. UIKit scroll views the SwiftUI
+modifier cannot reach set it themselves.
+"""
+
+from pathlib import Path
+import re
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "ios/App"
+SEAM = APP / "DesignSystem/AtumKitAppSupport.swift"
+
+BARE_PRESENTATION = re.compile(r"\.(sheet|fullScreenCover)\(\s*(isPresented|item)\s*:")
+HARD_EDGE = re.compile(r"scrollEdgeEffectStyle\(\s*\.(hard|automatic)\b|EdgeEffect\.style\s*=\s*\.(hard|automatic)\b")
+OPAQUE_BAR = re.compile(r"configureWithOpaqueBackground|UINavigationBarAppearance|toolbarBackground\(\s*\.visible")
+UIKIT_SCROLL = re.compile(r"\b(UIScrollView|PDFView|UITableView|UICollectionView)\(\)")
+
+
+def code_lines(path):
+    """(line number, text) of each line, without `//` comments."""
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        code = line.split("//", 1)[0]
+        if code.strip():
+            yield number, code
+
+
+def app_sources():
+    return sorted(path for path in APP.rglob("*.swift") if path.is_file())
+
+
+class ScrollEdgeSeamTests(unittest.TestCase):
+    def test_seam_pins_the_soft_vertical_edge(self):
+        text = SEAM.read_text()
+        self.assertIn("scrollEdgeEffectStyle(.soft, for: .vertical)", text)
+        design = text[text.index("func atumDesign(visual"):]
+        self.assertIn(".atumSoftScrollEdges()", design[:design.index("\n    }")])
+        for helper in ("func atumSheet<Content", "func atumSheet<Item", "func atumFullScreenCover<Content",
+                       "func atumFullScreenCover<Item"):
+            start = text.index(helper)
+            body = text[start:text.index("\n    }", start)]
+            self.assertIn(".atumSoftScrollEdges()", body, helper)
+
+    def test_every_sheet_and_cover_uses_the_seam(self):
+        bare = []
+        for path in app_sources():
+            if path == SEAM:
+                continue
+            for number, code in code_lines(path):
+                if BARE_PRESENTATION.search(code):
+                    bare.append(f"{path.relative_to(ROOT)}:{number}: {code.strip()}")
+        self.assertEqual(bare, [], "present with atumSheet / atumFullScreenCover, not .sheet / .fullScreenCover")
+
+    def test_no_hard_edge_or_opaque_bar(self):
+        found = []
+        for path in app_sources():
+            for number, code in code_lines(path):
+                if HARD_EDGE.search(code) or OPAQUE_BAR.search(code):
+                    found.append(f"{path.relative_to(ROOT)}:{number}: {code.strip()}")
+        self.assertEqual(found, [], "a hard scroll edge or an opaque bar is the ledge")
+
+    def test_uikit_scroll_views_set_the_soft_edge(self):
+        missing = []
+        for path in app_sources():
+            text = "\n".join(code for _, code in code_lines(path))
+            if UIKIT_SCROLL.search(text) and "atumSoftScrollEdges" not in text:
+                missing.append(str(path.relative_to(ROOT)))
+        self.assertEqual(missing, [], "a UIKit scroll view the SwiftUI modifier does not reach")
+
+
+if __name__ == "__main__":
+    unittest.main()

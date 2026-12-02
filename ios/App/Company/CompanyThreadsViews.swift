@@ -49,6 +49,8 @@ final class CompanyThreadsCoordinator {
     /// A thread the company list opened: shown once its room's chat is up.
     var pending: CompanyThreadRoute?
     @ObservationIgnored var drafts = [String: String]()
+    /// F6: refused or held thread sends after Back, kept whole.
+    @ObservationIgnored let unsent = ThreadUnsentDrafts()
 
     func open(roomID: String, rootID: String?) {
         panel = CompanyThreadRoute(roomID: roomID, rootID: rootID)
@@ -64,7 +66,7 @@ struct CompanyThreadPanelHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: Binding(
+            .atumSheet(item: Binding(
                 get: { coordinator.panel?.roomID == roomID ? coordinator.panel : nil },
                 set: { coordinator.panel = $0 })) { route in
                 CompanyThreadPanel(model: model, design: design, coordinator: coordinator, route: route)
@@ -266,6 +268,7 @@ struct CompanyThreadDetail: View {
     private struct ProofKey: Equatable {
         let claim: CompanyRoomClaim
         let membership: CompanyTurnMembershipKey
+        let markerRevision: UInt64
     }
 
     @State private var turnLease = CompanyTurnProofLease()
@@ -280,7 +283,8 @@ struct CompanyThreadDetail: View {
     private var proofKey: ProofKey? {
         guard let claim = model.companyWorkspace.claim(roomID: roomID),
               let membership = model.companyTurnMembershipKey(roomID: roomID) else { return nil }
-        return ProofKey(claim: claim, membership: membership)
+        return ProofKey(claim: claim, membership: membership,
+                        markerRevision: store?.channelTurnRefreshRevision ?? 0)
     }
 
     var body: some View {
@@ -291,7 +295,12 @@ struct CompanyThreadDetail: View {
                 ChatScreen(store: store, design: design, teamSpaceChat: true,
                            mediaAccess: mediaAccess,
                            loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
-                           thread: chrome)
+                           thread: chrome,
+                           // REL-B2: the thread's own context carries its
+                           // agent binding, so a bound thread asks first.
+                           aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
+                                                                    focusedContext: store.aiConsentContext)
+                               ? { model.setAIProviderConsent(.allowed) } : nil)
             } else {
                 ProgressView()
             }
@@ -357,6 +366,7 @@ struct CompanyThreadDetail: View {
             store = model.companyThreadStore(roomID: roomID, rootID: rootID,
                                              draft: coordinator.drafts[draftKey] ?? "")
             store?.searchTargetEventID = focusEventID
+            if let store { adoptUnsent(store) }
         }
         return store
     }
@@ -403,11 +413,19 @@ struct CompanyThreadDetail: View {
         }
     }
 
+    private func adoptUnsent(_ store: LiveConversationStore) {
+        let coordinator = coordinator
+        coordinator.unsent.adopt(store, key: draftKey,
+                                 drafts: { [weak coordinator] in coordinator?.drafts[$0] },
+                                 setDraft: { [weak coordinator, key = draftKey] in coordinator?.drafts[key] = $0 })
+    }
+
     private func close() {
         turnLease.reset()
         guard let store else { return }
-        coordinator.drafts[draftKey] = store.draft
+        // Closing first returns any held send to the draft (F6).
         store.close()
+        coordinator.drafts[draftKey] = store.draft
         self.store = nil
     }
 

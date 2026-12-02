@@ -10,6 +10,10 @@ It builds on W4-AK1/AK2 (`docs/ports/w4-ak1-pets-place-engine.md`,
 **PET2** (branch `feat/r17-pet-sprites`, on PET1's `wip/r17-pet-companion` `133505d7`) replaces the still with
 desktop's sprite sheets and moves every engine number to the design export (wave 4s). See "PET2: sprites" below.
 
+**PET-SEAT** (1 Dec 2026, branch `fix/pet-seat-on-composer`) supersedes three PET1/PET2 rules: her feet stand on the
+composer's measured glass edge, the phone draws her at its own small whole-pixel size instead of desktop's window size,
+and a hold picks her up to carry her (no more context menu). See "PET-SEAT" below. Rows that it changes are marked.
+
 Desktop source: `~/projects/atum-desktop` on `main` (`56007e11`), read only.
 Paths below are under `apps/desktop/`.
 
@@ -188,3 +192,94 @@ Every visible string is a pinned key. **No placeholder keys are needed.**
 - Next step for the coordinator: re-pin to merged desktop main, then run the hosted lane check with the inputs above.
   On a device, check the walk cycle and the facing, the feet on the composer's top edge, Bailey's 126 pt lane, and taps
   passing through the transparent cell.
+
+## PET-SEAT: on the composer, smaller, carried (1 Dec 2026)
+
+Owner report on TestFlight r17 (source `cf8f9489`), 1 Dec 17:45 ICT: "pet not rendering correctly in
+terms of position within the chat screen. Last time at least it was standing correctly on top of the composer". The
+screenshot shows her feet and lower body sunk behind the composer's glass. Follow-up the same day: "pet on mobile should
+be a lot smaller as well. Also should be able to pick it up by press hold and drag just like on desktop".
+
+### Root cause
+
+PET2 (`66aca7f2`, 30 Nov, "r17 PET2 the chat companion plays desktop's sprite sheets") made the lane shorter than her
+cell (lane = standing height, cell = desktop's window size) but kept PET1's placement in `AgentPetLane`
+(`ios/App/Chat/Views/AgentPetStage.swift:481-483` at r17 `cf8f9489`): `.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)`
+inside the lane's `GeometryReader`, then `.offset(y: belowFeet)`. A flexible frame whose child is taller than the
+proposal takes the child's height, and a `GeometryReader` places it at its top. The cell therefore hung from the
+lane's **top**, and her feet sat `cell − lane` below the composer's top: 36.5 pt for Gigi (96 − 59.5), about 30 pt
+into the glass. PET1's still had `lane = cell` and `belowFeet = 0`, so it stood correctly. That was the build the owner
+remembered. The r18 composer changes (MP1 chip row, VN1–3, TOUCH1, LOOK-EDGE/HDR1) did not cause it: the lane sits
+in the same `VStack(spacing: 0)` directly above the composer, and the pill only grows downward from its top. PET2's
+own UI test noted "the sprite cell includes transparent padding below her feet" where she overlapped the field.
+
+### Fix
+
+| Rule | Desktop | Phone |
+| --- | --- | --- |
+| Her feet are on the composer's glass: the top of the pill, or of the voice-note ledge in its place. | The composer's top edge is her perch (`surface-model.ts:83-154`, `stage.tsx:130`) | `ChatComposer` measures its glass's top in its own named space each layout pass (`onGeometryChange`, `surfaceInset`). `ChatScreen` hands the drop to `AgentPetStage(floorDrop:)`. `AgentPetLane` places the cell from the lane's top with `PetSeat.cellTop(laneHeight:floorDrop:footY:)` in a fixed lane-sized frame, aligned to the device pixel. |
+| Size (supersedes PET2's Size row): the phone's own whole-pixel cell. | The default chat pet is a 96 px cell (`roam.defaultHeightPx`) in a 620 px lane (`agent-pet.tsx:117`, `max-w-[700px] px-10`), 15.5 % of the lane. | `PetPhoneSize.cell`: the same share of a 361 pt phone lane (≈ 56 pt) × `scale^0.4`, clamped to 32–72 pt, then the nearest whole step of device pixels per sheet pixel (1/8 … 1/2, 1, 2, 3). That gives **69⅓ × 64 pt on 3x** (one sheet pixel per device pixel) and **52 × 48 pt on 2x** (two sheet pixels per device pixel), still `.interpolation(.none)`. Before this, the cells were 96–214 pt at scale 1. The standing lane is now 43 pt for Gigi, 37 pt for Cookie, 46 pt for Mochi and 41 pt for Bailey on 3x. |
+| Pick up: a hold on her painted body picks her up (a light tick), and she takes the `carried` row. | `pointerDown` on `[data-pet-hit-box]`, `carried` pose (`stage.tsx:481-521`) | `PetCarry` with `LongPressGesture(0.3 s, 10 pt)` sequenced before a global `DragGesture`. `AgentPetStageDriver.pickUp()` stops the beat and returns her current position (mid-walk too). `.sensoryFeedback(.impact(weight: .light))`. |
+| Carry: she follows the finger within the stage. | Clamped to the stage box (`stage.tsx:523-545`), facing the way she moves | x is clamped to the walk line (the chat column less its 16 pt margins). The lift runs from 0 up to `PetCarry.maxLift`, which keeps her cell below the status bar and the title bar (key window's safe top + 52 pt). She is never lifted below the floor. Right-to-left layouts flip the finger's x. |
+| Release within 4 pt of the pick-up is a click. | `clicked` < 4 px runs the click (`stage.tsx:553,598`) | `PetCarry.Drop.click`: she stays where she was and her Actions popover opens. |
+| Release elsewhere: she settles onto the nearest floor, idle, and roams again a second later. | `settlePet`, `wakeAt: now + 1000` (`stage.tsx:568-596`, `rest.ts:75`) | `PetStageModel.land(at:now:world:facingRight:)`, then `AgentPetStageDriver.drop`. The floor is her only surface on the phone. She falls back over 0.12–0.35 s (`PetCarry.fallSeconds`), at once with Reduce Motion. Desktop puts her down instantly; the phone shows the fall so the drop reads as one on a touch screen. Her rest spot is remembered as before. |
+
+### Gesture decisions
+
+- **Tap** opens the Actions popover, as in PET1 (desktop's click opens pet chat, which the phone does not have).
+- **Hold** picks her up. A hold released in place is desktop's click and opens the same popover, so Wave, Sit, Lounge,
+  Change companion and **Hide** stay reachable by tap or hold. The **long-press context menu is removed** because it
+  would compete with the pick-up. Desktop's right-click menu has the same actions as the popover.
+- The pick-up gesture is `LongPressGesture.sequenced(before: DragGesture).exclusively(before: TapGesture)`. A finger
+  that moves more than 10 pt before 0.3 s fails the hold and the tap, so a swipe that starts on her is not hers
+  (TOUCH1: no hold, no capture). Her body is in the composer's bottom bar, not in the transcript's scroll view. A swipe
+  there never scrolled the transcript before PET-SEAT either, and the pick-up adds no new capture.
+- VoiceOver: still one button, `chat.pet`, "Pet" with her name. Activate opens the Actions popover. There is no carry
+  for VoiceOver because her place has no meaning to a listener.
+- Being covered (`away`), leaving the foreground, or the stage disappearing ends a carry. She lands where she is, and
+  no menu opens.
+
+### Tests
+
+- `ios/Tests/AtumChat/PetSeatTests.swift` (7):
+  - The regression against a measured composer frame (top 700, glass 706): feet at 706, where r17's placement sank them ≥ 10 pt.
+  - Floor drop and lift rules.
+  - Whole-pixel cell sizes on 2x and 3x for scales 0.1–3.
+  - The carry state machine: click under 4 pt, follow and clamp, facing, never below the floor, lift limit.
+  - `PetStageModel.land`: lands on the line, idle, wakes in 1 s, out of sight without room.
+- `AgentPlacePetPresentationTests.testBundledSheetsDrawOnlyWhenTheirPinnedDigestMatches`: phone sizes (69⅓ × 64 on 3x, 52 on 2x) and the foot anchor.
+- `AgentPlacePetUITests.testCompanionStandsOnTheGlassAndAHoldCarriesHerBackOntoIt` (scripted Gigi):
+  - Her feet (cell minY + 195/208 of its height) are within 2 pt of `composer.pill`'s minY.
+  - Her cell is ≤ 72 pt.
+  - A hold in place opens her actions.
+  - A hold and drag moves her more than 60 pt and lands her feet back on the glass, with no actions opening.
+- `testCompanionKeepsTheNewestMessageAndSendReachableAboveTheKeyboard` now measures her tallest standing row (Cookie: 85/208 of the cell), not the cell's transparent top margin, which rises above the lane once her feet are on the glass.
+
+### Deviations and gaps updated
+
+- "No drag" (Deviations) and "Drag and `carried`" (Gaps) are done.
+- PET1's "Long press: the same actions in a context menu" is replaced by the hold to pick up (see "Gesture decisions").
+- PET2's Size row is replaced by `PetPhoneSize`. Desktop's window size is still computed (`PetSprite.stageSize`) and tested.
+
+### Session log
+
+#### 1 Dec 2026 · PET-SEAT (branch `fix/pet-seat-on-composer`, from `origin/main` `7fb0dab3`)
+
+- Opus UI lane for the coordinator. Built the seat, size and carry described above.
+- Desktop reference: `~/projects/atum-desktop` (read only), `apps/desktop/src/matrix/pet/stage.tsx:100-133,473-602`,
+  `rest.ts:75-115`, `agent-pet.tsx:112-133`.
+- No local Xcode build, SwiftPM run, AppTests run or UI run (swap). These belong to the hosted lane check.
+- Local checks:
+  - `swiftc -parse` exited 0 on every changed Swift file.
+  - `swiftc -typecheck` of the five pet sources in `AtumChat` exited 0.
+  - `AtumChat`'s pet sources as a static library, with `PetSeatTests.swift`, `PetSpriteTests.swift` and `PetStageModelTests.swift` built as an XCTest bundle (`swiftc`, then `xcrun xctest`): 28 tests, 0 failures.
+  - The App files (`AgentPetStage.swift`, `Composer.swift`, `ChatScreen.swift`) are **parsed only, not type-checked**.
+- Hosted, for the coordinator:
+  - `app_tests="AgentPlacePetPresentationTests"`
+  - `swift_filter="PetSeatTests|PetSpriteTests|PetStageModelTests"`
+  - UI class `AgentPlacePetUITests`, plus `ComposerAndMenuUITests`, because the composer gained a measured coordinate space.
+- On a device, check:
+  - Her feet on the pill's top edge, with and without the typing line, with a multi-line draft, with the keyboard up, and while recording a voice note.
+  - Her size on a 3x and on a 2x phone.
+  - A hold → carry → drop, and a hold in place → Actions.
+  - A swipe starting on her does nothing.

@@ -17,6 +17,15 @@ struct HomeSearchWords {
         design.text(key.rawValue)
     }
 
+    /// A quick filter chip's name (SMALL1), the funnel's old words.
+    func filter(_ filter: ChatRoomListFilter) -> String {
+        switch filter {
+        case .all: text(.filterAll)
+        case .unread: text(.filterUnread)
+        case .favourites: text(.filterFavourites)
+        }
+    }
+
     /// The one coverage line; a match day reads as the reader's short date.
     func coverage(_ line: ChatSearchCoverageLine) -> String {
         let locale = Locale(identifier: design.locale)

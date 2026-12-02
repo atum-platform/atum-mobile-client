@@ -197,7 +197,7 @@ struct ConversationSectionView: View {
             .padding(.bottom, -6)
         }
         .listSectionSeparator(.hidden)
-        .sheet(isPresented: $showsPicker) {
+        .atumSheet(isPresented: $showsPicker) {
             if let actions {
                 ConversationPickerSheet(
                     design: design, mode: .new,
