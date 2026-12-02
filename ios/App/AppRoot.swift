@@ -1097,24 +1097,7 @@ struct AppRoot: View {
                 onOpenAppBotRoute: model.openAppRoute,
                 onOpenAppBotTerms: model.openAppTerms,
                 appOnboardingPresented: model.appOnboarding != nil,
-                mediaAccess: ChatMediaAccess(
-                    thumbnail: { media, width, height in
-                        await model.mediaThumbnail(
-                            sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                            pixelWidth: width,
-                            pixelHeight: height
-                        )
-                    },
-                    content: { media in
-                        await model.mediaContent(sourceHandle: media.sourceHandle)
-                    },
-                    file: { media in
-                        await model.mediaFile(sourceHandle: media.sourceHandle,
-                                              filename: media.filename,
-                                              mimetype: media.mimetype ?? "application/octet-stream")
-                    },
-                    uploadLimit: { await model.maximumMediaUploadSize() }
-                ),
+                mediaAccess: .live { [model] in model },
                 voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
                                            engine: { model.voiceNoteEngine(for: $0) }),
                 loadMatrixThumbnail: { uri, pixelSide in

@@ -6473,17 +6473,6 @@ final class LiveAppModel {
         catch { throw MatrixSDKLoginFailure.exchange }
     }
 
-    /// A recovery-key record from an earlier sign-in is kept untouched (it may
-    /// be the only copy) and never blocks signing in again.
-    private func logRecoveryJournalSurvivor() {
-        do {
-            try recovery.requireAbsentForExplicitSignIn()
-            LiveFlowLog.session(.recoveryJournal, outcome: "absent")
-        } catch {
-            LiveFlowLog.session(.recoveryJournal, outcome: "survivor_kept")
-        }
-    }
-
     /// The phone-only recovery journal is optional since 0.20: a missing or
     /// unmatched record means only that old history needs the person's key.
     private func resumeRecoveryJournal(session: MatrixCustodyTicket,
@@ -8878,10 +8867,6 @@ final class LiveAppModel {
             return LiveProductStoreRead(availability: .offline)
         }
         return LiveProductStoreRead(availability: .unavailable)
-    }
-
-    private func matrixAvailability(for error: LiveMatrixSessionError?) -> LiveProductAvailability {
-        error == .offline ? .offline : .unavailable
     }
 
     private func availability<Value>(for condition: NativeRead<Value>.Condition) -> LiveProductAvailability {

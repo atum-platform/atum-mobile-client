@@ -1662,19 +1662,6 @@ public struct AgentsRead: Sendable {
         return (try decode(type, data: response.body), response.headers)
     }
 
-    private func requestData(url: URL, method: String, body: Data?,
-                             acceptsAssistantNameRefusal: Bool, companyWire: CompanyWire?,
-                             maximumRequestBodyBytes: Int = 262_144,
-                             maximumResponseBodyBytes: Int = 262_144,
-                             acceptedStatuses: Set<Int> = [200]) async throws -> Data {
-        try await response(url: url, method: method, body: body,
-                           acceptsAssistantNameRefusal: acceptsAssistantNameRefusal,
-                           companyWire: companyWire,
-                           maximumRequestBodyBytes: maximumRequestBodyBytes,
-                           maximumResponseBodyBytes: maximumResponseBodyBytes,
-                           acceptedStatuses: acceptedStatuses).body
-    }
-
     private func response(url: URL, method: String, body: Data?,
                           acceptsAssistantNameRefusal: Bool = false, companyWire: CompanyWire? = nil,
                           maximumRequestBodyBytes: Int,

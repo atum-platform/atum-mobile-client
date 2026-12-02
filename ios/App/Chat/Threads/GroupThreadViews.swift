@@ -198,7 +198,7 @@ struct GroupThreadScreen: View {
                 GroupThreadsMessage(design: design, text: copy.threadUnavailable)
                     .accessibilityIdentifier("chat.thread.unavailable")
             } else if let store {
-                ChatScreen(store: store, design: design, mediaAccess: model.groupThreadMediaAccess,
+                ChatScreen(store: store, design: design, mediaAccess: .live { [weak model] in model },
                            loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
                            thread: chrome)
                     .environment(\.chatThreadSummaries,
@@ -574,22 +574,5 @@ extension LiveAppModel {
     /// The group's name under "Thread" and "Threads".
     func groupThreadPlace(roomID: String) -> String {
         liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.displayName ?? ""
-    }
-
-    /// The same media access the chat uses, for a thread's rows and composer.
-    var groupThreadMediaAccess: ChatMediaAccess {
-        ChatMediaAccess(
-            thumbnail: { [weak self] media, width, height in
-                await self?.mediaThumbnail(sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                                           pixelWidth: width, pixelHeight: height)
-            },
-            content: { [weak self] media in await self?.mediaContent(sourceHandle: media.sourceHandle) },
-            file: { [weak self] media in
-                await self?.mediaFile(sourceHandle: media.sourceHandle, filename: media.filename,
-                                      mimetype: media.mimetype ?? "application/octet-stream")
-            },
-            uploadLimit: { [weak self] in
-                await self?.maximumMediaUploadSize() ?? MediaAttachmentPolicy.fallbackUploadLimit
-            })
     }
 }

@@ -63,7 +63,8 @@ final class ShareQueueDelivery {
         // prepare() has awaited timeline creation, which registers the SDK's room queue.
         if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
         if let attachment {
-            let handle = try Self.enqueue(attachment, caption: Self.caption(job, delivery), timeline: timeline)
+            let handle = try timeline.sendPreparedAttachment(attachment, caption: Self.caption(job, delivery),
+                                                             mentions: Mentions(userIds: [], room: false), replyTo: nil)
             // From here the SDK may retain the staging paths for its own retry.
             // Use the same launch cleanup as the composer for an ambiguous join.
             self.attachment = nil
@@ -84,39 +85,5 @@ final class ShareQueueDelivery {
 
     private static func caption(_ job: ShareJob, _ delivery: ShareJob.Delivery) -> String? {
         delivery.itemIndex == 0 && !job.caption.isEmpty ? job.caption : nil
-    }
-
-    private static func enqueue(_ attachment: OutgoingChatAttachment, caption: String?,
-                                timeline: Timeline) throws -> SendAttachmentJoinHandle {
-        let source = UploadSource.file(filename: attachment.filePath)
-        let parameters = UploadParameters(source: source,
-                                          caption: caption,
-                                          formattedCaption: nil,
-                                          mentions: Mentions(userIds: [], room: false),
-                                          inReplyTo: nil)
-        let kind: AttachmentKind
-        switch attachment.kind {
-        case let .image(width, height, isAnimated):
-            let thumbnailSource = attachment.thumbnailPath.map { UploadSource.file(filename: $0) }
-            let thumbnailInfo = attachment.thumbnailPath.flatMap { path -> ThumbnailInfo? in
-                guard let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber
-                else { return nil }
-                return ThumbnailInfo(height: nil, width: nil, mimetype: "image/jpeg",
-                                     size: size.uint64Value)
-            }
-            kind = .image(
-                imageInfo: ImageInfo(height: height, width: width,
-                                     mimetype: attachment.mimetype, size: attachment.byteSize,
-                                     thumbnailInfo: thumbnailInfo, thumbnailSource: nil,
-                                     blurhash: nil, isAnimated: isAnimated),
-                thumbnailSource: thumbnailSource
-            )
-        case .file:
-            kind = .file(fileInfo: FileInfo(mimetype: attachment.mimetype,
-                                            size: attachment.byteSize,
-                                            thumbnailInfo: nil,
-                                            thumbnailSource: nil))
-        }
-        return try timeline.sendAttachment(params: parameters, attachment: kind)
     }
 }

@@ -289,7 +289,7 @@ struct CompanyThreadDetail: View {
                 unavailable
             } else if let store {
                 ChatScreen(store: store, design: design, teamSpaceChat: true,
-                           mediaAccess: mediaAccess,
+                           mediaAccess: .live { [model] in model },
                            loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
                            thread: chrome)
             } else {
@@ -336,20 +336,6 @@ struct CompanyThreadDetail: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("chat.thread.unavailable")
-    }
-
-    private var mediaAccess: ChatMediaAccess {
-        ChatMediaAccess(
-            thumbnail: { media, width, height in
-                await model.mediaThumbnail(sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                                           pixelWidth: width, pixelHeight: height)
-            },
-            content: { media in await model.mediaContent(sourceHandle: media.sourceHandle) },
-            file: { media in
-                await model.mediaFile(sourceHandle: media.sourceHandle, filename: media.filename,
-                                      mimetype: media.mimetype ?? "application/octet-stream")
-            },
-            uploadLimit: { await model.maximumMediaUploadSize() })
     }
 
     private func prepareStore() -> LiveConversationStore? {

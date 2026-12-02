@@ -72,8 +72,8 @@ public enum MessageMarkup {
     /// outside existing links; e-mail addresses and phone numbers stay text
     /// (data detectors are deferred, plan §6.2).
     private static func linkBareWebAddresses(in value: inout AttributedString) {
-        guard String(value.characters).contains("://") || String(value.characters).contains("www."),
-              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return }
+        let text = String(value.characters)
+        guard text.contains("://") || text.contains("www."), let detector = webAddressDetector else { return }
         // One block (paragraph, list item, code block) at a time: Foundation
         // joins blocks without a separator, so two addresses in adjacent
         // blocks must not read as one.
@@ -83,12 +83,9 @@ public enum MessageMarkup {
             let block = value[blockRange]
             let plain = String(block.characters)
             for match in detector.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
-                guard let url = match.url, canOpen(url), let range = Range(match.range, in: plain) else { continue }
-                let lower = plain.distance(from: plain.startIndex, to: range.lowerBound)
-                let length = plain.distance(from: range.lowerBound, to: range.upperBound)
-                let start = value.characters.index(blockRange.lowerBound, offsetBy: lower)
-                let end = value.characters.index(start, offsetBy: length)
-                let target = start..<end
+                guard let url = match.url, canOpen(url),
+                      Range(match.range, in: plain) != nil,
+                      let target = Range<AttributedString.Index>(match.range, in: block) else { continue }
                 let isCodeOrLinked = value[target].runs.contains { run in
                     run.link != nil || run.inlinePresentationIntent?.contains(.code) == true
                 }
@@ -97,6 +94,8 @@ public enum MessageMarkup {
         }
         for (target, url) in targets { value[target].link = url }
     }
+
+    private static let webAddressDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     private static func isCodeBlock(_ kind: PresentationIntent.Kind) -> Bool {
         if case .codeBlock = kind { return true }

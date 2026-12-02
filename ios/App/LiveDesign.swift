@@ -17,14 +17,12 @@ final class LiveDesign {
         let dark: [String: RGBA]
         let radii: [String: Double]
     }
-    struct Glyphs: Decodable { let aliases: [String: String] }
     struct Eclipse: Decodable { let svg: String; let viewBox: [Double] }
 
     let copy: AtumCopy
     /// Atum Kit 0.1 (`atum-kit-tokens.json`): the roles every surface draws with.
     let kit: AtumKit
     let palette: Palette
-    let glyphs: Glyphs
     let eclipse: Eclipse
     let locale: String
 
@@ -33,7 +31,6 @@ final class LiveDesign {
         kit = try AtumKit.vendored()
         let decoder = JSONDecoder()
         palette = try decoder.decode(Palette.self, from: AtumDesign.data(for: "phone-design.json"))
-        glyphs = try decoder.decode(Glyphs.self, from: AtumDesign.data(for: "glyphs.json"))
         eclipse = try decoder.decode(Eclipse.self, from: AtumDesign.data(for: "marks/eclipse.json"))
         locale = Self.selectedLocale(from: copy.locales)
         PeopleNameWords.configure(unnamed: text("src.matrix.conversation-copy.copies.unnamed"),
