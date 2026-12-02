@@ -1,0 +1,49 @@
+# Chat performance experiment
+
+Branch base: `c38ef94f`. The goal is to shorten waits and reduce unnecessary work without changing screens or product behavior. These measurements cover local processing after Matrix has supplied plain timeline values. They exclude network time, decryption, SwiftUI layout, and display refresh.
+
+## Which layer owns the work?
+
+| Path inspected | Existing implementation | Branch decision |
+| --- | --- | --- |
+| Timeline, sends, edits, receipts, pagination | `SDKTimelineSource.swift` calls the pinned Matrix Swift binding for all five. The SDK streams batches of indexed changes. | Keep the SDK as the source of truth. The display buffer preserves SDK indices. Grouping, hidden Atum progress notices and receipt targets for hidden rows are phone/desktop product rules. Simplify the projection of these values. |
+| Room roster and search | `RoomListController.swift` applies SDK updates and fences stale asynchronous room reads. `LocalSearchSource.swift` uses the SDK search service and foreground backfill and filters results to the current user's eligible rooms. | Retain ordering and visibility checks. A direct lookup for every displayed row would repeat SDK work. |
+| Media thumbnails | `LiveMatrixSession.mediaThumbnail` goes through the current client's media repository, with session checks before and after the read. The row also had a global byte cache keyed by handle and dimensions, ahead of those checks. | Remove the additional 128-entry, 32 MiB byte cache. Keep the account-scoped decoded-image memo for synchronous first paint. The 32 MiB figure is a former capacity limit. Actual memory savings depend on the images viewed. |
+| Photo viewer | ImageIO already decodes and downsamples. SwiftUI formerly requested another decode when zoom or toolbar state updated. The UIKit bridge resets zoom when the UIImage identity changes. | Reuse the viewer's last decoded result for the same bytes and motion mode. New bytes or a new animation decision replace it. PNG/JPEG/GIF decoding and existing size limits stay with ImageIO/UIKit. |
+| Roster preview and shared links | Foundation's regular expressions already implement matching. The app constructed the same expressions once per message and once per line of fenced Markdown. | Compile each fixed expression once. Skip the Markdown-link match when the opening bracket is absent and skip URL extraction when neither HTTP scheme is possible. Keep the desktop rules for reply fallbacks, fenced code and punctuation. |
+| Rich text | Foundation parses transcript markup. `NativeRichText.swift` documents the previous scrolling regression with Textual's layout. The selection sheet and message menu still import Textual. | Retain both rendering paths. Removing Textual would change text selection. |
+| Voice and reporting | `VoiceNoteAudio.swift` uses SwiftOGG and the Opus bridge calls the pinned Ogg/Opus libraries. `LiveReporting.swift` uses Sentry. | No timing evidence in this pass puts codecs or reporting on the critical path. |
+
+The SDK patch packs serve different purposes. The selected phone source pack adds Atum room state, a cached account-data accessor and retry classification for proxy errors. The separate custody and lease packs describe historical or experimental work. Treat the Xcode dependency pin as the runtime inventory. Replacing the fork requires equivalence for those behaviors and an encrypted-store compatibility test.
+
+The app pins the [Atum Swift SDK distribution](https://github.com/atum-platform/atum-matrix-rust-components-swift/tree/60db161abd5fce4c768dcdec2881db1a16c87dce). Its generated Swift API and the app's direct call sites establish what this build can use. The [upstream timeline API](https://docs.rs/matrix-sdk-ui/0.20.0/matrix_sdk_ui/timeline/struct.Timeline.html) also describes ordered batched updates, native sends, pagination and receipts.
+
+## Local timings
+
+Release builds on the same Apple Silicon Mac, Swift 6.4.2. Each timing is the median of three process medians, each containing nine timed operations after one warm-up. Baseline and candidate processes ran in alternating order. Checksums matched for every workload. Host load affects absolute times.
+
+| Workload | Baseline ms | Branch ms | Speedup |
+| --- | ---: | ---: | ---: |
+| Group 200 messages | 0.514 | 0.108 | 4.77× |
+| Project 200 messages into display rows | 1.744 | 0.769 | 2.27× |
+| Group 2,200 messages | 6.944 | 1.191 | 5.83× |
+| Project 2,200 messages into display rows | 25.549 | 8.238 | 3.10× |
+| Group 10,000 messages | 72.145 | 5.431 | 13.28× |
+| Project 10,000 messages into display rows | 123.430 | 53.741 | 2.30× |
+| Format 500 plain roster previews | 10.421 | 5.967 | 1.75× |
+| Extract links from 200 messages, all containing links | 8.743 | 3.193 | 2.74× |
+| Extract links from 200 messages, one in ten containing links | 6.847 | 0.243 | 28.14× |
+
+The group fixture has two senders, changing every two messages, to exercise many short runs. Grouping used to scan the full transcript whenever it closed a multi-message run. Each bubble now updates at most its own and the preceding bubble's position. Day boundaries come from the supplied calendar. Projection also avoids copying the timeline when visibility, empty-day, company-marker or fallback rules have nothing to change.
+
+Reproduce the candidate with `swift run --package-path benchmarks/chat -c release ChatBench`. For the baseline, run the same benchmark package beside a copy of the base revision's `ios` directory. Compare release builds with the same Swift version and check the printed checksums.
+
+## Viewer redraws
+
+The exact baseline and candidate ImageIO decoder code ran under UIKit on Mac Catalyst, using the same generated 2,048 × 1,536 JPEG and twelve successive view evaluations. Each evaluation consumed the decoded image width. Across three trials the median total was 199.10 ms on the base and 16.78 ms on the branch (11.86×), including the first decode in both cases. The focused UIKit check also verified object identity for repeated evaluations, replacement when bytes or motion mode change, and invalid input. This measures the work called by the viewer, separate from gesture latency or frame pacing on a phone.
+
+## Verification and outstanding measurements
+
+All 2,387 Swift package tests passed, including a new case covering exact midnight after both DST transitions and a backwards timestamp. The original standalone Vietnamese date assertion also failed against the unmodified base on this macOS release. The test now accepts the two Foundation spellings of the initial letter while still checking the whole date. Design lint, the desktop design pin verifier, and Xcode project syntax checks passed.
+
+The remaining user-facing measures are cold launch to usable roster, warm chat open to first rows, send to local echo, missed frames during long-history scrolling, and memory during photo reopen and zoom. These need app-level measurements on identical fixtures and comparable devices. The result above does not establish a whole-app speedup.

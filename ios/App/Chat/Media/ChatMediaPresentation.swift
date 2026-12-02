@@ -61,37 +61,6 @@ final class ChatMediaPresenter {
     }
 }
 
-actor ChatMediaMemoryCache {
-    static let shared = ChatMediaMemoryCache()
-    private var values = [String: Data]()
-    private var order = [String]()
-    private var totalBytes = 0
-    private let maximumEntries: Int
-    private let maximumBytes: Int
-
-    init(maximumEntries: Int = 128, maximumBytes: Int = 32 * 1024 * 1024) {
-        self.maximumEntries = max(1, maximumEntries)
-        self.maximumBytes = max(1, maximumBytes)
-    }
-
-    func value(for key: String) -> Data? { values[key] }
-
-    func insert(_ data: Data, for key: String) {
-        if let previous = values[key] {
-            totalBytes -= previous.count
-        } else {
-            order.append(key)
-        }
-        values[key] = data
-        totalBytes += data.count
-        while order.count > maximumEntries || totalBytes > maximumBytes {
-            guard let evicted = order.first else { break }
-            order.removeFirst()
-            if let value = values.removeValue(forKey: evicted) { totalBytes -= value.count }
-        }
-    }
-}
-
 extension EnvironmentValues {
     @Entry var chatMediaAccess = ChatMediaAccess()
     /// Why files cannot be attached in this chat, or nil when they can. A company DM or

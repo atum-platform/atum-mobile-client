@@ -12,6 +12,7 @@ struct MediaViewer: View {
     let dismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var decoder = ViewerImageDecoder()
     @State private var imageData: Data?
     @State private var shareFile: LiveMediaFile?
     @State private var ownedShareDirectory: URL?
@@ -70,7 +71,7 @@ struct MediaViewer: View {
 
     @ViewBuilder private var content: some View {
         if let data = imageData ?? request.initialImageData,
-           let image = Self.decodedImage(data, animated: request.media.isAnimated && !reduceMotion) {
+           let image = decoder.image(for: data, animated: request.media.isAnimated && !reduceMotion) {
             ZoomableMediaImage(image: image, zoomScale: $zoomScale,
                                controlsVisible: $controlsVisible)
                 .ignoresSafeArea()
@@ -228,7 +229,22 @@ struct MediaViewer: View {
 
     private func copy(_ key: ChatCopyKey) -> String { ChatCopy.text(design, key) }
 
-    private static func decodedImage(_ data: Data, animated: Bool) -> UIImage? {
+}
+
+/// A viewer owns one decoded image. Zoom and toolbar updates must hand UIKit the same object.
+@MainActor
+final class ViewerImageDecoder {
+    private var previous: (data: Data, animated: Bool, image: UIImage?)?
+
+    func image(for data: Data, animated: Bool) -> UIImage? {
+        if let previous, previous.animated == animated, previous.data == data { return previous.image }
+        previous = nil
+        let image = Self.decode(data, animated: animated)
+        previous = (data, animated, image)
+        return image
+    }
+
+    private static func decode(_ data: Data, animated: Bool) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let count = CGImageSourceGetCount(source)
         guard animated, count > 1, animatedDecodeIsBounded(source: source, count: count) else {
@@ -331,8 +347,8 @@ struct ZoomableMediaImage: UIViewRepresentable {
         context.coordinator.parent = self
         if context.coordinator.imageView?.image !== image {
             scroll.setZoomScale(1, animated: false)
+            context.coordinator.imageView?.image = image
         }
-        context.coordinator.imageView?.image = image
     }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {

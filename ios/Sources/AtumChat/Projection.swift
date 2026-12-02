@@ -183,27 +183,27 @@ public enum Projection {
         // answer it replies to (desktop `matrixFoldSubscriptionFallbacks`).
         // Folded after the filter so the notice's event ID lands on a row that
         // stays, for the read receipt (`ChatItem.foldedNoticeEventID`).
-        var visible = ChatSubscriptionFallback.fold(shownItems.filter { item in
-            if context.showsGroupThreads, item.isGroupThreadReply { return false }
+        var visible = shownItems
+        visible.removeAll { item in
+            if context.showsGroupThreads, item.isGroupThreadReply { return true }
             // Every transient event leaves the transcript, including older live
             // lines from legacy publishers. Only the selected line feeds the footer.
-            guard !TransientLines.isTransientLine(item, agents: agents) else { return false }
+            if TransientLines.isTransientLine(item, agents: agents) { return true }
             switch item.kind {
-            case .dayDivider: return options.showsDayDividers
-            case .readMarker: return options.showsReadMarker
-            case .timelineStart: return options.showsTimelineStart
-            case .typing, .loadingEarlier: return false // never in the buffer
-            case .roomState: return false
-            case .notice: return true
-            case .message, .image, .file, .placeholder: return true
+            case .dayDivider: return !options.showsDayDividers
+            case .readMarker: return !options.showsReadMarker
+            case .timelineStart: return !options.showsTimelineStart
+            case .typing, .loadingEarlier, .roomState: return true
+            case .notice, .message, .image, .file, .placeholder: return false
             }
-        })
+        }
+        visible = ChatSubscriptionFallback.fold(visible)
         // Two items can share a display ID for a moment (an echo and its
         // remote copy, or two dividers of one day while the SDK moves them;
         // `DisplayIdentityTable`): the first stays, so a view never sees one
         // ID twice.
         var seenIDs = Set<String>()
-        visible = visible.filter { seenIDs.insert($0.id).inserted }
+        visible.removeAll { !seenIDs.insert($0.id).inserted }
         // B14: a day whose rows are all hidden (room creation, name, power
         // levels, encryption) shows no divider of its own.
         if options.showsDayDividers { visible = dropEmptyDays(visible) }
@@ -312,17 +312,18 @@ public enum Projection {
     /// Drops each day divider with no event row before the next divider or
     /// the end. Read markers and the start item do not make a day visible.
     private static func dropEmptyDays(_ items: [ChatItem]) -> [ChatItem] {
-        var keep = [Bool](repeating: true, count: items.count)
+        var emptyDividers = IndexSet()
         var dayHasEvent = false
         for index in items.indices.reversed() {
             if case .dayDivider = items[index].kind {
-                keep[index] = dayHasEvent
+                if !dayHasEvent { emptyDividers.insert(index) }
                 dayHasEvent = false
             } else if items[index].kind.isEventContent {
                 dayHasEvent = true
             }
         }
-        return items.indices.filter { keep[$0] }.map { items[$0] }
+        guard !emptyDividers.isEmpty else { return items }
+        return items.enumerated().compactMap { emptyDividers.contains($0.offset) ? nil : $0.element }
     }
 }
 

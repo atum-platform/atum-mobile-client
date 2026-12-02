@@ -134,14 +134,17 @@ public enum RowPreview {
         }
     }
 
+    private static let links = try! NSRegularExpression(pattern: #"!?\[([^\]]*)\]\([^)]*\)"#)
+
     /// A small, deliberately conservative Markdown flattening pass for roster
     /// summaries. Rich rendering remains the chat's job.
     public static func flattenMarkdown(_ source: String) -> String {
         var text = source.replacingOccurrences(of: "\n", with: " ")
         text = text.replacingOccurrences(of: "\r", with: " ")
-        let links = try! NSRegularExpression(pattern: #"!?\[([^\]]*)\]\([^)]*\)"#)
-        let range = NSRange(text.startIndex..., in: text)
-        text = links.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
+        if text.utf8.contains(0x5B) { // "[" begins every Markdown link or image.
+            let range = NSRange(text.startIndex..., in: text)
+            text = links.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
+        }
         text.removeAll { "*_~`#>".contains($0) }
         return text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }

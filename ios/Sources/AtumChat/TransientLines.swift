@@ -56,6 +56,14 @@ public enum TransientLines {
     ///   notice). A line that is still the newest thing the agent said stays.
     public static func visibleItems(_ items: [ChatItem], agents: Set<String>, now: Date? = nil,
                                     settledSchedules: Set<ChatScheduleExecution> = []) -> [ChatItem] {
+        if agents.isEmpty {
+            var visible = items
+            visible.removeAll { item in
+                item.kind.isEventContent && item.kind != .roomState && !item.isOwn
+                    && item.isRedacted && item.redactedAsEndedTurn
+            }
+            return visible
+        }
         var ended = Set<SenderThread>()
         var kept: [ChatItem] = []
         kept.reserveCapacity(items.count)

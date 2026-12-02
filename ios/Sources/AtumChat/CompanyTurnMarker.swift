@@ -163,6 +163,7 @@ struct CompanyTurnMemory: Sendable {
     private var accepted = [String: ChatItem]()
 
     mutating func prepare(_ items: [ChatItem], context: RoomContext, now: Date?) -> (items: [ChatItem], expires: Date?) {
+        if !context.companyView, !items.contains(where: { $0.companyTurn != nil }) { return (items, nil) }
         let binding = context.activeCompanyBinding
         var newest = [CompanyTurnMarker.Identity: Date]()
         var projected: [ChatItem] = []
