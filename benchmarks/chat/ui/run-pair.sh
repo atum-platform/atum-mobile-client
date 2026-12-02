@@ -5,6 +5,10 @@ set -euo pipefail
 : "${RUNNER_TEMP:?Expected a fresh runner directory}"
 baseline=${1:?Expected baseline commit SHA}
 [[ "$baseline" =~ ^[[:xdigit:]]{40}$ ]] || exit 2
+if [[ "${SEND_TIMING_ONLY:-false}" == true && "${ROSTER_TIMING_ONLY:-false}" == true ]]; then
+  echo "Select only one focused comparison" >&2
+  exit 2
+fi
 if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
   git fetch --no-tags --depth=1 origin "$baseline"
 fi
@@ -65,6 +69,9 @@ for round in 1 2; do
     xcodebuild "${args[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend test-without-building
     container=$(xcrun simctl get_app_container "$udid" com.atum.mobile data)
     cp "$container"/Library/Caches/atum-probe*.jsonl "$dir/"
+    # Preserve the numeric samples before another UI test can exhaust the job timeout.
+    python3 benchmarks/chat/ui/report.py --probe-block "$round" "$variant" "$dir" | tee -a "$GITHUB_STEP_SUMMARY"
+    if [[ "${SEND_TIMING_ONLY:-false}" == true ]]; then continue; fi
     xcodebuild "${args[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench \
       -skip-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend -resultBundlePath "$dir/metrics.xcresult" test-without-building
     xcrun xcresulttool get test-results metrics --path "$dir/metrics.xcresult" > "$dir/metrics.json"
@@ -72,7 +79,9 @@ for round in 1 2; do
 done
 if [[ "${ROSTER_TIMING_ONLY:-false}" != true ]]; then
   for variant in baseline candidate; do
-    python3 benchmarks/chat/ui/report.py "$variant" "$root/results-$variant-1" "$root/results-$variant-2" | tee -a "$GITHUB_STEP_SUMMARY"
+    report_args=("$variant" "$root/results-$variant-1" "$root/results-$variant-2")
+    if [[ "${SEND_TIMING_ONLY:-false}" == true ]]; then report_args=(--probes-only "${report_args[@]}"); fi
+    python3 benchmarks/chat/ui/report.py "${report_args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
   done
 fi
 

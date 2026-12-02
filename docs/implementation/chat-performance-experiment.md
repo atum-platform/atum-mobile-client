@@ -344,3 +344,19 @@ The app, Share extension, notification extension and single embedded Matrix fram
 ### Hosted verification of current app sources
 
 All 700 tests in the iPhone simulator app suite passed at `17c9b25e`. The archived revision `4def383e` has the same iOS sources and tests. The execution log recorded passing cases for live Home send state and Low Priority, the delivery-notice preview fallback, per-bot room and invitation selection, lost-acknowledgment retry ordering, and restoration of queued messages from an encrypted SQLite store. The test accounts and homeservers were synthetic. [Hosted app test log](https://github.com/atum-platform/atum-mobile-client/actions/runs/46938042452)
+
+### Recovered hosted measurements from the timed-out comparison
+
+The simulator run comparing `c38ef94f` and `fac99cf3` reached its 90-minute job limit during the final baseline scroll test. The runner completed all four open-and-send blocks, but the original driver aggregated their probe files only after the remaining UI tests finished. Those files were unavailable after cancellation. The run supplies no tap-to-echo or chat-open duration. The full app suite for the later Home changes passed independently. [Timed-out comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46927449654)
+
+The log preserved all six observations per revision for three endpoints. We assigned XCTest’s raw values to their installation block and computed the medians in the original baseline/candidate and candidate/baseline order.
+
+| Measurement | Baseline median | Candidate median | Block medians, baseline / candidate |
+| --- | ---: | ---: | --- |
+| Process start to usable roster | 3,598 ms | 3,332 ms | 3,514 / 3,573 ms early, 3,765 / 3,295 ms late |
+| XCTest responsive first frame | 7.508 s | 6.824 s | 7.406 / 6.658 s early, 7.611 / 7.022 s late |
+| Photo viewer peak physical memory | 147,260 kB | 143,581 kB | 148,300 / 143,532 kB early, 147,202 / 143,631 kB late |
+
+The first-frame and photo-memory measurements favored the candidate in both blocks. The direct roster result varied by block. The final baseline scroll block did not finish, so the scroll comparison is incomplete. These measurements predate the live Home roster and preview fixes.
+
+The driver now writes validated numeric open-and-send samples to the log after every block. A `send_timing_only` dispatch retains the same direct roster warmups, open-and-send test and reversed installation order, and skips the separate photo, responsive launch and scroll tests. Either focused mode can be selected independently. Missing or ambiguous optional stage matches are reported as counts.

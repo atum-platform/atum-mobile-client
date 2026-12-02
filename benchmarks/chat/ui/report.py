@@ -1,7 +1,7 @@
 """Summarize both measurement blocks. Never print probe IDs or message data."""
+import argparse
 import json
 import statistics
-import sys
 from pathlib import Path
 
 SEND_STAGES = ("send.tap_to_projected_batch", "send.projected_batch_to_row",
@@ -82,8 +82,28 @@ def measurements(folder):
 
 
 if __name__ == "__main__":
-    variant, early, late = sys.argv[1:]
-    first, second = measurements(Path(early)), measurements(Path(late))
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--probe-block", type=int, choices=(1, 2))
+    mode.add_argument("--probes-only", action="store_true")
+    parser.add_argument("variant", choices=("baseline", "candidate"))
+    parser.add_argument("early", type=Path)
+    parser.add_argument("late", nargs="?", type=Path)
+    args = parser.parse_args()
+    variant = args.variant
+    if args.probe_block is not None:
+        if args.late is not None:
+            parser.error("one block takes one results directory")
+        for (name, unit), values in probe_durations(args.early).items():
+            if len(values) == 3:
+                print(variant, "block", args.probe_block, name, unit, json.dumps(values))
+            else:
+                print(variant, "block", args.probe_block, name, f"matched {len(values)} of 3 sends")
+        raise SystemExit(0)
+    if args.late is None:
+        parser.error("a paired comparison requires two results directories")
+    reader = probe_durations if args.probes_only else measurements
+    first, second = reader(args.early), reader(args.late)
     if first.keys() != second.keys():
         raise SystemExit(f"{variant}: the two blocks reported different metrics")
     for (name, unit), a in first.items():
@@ -93,6 +113,7 @@ if __name__ == "__main__":
             continue
         print(variant, name, statistics.median(a + b), unit, f"n={len(a) + len(b)}",
               "block medians", statistics.median(a), statistics.median(b))
-    for test in ("testTranscriptScroll", "testPhotoViewerZoom"):
-        if not any(test in name and "hitch" in name.lower() for name, _ in first):
-            print(variant, test, "XCTest returned no hitch measurement")
+    if not args.probes_only:
+        for test in ("testTranscriptScroll", "testPhotoViewerZoom"):
+            if not any(test in name and "hitch" in name.lower() for name, _ in first):
+                print(variant, test, "XCTest returned no hitch measurement")

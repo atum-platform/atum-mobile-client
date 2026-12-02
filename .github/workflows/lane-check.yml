@@ -18,6 +18,10 @@ on:
         description: "With chat_baseline, compare process start to the first nonempty roster without UI automation"
         type: boolean
         default: false
+      send_timing_only:
+        description: "With chat_baseline, measure direct roster readiness and chat open/send only"
+        type: boolean
+        default: false
       profile_chat:
         description: "Sample the scripted roster and chat startup on this runner"
         type: boolean
@@ -78,6 +82,7 @@ jobs:
         env:
           BASE_SHA: ${{ inputs.chat_baseline }}
           ROSTER_TIMING_ONLY: ${{ inputs.roster_timing_only }}
+          SEND_TIMING_ONLY: ${{ inputs.send_timing_only }}
           APP_TESTS: ${{ inputs.app_tests }}
         run: bash benchmarks/chat/ui/run-pair.sh "$BASE_SHA"
       - name: Debug build of the app and tests without signing
