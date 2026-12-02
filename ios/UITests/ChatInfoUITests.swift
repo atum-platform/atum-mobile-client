@@ -239,24 +239,23 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // At AX5 the editor is taller than the screen (W4-UI-B; this step
         // never ran before the crash fix): scroll it by its margin, clear of
         // its fields, until the hint is whole on screen, down first, then up.
-        // As `scrollCardList`: by the form's own side margin (6 pt in from its
-        // frame), which belongs to the list; a drag from the middle can start
-        // on the long main field and scroll only its text.
-        let form = element(app, "assistant.card.about.form")
+        // By the sheet's own side margin: x 24 pt is inside the floating
+        // sheet (edge at 16) and clear of its fields; at 8 pt a drag lands on
+        // the dimmed backdrop and dismisses it (run 46781676311). The form
+        // itself is not found by identifier in the tree (runs 46797944886,
+        // 46806272745).
         let purpose = element(app, "assistant.card.purpose")
+        let whoField = element(app, "assistant.card.personality.field")
+        let hintText = app.staticTexts["Trợ lý có thể chỉ đọc một phần hướng dẫn này."]
         func dragEditor(up: Bool) {
-            guard form.exists else {
-                trace.append("no form: swipe")
-                if up { app.swipeUp() } else { app.swipeDown() }
-                return
-            }
-            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: up ? 0.75 : 0.25))
-                .withOffset(CGVector(dx: 6, dy: 0))
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 24 / app.frame.width, dy: up ? 0.75 : 0.25))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
                         withVelocity: .slow, thenHoldForDuration: 0.1)
-            trace.append("\(up ? "up" : "down"): form \(form.frame), purpose "
+            trace.append("\(up ? "up" : "down"): editor \(editorDone.exists), purpose "
                          + (purpose.exists ? "\(purpose.frame)" : "absent")
-                         + ", hint \(hint.exists ? "\(hint.frame)" : "absent")")
+                         + ", personality "
+                         + (whoField.exists ? "\(whoField.frame)" : "absent")
+                         + ", hint \(hint.exists ? "\(hint.frame)" : "absent"), hint text \(hintText.exists)")
         }
         for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: true) }
         for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: false) }
