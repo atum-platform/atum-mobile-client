@@ -822,6 +822,7 @@ struct AssistantCard: View {
                 }
                 .scrollContentBackground(.hidden)
                 .background(atum.color(.ground, scheme: scheme))
+                .accessibilityIdentifier("assistant.card.about.form")
                 .task {
                     // The field it was opened for, once the sheet has settled.
                     // The form is lazy: at the accessibility sizes the

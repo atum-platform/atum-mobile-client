@@ -242,7 +242,7 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // As `scrollCardList`: by the form's own side margin (6 pt in from its
         // frame), which belongs to the list; a drag from the middle can start
         // on the long main field and scroll only its text.
-        let form = app.collectionViews.containing(.any, identifier: "assistant.card.purpose").firstMatch
+        let form = app.collectionViews.matching(identifier: "assistant.card.about.form").firstMatch
         let purpose = element(app, "assistant.card.purpose")
         func dragEditor(up: Bool) {
             guard form.exists else { trace.append("no form"); return }
