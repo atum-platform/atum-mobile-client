@@ -113,3 +113,13 @@ candidates. The private helper is now `launchPicker(macs:)`, so every call is
 unambiguous and the base helper is left alone. Every UI shard on this PR failed
 as a consequence of the build failure, not on its own.
 Verified here with `swiftc -parse` only (no Xcode on this Mac); hosted CI builds it.
+
+## Hosted CI fix: missing `AtumDesign` import in AppTests, round 2 (2026-12-02)
+
+After the round 1 rename, "App target and AppTests" still failed to build
+(`ios/AppTests/AgentPlacePetPresentationTests.swift:46:23: error: cannot find
+'AtumCopy' in scope`). `AtumCopy` lives in the `AtumDesign` module
+(`ios/Sources/AtumDesign/AtumCopy.swift`) and the Mac-choice test added by this PR
+used it without importing it. The file now has `import AtumDesign`. It was the only
+`error:` in the run; the four UI shards failed from the same build failure.
+Verified with `swiftc -parse` only (no Xcode on this Mac); hosted CI builds it.

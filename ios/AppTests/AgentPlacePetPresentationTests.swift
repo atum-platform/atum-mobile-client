@@ -4,6 +4,7 @@ import XCTest
 @testable import AtumMobile
 @testable import AtumNativeAPI
 import AtumChat
+import AtumDesign
 
 /// W4-AK2: the place icon's words and glyphs, and when the chat companion
 /// draws (desktop `agent-place-icon.tsx`, `agent-place-copy.ts`,
