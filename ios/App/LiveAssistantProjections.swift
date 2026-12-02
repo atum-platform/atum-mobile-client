@@ -24,7 +24,22 @@ final class LiveAssistantProjections {
     @ObservationIgnored private var workReadbacks = [AgentKey: WorkModelSelectionSnapshot]()
     @ObservationIgnored private var committedMoves = [AgentKey: AgentHomeMoveProgress]()
     @ObservationIgnored private var displayCache: (NativeDisplaySnapshots, NativeDisplaySnapshots.Generation)?
+    /// agent-turns/1.7: the newest `io.atum.served` receipt each assistant's
+    /// open chat has read (this app session).
+    @ObservationIgnored private var servedReceipts = [AgentKey: AgentServedPlace]()
+    /// The last Work inputs a place was resolved from, so a new receipt
+    /// re-resolves without another network read.
+    @ObservationIgnored private var workInputs = [AgentKey: WorkPlaceInputs]()
     private var places = [AgentKey: AgentPlaceProjection]()
+
+    private struct WorkPlaceInputs {
+        let home: AgentHomeSnapshot?
+        let answering: AgentsResponse.Agent.Answering?
+        let work: WorkModelSelectionSnapshot
+        let macs: [WorkPlanMachine]
+        let ranked: [NativeID]?
+        let verified: Bool
+    }
 
     func bindDisplayCache(_ snapshots: NativeDisplaySnapshots, generation: NativeDisplaySnapshots.Generation) {
         guard displayCache?.1 != generation else { return }
@@ -82,10 +97,26 @@ final class LiveAssistantProjections {
         requestedPlaces.remove(key)
         workReadbacks[key] = nil
         committedMoves[key] = nil
+        servedReceipts[key] = nil
+        workInputs[key] = nil
         places[key] = nil
     }
 
     func didRequestPlace(for agent: AgentsResponse.Agent) -> Bool { requestedPlaces.contains(AgentKey(agent)) }
+
+    /// The open chat read a newer served receipt (or none). With Work inputs
+    /// already read, the icon follows at once; otherwise the next read uses it.
+    func recordServed(_ served: AgentServedPlace?, for agent: AgentsResponse.Agent) {
+        let key = AgentKey(agent)
+        guard servedReceipts[key] != served else { return }
+        servedReceipts[key] = served
+        guard let inputs = workInputs[key],
+              let place = AgentPlaceProjection.resolve(home: inputs.home, answering: inputs.answering,
+                                                       work: inputs.work, macs: inputs.macs,
+                                                       ranked: inputs.ranked, served: served) else { return }
+        places[key] = place
+        if inputs.verified { setCachedPlace(.init(place), for: key) }
+    }
 
     func refreshVisiblePets() {
         for pet in pets.values { pet.refreshIfObserved() }
@@ -151,6 +182,8 @@ final class LiveAssistantProjections {
         requestedPlaces.removeAll()
         workReadbacks.removeAll()
         committedMoves.removeAll()
+        servedReceipts.removeAll()
+        workInputs.removeAll()
         places.removeAll()
     }
 
@@ -187,6 +220,7 @@ final class LiveAssistantProjections {
             }
         }
         if let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: nil, macs: []) {
+            workInputs[key] = nil
             return .resolved(place, verified: true)
         }
         guard answering == .cloud else { return .failed }
@@ -206,9 +240,21 @@ final class LiveAssistantProjections {
         } else {
             macs = []
         }
+        // work-route/1.5: Automatic with two or more awake Macs predicts the
+        // platform's first-ranked one; only then is the ranked order read.
+        var ranked: [NativeID]?
+        if let selection = snapshot.selection, snapshot.deviceServiceID == nil,
+           (macs ?? []).filter({ $0.plan == selection.plan && $0.online }).count >= 2 {
+            let eligibility = try? await client.workPlanEligibility(agentPrincipal: agent.principal, isCurrent: isCurrent)
+            ranked = eligibility?.plans.first { $0.plan == selection.plan.rawValue }?.machines
+        }
         guard isCurrent(), !Task.isCancelled,
-              let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: snapshot, macs: macs ?? [])
+              let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: snapshot,
+                                                       macs: macs ?? [], ranked: ranked, served: servedReceipts[key])
         else { return .failed }
-        return .resolved(place, verified: home != nil && macs != nil)
+        let verified = home != nil && macs != nil
+        workInputs[key] = WorkPlaceInputs(home: home, answering: answering, work: snapshot, macs: macs ?? [],
+                                          ranked: ranked, verified: verified)
+        return .resolved(place, verified: verified)
     }
 }

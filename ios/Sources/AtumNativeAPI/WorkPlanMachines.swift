@@ -8,6 +8,14 @@ public struct WorkPlanMachine: Equatable, Sendable {
     public let name: String?
     public let online: Bool
     public let models: Set<String>?
+
+    public init(id: NativeID, plan: AccountPlan, name: String?, online: Bool, models: Set<String>?) {
+        self.id = id
+        self.plan = plan
+        self.name = name
+        self.online = online
+        self.models = models
+    }
 }
 
 struct WorkPlanMachinesReadRequest: Encodable {

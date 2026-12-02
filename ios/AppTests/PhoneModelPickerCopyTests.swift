@@ -11,7 +11,7 @@ final class PhoneModelPickerCopyTests: XCTestCase {
     /// The arguments the view passes with each key.
     private func arguments(for key: PhonePickerCopyKey) -> [AtumCopy.Argument] {
         switch key {
-        case .planAccount, .filterWith, .modelCountOne, .modelCountOther: [.text("X")]
+        case .planAccount, .filterWith, .modelCountOne, .modelCountOther, .runsOnNow: [.text("X")]
         case .planUnavailableNoMac: [.text("ChatGPT")]
         case .planUnavailableReconnect: [.text("OpenCode Go")]
         case .relayChipGreyedConnect, .relayChipGreyedUnavailable, .fallbackWhyOffline, .fallbackWhyLimit,

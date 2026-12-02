@@ -38,6 +38,35 @@ import AtumChat
                                            design: design).contains("MacBook Air"))
     }
 
+    /// Mac choice (design `mac-choice-1203` §1.2): Automatic among several
+    /// Macs and the cloud answer for an asleep named Mac read their own words,
+    /// pinned when the export carries them, else the pending table, in every
+    /// shipped locale and never with the placeholder left in.
+    func testMacChoicePlaceWordsNameTheMacInEveryLocale() throws {
+        let pin = try AtumCopy()
+        XCTAssertEqual(Set(AgentPlacePendingCopy.locales), pin.locales)
+        for locale in pin.locales {
+            for key in AgentPlacePendingKey.allCases {
+                let words = AgentPlacePendingCopy.text(key, mac: "MacBook Pro", locale: locale)
+                XCTAssertTrue(words.contains("MacBook Pro"), "\(locale) \(key)")
+                XCTAssertFalse(words.contains("%1$@"), "\(locale) \(key)")
+            }
+        }
+        let design = try LiveDesign()
+        let automatic = AgentPlaceCopy.label(.mac(name: "Mac mini", machine: .macMini, online: true, automatic: true),
+                                             design: design)
+        let plain = AgentPlaceCopy.label(.mac(name: "Mac mini", machine: .macMini, online: true), design: design)
+        XCTAssertTrue(automatic.contains("Mac mini"))
+        XCTAssertNotEqual(automatic, plain)
+        let fellBack = AgentPlaceCopy.label(.cloudInstead(ofMac: "MacBook Pro"), design: design)
+        XCTAssertTrue(fellBack.contains("MacBook Pro"))
+        XCTAssertNotEqual(fellBack, design.text(Key.cloud.rawValue))
+        XCTAssertTrue(AgentPlaceCopy.label(.cloudInstead(ofMac: nil), design: design)
+            .contains(design.text(Key.aMac.rawValue)))
+        XCTAssertEqual(AgentPlaceCopy.glyph(.cloudInstead(ofMac: "MacBook Pro")), .cloud)
+        XCTAssertFalse(AgentPlaceProjection.cloudInstead(ofMac: nil).isDimmed)
+    }
+
     func testPlaceGlyphsAreTheCloudTheLaptopOrTheGenericMacAndOnlyOfflineDims() throws {
         XCTAssertEqual(AgentPlaceCopy.glyph(.cloud), .cloud)
         XCTAssertEqual(AgentPlaceCopy.glyph(.mac(name: "MacBook Pro", machine: .laptop, online: true)), .laptop)

@@ -963,12 +963,57 @@ struct ScriptedChatHost: View {
             write: { _, selection, revision, isCurrent in
                 guard isCurrent(), Self.workDemo != nil else { throw ScriptedReadFailure() }
                 guard revision == ScriptedChatHost.scriptedWork.revision else { return .conflict }
-                ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(revision: Int(revision) + 1, selection: [
-                    "provider": "atum-work", "plan": selection.plan.rawValue, "model": selection.model])
+                // A model pick keeps the saved Mac (work-route/1.5 "absent keeps").
+                ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(
+                    revision: Int(revision) + 1,
+                    selection: Self.selectionValue(selection, device: ScriptedChatHost.scriptedWork.deviceServiceID))
                 UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)",
                                    to: "model-choice.txt")
                 return .saved(ScriptedChatHost.scriptedWork)
+            },
+            writeMac: { _, selection, mac, revision, isCurrent in
+                guard isCurrent(), Self.workDemo != nil, Self.scriptedMachines != nil else { throw ScriptedReadFailure() }
+                guard revision == ScriptedChatHost.scriptedWork.revision else { return .conflict }
+                ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(
+                    revision: Int(revision) + 1, selection: Self.selectionValue(selection, device: mac.deviceServiceID))
+                UITestProbe.append("mac \(mac.deviceServiceID?.rawValue ?? "automatic") \(ScriptedChatHost.scriptedWork.revision)",
+                                   to: "model-choice.txt")
+                return .saved(ScriptedChatHost.scriptedWork)
+            },
+            readMachines: { plan, isCurrent in
+                guard isCurrent(), Self.scriptedMachines != nil else { throw ScriptedReadFailure() }
+                return [WorkPlanMachine(id: Self.scriptedMini, plan: plan, name: "Mac mini", online: true, models: nil),
+                        WorkPlanMachine(id: Self.scriptedLaptop, plan: plan, name: "MacBook Pro", online: false,
+                                        models: nil)]
             })
+    }
+
+    private static func selectionValue(_ selection: WorkModelSelection, device: NativeID?) -> [String: Any] {
+        var value: [String: Any] = ["provider": "atum-work", "plan": selection.plan.rawValue,
+                                    "model": selection.model]
+        if let effort = selection.effort { value["effort"] = effort.rawValue }
+        if let device { value["deviceServiceId"] = device.rawValue }
+        return value
+    }
+
+    /// `-AtumScriptedMacs two` (Mac choice, work-route/1.5): the saved plan
+    /// ranks the Mac mini (awake) then the MacBook Pro (asleep), so the model
+    /// sheet's "Runs on" section shows; `one` ranks the mini only, so it does
+    /// not. Synthetic ids; no other flag changes.
+    static let macsFlag = "-AtumScriptedMacs"
+    private static let macsDemo: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: macsFlag), index + 1 < arguments.count else { return nil }
+        return arguments[index + 1]
+    }()
+    private static let scriptedMini = try! NativeID("00000000-0000-4000-8000-0000000000d1")
+    private static let scriptedLaptop = try! NativeID("00000000-0000-4000-8000-0000000000d2")
+    private static var scriptedMachines: [NativeID]? {
+        switch macsDemo {
+        case "two": [scriptedMini, scriptedLaptop]
+        case "one": [scriptedMini]
+        default: nil
+        }
     }
 
     private static let scriptedClaudeModels = [
@@ -984,8 +1029,9 @@ struct ScriptedChatHost: View {
     ]
     private static let scriptedWorkEligibility: WorkPlanEligibilitySnapshot = {
         let codex = subscriptionDemo == "overlap"
-        let plan: [String: Any] = ["plan": codex ? "codex" : "claude", "status": "selectable",
+        var plan: [String: Any] = ["plan": codex ? "codex" : "claude", "status": "selectable",
                                    "models": codex ? scriptedCodexModels : scriptedClaudeModels]
+        if let machines = scriptedMachines { plan["machines"] = machines.map(\.rawValue) }
         let value = ["plans": [plan]]
         return try! NativeAPI.decode(WorkPlanEligibilitySnapshot.self,
                                      from: JSONSerialization.data(withJSONObject: value))

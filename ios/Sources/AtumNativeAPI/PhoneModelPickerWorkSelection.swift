@@ -41,6 +41,10 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
     /// The plan-eligibility read's own state: the phone's counterpart of the
     /// desktop's `readAgentPlans` settling (pending, a value, or `null`).
     public fileprivate(set) var eligibilityState: PhoneModelPickerReadState = .unavailable
+    /// work-route/1.5: the names and wake state of the saved plan's Macs
+    /// (the Work subscription read), read only when that plan ranks two or
+    /// more Macs. Nil until read or when the read failed.
+    public fileprivate(set) var planMachines: [WorkPlanMachine]?
 
     public var readySnapshot: WorkModelSelectionSnapshot? {
         readState == .ready ? snapshot : nil
@@ -107,15 +111,24 @@ public struct WorkSelectionCalls {
         -> WorkPlanEligibilitySnapshot
     public typealias Write = @MainActor (NativeID, WorkModelSelection, Int64, NativeDispatchGate) async throws
         -> WorkModelSelectionWriteResult
+    /// work-route/1.5: the same write naming the Mac (`.automatic` clears it).
+    public typealias WriteMac = @MainActor (NativeID, WorkModelSelection, WorkMacChoice, Int64, NativeDispatchGate)
+        async throws -> WorkModelSelectionWriteResult
+    public typealias ReadMachines = @MainActor (AccountPlan, NativeDispatchGate) async throws -> [WorkPlanMachine]
 
     let read: Read
     let readEligibility: ReadEligibility
     let write: Write
+    let writeMac: WriteMac?
+    let readMachines: ReadMachines?
 
-    public init(read: @escaping Read, readEligibility: @escaping ReadEligibility, write: @escaping Write) {
+    public init(read: @escaping Read, readEligibility: @escaping ReadEligibility, write: @escaping Write,
+                writeMac: WriteMac? = nil, readMachines: ReadMachines? = nil) {
         self.read = read
         self.readEligibility = readEligibility
         self.write = write
+        self.writeMac = writeMac
+        self.readMachines = readMachines
     }
 
     @MainActor public init(client: NativeDomainClient,
@@ -130,6 +143,13 @@ public struct WorkSelectionCalls {
             if case .saved = result { didSave() }
             return result
         }
+        writeMac = { agent, selection, mac, revision, isCurrent in
+            let result = try await client.setWorkSelection(agentPrincipal: agent, selection: selection, mac: mac,
+                                                          expectedRevision: revision, isCurrent: isCurrent)
+            if case .saved = result { didSave() }
+            return result
+        }
+        readMachines = { plan, isCurrent in try await client.workPlanMachines(plan: plan, isCurrent: isCurrent) }
     }
 }
 
@@ -141,14 +161,23 @@ public final class PhoneModelPickerWorkSelection {
     public typealias ReadEligibility = @MainActor (NativeDispatchGate) async throws -> WorkPlanEligibilitySnapshot
     public typealias WriteSelection = @MainActor (WorkModelSelection, Int64, NativeDispatchGate) async throws
         -> WorkModelSelectionWriteResult
+    public typealias WriteMac = @MainActor (WorkModelSelection, WorkMacChoice, Int64, NativeDispatchGate)
+        async throws -> WorkModelSelectionWriteResult
+    public typealias ReadMachines = @MainActor (AccountPlan, NativeDispatchGate) async throws -> [WorkPlanMachine]
 
     public let agentPrincipal: NativeID
     public var value: PhoneModelPickerWorkSelectionState? { scopeIsCurrent ? state : nil }
     public var rows: [PhoneModelPickerProjection.WorkRow] { PhoneModelPickerProjection.workRows(state: value) }
+    /// The "Runs on" section, or nil when it is hidden.
+    public var runsOn: PhoneModelPickerProjection.WorkRunsOn? {
+        writeMac == nil ? nil : PhoneModelPickerProjection.workRunsOn(state: value)
+    }
 
     private let readSelection: ReadSelection
     private let readEligibility: ReadEligibility
     private let writeSelection: WriteSelection
+    private let writeMac: WriteMac?
+    private let readMachines: ReadMachines?
     private let isCurrent: NativeDispatchGate
     private var state = PhoneModelPickerWorkSelectionState()
     private var retired = false
@@ -170,16 +199,25 @@ public final class PhoneModelPickerWorkSelection {
                   writeSelection: { selection, revision, current in
                       try await calls.write(agentPrincipal, selection, revision, current)
                   },
+                  writeMac: calls.writeMac.map { write in
+                      { selection, mac, revision, current in
+                          try await write(agentPrincipal, selection, mac, revision, current)
+                      }
+                  },
+                  readMachines: calls.readMachines,
                   isCurrent: isCurrent)
     }
 
     public init(agentPrincipal: NativeID, readSelection: @escaping ReadSelection,
                 readEligibility: @escaping ReadEligibility, writeSelection: @escaping WriteSelection,
+                writeMac: WriteMac? = nil, readMachines: ReadMachines? = nil,
                 isCurrent: @escaping NativeDispatchGate) {
         self.agentPrincipal = agentPrincipal
         self.readSelection = readSelection
         self.readEligibility = readEligibility
         self.writeSelection = writeSelection
+        self.writeMac = writeMac
+        self.readMachines = readMachines
         self.isCurrent = isCurrent
     }
 
@@ -202,6 +240,7 @@ public final class PhoneModelPickerWorkSelection {
                 async let selection = refreshSelection(within: budget, isCurrent: current)
                 async let eligibility: Void = refreshEligibility(within: budget, isCurrent: current)
                 _ = await (selection, eligibility)
+                await refreshMachines(within: budget, isCurrent: current)
             }
             reloadTask = (mine, task)
             await task.value
@@ -247,7 +286,17 @@ public final class PhoneModelPickerWorkSelection {
         await save(choice, replacing: saved)
     }
 
-    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?) async {
+    /// work-route/1.5: names the Mac that serves the saved plan, or returns
+    /// it to Automatic. The model and its level stay as saved; a Mac the
+    /// ranked list does not carry is never written (an asleep Mac is listed).
+    public func chooseMac(_ mac: WorkMacChoice) async {
+        guard let runsOn, runsOn.chosen != mac, let saved = state.readySnapshot?.selection else { return }
+        if case let .mac(id) = mac, !runsOn.macs.contains(where: { $0.id == id }) { return }
+        await save(saved, replacing: saved, mac: mac)
+    }
+
+    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?,
+                      mac: WorkMacChoice? = nil) async {
         guard scopeIsCurrent, !Task.isCancelled, state.eligibility.allows(choice) else { return }
         generation &+= 1
         let mine = generation
@@ -264,12 +313,12 @@ public final class PhoneModelPickerWorkSelection {
             defer {
                 if self.owns(mine), !isLatest() { self.state.readState = .unavailable }
             }
-            await self.performSave(choice, replacing: previous, while: current)
+            await self.performSave(choice, replacing: previous, mac: mac, while: current)
         }
     }
 
     private func performSave(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?,
-                             while current: @escaping NativeDispatchGate) async {
+                             mac: WorkMacChoice? = nil, while current: @escaping NativeDispatchGate) async {
         var base: WorkModelSelectionSnapshot
         if let ready = state.readySnapshot {
             base = ready
@@ -304,9 +353,11 @@ public final class PhoneModelPickerWorkSelection {
                 let cancelled = OSAllocatedUnfairLock(initialState: false)
                 result = try await withTaskCancellationHandler {
                     try await Task { @MainActor in
-                        try await self.writeSelection(choice, revision) {
-                            canWrite() && !cancelled.withLock { $0 }
+                        let gate: NativeDispatchGate = { canWrite() && !cancelled.withLock { $0 } }
+                        if let mac, let writeMac = self.writeMac {
+                            return try await writeMac(choice, mac, revision, gate)
                         }
+                        return try await self.writeSelection(choice, revision, gate)
                     }.value
                 } onCancel: {
                     cancelled.withLock { $0 = true }
@@ -323,8 +374,12 @@ public final class PhoneModelPickerWorkSelection {
                 return
             }
             if case let .saved(saved) = result {
-                state.snapshot = .init(revision: saved.revision, selection: saved.selection, efforts: base.efforts)
+                state.snapshot = .init(revision: saved.revision, selection: saved.selection, efforts: base.efforts,
+                                       deviceServiceID: saved.deviceServiceID)
                 state.readState = .ready
+                if mac == nil, saved.selection?.plan != base.selection?.plan {
+                    await refreshMachines(within: .init(), isCurrent: current)
+                }
                 return
             }
 
@@ -335,7 +390,7 @@ public final class PhoneModelPickerWorkSelection {
             }
             let latest = await refreshSelection(within: .init(), isCurrent: current)
             guard current(), !Task.isCancelled else { return }
-            if latest?.selection == choice { return }
+            if latest?.selection == choice, mac.map({ latest?.mac == $0 }) ?? true { return }
             guard let latest, latest.revision > base.revision, canWrite() else {
                 state.saveState = .failed(.conflict)
                 return
@@ -398,5 +453,19 @@ public final class PhoneModelPickerWorkSelection {
         }
         state.planEligibility = answer
         state.eligibilityState = answer == nil ? .failed : .ready
+    }
+
+    /// Reads the saved plan's Mac facts (names, awake) once that plan ranks
+    /// two or more Macs: the only case the "Runs on" section is drawn.
+    private func refreshMachines(within budget: PhoneModelPickerRead, isCurrent: @escaping NativeDispatchGate) async {
+        guard let readMachines, isCurrent(), !Task.isCancelled else { return }
+        guard let plan = state.readySnapshot?.selection?.plan,
+              (state.planEligibility?.plans.first { $0.plan == plan.rawValue }?.machines?.count ?? 0) >= 2 else {
+            state.planMachines = nil
+            return
+        }
+        let answer = await budget.withinSource { try? await readMachines(plan, isCurrent) } ?? nil
+        guard isCurrent(), !Task.isCancelled else { return }
+        state.planMachines = answer
     }
 }

@@ -134,6 +134,18 @@ PENDING = {
     # Relay honesty: desktop `workRelayCopy` unavailable states, not in the export yet
     "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable",
     "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable",
+
+    # Mac choice (work-route/1.5, agent-turns/1.7): the model sheet's "Runs on"
+    # section and the place icon's Automatic / asleep-fallback words, read
+    # behind `design.copy.contains` with the phone's pending tables until the
+    # desktop export carries them
+    "src.matrix.model-picker-copy.COPY.runsOn",
+    "src.matrix.model-picker-copy.COPY.runsOnAutomatic",
+    "src.matrix.model-picker-copy.COPY.runsOnNow",
+    "src.matrix.model-picker-copy.COPY.runsOnAsleep",
+    "src.matrix.model-picker-copy.COPY.runsOnFallback",
+    "src.matrix.agent-place-copy.COPY.macAutomatic",
+    "src.matrix.agent-place-copy.COPY.cloudMacAsleep",
 }
 
 # These fallback tables declare their keys separately from their guarded readers.

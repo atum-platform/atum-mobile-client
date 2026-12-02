@@ -2473,6 +2473,12 @@ final class LiveAppModel {
                                              isCurrent: binding.isCurrent, refresh: refresh)
     }
 
+    /// agent-turns/1.7: the open chat's newest served receipt for its assistant.
+    func recordAssistantServed(roomID: String, served: AgentServedPlace?) {
+        guard let agent = agentForRoom(roomID) else { return }
+        assistantProjections.recordServed(served, for: agent)
+    }
+
     func assistantPlaceBindingID(roomID: String) -> AssistantPlaceBindingID? {
         assistantProjectionBinding(roomID: roomID)?.id
     }

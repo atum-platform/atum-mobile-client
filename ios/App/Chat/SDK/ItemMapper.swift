@@ -149,6 +149,14 @@ final class ItemMapper {
             item.subscriptionFallback = ChatSubscriptionFallback.parse(
                 json: content.isEdited ? event.lazyProvider.debugInfo().originalJson : event.lazyProvider.latestJson())
         }
+        // agent-turns/1.7: which Mac served this personal turn (`io.atum.served`,
+        // a top-level sibling on the answer, the fallback notice and the
+        // progress notice). Personal chats only; the place icon reads the newest.
+        if !event.isOwn, kind == .message || kind == .notice, !hiddenPlaintext,
+           room.context.companyTurnScope == nil, room.context.transientAgentUserIDs.contains(sender) {
+            item.served = ChatServedMarker.parse(
+                json: content.isEdited ? event.lazyProvider.debugInfo().originalJson : event.lazyProvider.latestJson())
+        }
         if room.context.showsGroupThreads, !hiddenPlaintext,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {

@@ -282,7 +282,9 @@ struct PhoneConversationModelPicker: View {
         return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork,
                      planReadReason: PhoneModelPickerProjection.workPlanReadReason(
                          readsWork: true, eligibility: work.value?.eligibilityState),
-                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value))
+                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value),
+                     runsOn: work.runsOn,
+                     chooseMac: { mac in Task { @MainActor in await work.chooseMac(mac) } })
     }
 
     private var workForThinking: WorkModelSelectionSnapshot? {
@@ -891,7 +893,9 @@ struct PhoneModelDestinationsPicker: View {
         return .init(rows: work.rows, answering: answeringWork, saving: workSaving, select: chooseWork,
                      planReadReason: PhoneModelPickerProjection.workPlanReadReason(
                          readsWork: true, eligibility: work.value?.eligibilityState),
-                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value))
+                     relayGreyed: PhoneModelPickerProjection.workRelayGreyed(state: work.value),
+                     runsOn: work.runsOn,
+                     chooseMac: { mac in Task { @MainActor in await work.chooseMac(mac) } })
     }
 
     private func chooseWork(_ choice: WorkModelSelection) {

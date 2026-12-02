@@ -104,10 +104,62 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         keepScreenshot("card-picker-\(tag)", of: app)
     }
 
+    /// Mac choice (work-route/1.5, design mac-choice-1203 §1.3): with two
+    /// ranked Macs the sheet shows "Runs on" with Automatic checked and "Now:
+    /// Mac mini" under it, the asleep MacBook Pro marked but selectable; a tap
+    /// writes that Mac at once, reopening shows it checked, Automatic writes
+    /// null. With one Mac there is no section.
+    @MainActor
+    func testRunsOnShowsWithTwoMacsAndRoundTripsTheChoice() {
+        let app = launch(macs: "two")
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        let automatic = reveal(app, "phone.model.runsOn.automatic")
+        XCTAssertTrue(automatic.isSelected, "Automatic is the default")
+        XCTAssertTrue(automatic.label.contains("Mac mini"), "Now: names the awake Mac: \(automatic.label)")
+        let laptop = reveal(app, "phone.model.runsOn.mac.00000000-0000-4000-8000-0000000000d2")
+        XCTAssertTrue(laptop.isEnabled, "an asleep Mac stays selectable")
+        XCTAssertFalse(laptop.isSelected)
+        XCTAssertTrue(element(app, "phone.model.runsOn.mac.00000000-0000-4000-8000-0000000000d1").exists)
+        XCTAssertTrue(writes().isEmpty, "opening the sheet wrote: \(writes())")
+        keepScreenshot("runs-on-\(tag)", of: app)
+
+        laptop.tap()
+        XCTAssertTrue(waitFor(10) { self.writes().last == "mac 00000000-0000-4000-8000-0000000000d2 5" },
+                      "the Mac choice did not reach the scripted write: \(writes())")
+        XCTAssertTrue(waitFor(5) { laptop.isSelected }, "the chosen Mac is checked")
+        XCTAssertFalse(automatic.isSelected)
+        keepScreenshot("runs-on-chosen-\(tag)", of: app)
+
+        // Reopen: the saved choice comes back from the read.
+        element(app, "phone.model.confirm").tap() // Done: nothing staged, so it closes
+        XCTAssertTrue(waitFor(10) { !laptop.exists }, "the sheet stayed open")
+        chip.tap()
+        XCTAssertTrue(waitFor(10) {
+            self.reveal(app, "phone.model.runsOn.mac.00000000-0000-4000-8000-0000000000d2").isSelected
+        }, "the chosen Mac must be checked after reopening")
+
+        reveal(app, "phone.model.runsOn.automatic").tap()
+        XCTAssertTrue(waitFor(10) { self.writes().last == "mac automatic 6" }, "Automatic: \(writes())")
+    }
+
+    @MainActor
+    func testRunsOnIsHiddenWithOneMac() {
+        let app = launch(macs: "one")
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        XCTAssertTrue(reveal(app, opus).exists)
+        XCTAssertFalse(element(app, "phone.model.runsOn.automatic").waitForExistence(timeout: 3),
+                       "one Mac is no choice, so no section")
+        keepScreenshot("runs-on-one-mac-\(tag)", of: app)
+    }
+
     // MARK: Helpers
 
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(macs: String? = nil) -> XCUIApplication {
         let size = ProcessInfo.processInfo.environment["ATUM_PICKER_AX"] == "1"
             ? "UICTContentSizeCategoryAccessibilityXL" : "UICTContentSizeCategoryL"
         let app = XCUIApplication()
@@ -115,6 +167,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN", "-UIPreferredContentSizeCategoryName", size]
             + ["-AtumScriptedSubscriptions", "ready", "-AtumScriptedConnections", "work",
                "-AtumScriptedWork", "claude:claude-opus-5-5"]
+            + (macs.map { ["-AtumScriptedMacs", $0] } ?? [])
             + probeArguments
         app.launch()
         return app

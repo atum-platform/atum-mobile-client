@@ -107,6 +107,7 @@ struct ChatScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.showsConnectionGlyph) private var showsConnectionGlyph
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.assistantPlaces) private var assistantPlaces
     @State private var links = ChatLinkRouter()
     @State private var chrome = ChatChrome()
     @State private var haptics = ChatHaptics()
@@ -154,6 +155,12 @@ struct ChatScreen: View {
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
                        availability: transcriptAvailability)
             .modifier(ChatLookScope(look: look))
+            // agent-turns/1.7: the assistant's place icon follows the newest
+            // served receipt in this chat (title, roster and card share it).
+            .onChange(of: store.latestServed, initial: true) { _, served in
+                guard store.kind == .assistant else { return }
+                assistantPlaces.served(store.roomID, served.flatMap(AgentServedPlace.init))
+            }
             .overlay {
                 Group {
                 if Self.isEmptyChat(rows: store.snapshot.rows, pagination: store.pagination) {
@@ -864,6 +871,11 @@ struct ChatTitleCapsule: View {
         .accessibilityRemoveTraits(onOpen == nil ? .isButton : [])
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("chat.title")
+        // Desktop's place tooltip: a long press on the title shows where the
+        // assistant is working (the tap still opens the info panel).
+        .contextMenu {
+            if let placeLabel { Text(verbatim: placeLabel) }
+        }
         .agentPlaceRead(roomID: header.isAssistant ? header.roomID : nil)
         // The navigation bar caps its text size; a long press shows the name
         // large instead, as system bar titles do.

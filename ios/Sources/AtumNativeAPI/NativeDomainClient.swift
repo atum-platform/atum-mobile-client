@@ -1361,7 +1361,8 @@ public struct AgentsRead: Sendable {
         agentPrincipal: NativeID, isCurrent: NativeDispatchGate = { true }
     ) async throws -> WorkModelSelectionSnapshot {
         let request = try JSONEncoder().encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
-        let answer = try await phoneDeviceServices(request: request, workSelectionEffort: true, isCurrent: isCurrent)
+        let answer = try await phoneDeviceServices(request: request, workSelectionEffort: true,
+                                                   workSelectionDevice: true, isCurrent: isCurrent)
         return try decode(WorkModelSelectionSnapshot.self, data: answer)
     }
 
@@ -1369,7 +1370,8 @@ public struct AgentsRead: Sendable {
         agentPrincipal: NativeID, isCurrent: NativeDispatchGate = { true }
     ) async throws -> WorkPlanEligibilitySnapshot {
         let request = try JSONEncoder().encode(WorkPlanEligibilityReadRequest(agentPrincipal: agentPrincipal))
-        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        // work-route/1.5: the same read carries each plan's ranked `machines`.
+        let answer = try await phoneDeviceServices(request: request, workSelectionDevice: true, isCurrent: isCurrent)
         return try decode(WorkPlanEligibilitySnapshot.self, data: answer)
     }
 
@@ -1388,21 +1390,28 @@ public struct AgentsRead: Sendable {
 
     /// A single compare-and-swap. The picker owns the eligibility and retry
     /// decision and can withdraw it even while authorization is pending.
+    ///
+    /// `mac` (work-route/1.5): nil keeps the stored Mac, so a model or effort
+    /// pick never moves the assistant; `.automatic` clears it; `.mac` names
+    /// one. Every write sends the device header so the reply reports the Mac
+    /// the server kept; a Shell that predates the Mac choice ignores it.
     public func setWorkSelection(
-        agentPrincipal: NativeID, selection: WorkModelSelection, expectedRevision: Int64,
-        isCurrent: NativeDispatchGate
+        agentPrincipal: NativeID, selection: WorkModelSelection, mac: WorkMacChoice? = nil,
+        expectedRevision: Int64, isCurrent: NativeDispatchGate
     ) async throws -> WorkModelSelectionWriteResult {
         guard (0...NativeAPI.maximumInteger).contains(expectedRevision) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        let request = try JSONEncoder().encode(WorkModelSelectionWriteRequest(
-            agentPrincipal: agentPrincipal, expectedRevision: expectedRevision, selection: selection
-        ))
+        let write = WorkModelSelectionWriteRequest(
+            agentPrincipal: agentPrincipal, expectedRevision: expectedRevision, selection: selection, mac: mac
+        )
+        let request = try JSONEncoder().encode(write)
         do {
-            let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+            let answer = try await phoneDeviceServices(request: request, workSelectionDevice: true,
+                                                       isCurrent: isCurrent)
             let reply = try decode(WorkModelSelectionWriteReply.self, data: answer)
             // Writing the already-saved choice can return the same revision.
-            guard reply.snapshot.revision >= expectedRevision, reply.snapshot.selection == selection else {
+            guard reply.answers(write) else {
                 throw NativeDomainClientFailure.invalidResponse
             }
             return .saved(reply.snapshot)
@@ -1819,11 +1828,12 @@ public struct AgentsRead: Sendable {
     func phoneDeviceServices(request: Data? = nil, revoking id: UUID? = nil,
                              listVersion: String = PhoneRegistryContract.listVersion,
                              controllerKeys: Bool = false, rotation: Bool = true,
-                             workSelectionEffort: Bool = false,
+                             workSelectionEffort: Bool = false, workSelectionDevice: Bool = false,
                              isCurrent: NativeDispatchGate = { true }) async throws -> Data {
         let result = try await phoneDeviceServicesResponse(request: request, revoking: id, listVersion: listVersion,
                                                            controllerKeys: controllerKeys, rotation: rotation,
                                                            workSelectionEffort: workSelectionEffort,
+                                                           workSelectionDevice: workSelectionDevice,
                                                            isCurrent: isCurrent)
         guard result.status == 200 || (result.status == 201 && id == nil && request != nil) else {
             // A proxy's non-JSON 5xx page is an outage, not a refusal.
@@ -1841,6 +1851,7 @@ public struct AgentsRead: Sendable {
                                              listVersion: String = PhoneRegistryContract.listVersion,
                                              controllerKeys: Bool = false, rotation: Bool,
                                              workSelectionEffort: Bool = false,
+                                             workSelectionDevice: Bool = false,
                                              isCurrent: NativeDispatchGate = { true }) async throws
         -> NativeDomainHTTPResponse {
         let root = Self.baseURL.appendingPathComponent("device-services")
@@ -1849,6 +1860,7 @@ public struct AgentsRead: Sendable {
         let method = id != nil ? "DELETE" : (request == nil ? "GET" : "POST")
         var headers = method == "GET" && !controllerKeys ? [PhoneRegistryContract.versionHeader: listVersion] : [:]
         if workSelectionEffort { headers[WorkModelSelectionSnapshot.effortHeader] = "1" }
+        if workSelectionDevice { headers[WorkModelSelectionSnapshot.deviceHeader] = "1" }
         let token: String
         if rotation {
             token = try await authorize(isCurrent: isCurrent)
@@ -1910,7 +1922,8 @@ public struct AgentsRead: Sendable {
                       return method == "GET" && url.path == Self.baseURL.path + "/device-services"
                           && [PhoneRegistryContract.listVersion, PhoneRegistryContract.probeVersion].contains(value)
                   }
-                  if name == WorkModelSelectionSnapshot.effortHeader {
+                  if name == WorkModelSelectionSnapshot.effortHeader
+                      || name == WorkModelSelectionSnapshot.deviceHeader {
                       return method == "POST" && url.path == Self.baseURL.path + "/device-services" && value == "1"
                   }
                   if name == OwnerTimeZoneContract.requestHeader {

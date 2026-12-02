@@ -1,0 +1,104 @@
+# Choose a Mac on the phone (feat/mac-choice-iphone, 2 Dec)
+
+Owner, 3 Dec (Asia/Ho_Chi_Minh): "go with your judgement on all", for the Mac
+choice for the relay, including choosing a Mac from the phone. Design and
+mockup: `_research/mac-choice-1203/DESIGN.md` §1.3 (iPhone), §3 (contract),
+§4 I (this slice). Contract: atum-platform PR #992, `atum.work-route/1.5`
+(selection `deviceServiceId` behind `x-atum-work-selection-device: 1`, ranked
+`machines` on the plan eligibility read) and `atum.agent-turns/1.7`
+`io.atum.served`.
+
+## What the phone does
+
+| Piece | Where | Rule |
+| --- | --- | --- |
+| Selection carries the Mac | `Sources/AtumNativeAPI/WorkModelSelection.swift` (`WorkMacChoice`, `StoredWorkSelection`, `WorkModelSelectionWriteRequest.Body`, `WorkModelSelectionWriteReply.answers`) | Read: `deviceServiceId` absent is Automatic; a non-UUID or `null` is malformed and refused. Write: no `mac` omits the key (the server keeps the stored Mac, so a model or effort pick never moves the assistant); `.automatic` sends JSON `null`; `.mac` sends the id. A reply must carry the model the write named and, when the write named a Mac (or Automatic), exactly that. |
+| Header | `NativeDomainClient` `phoneDeviceServicesResponse` + header allow-list in `perform` | `x-atum-work-selection-device: 1` on `work_selection_read`, `work_plan_eligibility_read` and every `work_selection_set` (POST `/device-services` only, the effort header's twin). A Shell that predates 1.5 ignores it. |
+| Ranked Macs | `WorkPlanEligibility.swift` `Plan.machines` | Optional, at most 16, unique. Nil from an older Shell. |
+| "Runs on" section | `PhoneModelPickerRunsOn.swift` (`workRunsOn`), `PhoneModelPickerWorkSelection.chooseMac`, `PhoneModelPickerList.runsOnSection` | Shown only for the saved Work plan when its ranked list has two or more Macs. Automatic first (checked by default, "Now: {first awake ranked Mac}"), then each Mac in platform order; an asleep Mac says "Asleep" and stays selectable. A tap writes at once through the same fenced, queued Work write (as the saved model's reasoning level does). The Mac facts (`work_subscription_read`) are read only when the section can show. |
+| Served marker | `Sources/AtumChat/ServedMarker.swift`, `ItemMapper` (`ChatItem.served`), `LiveConversationStore.latestServed` | Mirrors protocol `readAgentServed`: exact closed shape, version 1, lowercase UUID; anything else is absent. Read from the room's assistant only (personal rooms, transient agent senders, the original content of an edited event). |
+| Place icon | `AgentPlaceProjection.resolve(…, ranked:, served:)`, `LiveAssistantProjections.recordServed`, `ChatScreen` `.onChange(of: store.latestServed)` | Named Mac: that Mac, dimmed asleep; a cloud receipt reads `.cloudInstead` ("cloud · {Mac} is asleep"), never another Mac. Automatic: the newest receipt's Mac (labelled Automatic when two or more Macs serve), a cloud receipt is the cloud, else the first awake Mac in the ranked order, else the earlier rules ("your Macs" without a ranking, never a guess). Long-press on the chat title shows the place words. |
+
+## Strings (pending, the way earlier phone copy was)
+
+Not in the pinned export (`atum-design.lock` a43bea60…). Each is read behind
+`design.copy.contains` with the phone's table in every shipped locale (en, vi,
+ja, zh, zh-Hant), and listed in `tests/test_copy_keys_in_pin.py` `PENDING`.
+The desktop lane (D) should export these exact keys; then re-pin and remove them
+from `PENDING` and the tables.
+
+| Key | en |
+| --- | --- |
+| `src.matrix.model-picker-copy.COPY.runsOn` | Runs on |
+| `src.matrix.model-picker-copy.COPY.runsOnAutomatic` | Automatic |
+| `src.matrix.model-picker-copy.COPY.runsOnNow` | Now: %1$@ |
+| `src.matrix.model-picker-copy.COPY.runsOnAsleep` | Asleep |
+| `src.matrix.model-picker-copy.COPY.runsOnFallback` | If the Mac you choose is asleep, the agent answers from the cloud and tells you. |
+| `src.matrix.agent-place-copy.COPY.macAutomatic` | Working on %1$@ · Automatic |
+| `src.matrix.agent-place-copy.COPY.cloudMacAsleep` | Working in the cloud · %1$@ is asleep |
+
+The place words follow the pinned `agent-place-copy` sentence style ("Working
+on %1$@") rather than the design's terse tooltip ("Mac mini · Automatic"), so
+the two new states read like the four pinned ones.
+
+## Decisions (no-stall, recorded)
+
+- **Every write sends the device header.** Without it the Shell strips the
+  stored Mac from the reply, and the sheet would show Automatic after a model
+  pick that kept a named Mac.
+- **"Now:" is the prediction**, the first awake Mac in the ranked order: it
+  says what Automatic picks for the next turn, which is what the caption means,
+  and needs no transcript in the sheet.
+- **The ranked order is read for the icon only when it matters**: Automatic
+  with two or more awake Macs (one extra eligibility read per place load).
+- **Receipts reach the roster from the open chat.** The chat's newest marker
+  updates the shared place for the title, roster row and card at once. A
+  roster row for a chat not opened this session shows the prediction; reading
+  every assistant room's timeline for the roster would cost a timeline per room
+  (the roster already reads cached timelines only for redactions and fallback
+  notices). Follow-up if the owner wants receipts without opening the chat.
+- **The reader is `readAgentServed`, not the per-message schemas.** A fallback
+  notice that wrongly says `mac` is still read as that Mac; the producer is
+  the agent (lane A), and the client reader in the protocol is generic.
+- **A stored Mac not in the ranked list reads Automatic** (the server clears
+  such a choice in the same transaction; this only covers a stale read).
+- `WorkPlanMachine` gains a public init so the scripted host can describe Macs.
+
+## Scripted and UI coverage
+
+`-AtumScriptedMacs two|one` (with `-AtumScriptedWork claude:claude-opus-5-5`):
+the saved plan ranks Mac mini (awake) then MacBook Pro (asleep), or the mini
+only. `PhoneModelPickerWorkUITests.testRunsOnShowsWithTwoMacsAndRoundTripsTheChoice`
+and `testRunsOnIsHiddenWithOneMac` keep screenshots (`runs-on-*-light|dark`).
+
+## Verification (local, 2 Dec)
+
+No Xcode build or simulator here (disk 6 GiB free, swap 4.2 GB).
+
+- `swiftc -emit-module -enable-testing` of `AtumChat` and `AtumNativeAPI`, and
+  `swiftc -parse` of every changed App, AppTests and UITests file: clean.
+- The two modules built as dylibs plus an ad-hoc XCTest bundle, run with
+  `xcrun xctest`: `WorkMacChoiceTests` (10), `AgentPlaceMacChoiceTests` (6),
+  `ServedMarkerTests` (3) and the existing `PhoneWorkSelectionTests`,
+  `PhoneModelPickerPlanReadReasonTests`, `PhoneWorkPickerFaceTests`,
+  `PhoneModelPickerCleanupTests`: 81 tests, 0 failures. This run caught the
+  header allow-list in `perform` refusing the new header; fixed.
+- Python: `import-design-exports --verify`, `test_import_design_exports`,
+  `test_copy_keys_in_pin`, `design_lint.py`, `test_design_lint`,
+  `generate-native-push-fixtures --check`, `test_native_push_projection`,
+  `verify-native-purchase-contract`, `test_native_purchase_contract`,
+  `test_ios_project_sources`, `plutil -lint`: all pass.
+
+Hosted lane check:
+
+- `swift_filter`: `WorkMacChoiceTests|AgentPlaceMacChoiceTests|ServedMarkerTests|AgentPlaceProjectionTests|PhoneWorkSelectionTests|PhoneModelPickerPlanReadReasonTests|PhoneWorkPickerFaceTests|PhoneModelPickerCleanupTests|SubscriptionFallbackTests|ProjectionTests`
+- `app_tests`: `AgentPlacePetPresentationTests PhoneModelPickerCopyTests RelayHonestCopyTests`
+- UI (`ui-tests.yml`, `only`): `PhoneModelPickerWorkUITests`, light and dark
+
+## Depends on
+
+Platform PR #992 deployed (migration 0592 applied before the Shell). Before
+that, the Shell ignores the header and sends no `machines`, so the section
+stays hidden and the icon keeps today's rules: the slice is safe to ship first.
+The served marker needs lane A (agent) to publish it; until then no receipt
+arrives and the icon predicts.
