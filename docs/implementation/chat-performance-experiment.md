@@ -9,12 +9,12 @@ Chat opened faster on the simulator. The 10× target has been exceeded in severa
 | Interaction or cost | Evidence on the experiment branch |
 | --- | --- |
 | Open a chat | Store creation to first published rows fell from 2,015 to 1,603.5 ms in the focused simulator comparison at `db872bb5`. Both test blocks improved. [Hosted run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46960695140) |
-| Tap Send | Tap to published echo took 289.5 ms on the baseline and 298 ms at `db872bb5`. Results changed direction between blocks. A median 72% of each candidate send elapsed before dispatch. The immediate-task trial at `79bc79ad` targets that interval. [Scheduling comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
+| Tap Send | The immediate-task trial moved the delay past dispatch. Median tap to local-echo publication was 281.5 ms with the existing scheduling and 316 ms with the trial. The branch restored the existing scheduling and kept the rapid-send regression. [Scheduling comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
 | Prepare the live Home roster and Store room choices | Local processing at `1fa5a8f9` was 2.03× faster for 40 rooms and two bots, 6.07× for 4,000 rooms and 20 bots, and 21.13× at the 100-bot catalog limit. [Fixture sizes and scope](#live-home-roster-and-store-room-selection) |
 | Display long histories and photos | Local peak footprint during 10,000-row projection fell from 82.14 to 25.59 MiB. The complete photo-memory observations from a separate simulator run fell from 147,260 to 143,581 kB. [Projection memory](#peak-memory-during-timeline-replacement) · [Simulator results](#recovered-hosted-measurements-from-the-timed-out-comparison) |
 | Keep the reading position while scrolling | In a stable 2,200-row transcript, locating the reading anchor across 120 nearby offsets took 14.44 ms on the parent and 0.13 ms on the branch. This isolates CPU spent finding the row. [Scroll-anchor workload](#finding-the-reading-position-while-scrolling) |
 | Package the app | The unsigned arm64 archive at `4def383e` measured 176.07 MiB with the optional Matrix symbol override versus 193.70 MiB for the standard baseline. The earlier standard experiment archive measured 195.46 MiB. [Archive settings and scope](#iphone-archive-size-and-matrix-symbols) |
-| Recover sends and drafts | All 700 hosted app tests at `17c9b25e` passed, including retry after a lost acknowledgment and queue restoration from encrypted SQLite. Subsequent changes protect refused-send drafts across account changes and thread closure. These have local lifecycle coverage and a separate hosted regression run. [Verified app suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46938042452) · [Draft regression suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46974839730) |
+| Recover sends and drafts | All 706 hosted app tests at `a3a87c9e` passed. The suite verified retry after a lost acknowledgment, queue restoration from encrypted SQLite, rapid-send order after leaving a chat, and draft recovery across thread closure and account retirement. [Verified app suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46981741244) |
 
 ## Which layer owns the work?
 
@@ -389,13 +389,23 @@ Removing the startup string separately in each of the five shipped languages sel
 
 Across 12 alternating pairs of fresh optimized Mac Catalyst processes, initializing the complete English table and looking up the startup word took a median 17.88 ms before and 18.17 ms after. The median paired increase was 0.36 ms. A warm batch of 1,000 plain lookups fell from 0.221 to 0.176 ms. A batch of 1,000 formatted counts fell from 3.372 to 3.245 ms. These timings isolate the catalog. The hosted send comparison and the existing compact archive predate this validation change.
 
-### Focused send dispatch result and next trial
+### Focused send dispatch results
 
 The [focused simulator run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46960695140) completed all four open-and-send blocks at `db872bb5` against the original `c38ef94f` baseline. Each revision had six samples. The candidate’s first chat snapshot took a median 1,603.5 ms versus 2,015 ms on the baseline, with both blocks favoring the candidate. Tap to local echo took 298 versus 289.5 ms. The first block favored the candidate (293 versus 349 ms), and the second favored the baseline (327 versus 271 ms). Direct launch to usable roster took 2,759 versus 2,890 ms, also with opposite directions across blocks.
 
 All six candidate sends matched every timing probe. Median tap to entry into the controller’s send rules was 229.5 ms; dispatch to the start of projection was 13.5 ms, preparing the projected batch took 53 ms, and final publication took 9 ms. The stage durations sum to the total in each sample, and their medians are computed independently. The median fraction of each send spent before dispatch was 72%. The original baseline predates the dispatch probe.
 
-The next trial uses Swift’s `Task.immediate` for a text send on a controller that has already published a snapshot. It still waits for the previous send and uses the same Matrix queue, mention resolution and recovery logic. During attachment it keeps the deferred task. A gated app regression submits two texts, closes the chat while the first is pending, and requires both to finish in tap order before the source stops. The changed app and test sources type-checked for arm64 iOS Simulator. Fifty-three core conversation and send-queue tests passed locally, and a separate Swift scheduling check preserved order across 3,200 submissions. The hosted comparison against the parent is needed to determine the effect on the complete tap-to-echo interval.
+The isolated [scheduling comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) measured `79bc79ad` against its parent `44eb0b76` on the same iPhone simulator. The trial used Swift’s `Task.immediate` for text sends after the controller had published a snapshot. Both variants used the same ordered Matrix send queue and the same fixture. Three sends per block ran in each of two reversed-order blocks.
+
+| Median time in ms | Existing scheduling | Immediate task |
+| --- | ---: | ---: |
+| Tap to local-echo publication | 281.5 | 316 |
+| Tap to dispatch | 215 | 13.5 |
+| Dispatch to projection start | 13.5 | 245 |
+| Projection start to prepared batch | 45 | 49.5 |
+| Prepared batch to row publication | 7 | 9 |
+
+In each of the twelve samples the four stage durations summed to the total. Pooled medians are calculated separately. Tap-to-publication block medians were 292 and 271 ms for the parent, 290 and 322 ms for the trial. Earlier dispatch did not produce a consistent earlier local echo, so the branch restored the parent’s text-submission method. The 701 app tests in that run passed, including the retained regression that sends twice and closes the chat before either submission finishes. XCTest required the sent text to become accessible in every sample. The timed endpoint is store publication.
 
 ### Late refused-send draft recovery
 
@@ -436,6 +446,10 @@ Each live runtime check read the current Keychain ticket, then the SDK delegate 
 In 12 alternating pairs of optimized Mac processes, 100 warmed checks made 400 Keychain copy requests on the parent and 200 on the candidate. Median time fell from 3.74 to 1.86 ms, with all pairs favoring the candidate. The fixture used the production reader and record codec against synthetic in-memory Keychain records. Device Keychain latency and the end-to-end cost of live room operations were outside this measurement.
 
 Fourteen differential cases matched for valid, replaced, expired, refreshing, malformed, locked and missing records, each with and without an unexpected SDK mutation. The original failure priority held when two conditions coincided. All 2,394 Swift package tests passed. The complete app and app-test sources type-checked for the arm64 simulator, including a focused app regression that counts the two queries on successive checks and removes the stored record before checking again.
+
+The [hosted iPhone simulator suite at `a3a87c9e`](https://github.com/atum-platform/atum-mobile-client/actions/runs/46981741244) executed all 706 app tests with zero failures. Its log confirms both the stored-ticket query regression and the queued foreground work regression ran. This run predates the scroll-anchor change.
+
+The [earlier draft suite at `5192b352`](https://github.com/atum-platform/atum-mobile-client/actions/runs/46974839730) passed all three thread-draft cases. One of its 704 tests failed: the bot-link edit fixture exceeded its two-second polling deadline before its initial message appeared. The same case passed in the 706-test run. The fixture now subscribes to the store's parsed-body publications before attaching the source and before sending the edit, with a bounded XCTest wait for each. It still verifies the original URL, the new URL with unchanged words, and rejection of the old row's cached parse.
 
 ### Finding the reading position while scrolling
 

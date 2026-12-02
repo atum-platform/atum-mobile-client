@@ -1,5 +1,6 @@
 @testable import AtumMobile
 import AtumChat
+import Observation
 import XCTest
 
 @MainActor
@@ -222,18 +223,28 @@ final class ChatBlipTimelineTests: XCTestCase {
         item.botAPI = BotAPIMessage(botID: agent, publicMessageID: 1,
                                     formattedBody: #"<a href="https://example.org/before">Message</a>"#)
         let source = BlipTimelineSource(items: [item])
+        func nextPublication(_ description: String) -> XCTestExpectation {
+            let published = expectation(description: description)
+            withObservationTracking {
+                _ = store.parsedBodies
+            } onChange: {
+                published.fulfill()
+            }
+            return published
+        }
+        let initial = nextPublication("Publish the first parsed bot message")
         await store.attach(source: source)
         defer { store.close() }
-        await eventually { store.snapshot.rows.contains { $0.id == item.id } }
+        await fulfillment(of: [initial], timeout: 15)
         let before = try XCTUnwrap(store.snapshot.rows.first { $0.id == item.id })
         XCTAssertEqual(store.parsedBody(for: before)?.runs.compactMap { $0.link?.path }.first, "/before")
 
         item.botAPI?.formattedBody = #"<a href="https://example.org/after">Message</a>"#
+        let edited = nextPublication("Publish the bot message's edited link")
         await source.replaceFirst(with: item)
-        await eventually {
-            store.snapshot.rows.first { $0.id == item.id }?.item.botAPI == item.botAPI
-        }
+        await fulfillment(of: [edited], timeout: 15)
         let after = try XCTUnwrap(store.snapshot.rows.first { $0.id == item.id })
+        XCTAssertEqual(after.item.botAPI, item.botAPI)
         XCTAssertEqual(before.item.body, after.item.body)
         XCTAssertEqual(store.parsedBody(for: after)?.runs.compactMap { $0.link?.path }.first, "/after")
         XCTAssertNil(store.parsedBody(for: before))
