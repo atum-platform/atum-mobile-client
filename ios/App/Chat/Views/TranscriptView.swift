@@ -242,7 +242,7 @@ struct TranscriptView: View {
         .onChange(of: covered) { _, _ in updateBottomVisible() }
         .onAppear {
             scratch.growing = growing
-            scratch.rowOrder = rows.map(\.id)
+            scratch.positions.order = rows.map(\.id)
             scratch.isOnScreen = true
             updateBottomVisible()
             mountedStore = ObjectIdentifier(store)
@@ -348,30 +348,13 @@ struct TranscriptView: View {
 
     // MARK: Holding the row being read (§2.4 "Prepend", B4, B5)
 
-    /// The topmost row whose top is in view (a row taller than the view
-    /// counts when no row starts in it): the row being read. Chosen only
-    /// from passes where nothing changed size, when every row's top is
-    /// current.
     private func chooseAnchor(_ geometry: TranscriptGeometry) {
-        let top = geometry.offsetY + geometry.insetTop
-        let bottom = top + geometry.viewportHeight
-        var covering: (id: String, minY: Double)?
-        var chosen: (id: String, minY: Double)?
-        for id in scratch.rowOrder where TranscriptRows.canAnchor(id) {
-            guard let minY = scratch.rowMinY[id] else { continue }
-            if minY >= top - 0.5 {
-                chosen = minY < bottom ? (id, minY) : (covering ?? (id, minY))
-                break
-            }
-            covering = (id, minY)
-        }
-        guard let anchor = chosen ?? covering else { return }
-        scratch.anchor = TranscriptAnchor(id: anchor.id, minY: anchor.minY, viewportY: anchor.minY - top)
+        if let anchor = scratch.positions.readingAnchor(geometry) { scratch.anchor = anchor }
     }
 
     /// A row's top moved in the content: something above it changed height.
     private func rowMoved(_ id: String, minY: Double) {
-        scratch.rowMinY[id] = minY
+        scratch.positions.minY[id] = minY
         if id == scratch.searchRowID {
             scratch.searchAttempts = 0
             recordSearchPlacement("row", minY: minY)
@@ -388,7 +371,7 @@ struct TranscriptView: View {
     @discardableResult
     private func holdAnchor() -> Bool {
         guard !store.follow.isFollowing, !scratch.placingSearchMatch, var anchor = scratch.anchor,
-              let minY = scratch.rowMinY[anchor.id], abs(minY - anchor.minY) > 0.5 else { return false }
+              let minY = scratch.positions.minY[anchor.id], abs(minY - anchor.minY) > 0.5 else { return false }
         let geometry = scratch.geometry
         let target = minY - geometry.insetTop - anchor.viewportY
         #if DEBUG
@@ -553,7 +536,7 @@ struct TranscriptView: View {
     /// takes its place, from its top before the change. Tops of rows that
     /// are gone are forgotten.
     private func rowsShown(from old: [String], to new: [String]) {
-        scratch.rowOrder = new
+        scratch.positions.order = new
         let ids = Set(new)
         if let rowID = scratch.searchRowID, !ids.contains(rowID),
            !store.snapshot.rows.contains(where: { $0.id == rowID }) {
@@ -566,12 +549,12 @@ struct TranscriptView: View {
            let index = old.firstIndex(of: anchor.id) {
             scratch.anchor = old[(index + 1)...].lazy
                 .compactMap { id -> TranscriptAnchor? in
-                    guard ids.contains(id), TranscriptRows.canAnchor(id), let minY = scratch.rowMinY[id] else { return nil }
+                    guard ids.contains(id), TranscriptRows.canAnchor(id), let minY = scratch.positions.minY[id] else { return nil }
                     return TranscriptAnchor(id: id, minY: minY, viewportY: anchor.viewportY + (minY - anchor.minY))
                 }
                 .first
         }
-        if scratch.rowMinY.count > ids.count { scratch.rowMinY = scratch.rowMinY.filter { ids.contains($0.key) } }
+        if scratch.positions.minY.count > ids.count { scratch.positions.minY = scratch.positions.minY.filter { ids.contains($0.key) } }
     }
 
     // MARK: B13: the bottom is visible
@@ -608,7 +591,7 @@ struct TranscriptView: View {
                                    viewportHeight: geometry.viewportHeight, motion: .user))
             syncFollowState()
         }
-        if let minY = scratch.rowMinY[rowID] {
+        if let minY = scratch.positions.minY[rowID] {
             let top = geometry.offsetY + geometry.insetTop
             scratch.anchor = TranscriptAnchor(id: rowID, minY: minY, viewportY: minY - top)
         }
@@ -621,7 +604,7 @@ struct TranscriptView: View {
     /// (Telegram does the same). While following, the bottom stays pinned and
     /// the folded message is already in view.
     private func rowFolded(_ rowID: String) {
-        guard !store.follow.isFollowing, let minY = scratch.rowMinY[rowID],
+        guard !store.follow.isFollowing, let minY = scratch.positions.minY[rowID],
               minY < scratch.geometry.distanceFromTop else { return }
         scratch.anchor = nil
         scratch.pendingHold = nil
@@ -647,12 +630,12 @@ struct TranscriptView: View {
             let top = geometry.offsetY + geometry.insetTop
             let bottom = top + geometry.viewportHeight
             let foldLine = Double(MessageFoldMeasure.lineHeight(dynamicTypeSize)) * Double(MessageFold.foldedLines)
-            let order = scratch.rowOrder
+            let order = scratch.positions.order
             for id in growing {
-                guard let minY = scratch.rowMinY[id] else { continue }
+                guard let minY = scratch.positions.minY[id] else { continue }
                 var end = geometry.contentHeight
                 if let index = order.lastIndex(of: id), index + 1 < order.count,
-                   let next = scratch.rowMinY[order[index + 1]] {
+                   let next = scratch.positions.minY[order[index + 1]] {
                     end = next
                 }
                 if max(minY + foldLine, top) < min(end, bottom) { reading.insert(id) }
@@ -784,9 +767,9 @@ struct TranscriptView: View {
             stopSearchPlacement()
             return
         }
-        guard scratch.rowOrder.contains(rowID) else { return }
+        guard scratch.positions.order.contains(rowID) else { return }
         let geometry = scratch.geometry
-        if let minY = scratch.rowMinY[rowID], geometry.viewportHeight > 0,
+        if let minY = scratch.positions.minY[rowID], geometry.viewportHeight > 0,
            geometry.contentHeight >= minY {
             // A third of the way down the visible area, so the start of a
             // long message shows above the search bar.
@@ -948,16 +931,55 @@ final class ChatChrome {
     var pill = JumpPill.hidden
 }
 
+/// Measured row positions and the part of the transcript already checked while scrolling.
+struct TranscriptRowPositions {
+    /// Every row's top in the content, by row ID.
+    var minY: [String: Double] = [:] { didSet { anchorPrefix = nil } }
+    /// The IDs of the rows on screen, top to bottom.
+    var order: [String] = [] { didSet { anchorPrefix = nil } }
+    private typealias RowTop = (id: String, minY: Double)
+    /// Every measured, eligible row before this index starts above the cutoff.
+    /// The last such row can still cover the viewport.
+    private var anchorPrefix: (index: Int, cutoff: Double, covering: RowTop?)?
+
+    /// Pick the first eligible row whose top is visible. If none starts in
+    /// the viewport, use the preceding measured row when one exists.
+    mutating func readingAnchor(_ geometry: TranscriptGeometry) -> TranscriptAnchor? {
+        let top = geometry.offsetY + geometry.insetTop
+        let threshold = top - 0.5
+        let bottom = top + geometry.viewportHeight
+        // Keep about a viewport of earlier rows so nearby scrolls in either
+        // direction reuse the prefix. Offsets may be out of order during layout.
+        let cutoff = threshold - max(1, geometry.viewportHeight)
+        let prefix = anchorPrefix.flatMap { $0.cutoff <= threshold ? $0 : nil }
+        var savePrefix = prefix.map { $0.cutoff < cutoff } ?? true
+        var chosen = prefix?.covering
+        for index in (prefix?.index ?? 0)..<order.count {
+            let id = order[index]
+            guard TranscriptRows.canAnchor(id), let minY = self.minY[id] else { continue }
+            if savePrefix, minY >= cutoff {
+                anchorPrefix = (index, cutoff, chosen)
+                savePrefix = false
+            }
+            if minY >= threshold {
+                if minY < bottom || chosen == nil { chosen = (id, minY) }
+                break
+            }
+            chosen = (id, minY)
+        }
+        if savePrefix { anchorPrefix = (order.count, cutoff, chosen) }
+        guard let chosen else { return nil }
+        return TranscriptAnchor(id: chosen.id, minY: chosen.minY, viewportY: chosen.minY - top)
+    }
+}
+
 /// Per-frame state of the transcript that no body reads: a plain class, so
 /// writing it never re-renders anything.
 private final class TranscriptScratch {
     var motion = ScrollMotion.idle
     var geometry = TranscriptGeometry.zero
     var isOnScreen = false
-    /// Every row's top in the content, by row ID.
-    var rowMinY: [String: Double] = [:]
-    /// The IDs of the rows on screen, top to bottom.
-    var rowOrder: [String] = []
+    var positions = TranscriptRowPositions()
     /// The messages still growing (`MessageFold.growingIDs`) in the rows on
     /// screen.
     var growing: Set<String> = []
@@ -997,7 +1019,7 @@ private final class TranscriptScratch {
 
 /// The row being read: its top in the content, and how far below the
 /// visible top it sits.
-private struct TranscriptAnchor {
+struct TranscriptAnchor {
     var id: String
     var minY: Double
     var viewportY: Double

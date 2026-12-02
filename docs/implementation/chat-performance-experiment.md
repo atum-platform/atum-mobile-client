@@ -12,6 +12,7 @@ Chat opened faster on the simulator. The 10× target has been exceeded in severa
 | Tap Send | Tap to published echo took 289.5 ms on the baseline and 298 ms at `db872bb5`. Results changed direction between blocks. A median 72% of each candidate send elapsed before dispatch. The immediate-task trial at `79bc79ad` targets that interval. [Scheduling comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
 | Prepare the live Home roster and Store room choices | Local processing at `1fa5a8f9` was 2.03× faster for 40 rooms and two bots, 6.07× for 4,000 rooms and 20 bots, and 21.13× at the 100-bot catalog limit. [Fixture sizes and scope](#live-home-roster-and-store-room-selection) |
 | Display long histories and photos | Local peak footprint during 10,000-row projection fell from 82.14 to 25.59 MiB. The complete photo-memory observations from a separate simulator run fell from 147,260 to 143,581 kB. [Projection memory](#peak-memory-during-timeline-replacement) · [Simulator results](#recovered-hosted-measurements-from-the-timed-out-comparison) |
+| Keep the reading position while scrolling | In a stable 2,200-row transcript, locating the reading anchor across 120 nearby offsets took 14.44 ms on the parent and 0.13 ms on the branch. This isolates CPU spent finding the row. [Scroll-anchor workload](#finding-the-reading-position-while-scrolling) |
 | Package the app | The unsigned arm64 archive at `4def383e` measured 176.07 MiB with the optional Matrix symbol override versus 193.70 MiB for the standard baseline. The earlier standard experiment archive measured 195.46 MiB. [Archive settings and scope](#iphone-archive-size-and-matrix-symbols) |
 | Recover sends and drafts | All 700 hosted app tests at `17c9b25e` passed, including retry after a lost acknowledgment and queue restoration from encrypted SQLite. Subsequent changes protect refused-send drafts across account changes and thread closure. These have local lifecycle coverage and a separate hosted regression run. [Verified app suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46938042452) · [Draft regression suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46974839730) |
 
@@ -435,3 +436,20 @@ Each live runtime check read the current Keychain ticket, then the SDK delegate 
 In 12 alternating pairs of optimized Mac processes, 100 warmed checks made 400 Keychain copy requests on the parent and 200 on the candidate. Median time fell from 3.74 to 1.86 ms, with all pairs favoring the candidate. The fixture used the production reader and record codec against synthetic in-memory Keychain records. Device Keychain latency and the end-to-end cost of live room operations were outside this measurement.
 
 Fourteen differential cases matched for valid, replaced, expired, refreshing, malformed, locked and missing records, each with and without an unexpected SDK mutation. The original failure priority held when two conditions coincided. All 2,394 Swift package tests passed. The complete app and app-test sources type-checked for the arm64 simulator, including a focused app regression that counts the two queries on successive checks and removes the stored record before checking again.
+
+### Finding the reading position while scrolling
+
+The transcript walked from its first loaded row on each offset change to find the row whose position it should preserve. It now remembers one index up to which every eligible measured row started above a known offset, along with the preceding measured row for tall-message fallback. Nearby scrolls in either direction can skip that part of the transcript. Any measurement or change in row order clears the saved index. The lookup follows display order even while row measurements arrive out of order.
+
+The original and revised selectors agreed on row ID, content offset and viewport offset for 80,000 synthetic placements with missing measurements, virtual rows, reordering, height changes and viewport resizing. The focused app regression also exercises a half-point boundary and a tall row extending across the viewport.
+
+The following times are medians of ten alternating batches in an optimized, whole-module Swift build on Mac. Each batch contains 120 scroll callbacks moving up and back near the bottom. The changing-layout case updates one row's measured top before every callback.
+
+| Loaded rows | Stable layout, parent → branch | Changing layout, parent → branch |
+| ---: | ---: | ---: |
+| 40 | 0.123 → 0.047 ms | 0.129 → 0.083 ms |
+| 200 | 1.155 → 0.057 ms | 1.156 → 0.709 ms |
+| 2,200 | 14.444 → 0.131 ms | 14.550 → 9.309 ms |
+| 10,000 | 69.238 → 0.450 ms | 70.076 → 47.229 ms |
+
+These timings measure anchor selection, excluding SwiftUI layout, drawing and display frame pacing.

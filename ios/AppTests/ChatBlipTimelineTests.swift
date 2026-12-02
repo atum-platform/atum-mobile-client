@@ -11,6 +11,29 @@ final class ChatBlipTimelineTests: XCTestCase {
     private let principal = "00000000-0000-4000-8000-000000000002"
     private let channel = "00000000-0000-4000-8000-000000000003"
 
+    func testReadingAnchorTracksScrollAndInvalidatesEarlierMeasurements() {
+        var positions = TranscriptRowPositions()
+        let marker = DisplayIdentityTable.readMarkerID
+        positions.order = ["first", marker, "tall", "unmeasured", "last"]
+        positions.minY = ["first": 0, marker: 320, "tall": 100, "last": 500]
+        func row(at top: Double) -> TranscriptAnchor? {
+            positions.readingAnchor(.init(distanceFromBottom: 0, distanceFromTop: top, viewportHeight: 80,
+                                          contentHeight: 600, offsetY: top - 12, insetTop: 12))
+        }
+        XCTAssertEqual(row(at: 315)?.id, "tall")
+        XCTAssertEqual(row(at: 500.5)?.viewportY, -0.5)
+        XCTAssertEqual(row(at: 10)?.id, "first")
+        XCTAssertEqual(row(at: 499)?.id, "last")
+        positions.minY["unmeasured"] = 490
+        XCTAssertEqual(row(at: 485)?.id, "unmeasured")
+        positions.minY["first"] = 495 // Earlier in display order, even during out-of-order layout.
+        XCTAssertEqual(row(at: 490)?.id, "first")
+        positions.order = ["last", "first"]
+        XCTAssertEqual(row(at: 490)?.id, "last")
+        positions.order.removeAll()
+        XCTAssertNil(row(at: 490))
+    }
+
     func testThreadCloseSavesHeldRepliesAndCurrentComposerTextInOrder() {
         let drafts = ThreadDrafts()
         let root = "$root"
