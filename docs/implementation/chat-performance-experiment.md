@@ -11,7 +11,7 @@ Chat opened faster on the simulator. The 10× target has been exceeded in severa
 | Open a chat | Store creation to first published rows fell from 2,015 to 1,603.5 ms in the focused simulator comparison at `db872bb5`. Both test blocks improved. [Hosted run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46960695140) |
 | Tap Send | The immediate-task trial moved the delay past dispatch. Median tap to local-echo publication was 281.5 ms with the existing scheduling and 316 ms with the trial. The branch restored the existing scheduling and kept the rapid-send regression. [Scheduling comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
 | Prepare the live Home roster and Store room choices | Local processing at `1fa5a8f9` was 2.03× faster for 40 rooms and two bots, 6.07× for 4,000 rooms and 20 bots, and 21.13× at the 100-bot catalog limit. [Fixture sizes and scope](#live-home-roster-and-store-room-selection) |
-| Display long histories and photos | Local peak footprint during 10,000-row projection fell from 82.14 to 25.59 MiB. The complete photo-memory observations from a separate simulator run fell from 147,260 to 143,581 kB. [Projection memory](#peak-memory-during-timeline-replacement) · [Simulator results](#recovered-hosted-measurements-from-the-timed-out-comparison) |
+| Display long histories and photos | At `70ef4b3a`, projecting 10,000 messages was 3.43× faster than the original baseline and peak process footprint during replacement fell from 82.08 to 25.53 MiB. A separate simulator comparison measured photo memory at 147,260 and 143,581 kB. [Integrated timeline measurements](#integrated-timeline-measurements) · [Photo measurements](#recovered-hosted-measurements-from-the-timed-out-comparison) |
 | Keep the reading position while scrolling | In a stable 2,200-row transcript, locating the reading anchor across 120 nearby offsets took 14.44 ms on the parent and 0.13 ms on the branch. This isolates CPU spent finding the row. [Scroll-anchor workload](#finding-the-reading-position-while-scrolling) |
 | Package the app | The unsigned arm64 archive at `4def383e` measured 176.07 MiB with the optional Matrix symbol override versus 193.70 MiB for the standard baseline. The earlier standard experiment archive measured 195.46 MiB. [Archive settings and scope](#iphone-archive-size-and-matrix-symbols) |
 | Recover sends and drafts | All 706 hosted app tests at `a3a87c9e` passed. The suite verified retry after a lost acknowledgment, queue restoration from encrypted SQLite, rapid-send order after leaving a chat, and draft recovery across thread closure and account retirement. [Verified app suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46981741244) |
@@ -476,6 +476,8 @@ The assistant chat used to read the draft length, row count and typing state whe
 
 A native macOS SwiftUI hosting fixture exercised the production stage and lane view code with stand-ins for the store, art, animation driver and button. After initial display it applied 12 draft-length changes, a same-length replacement, two appended rows and two typing-state changes. Across absent, hidden, unavailable-art and visible cases, composer-area body evaluations fell from 17 to zero and companion-reader lookups fell from 16 to zero. Both versions delivered all 14 expected activity signals and the same idle/working/idle transitions to the visible companion. A second sequence hid and restored the companion during editing, and both versions delivered the same 15 total activity signals and five work states. These are dependency and behavior measurements. The fixture does not measure end-to-end iPhone keystroke latency.
 
+All six [hosted companion UI tests](https://github.com/atum-platform/atum-mobile-client/actions/runs/46987086928) passed at `db5f9704`. They verified hiding and restoring the companion, waiting for its assets, placement beside the composer, and access to the newest message and Send control above the keyboard.
+
 ### Same-simulator layout comparison
 
 The paired benchmark accepts `compare_layout=true` with a `chat_baseline` and UI test products. After the timing blocks it installs each revision separately on the same simulator and runs the same Vietnamese, standard-text-size fixtures. It records 22 accessibility frames across Home, a folded chat and a chat with a draft and the keyboard visible. The comparison checks each element's x and y position, width and height in points. A difference greater than one point fails the check. The tolerance matches the existing folded-message placement test. These checks cover geometry at the sampled states. Colors, pixels and other screens require separate evidence.
@@ -483,3 +485,18 @@ The paired benchmark accepts `compare_layout=true` with a `chat_baseline` and UI
 ### Source footprint at the companion revision
 
 Between `c38ef94f` and `db5f9704`, Git reports 456 added and 498 removed lines of Swift under `ios/App` (42 fewer). Shared Swift sources under `ios/Sources` gained 303 lines and lost 155 (148 more), including compiled localization support and session reliability work. Together these two source directories grew by 106 lines. The component CPU, memory and archive measurements above quantify the runtime and packaging changes separately.
+
+### Integrated timeline measurements
+
+The original `c38ef94f` and assembled `70ef4b3a` sources were rebuilt on one Apple Silicon Mac with Swift 6.4.2, whole-module optimization and the same checked-in ChatBench driver. All 1,800 timeline parity records matched byte for byte. The timing runs used six alternating process pairs. Each process reported the median of nine timed operations after warm-up. All 30 timing workloads produced matching checksums and favored the candidate in every pair.
+
+| Workload | Baseline median | Branch median | Median paired speedup |
+| --- | ---: | ---: | ---: |
+| Group 10,000 messages | 30.846 ms | 2.323 ms | 12.95× |
+| Project 200 messages | 0.825 ms | 0.352 ms | 2.36× |
+| Project 10,000 messages | 59.876 ms | 17.551 ms | 3.43× |
+| Project a send and its acceptance in a 40-message chat | 0.377 ms | 0.162 ms | 2.32× |
+| Project a send and its acceptance in a 10,000-message chat | 124.417 ms | 36.976 ms | 3.37× |
+| Extract shared links from 200 messages, one in ten containing a link | 3.507 ms | 0.122 ms | 29.07× |
+
+Separate fresh processes held a previous snapshot during eight replacements. Median peak footprint fell from 4.27 to 2.57 MiB at 200 messages, 20.16 to 8.34 MiB at 2,200, and 82.08 to 25.53 MiB at 10,000. These figures cover projection and the benchmark process. The hosted comparisons measure interactive iPhone behavior separately.
