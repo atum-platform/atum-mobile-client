@@ -479,18 +479,4 @@ public final class PhoneModelPickerWorkSelection {
         }
         state.planMachines = machines
     }
-
-    /// Reads the saved plan's Mac facts (names, awake) once that plan ranks
-    /// two or more Macs: the only case the "Runs on" section is drawn.
-    private func refreshMachines(within budget: PhoneModelPickerRead, isCurrent: @escaping NativeDispatchGate) async {
-        guard let readMachines, isCurrent(), !Task.isCancelled else { return }
-        guard let plan = state.readySnapshot?.selection?.plan,
-              (state.planEligibility?.plans.first { $0.plan == plan.rawValue }?.machines?.count ?? 0) >= 2 else {
-            state.planMachines = nil
-            return
-        }
-        let answer = await budget.withinSource { try? await readMachines(plan, isCurrent) } ?? nil
-        guard isCurrent(), !Task.isCancelled else { return }
-        state.planMachines = answer
-    }
 }

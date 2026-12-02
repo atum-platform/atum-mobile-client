@@ -156,3 +156,5 @@ The public workflow's Python checks, offline export and copy inventory verificat
 ## Team Space and Board integration
 
 Merged the prepared Board head `a9ed686c`, which incorporates Team Space wave 1. The copy inventory keeps all three features' pending registrations and guarded table readers. Chat combines group-DM conversion and served-marker place updates with R19's presentation and dispatch behavior.
+
+The isolated Swift compile caught the obsolete single-plan facts loader that Git had kept alongside the shared loader. Removed it so the picker has one loader and one facts representation.
