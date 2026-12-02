@@ -467,3 +467,11 @@ The following times are medians of ten alternating batches in an optimized, whol
 | 10,000 | 69.238 → 0.450 ms | 70.076 → 47.229 ms |
 
 These timings measure anchor selection, excluding SwiftUI layout, drawing and display frame pacing.
+
+The [hosted transcript UI tests at `8703a10b`](https://github.com/atum-platform/atum-mobile-client/actions/runs/46983662135) passed all three cases. They covered opening a folded answer in place, expanding an answer after streaming finished, and dismissing the keyboard while preserving the draft and bottom-following state.
+
+### Companion activity during composer edits
+
+The assistant chat used to read the draft length, row count and typing state when constructing its companion stage. These reads made edits invalidate the surrounding composer area even when no companion could appear. The visible companion lane now reads those inputs where it updates its driver. Hidden and unavailable companions also skip the stage's request for animation tuning.
+
+A native macOS SwiftUI hosting fixture exercised the production stage and lane view code with stand-ins for the store, art, animation driver and button. After initial display it applied 12 draft-length changes, a same-length replacement, two appended rows and two typing-state changes. Across absent, hidden, unavailable-art and visible cases, composer-area body evaluations fell from 17 to zero and companion-reader lookups fell from 16 to zero. Both versions delivered all 14 expected activity signals and the same idle/working/idle transitions to the visible companion. A second sequence hid and restored the companion during editing, and both versions delivered the same 15 total activity signals and five work states. These are dependency and behavior measurements. The fixture does not measure end-to-end iPhone keystroke latency.
