@@ -1,42 +1,61 @@
-"""Print aggregate timings, without publishing probe identifiers or app data."""
+"""Summarize both measurement blocks. Never print probe IDs or message data."""
 import json
 import statistics
 import sys
 from pathlib import Path
 
-variant, metrics_path, cache_path = sys.argv[1:]
-observed = set()
-for test in json.loads(Path(metrics_path).read_text()):
-    for run in test["testRuns"]:
-        for metric in run["metrics"]:
-            values = metric["measurements"]
-            if values:
-                observed.add(test["testIdentifier"])
-                print(variant, test["testIdentifier"], metric["displayName"], statistics.median(values),
-                      metric["unitOfMeasurement"], f"n={len(values)}")
 
-for required in ("testRosterLaunch", "testTranscriptScroll"):
-    if not any(required in name for name in observed):
-        raise SystemExit(f"{variant}: no XCTest metric recorded for {required}")
-
-pairs = {"chat.first_snapshot": "chat.open", "send.row": "send.tap"}
-starts = {}
-samples = {key: [] for key in pairs}
-for name in ("atum-probe.1.jsonl", "atum-probe.jsonl"):
-    path = Path(cache_path, name)
-    if not path.exists():
-        continue
-    for line in path.read_text().splitlines():
-        record = json.loads(line)
-        point, identity, ms = record["point"], record.get("id"), record["uptimeMs"]
-        if point in pairs.values():
-            starts[point, identity] = ms
-        elif point in pairs:
-            start = starts.pop((pairs[point], identity), None)
-            if start is not None and ms >= start:
+def probe_durations(folder):
+    pairs = {"chat.first_snapshot": "chat.open", "send.row": "send.tap"}
+    starts = {}
+    samples = {point: [] for point in pairs}
+    for name in ("atum-probe.1.jsonl", "atum-probe.jsonl"):
+        path = folder / name
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines():
+            record = json.loads(line)
+            point, identity, ms = record["point"], record.get("id"), record["uptimeMs"]
+            if point in pairs.values():
+                key = (point, identity)
+                if key in starts:
+                    raise ValueError(f"ambiguous {point} start")
+                starts[key] = ms
+            elif point in pairs:
+                start = starts.pop((pairs[point], identity), None)
+                if start is None or start > ms:
+                    raise ValueError(f"unpaired {point} publication")
                 samples[point].append(ms - start)
+    for point, values in samples.items():
+        if len(values) != 3:
+            raise ValueError(f"expected three {point} samples, got {len(values)}")
+    return {(point, "ms"): values for point, values in samples.items()}
 
-for point, values in samples.items():
-    if len(values) < 5:
-        raise SystemExit(f"{variant}: expected at least five paired {point} samples, got {len(values)}")
-    print(variant, point, statistics.median(values), "ms", f"n={len(values)}")
+
+def measurements(folder):
+    samples = probe_durations(folder)
+    tests = set()
+    for test in json.loads((folder / "metrics.json").read_text()):
+        for run in test["testRuns"]:
+            for metric in run["metrics"]:
+                values = metric["measurements"]
+                if values:
+                    name = test["testIdentifier"]
+                    tests.add(name)
+                    key = (f'{name} {metric["displayName"]}', metric["unitOfMeasurement"])
+                    samples.setdefault(key, []).extend(values)
+    for required in ("testRosterLaunch", "testTranscriptScroll", "testPhotoViewerZoom"):
+        if not any(required in name for name in tests):
+            raise ValueError(f"no XCTest metric recorded for {required}")
+    return samples
+
+
+if __name__ == "__main__":
+    variant, early, late = sys.argv[1:]
+    first, second = measurements(Path(early)), measurements(Path(late))
+    if first.keys() != second.keys():
+        raise SystemExit(f"{variant}: the two blocks reported different metrics")
+    for (name, unit), a in first.items():
+        b = second[name, unit]
+        print(variant, name, statistics.median(a + b), unit, f"n={len(a) + len(b)}",
+              "block medians", statistics.median(a), statistics.median(b))

@@ -79,7 +79,7 @@ The [paired run](https://github.com/atum-platform/atum-mobile-client/actions/run
 | Roster launch to responsive first frame | 4.614 s | 5.043 s |
 | Scroll drag and deceleration duration | 2.645 s | 2.656 s |
 
-The app tests verified that the chat and sent message were accessible. Store and send probes measure publication. Responsive launch was 429 ms slower at the median, with overlapping ranges (base 3.984–5.864 s, candidate 4.829–6.526 s). Scroll duration differed by 11 ms. The hosted XCTest metric returned duration only, so no conclusion about dropped frames follows from it. A repeat on the [catalog-sharing revision](https://github.com/atum-platform/atum-mobile-client/actions/runs/46823532293) is pending.
+The app tests verified that the chat and sent message were accessible. Store and send probes measure publication. Responsive launch was 429 ms slower at the median, with overlapping ranges (base 3.984–5.864 s, candidate 4.829–6.526 s). Scroll duration differed by 11 ms. The hosted XCTest metric returned duration only, so no conclusion about dropped frames follows from it. The repeat on the catalog-sharing revision is reported below.
 
 The [public checks](https://github.com/atum-platform/atum-mobile-client/actions/runs/46818201213) passed for the first implementation, including 693 app tests and an unsigned device Release build. The [focused UI run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46818506796) passed four first-paint and nine media/bot tests. The [subsequent focused build](https://github.com/atum-platform/atum-mobile-client/actions/runs/46820426602) passed 112 app tests against `092cb906`, including replacement of a bot link without changing its visible words.
 
@@ -102,3 +102,16 @@ The same eclipse appears on Home, in the account and sign-in flow, and on assist
 The asset compiled with both the macOS and iPhone Simulator asset compilers. Local SwiftUI pixel comparisons covered 16, 32, 44 and 76 points at 1×, 2× and 3×. Across those twelve renders, the largest channel difference was 1 on a 0–255 scale; the geometry and canvas dimensions matched. One hundred 32-point redraws at 3× took a median 20.98 ms with the parser and 13.86 ms with the native asset (optimized macOS build, nine paired trials after warm-up). This measures drawing work, not overall launch duration.
 
 The hosted lane now accepts an optional `profile_chat` flag. After building, it samples the scripted roster and chat processes on a disposable simulator using macOS `sample`, reporting the largest inclusive stack counts for application symbols. Profiling is independent of the paired timing measurements and uses the existing Debug fixtures.
+
+### Catalog-sharing revision on the simulator
+
+The [second paired run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46823532293) compared base `c38ef94f` and `330eea20` on one hosted simulator, with five samples per revision. These results cover the catalog-sharing and formatting changes. They predate the media adapter cleanup and compiled eclipse asset.
+
+| Measurement | Base | Candidate |
+| --- | ---: | ---: |
+| Store creation to first published chat snapshot | 2,499 ms | 2,223 ms |
+| Send handling to local-echo publication | 229 ms | 339 ms |
+| Roster launch to responsive first frame | 4.586 s | 5.524 s |
+| Scroll drag and deceleration duration | 2.652 s | 2.626 s |
+
+Both paired runs found a shorter first-snapshot interval and a longer responsive launch. Send latency changed direction between runs. A lower cost for catalog setup in isolation did not translate into a demonstrated launch improvement. Both runs built and tested the base first. For subsequent comparisons the driver builds both products first, then alternates the order over two blocks (base/candidate, candidate/base). It reports pooled medians and both block medians. Three observations per block give six per revision. Ambiguous probe pairs fail explicitly. The XCTest driver also requests application hitch metrics for transcript scrolling and photo viewer zoom, and a memory metric for the viewer. Those additional metrics have been type-checked against the iOS Simulator SDK; measured values still require a hosted run.

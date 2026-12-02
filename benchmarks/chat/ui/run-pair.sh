@@ -28,23 +28,33 @@ for variant in baseline candidate; do
   xcodebuild "${args[@]}" build-for-testing > "$root/build-$variant.log" || {
     tail -100 "$root/build-$variant.log"; exit 1;
   }
-  # Avoid inherited preferences, on-disk caches or logs from the other build.
-  xcrun simctl uninstall "$udid" com.atum.mobile 2>/dev/null || true
-  xcrun simctl install "$udid" "$root/dd-$variant/Build/Products/Debug-iphonesimulator/AtumMobile.app"
-  # Prime the simulator's process/automation caches equally. Performance tests launch afresh.
-  xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster
-  xcrun simctl terminate "$udid" com.atum.mobile
-  # Collect only this scenario's probe log; the scroll test opens a different chat.
-  testing=(-parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1)
-  xcodebuild "${args[@]}" "${testing[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend test-without-building
-  container=$(xcrun simctl get_app_container "$udid" com.atum.mobile data)
-  mkdir -p "$root/probes-$variant"
-  cp "$container"/Library/Caches/atum-probe*.jsonl "$root/probes-$variant/"
-  result="$root/$variant.xcresult"
-  xcodebuild "${args[@]}" "${testing[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench \
-    -skip-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend -resultBundlePath "$result" test-without-building
-  xcrun xcresulttool get test-results metrics --path "$result" > "$root/$variant-metrics.json"
-  python3 benchmarks/chat/ui/report.py "$variant" "$root/$variant-metrics.json" "$root/probes-$variant" | tee -a "$GITHUB_STEP_SUMMARY"
-  # Keep result bundles and summaries. Drop this disposable build before the next revision.
-  python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$root/dd-$variant"
+  # test-without-building needs only the products; free object files before building the other revision.
+  python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$root/dd-$variant/Build/Intermediates.noindex"
+done
+
+# Both products are ready before timing starts. Each build runs once early and once late.
+for round in 1 2; do
+  if [[ "$round" == 1 ]]; then order=(baseline candidate); else order=(candidate baseline); fi
+  for variant in "${order[@]}"; do
+    products="$root/dd-$variant/Build/Products"
+    specifications=("$products"/*.xctestrun)
+    [[ ${#specifications[@]} == 1 && -f "${specifications[0]}" ]]
+    args=(-xctestrun "${specifications[0]}" -destination "$IOS_DESTINATION" -destination-timeout 60
+          -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1)
+    dir="$root/results-$variant-$round"
+    mkdir -p "$dir"
+    xcrun simctl uninstall "$udid" com.atum.mobile 2>/dev/null || true
+    xcrun simctl install "$udid" "$products/Debug-iphonesimulator/AtumMobile.app"
+    xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster
+    xcrun simctl terminate "$udid" com.atum.mobile
+    xcodebuild "${args[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend test-without-building
+    container=$(xcrun simctl get_app_container "$udid" com.atum.mobile data)
+    cp "$container"/Library/Caches/atum-probe*.jsonl "$dir/"
+    xcodebuild "${args[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench \
+      -skip-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend -resultBundlePath "$dir/metrics.xcresult" test-without-building
+    xcrun xcresulttool get test-results metrics --path "$dir/metrics.xcresult" > "$dir/metrics.json"
+  done
+done
+for variant in baseline candidate; do
+  python3 benchmarks/chat/ui/report.py "$variant" "$root/results-$variant-1" "$root/results-$variant-2" | tee -a "$GITHUB_STEP_SUMMARY"
 done
