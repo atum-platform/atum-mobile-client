@@ -1,6 +1,11 @@
 import AtumChat
 import Foundation
 
+if CommandLine.arguments.dropFirst().elementsEqual(["--projection-parity"]) {
+    printProjectionParity()
+    exit(0)
+}
+
 /// Fixtures are prepared outside the timer. The checksum keeps results observable.
 func measure(_ label: String, _ operation: () -> Int) {
     let warmup = operation()
