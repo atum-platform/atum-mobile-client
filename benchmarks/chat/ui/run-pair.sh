@@ -36,9 +36,7 @@ for variant in baseline candidate; do
   python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$root/dd-$variant/Build/Intermediates.noindex"
 done
 
-if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then
-  swiftc -O -parse-as-library benchmarks/chat/ui/roster-ready.swift -o "$root/roster-ready"
-fi
+swiftc -O -parse-as-library benchmarks/chat/ui/roster-ready.swift -o "$root/roster-ready"
 
 # Both products are ready before timing starts. Each build runs once early and once late.
 for round in 1 2; do
@@ -47,27 +45,23 @@ for round in 1 2; do
     products="$root/dd-$variant/Build/Products"
     xcrun simctl uninstall "$udid" com.atum.mobile 2>/dev/null || true
     xcrun simctl install "$udid" "$products/Debug-iphonesimulator/AtumMobile.app"
-    if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then
-      container=$(xcrun simctl get_app_container "$udid" com.atum.mobile data)
-      for sample in 0 1 2 3; do
-        launch=$(xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster \
-          -AppleLanguages '(vi)' -AppleLocale vi_VN -UIPreferredContentSizeCategoryName UICTContentSizeCategoryL)
-        ms=$("$root/roster-ready" "${launch##*: }" "$container/Library/Caches/atum-probe.jsonl")
-        xcrun simctl terminate "$udid" com.atum.mobile
-        if (( sample > 0 )); then
-          echo "$variant block $round sample $sample process-to-ready-roster $ms ms" | tee -a "$GITHUB_STEP_SUMMARY"
-        fi
-      done
-      continue
-    fi
+    container=$(xcrun simctl get_app_container "$udid" com.atum.mobile data)
+    for sample in 0 1 2 3; do
+      launch=$(xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster \
+        -AppleLanguages '(vi)' -AppleLocale vi_VN -UIPreferredContentSizeCategoryName UICTContentSizeCategoryL)
+      ms=$("$root/roster-ready" "${launch##*: }" "$container/Library/Caches/atum-probe.jsonl")
+      xcrun simctl terminate "$udid" com.atum.mobile
+      if (( sample > 0 )); then
+        echo "$variant block $round sample $sample process-to-ready-roster $ms ms" | tee -a "$GITHUB_STEP_SUMMARY"
+      fi
+    done
+    if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then continue; fi
     specifications=("$products"/*.xctestrun)
     [[ ${#specifications[@]} == 1 && -f "${specifications[0]}" ]]
     args=(-xctestrun "${specifications[0]}" -destination "$IOS_DESTINATION" -destination-timeout 60
           -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1)
     dir="$root/results-$variant-$round"
     mkdir -p "$dir"
-    xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster
-    xcrun simctl terminate "$udid" com.atum.mobile
     xcodebuild "${args[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend test-without-building
     container=$(xcrun simctl get_app_container "$udid" com.atum.mobile data)
     cp "$container"/Library/Caches/atum-probe*.jsonl "$dir/"

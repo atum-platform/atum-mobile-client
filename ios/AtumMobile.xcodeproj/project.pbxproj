@@ -442,6 +442,9 @@
 		6CF0BB82312AF221D23C9107 /* VoiceAudio-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A691D15B610BBFA9B77D1784 /* VoiceAudio-LICENSE.txt */; };
 		DFB4F03884B43AE06C958A1F /* VoiceNoteMatrix.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66DE130D24CF587D2132FE38 /* VoiceNoteMatrix.swift */; };
 		F5BBF0A84D748973E5886528 /* VoiceNoteMatrixTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1244C5CCEBFFE38E4501D086 /* VoiceNoteMatrixTests.swift */; };
+		1A62BF5AC95468664CE70AE0 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 11375EEAB95FE5A3FDB2E73B /* Localizable.xcstrings */; };
+		3BB011A472A2FFF182125081 /* AtumCopyTables.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 5342C604F020B7A2F82EABF7 /* AtumCopyTables.bundle */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E6498F497AEAA5FD14E56FE8 /* AtumCompiledCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C0ADED08FE12D209ABBF875 /* AtumCompiledCopyTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -472,6 +475,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 77645F2D37E62B7D0BD4B290;
 			remoteInfo = AtumShare;
+		};
+		6E10AB9842DF25B38E57F8C1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E2DA5981BE16866407F4E52A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8B5B4AACC84C41971F9966DF;
+			remoteInfo = AtumCopyTables;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -897,6 +907,9 @@
 		A691D15B610BBFA9B77D1784 /* VoiceAudio-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "VoiceAudio-LICENSE.txt"; sourceTree = "<group>"; };
 		66DE130D24CF587D2132FE38 /* VoiceNoteMatrix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteMatrix.swift; sourceTree = "<group>"; };
 		1244C5CCEBFFE38E4501D086 /* VoiceNoteMatrixTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteMatrixTests.swift; sourceTree = "<group>"; };
+		11375EEAB95FE5A3FDB2E73B /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		5342C604F020B7A2F82EABF7 /* AtumCopyTables.bundle */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AtumCopyTables.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+		9C0ADED08FE12D209ABBF875 /* AtumCompiledCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AtumCompiledCopyTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -977,6 +990,7 @@
 		024A806B413742CED1546150 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				5342C604F020B7A2F82EABF7 /* AtumCopyTables.bundle */,
 				FBAD718C3EFE96CCF863BF82 /* AtumShare.appex */,
 				BE819985B47DAAA1BD112438 /* AtumShareTests.xctest */,
 				83512ADC6230E271BAEB51D0 /* AtumMobile.app */,
@@ -1290,6 +1304,7 @@
 		6D4B6DCF77FFBDC9F748D8BC /* AppTests */ = {
 			isa = PBXGroup;
 			children = (
+				9C0ADED08FE12D209ABBF875 /* AtumCompiledCopyTests.swift */,
 				960C012E279790C8657A67FD /* AccountAssistantRosterTests.swift */,
 				C1F8F7B7C5CB4FF672CB631D /* AccountConnectionsStateTests.swift */,
 				5E9729D8BA12C9642980EDCB /* AccountDevicesTests.swift */,
@@ -1678,6 +1693,7 @@
 		093BA29232F4A722AE32A85C /* AtumDesign */ = {
 			isa = PBXGroup;
 			children = (
+				11375EEAB95FE5A3FDB2E73B /* Localizable.xcstrings */,
 				8F31FAF4E8281E3D2D44DA6C /* atum-kit-tokens.json */,
 			);
 			name = AtumDesign;
@@ -1810,6 +1826,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				A34EA90623DB044061C2E51C /* PBXTargetDependency */,
 				0FB4D23C62447C07CF908201 /* PBXTargetDependency */,
 				60B4CBF52C079BE71773D1A4 /* PBXTargetDependency */,
 			);
@@ -1893,6 +1910,23 @@
 			productReference = FBAD718C3EFE96CCF863BF82 /* AtumShare.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		8B5B4AACC84C41971F9966DF /* AtumCopyTables */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 180A69D2C181019D5F0C8C1E /* Build configuration list for PBXNativeTarget "AtumCopyTables" */;
+			buildPhases = (
+				3DA46195D1700F30AA7C36D9 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AtumCopyTables;
+			packageProductDependencies = (
+			);
+			productName = AtumCopyTables;
+			productReference = 5342C604F020B7A2F82EABF7 /* AtumCopyTables.bundle */;
+			productType = "com.apple.product-type.bundle";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1902,6 +1936,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
+					8B5B4AACC84C41971F9966DF = {
+						DevelopmentTeam = 7D5FC62RXD;
+					};
 					77645F2D37E62B7D0BD4B290 = {
 						DevelopmentTeam = 7D5FC62RXD;
 						ProvisioningStyle = Automatic;
@@ -1957,6 +1994,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				8B5B4AACC84C41971F9966DF /* AtumCopyTables */,
 				77645F2D37E62B7D0BD4B290 /* AtumShare */,
 				4718A379CF5E881829AD03EB /* AtumShareTests */,
 				7A7E445DC742345241BEAF1D /* AtumMobile */,
@@ -1973,6 +2011,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3BB011A472A2FFF182125081 /* AtumCopyTables.bundle in Resources */,
 				D945F41002F020C8DD7F1D54 /* Assets.xcassets in Resources */,
 				AB04F912D2B46AC1968F4354 /* ConcurrencyExtras-LICENSE.txt in Resources */,
 				2EA8CF5CF7C6C781F05BFD33 /* Hermes-Agent-MIT.txt in Resources */,
@@ -2042,6 +2081,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		3DA46195D1700F30AA7C36D9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A62BF5AC95468664CE70AE0 /* Localizable.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -2049,6 +2096,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E6498F497AEAA5FD14E56FE8 /* AtumCompiledCopyTests.swift in Sources */,
 				DF761982CECDF074268BF5A7 /* AccountAssistantRosterTests.swift in Sources */,
 				2007FC449E0AFE362CD18253 /* AccountConnectionsStateTests.swift in Sources */,
 				2D557A723E6DCEBA197D5944 /* AccountDevicesTests.swift in Sources */,
@@ -2489,6 +2537,11 @@
 			target = 77645F2D37E62B7D0BD4B290 /* AtumShare */;
 			targetProxy = 5C0DB62E61AAC43A0549B354 /* PBXContainerItemProxy */;
 		};
+		A34EA90623DB044061C2E51C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 8B5B4AACC84C41971F9966DF /* AtumCopyTables */;
+			targetProxy = 6E10AB9842DF25B38E57F8C1 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -2891,6 +2944,40 @@
 			};
 			name = Release;
 		};
+		794D85A4ED991A4F099E2F79 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CopyTables/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.atum.mobile.copy-tables";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		94F66C20E7ED0443C8A17BBF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CopyTables/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "com.atum.mobile.copy-tables";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -2962,6 +3049,15 @@
 			buildConfigurations = (
 				7394B54DF9E2E6DDBA345BB6 /* Debug */,
 				68FD938B0EA8FC2F22962819 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		180A69D2C181019D5F0C8C1E /* Build configuration list for PBXNativeTarget "AtumCopyTables" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				94F66C20E7ED0443C8A17BBF /* Debug */,
+				794D85A4ED991A4F099E2F79 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

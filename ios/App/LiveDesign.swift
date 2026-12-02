@@ -25,11 +25,18 @@ final class LiveDesign {
     let locale: String
 
     init() throws {
-        copy = try AtumCopy()
+        let languages = Set(try AtumDesign.manifest().locales)
+        let language = Self.selectedLocale(from: languages)
+        locale = language
+        // The canonical source remains available to older or incomplete build products.
+        let compiled = Bundle.main.url(forResource: "AtumCopyTables", withExtension: "bundle").flatMap { tables in
+            try? AtumCopy(compiledTablesAt: tables, contractData: AtumDesign.data(for: "copy-contract.json"),
+                          locales: languages, primaryLocale: language)
+        }
+        copy = try compiled ?? AtumCopy()
         kit = try AtumKit.vendored()
         let decoder = JSONDecoder()
         palette = try decoder.decode(Palette.self, from: AtumDesign.data(for: "phone-design.json"))
-        locale = Self.selectedLocale(from: copy.locales)
         PeopleNameWords.configure(unnamed: text("src.matrix.conversation-copy.copies.unnamed"),
                                   untitledChat: text("desktop.atum.roster.untitledChat"))
     }

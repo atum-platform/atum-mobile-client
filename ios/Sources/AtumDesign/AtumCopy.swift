@@ -40,7 +40,32 @@ public struct AtumCopy {
         let arrayLengths: [String: [String: Int]]
     }
 
-    private let catalog: Catalog
+    private enum Tables {
+        case source(Catalog)
+        case compiled(NativeTables)
+    }
+
+    private struct NativeTables {
+        let languages: [String: Bundle]
+        let primaryLocale: String
+        let primaryStrings: [String: String]
+
+        func string(_ key: String, locale: String) -> String? {
+            if locale == primaryLocale { return primaryStrings[key] }
+            guard let bundle = languages[locale] else { return nil }
+            return Self.lookup(key, in: bundle)
+        }
+
+        static func lookup(_ key: String, in bundle: Bundle) -> String? {
+            let missing = "__atum_missing_localization__"
+            let value = bundle.localizedString(forKey: key, value: missing, table: "Localizable")
+            guard value == missing else { return value }
+            // A translation is allowed to equal the missing-value marker.
+            return bundle.localizedString(forKey: key, value: missing + "?", table: "Localizable") == value ? value : nil
+        }
+    }
+
+    private let tables: Tables
     private let contract: Contract
     public let locales: Set<String>
 
@@ -51,16 +76,58 @@ public struct AtumCopy {
     }
 
     public init(catalogData: Data, contractData: Data, locales: Set<String>) throws {
-        let decoder = JSONDecoder()
-        catalog = try decoder.decode(Catalog.self, from: catalogData)
-        contract = try decoder.decode(Contract.self, from: contractData)
-        guard contract.schemaVersion == AtumDesign.supportedSchemaVersion else {
-            throw AtumDesign.ResourceError.unsupportedSchema(contract.schemaVersion)
-        }
+        let catalog = try JSONDecoder().decode(Catalog.self, from: catalogData)
+        tables = .source(catalog)
+        contract = try Self.decodeContract(contractData)
         self.locales = locales
     }
 
-    public func contains(_ key: String) -> Bool { catalog.strings[key] != nil }
+    /// Load Xcode's compiled tables for a pinned export. Keep the current language's literal
+    /// strings ready; Foundation resolves plurals and every other supported language on demand.
+    public init(compiledTablesAt directory: URL, contractData: Data, locales: Set<String>,
+                primaryLocale: String) throws {
+        let languages = try Dictionary(uniqueKeysWithValues: locales.map { locale in
+            guard !locale.isEmpty, !locale.contains("/"), !locale.contains("\\"),
+                  let bundle = Bundle(url: directory.appendingPathComponent(locale + ".lproj")) else {
+                throw CopyError.unsupportedLocale(locale)
+            }
+            return (locale, bundle)
+        })
+        guard let primary = languages[primaryLocale] else { throw CopyError.unsupportedLocale(primaryLocale) }
+        guard let file = primary.url(forResource: "Localizable", withExtension: "strings") else {
+            throw AtumDesign.ResourceError.missingResource("Localizable.strings")
+        }
+        contract = try Self.decodeContract(contractData)
+        var values = try PropertyListDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        // Keep the system's localized format strings, including their plural metadata.
+        if let rules = primary.url(forResource: "Localizable", withExtension: "stringsdict") {
+            guard let entries = try PropertyListSerialization.propertyList(from: Data(contentsOf: rules),
+                                                                          format: nil) as? [String: Any] else {
+                throw CopyError.invalidFormat("Localizable.stringsdict")
+            }
+            for key in entries.keys {
+                guard let format = NativeTables.lookup(key, in: primary) else { throw CopyError.missingKey(key) }
+                values[key] = format
+            }
+        }
+        tables = .compiled(NativeTables(languages: languages, primaryLocale: primaryLocale, primaryStrings: values))
+        self.locales = locales
+    }
+
+    private static func decodeContract(_ data: Data) throws -> Contract {
+        let contract = try JSONDecoder().decode(Contract.self, from: data)
+        guard contract.schemaVersion == AtumDesign.supportedSchemaVersion else {
+            throw AtumDesign.ResourceError.unsupportedSchema(contract.schemaVersion)
+        }
+        return contract
+    }
+
+    public func contains(_ key: String) -> Bool {
+        switch tables {
+        case let .source(catalog): catalog.strings[key] != nil
+        case let .compiled(native): native.string(key, locale: native.primaryLocale) != nil
+        }
+    }
 
     /// The argument kinds (`"string"` or `"number"`) the export declares for a
     /// key, in order, or nil when the key has no contract entry.
@@ -68,7 +135,7 @@ public struct AtumCopy {
 
     public func text(_ key: String, locale: String, arguments: [Argument] = []) throws -> String {
         guard locales.contains(locale) else { throw CopyError.unsupportedLocale(locale) }
-        guard catalog.strings[key] != nil, let parameters = contract.parameters[key] else {
+        guard contains(key), let parameters = contract.parameters[key] else {
             throw CopyError.missingKey(key)
         }
         guard parameters.count == arguments.count else { throw CopyError.invalidArguments(key) }
@@ -93,28 +160,45 @@ public struct AtumCopy {
                 }
             }
         }
-        guard let localization = catalog.strings[selected]?.localizations[locale] else {
-            throw CopyError.missingKey(selected)
-        }
-        // Plain source strings are literal, even when they contain '%' or '%@'.
-        // A choice argument is in the key, not the text, so a key whose only
-        // arguments are choices is plain too.
-        guard parameters.contains(where: { $0.kind != "choice" }) else { return localization.stringUnit.value }
-        var format = localization.stringUnit.value
-        for (name, substitution) in localization.substitutions ?? [:] {
-            guard arguments.indices.contains(substitution.argNum - 1),
-                  case let .number(count) = arguments[substitution.argNum - 1] else {
-                throw CopyError.invalidArguments(key)
+        let literal = parameters.allSatisfy { $0.kind == "choice" }
+        var format: String
+        var formatLocale: Locale?
+        switch tables {
+        case let .compiled(native):
+            guard let value = native.string(selected, locale: locale) else { throw CopyError.missingKey(selected) }
+            if literal { return value }
+            format = value
+            // English CLDR treats -1 as singular. Desktop uses "one" only for positive 1.
+            // The pinned plural keys each have a single numeric selector. The root locale
+            // selects "other" here while the format string stays in the requested language.
+            if locale == "en", arguments.contains(.number(-1)),
+               parameters.filter({ $0.kind == "number" }).count == 1 {
+                formatLocale = Locale(identifier: "und")
             }
-            // The producer emits one/other only and explicit exact-value branches.
-            // CLDR ja/zh/vi have no 'one'; exact branches preserve source count=1.
-            let category = count == 1 && locale == "en" ? "one" : "other"
-            guard let variation = substitution.variations.plural[category] else {
-                throw CopyError.invalidFormat(key)
+        case let .source(catalog):
+            guard let localization = catalog.strings[selected]?.localizations[locale] else {
+                throw CopyError.missingKey(selected)
             }
-            format = format.replacingOccurrences(of: "%#@\(name)@", with: variation.stringUnit.value)
+            // Plain source strings are literal, even when they contain '%' or '%@'.
+            // A choice argument is in the key, not the text, so a key whose only
+            // arguments are choices is plain too.
+            if literal { return localization.stringUnit.value }
+            format = localization.stringUnit.value
+            for (name, substitution) in localization.substitutions ?? [:] {
+                guard arguments.indices.contains(substitution.argNum - 1),
+                      case let .number(count) = arguments[substitution.argNum - 1] else {
+                    throw CopyError.invalidArguments(key)
+                }
+                // The producer emits one/other only and explicit exact-value branches.
+                // CLDR ja/zh/vi have no 'one'; exact branches preserve source count=1.
+                let category = count == 1 && locale == "en" ? "one" : "other"
+                guard let variation = substitution.variations.plural[category] else {
+                    throw CopyError.invalidFormat(key)
+                }
+                format = format.replacingOccurrences(of: "%#@\(name)@", with: variation.stringUnit.value)
+            }
+            guard !format.contains("%#@") else { throw CopyError.invalidFormat(key) }
         }
-        guard !format.contains("%#@") else { throw CopyError.invalidFormat(key) }
         let values: [CVarArg] = arguments.map { argument in
             switch argument {
             case let .text(value): return value as NSString
@@ -122,7 +206,7 @@ public struct AtumCopy {
             }
         }
         // The source interpolates plain numbers; do not add locale grouping.
-        return String(format: format, arguments: values)
+        return String(format: format, locale: formatLocale, arguments: values)
     }
 
     public func arrayLength(_ key: String, locale: String) throws -> Int {
