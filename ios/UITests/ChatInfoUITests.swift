@@ -228,39 +228,44 @@ final class ChatInfoUITests: TranscriptUITestCase {
         let edit = app.buttons.matching(identifier: "assistant.card.about.edit").firstMatch
         for _ in 0..<8 where !(edit.exists && edit.isHittable) { scrollCardList(app, back: true) }
         XCTAssertTrue(edit.waitForExistence(timeout: 3)); edit.tap()
-        let keyboardDone = app.buttons.matching(identifier: "assistant.card.keyboard.done").firstMatch
-        if keyboardDone.waitForExistence(timeout: 3) { keyboardDone.tap() }
-        let hint = element(app, "assistant.card.long-persona")
-        _ = hint.waitForExistence(timeout: 3)
         let editorDone = app.buttons.matching(identifier: "assistant.card.about.done").firstMatch
-        var trace = ["opened: editor \(editorDone.exists), purpose \(element(app, "assistant.card.purpose").exists), "
-                     + "hint \(hint.exists)"]
-        XCTAssertTrue(editorDone.exists, "the About editor did not open on Edit at AX5")
-        // At AX5 the editor is taller than the screen (W4-UI-B; this step
-        // never ran before the crash fix): scroll it by its margin, clear of
-        // its fields, until the hint is whole on screen, down first, then up.
-        // By the sheet's own side margin: x 24 pt is inside the floating
-        // sheet (edge at 16) and clear of its fields; at 8 pt a drag lands on
-        // the dimmed backdrop and dismisses it (run 46781676311). The form
-        // itself is not found by identifier in the tree (runs 46797944886,
-        // 46806272745).
-        let purpose = element(app, "assistant.card.purpose")
-        let whoField = element(app, "assistant.card.personality.field")
-        let hintText = app.staticTexts["Trợ lý có thể chỉ đọc một phần hướng dẫn này."]
-        func dragEditor(up: Bool) {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 24 / app.frame.width, dy: up ? 0.75 : 0.25))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
-                        withVelocity: .slow, thenHoldForDuration: 0.1)
-            trace.append("\(up ? "up" : "down"): editor \(editorDone.exists), purpose "
-                         + (purpose.exists ? "\(purpose.frame)" : "absent")
-                         + ", personality "
-                         + (whoField.exists ? "\(whoField.frame)" : "absent")
-                         + ", hint \(hint.exists ? "\(hint.frame)" : "absent"), hint text \(hintText.exists)")
+        guard editorDone.waitForExistence(timeout: 5) else {
+            XCTFail("the About editor did not open on Edit at AX5: \(boundedHierarchy(app))")
+            return
         }
-        for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: true) }
-        for _ in 0..<5 where editorDone.exists && !(hint.exists && hint.isHittable) { dragEditor(up: false) }
-        XCTAssertTrue(hint.exists && hint.isHittable,
-                      "the length hint is not reachable at AX5: \(trace.joined(separator: " | "))")
+        let purpose = element(app, "assistant.card.purpose")
+        guard purpose.waitForExistence(timeout: 5) else {
+            XCTFail("Edit did not open on the purpose field: \(boundedHierarchy(app))")
+            return
+        }
+        let keyboard = app.keyboards.firstMatch
+        _ = keyboard.waitForExistence(timeout: 5)
+        let hint = element(app, "assistant.card.long-persona")
+        func visibleEditorFrame() -> CGRect {
+            let top = editorDone.frame.maxY
+            let bottom = keyboard.exists ? keyboard.frame.minY : screen.maxY - 34
+            return CGRect(x: screen.minX, y: top, width: screen.width, height: bottom - top)
+        }
+        func hintIsVisible(in frame: CGRect) -> Bool {
+            hint.exists && hint.isHittable && !hint.frame.isEmpty && frame.contains(hint.frame)
+        }
+
+        // Edit focuses the purpose and the AX5 keyboard can appear without
+        // the keyboard toolbar. Start above the keys, in the form gutter
+        // beside the multiline field, so the drag scrolls the outer form.
+        let gutterX = min(12, (purpose.frame.minX - screen.minX) / 2)
+        for _ in 0..<5 {
+            let visible = visibleEditorFrame()
+            if hintIsVisible(in: visible) { break }
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: gutterX, dy: visible.maxY - screen.minY - 24)
+            )
+            start.press(forDuration: 0.05,
+                        thenDragTo: start.withOffset(CGVector(dx: 0, dy: -visible.height / 2)),
+                        withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(hintIsVisible(in: visibleEditorFrame()),
+                      "the length hint is not reachable above the keyboard at AX5: \(boundedHierarchy(app))")
         XCTAssertTrue(app.staticTexts["Trợ lý có thể chỉ đọc một phần hướng dẫn này."].exists)
         keepScreenshot("w4-e4-persona-long-dark-ax5", of: app)
         closeAboutEditor(app)

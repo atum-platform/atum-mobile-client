@@ -50,7 +50,6 @@ env:
     HomeShellUITests/testHomeSearchPeopleAccessibilityAudit
     ChatInfoUITests/testAssistantComposerReasoningLevelSavesTheCurrentModelWithTheChosenLevel
     HomeShellUITests/testHomeSearchChannelsMessagesFilesAccessibilityAudit
-    ChatInfoUITests/testAPersonalityEditKeepsTheOtherDevicesPurposeInDarkAtAX5
 jobs:
   plan:
     runs-on: ubuntu-latest
