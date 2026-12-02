@@ -335,3 +335,11 @@ the process: it timed out at 11 s while the next test, `testSameRoomScopeStop…
 in 2 s. The helper's 5 s `until` deadline is now 30 s; it returns as soon as the
 condition holds, so passing runs are not slower. Verified with `swiftc -parse` only
 (no Xcode on this Mac).
+
+UI shard 1 of the same round (run 46856104402) failed one of 49:
+`AgentDeskBellUITests.swift:73: XCTAssertTrue failed` (the folder `desk.own.folder.reports` did
+not exist 3 s after the desk grew, in the Vietnamese light pass, 317 s into a test on a slow
+hosted simulator; the English passes had passed). The Agent desk is not in this PR's diff
+(the avatar, Home host and Team Space board changes do not touch `AgentDeskPage`). The wait is
+now 10 s, then a scroll to the row, like the controls below it. Verified with `swiftc -parse`
+only (no Xcode on this Mac). Shards 0 and 3 were still running when this was written.
