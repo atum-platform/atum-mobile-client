@@ -2,7 +2,18 @@
 
 The experiment compares `c38ef94f` with changes on `t3/orient-repo-t3-playbook`. It keeps the Matrix SDK responsible for sync, encryption, sends and local search. Local release measurements cover timeline CPU and memory. The hosted comparisons run real iOS screens with scripted room data and exclude live homeserver and network latency.
 
-**Hosted comparison at `9671a062`.** The candidate reached usable roster rows 5% sooner, reached a responsive first frame 12% sooner, and published its first chat snapshot 19% sooner. Send-to-echo increased by 9.5 ms. All 695 app tests passed. The large-history projection used 69% less peak memory locally. A universal 10× speedup and smoother scroll frame pacing remain unproven. [Comparison and tradeoffs](#compiled-catalog-integrated-result)
+## Results by user interaction
+
+Chat opened faster on the simulator. The 10× target has been exceeded in several component workloads. A whole-app 10× improvement, scroll frame pacing on a physical phone and production crash rates remain unverified.
+
+| Interaction or cost | Evidence on the experiment branch |
+| --- | --- |
+| Open a chat | Store creation to first published rows fell from 2,015 to 1,603.5 ms in the focused simulator comparison at `db872bb5`. Both test blocks improved. [Hosted run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46960695140) |
+| Tap Send | Tap to published echo took 289.5 ms on the baseline and 298 ms at `db872bb5`. Results changed direction between blocks. A median 72% of each candidate send elapsed before dispatch. The immediate-task trial at `79bc79ad` targets that interval. [Scheduling comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
+| Prepare the live Home roster and Store room choices | Local processing at `1fa5a8f9` was 2.03× faster for 40 rooms and two bots, 6.07× for 4,000 rooms and 20 bots, and 21.13× at the 100-bot catalog limit. [Fixture sizes and scope](#live-home-roster-and-store-room-selection) |
+| Display long histories and photos | Local peak footprint during 10,000-row projection fell from 82.14 to 25.59 MiB. The complete photo-memory observations from a separate simulator run fell from 147,260 to 143,581 kB. [Projection memory](#peak-memory-during-timeline-replacement) · [Simulator results](#recovered-hosted-measurements-from-the-timed-out-comparison) |
+| Package the app | The unsigned arm64 archive at `4def383e` measured 176.07 MiB with the optional Matrix symbol override versus 193.70 MiB for the standard baseline. The earlier standard experiment archive measured 195.46 MiB. [Archive settings and scope](#iphone-archive-size-and-matrix-symbols) |
+| Recover sends and drafts | All 700 hosted app tests at `17c9b25e` passed, including retry after a lost acknowledgment and queue restoration from encrypted SQLite. Subsequent changes protect refused-send drafts across account changes and thread closure. These have local lifecycle coverage and a separate hosted regression run. [Verified app suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46938042452) · [Draft regression suite](https://github.com/atum-platform/atum-mobile-client/actions/runs/46974839730) |
 
 ## Which layer owns the work?
 
