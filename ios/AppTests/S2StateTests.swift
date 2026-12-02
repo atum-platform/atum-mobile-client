@@ -993,12 +993,21 @@ final class S2StateTests: XCTestCase {
         model.clientProvider = { api }
         var evicted = Set<String>()
         model.onLeft = { evicted = $0 }
+        let personal = "!friends:atum.test"
         await model.refresh()
+        model.reconcileMatrixRooms([roomA, roomB, personal])
+        XCTAssertEqual(model.roomClassification(personal), .personal)
 
         api.list = try companyList([companyB])
         await model.refresh()
+        // Matrix has not processed the leave yet: room A is still in the room list.
+        model.reconcileMatrixRooms([roomA, roomB, personal])
         XCTAssertEqual(evicted, [roomA])
-        XCTAssertEqual(model.roomClassification(roomA), .unknown)
+        XCTAssertEqual(model.roomClassification(personal), .personal, "a personal room is never quarantined")
+        // The removed company's room is quarantined: never Personal, never opened.
+        XCTAssertEqual(model.roomClassification(roomA), .quarantined)
+        XCTAssertTrue(model.isWithheldTeamSpaceRoom(roomA))
+        XCTAssertFalse(model.isWithheldTeamSpaceRoom(roomB), "the other company keeps its room")
         guard case .company = model.roomClassification(roomB) else {
             return XCTFail("retained company B lost its route")
         }

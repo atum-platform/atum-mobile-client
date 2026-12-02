@@ -227,6 +227,29 @@ public struct CompanySearchTarget: Equatable, Sendable {
             return CompanySearchTarget(channelID: entry.channel.id.rawValue, roomID: roomID,
                                        channelName: entry.channel.displayName)
         }
+        return merged(channelRows, conversationRows(conversations))
+    }
+
+    /// Channel admission on (wire 1.4): channel targets are exactly the active
+    /// admissions with a ready room, private channels included. A channel the
+    /// person left or was removed from is not a target, whatever the 1.1 list says.
+    public static func targets(admitted: CompanyAdmittedChannelDirectory?,
+                               conversations: CompanyConversationDirectory?) -> [CompanySearchTarget] {
+        let channelRows: [CompanySearchTarget] = (admitted?.channels ?? []).compactMap { snapshot in
+            guard snapshot.selfAdmission.state == .active, let roomID = snapshot.readyRoomID,
+                  [.active, .archived].contains(snapshot.channel.state) else { return nil }
+            return CompanySearchTarget(channelID: snapshot.channel.id.rawValue, roomID: roomID,
+                                       channelName: snapshot.channel.displayName)
+        }
+        return merged(channelRows, conversationRows(conversations))
+    }
+
+    private static func merged(_ channels: [CompanySearchTarget],
+                               _ conversations: [CompanySearchTarget]) -> [CompanySearchTarget] {
+        (channels + conversations).sorted { $0.channelID < $1.channelID }
+    }
+
+    private static func conversationRows(_ conversations: CompanyConversationDirectory?) -> [CompanySearchTarget] {
         let conversationRows: [CompanySearchTarget] = (conversations?.conversations ?? []).compactMap { item in
             guard item.room.state == "ready", let roomID = item.room.roomId,
                   [.active, .readOnly].contains(item.state) else { return nil }
@@ -239,7 +262,7 @@ public struct CompanySearchTarget: Equatable, Sendable {
                                        channelName: name.isEmpty ? unnamedConversation : name,
                                        isConversation: true)
         }
-        return (channelRows + conversationRows).sorted { $0.channelID < $1.channelID }
+        return conversationRows
     }
 }
 

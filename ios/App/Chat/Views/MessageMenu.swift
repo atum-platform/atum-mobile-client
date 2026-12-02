@@ -62,6 +62,9 @@ final class MessageActionsPresenter {
     /// this root. Set in a Team Space channel or conversation and in an
     /// eligible human group, never inside a thread; nil offers no item.
     var openThread: ((String) -> Void)?
+    /// Team Space (wave 1): Reply opens the thread (Mattermost mobile
+    /// collapsed reply threads) rather than quoting in the channel.
+    var replyOpensThread = false
 
     /// The select-text sheet's link tap: close the sheet, then route.
     func openLinkFromSelectText(_ url: String) {
@@ -188,6 +191,7 @@ private struct MessageMenuModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let items = MessageMenuRules.items(for: row.item, in: kind, threads: presenter.openThread != nil,
+                                           replyOpensThread: presenter.replyOpensThread,
                                            pins: pinMenu?.context, forward: forwardMenu?.context)
         if items.isEmpty {
             content
@@ -308,6 +312,8 @@ enum MessageMenuActions {
         case .react: ChatCopy.text(design, ChatCopy.Key.react)
         case .reply: ChatCopy.text(design, ChatCopy.Key.reply)
         case .replyInThread: design.text("src.matrix.thread-copy.copy.replyInThread")
+        // Team Space: Mattermost mobile's one "Reply", which opens the thread.
+        case .replyThread: ChatCopy.text(design, ChatCopy.Key.reply)
         case .copy: ChatCopy.text(design, ChatCopy.Key.copy)
         case .selectText: ChatCopy.text(design, ChatCopy.Key.selectText)
         case .pin: ChatCopy.text(design, ChatCopy.Key.pin)
@@ -325,6 +331,7 @@ enum MessageMenuActions {
         case .reply: .arrowBackUp
         // The vendored Phosphor subset has no Messages glyph (desktop's thread mark).
         case .replyInThread: .messageCircle
+        case .replyThread: .arrowBackUp
         case .copy: .copy
         case .selectText: .fileText
         case .pin: .pin
@@ -344,7 +351,7 @@ enum MessageMenuActions {
     static func waitsForCover(_ item: MessageMenuItem) -> Bool {
         switch item {
         case .copy, .react, .pin, .unpin: false
-        case .reply, .replyInThread, .selectText, .forward, .edit, .report, .delete: true
+        case .reply, .replyInThread, .replyThread, .selectText, .forward, .edit, .report, .delete: true
         }
     }
 
@@ -361,7 +368,7 @@ enum MessageMenuActions {
                   let eventID = MessageMenuRules.forwardEventID(for: row.item) else { return }
             forward.open(eventID, row, roomTitle)
         case .reply: actions.reply(row.id)
-        case .replyInThread:
+        case .replyInThread, .replyThread:
             if let rootID = MessageMenuRules.threadRootID(for: row.item) { presenter.openThread?(rootID) }
         case .copy: actions.copy(row.id)
         case .pin, .unpin:

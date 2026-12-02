@@ -137,8 +137,11 @@ private final class RoomThreadListListener: ThreadListEntriesListener {
 }
 
 extension LiveMatrixSession {
-    /// The room's threads, newest first, from one page of the server's thread
-    /// list. Nil when the room is not on this session or the server refused.
+    /// The room's threads, newest first. Team Space wave 1: the list catches up
+    /// (Mattermost's Threads screen pages older threads): up to
+    /// `CompanyThreads.catchUpPages` pages of the server's thread list, stopping
+    /// as soon as a page adds nothing. Nil when the room is not on this session
+    /// or the first page was refused; a later page failing keeps what was read.
     func companyThreadRoots(roomID: String, ownUserID: String) async -> [CompanyThreadRoot]? {
         guard (try? runtime.requireCurrent()) != nil, let room = try? room(id: roomID) else { return nil }
         let service = room.threadListService()
@@ -146,6 +149,14 @@ extension LiveMatrixSession {
             try await service.paginate()
         } catch {
             return nil
+        }
+        var count = service.items().count
+        for _ in 1..<CompanyThreads.catchUpPages {
+            guard count < CompanyThreads.roomMaximum, (try? runtime.requireCurrent()) != nil else { break }
+            do { try await service.paginate() } catch { break }
+            let next = service.items().count
+            guard next > count else { break }
+            count = next
         }
         guard (try? runtime.requireCurrent()) != nil else { return nil }
         return service.items().map { Self.threadRoot($0, ownUserID: ownUserID) }
@@ -191,6 +202,24 @@ extension LiveMatrixSession {
             guard let next = current.setting(rootID, followed: followed) else {
                 throw CompanyThreadsMatrixFailure.limit
             }
+            try await self.companyPutThreadAttention(next, roomID: roomID)
+            await CompanyThreadAttentionWrites.shared.remember(key, next)
+        }
+    }
+
+    /// Mattermost auto-follow, persisted: adds every eligible root of one room in
+    /// a single write, decided inside the room's write queue against the latest
+    /// record, so an explicit unfollow made after the read wins. `isEligible` is
+    /// asked again right before the write (the same account and session, the
+    /// room still a current Team Space room).
+    func companyAddAutomaticThreadFollows(roomID: String, rootIDs: [String],
+                                          isEligible: @escaping @MainActor @Sendable () -> Bool) async throws {
+        try runtime.requireCurrent()
+        guard let key = companyThreadAttentionKey(roomID: roomID) else { throw CompanyThreadsMatrixFailure.invalid }
+        try await CompanyThreadAttentionWrites.shared.serialized(key) { @MainActor in
+            let current = await self.companyThreadAttention(roomID: roomID)
+            guard isEligible() else { throw RoomThreadsFailure.unavailable }
+            guard let next = current.addingAutomaticFollows(rootIDs) else { return }
             try await self.companyPutThreadAttention(next, roomID: roomID)
             await CompanyThreadAttentionWrites.shared.remember(key, next)
         }

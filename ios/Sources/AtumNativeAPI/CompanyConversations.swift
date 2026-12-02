@@ -126,7 +126,12 @@ public struct CompanyConversationParticipant: Decodable, Equatable, Sendable {
 }
 
 public struct CompanyConversation: Decodable, Equatable, Sendable {
+    /// The largest set an existing room may have: rooms made before the
+    /// eight-person limit (up to nine) still decode and open.
     public static let maximumParticipants = 9
+    /// A new group DM has three to eight people including its initiator
+    /// (team-space-authority v1, Mattermost `ChannelGroupMaxUsers`).
+    public static let newGroupMaximumParticipants = 8
 
     public let id: NativeID
     public let companyId: NativeID
@@ -181,6 +186,10 @@ public struct CompanyConversationDirectory: Decodable, Equatable, Sendable {
     public static let schemaVersion: Int64 = 6
 
     public let conversations: [CompanyConversation]
+    /// The list answer carried `Atum-Group-DM-Conversion: true`: Add people on
+    /// a group DM converts it in place (`…/convert`). Set by the transport from
+    /// the response header; a decoded body alone never turns it on.
+    public internal(set) var groupConversion = false
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
@@ -313,5 +322,59 @@ public enum CompanyConversationWire {
     private static func decode<Value: Decodable>(_ type: Value.Type, from data: Data) throws -> Value {
         guard data.count <= maximumBytes else { throw ContractViolation.invalidValue }
         return try NativeAPI.decode(type, from: data)
+    }
+}
+
+// MARK: Group DM conversion (team-space-authority v1 addendum)
+
+/// `POST /companies/{id}/conversations/{conversationId}/convert`: exactly
+/// `{requestId, expectedConversationGeneration, displayName, memberRef}`. The
+/// group keeps its room, timeline and files and becomes a private channel with
+/// the new person in it (Mattermost "Convert to private channel").
+public struct CompanyConversationConvertRequest: Encodable, Equatable, Sendable {
+    public static let header = "Atum-Group-DM-Conversion"
+
+    public let requestId: NativeID
+    public let expectedConversationGeneration: Int64
+    public let displayName: String
+    public let memberRef: String
+
+    /// Nil when the name is not 1–80 characters after trimming, the
+    /// generation is not a positive safe integer or the ref is malformed.
+    public init?(requestId: NativeID, expectedConversationGeneration: Int64, displayName: String,
+                 memberRef: String) {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...80).contains(name.count),
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              (1...NativeAPI.maximumInteger).contains(expectedConversationGeneration),
+              let ref = try? CompanyMemberRef.checked(memberRef) else { return nil }
+        self.requestId = requestId
+        self.expectedConversationGeneration = expectedConversationGeneration
+        self.displayName = name
+        self.memberRef = ref
+    }
+}
+
+/// The conversion receipt. Believed only for the same logical ID and the same room.
+public struct CompanyConversationConvertAnswer: Decodable, Equatable, Sendable {
+    public let channelId: NativeID
+    public let roomId: String
+    public let channelGeneration: Int64
+    public let replayed: Bool
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try c.closed(["schemaVersion", "channelId", "roomId", "channelGeneration", "replayed"])
+        guard try c.integer("schemaVersion", minimum: 1) == 1 else { throw ContractViolation.invalidValue }
+        channelId = try c.value("channelId")
+        roomId = try c.string("roomId", minimum: 2, maximum: 255)
+        guard roomId.hasPrefix("!") else { throw ContractViolation.invalidValue }
+        channelGeneration = try c.integer("channelGeneration", minimum: 1)
+        replayed = try c.value("replayed")
+    }
+
+    /// The receipt names the same conversation (the channel keeps its ID) and the same room.
+    public func holds(conversationID: NativeID, roomID: String?) -> Bool {
+        channelId == conversationID && roomID != nil && roomId == roomID
     }
 }

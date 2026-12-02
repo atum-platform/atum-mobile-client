@@ -172,3 +172,49 @@ final class CommunicationNotificationPolicyTests: XCTestCase {
         XCTAssertEqual(dm.senderName, "Mai"); XCTAssertNil(dm.roomName)
     }
 }
+
+/// Team Space wave 1 review round 2: a Team Space push shows its room and text
+/// only with current authority the app wrote; otherwise it stays generic.
+final class TeamSpacePushAuthorityTests: XCTestCase {
+    private let me = "@me:example.test"
+    private let now = Date(timeIntervalSince1970: 1_000_000)
+
+    private func directory(_ rooms: [String: NotificationRoomEntry], withheld: [String] = [],
+                           stamps: [String: Double] = [:]) -> NotificationRoomDirectory {
+        NotificationRoomDirectory(ownUserID: me, rooms: rooms, withheldRoomIDs: withheld, teamSpaceVerifiedAt: stamps)
+    }
+
+    private func allows(_ room: String, typed: Bool = true, _ directory: NotificationRoomDirectory?) -> Bool {
+        TeamSpacePushAuthority.allowsRichContent(roomID: room, claimsTeamSpaceType: typed, directory: directory,
+                                                 ownUserID: me, now: now)
+    }
+
+    func testARevokedRoomStaysGenericEvenWithAnOldEntry() {
+        let entry = NotificationRoomEntry(kind: .teamChannel, groupName: "# design · Acme", companyID: "c")
+        XCTAssertFalse(allows("!design", directory(["!design": entry], withheld: ["!design"])))
+    }
+
+    func testAPrivateChannelNeedsARecentAdmittedRead() {
+        let entry = NotificationRoomEntry(kind: .teamChannel, groupName: "# design · Acme", companyID: "c",
+                                          isPrivate: true)
+        let fresh = now.timeIntervalSince1970 - 60
+        let stale = now.timeIntervalSince1970 - TeamSpacePushAuthority.privateChannelFreshness - 1
+        XCTAssertTrue(allows("!design", directory(["!design": entry], stamps: ["c": fresh])))
+        XCTAssertFalse(allows("!design", directory(["!design": entry], stamps: ["c": stale])))
+        XCTAssertFalse(allows("!design", directory(["!design": entry])), "no stamp: the last read failed")
+    }
+
+    func testAnUnconfirmedTeamSpaceRoomStaysGenericAndOrdinaryRoomsAreUntouched() {
+        XCTAssertFalse(allows("!cold", typed: true, directory([:])))
+        XCTAssertFalse(allows("!cold", typed: true, nil))
+        XCTAssertTrue(allows("!friend", typed: false, nil))
+        let publicEntry = NotificationRoomEntry(kind: .teamChannel, companyID: "c", isPrivate: false)
+        XCTAssertTrue(allows("!general", directory(["!general": publicEntry])))
+    }
+
+    func testAnotherAccountsDirectoryIsNeverTrusted() {
+        let entry = NotificationRoomEntry(kind: .teamConversation, companyID: "c")
+        let other = NotificationRoomDirectory(ownUserID: "@other:example.test", rooms: ["!dm": entry])
+        XCTAssertFalse(allows("!dm", other))
+    }
+}

@@ -58,8 +58,10 @@ final class CompanyInvitesTests: XCTestCase {
         let ready = try NativeAPI.decode(CompanyInviteReadiness.self,
                                          from: fixture("invites-v1.capabilities.response.json"))
         XCTAssertEqual(ready.inviteLink, .ready)
+        // Wave 1: this install's readiness also says email creation is ready, so an admin may invite by email.
         XCTAssertEqual(CompanyInviteAbilities.resolve(profile: profile, viewerIsAdmin: true, readiness: ready),
-                       CompanyInviteAbilities(invite: true, method: .admin, inviteLink: true, revokeInviteLink: true))
+                       CompanyInviteAbilities(invite: true, method: .admin, inviteLink: true, revokeInviteLink: true,
+                                              inviteEmail: ready.emailCreation == .ready))
         // No readiness answer (an older install): today's method, links for admins.
         XCTAssertTrue(CompanyInviteAbilities.resolve(profile: profile, viewerIsAdmin: true, readiness: nil).inviteLink)
     }
