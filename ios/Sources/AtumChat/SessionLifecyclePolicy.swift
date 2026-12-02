@@ -78,6 +78,9 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
     /// Set on entering the background and kept through `inactive` (iOS goes
     /// background → inactive → active on the way back).
     private var returningFromBackground = false
+    // SDK actions are serialized, but their state callbacks arrive separately.
+    // A foreground start must follow an issued stop even if the last callback was running.
+    private var needsStartAfterBackgroundStop = false
 
     public init() {}
 
@@ -101,6 +104,7 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
         case .backgroundGraceElapsed:
             guard backgroundStopPending, phase == .background else { return [] }
             backgroundStopPending = false
+            needsStartAfterBackgroundStop = true
             return [.stopSync, .endBackgroundTask]
         }
     }
@@ -121,7 +125,10 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
                 actions.append(.refreshDomainReads)
             }
             if sessionIsCurrent {
-                if syncState != .running { actions.append(.startSync) }
+                if needsStartAfterBackgroundStop || syncState != .running {
+                    actions.append(.startSync)
+                    needsStartAfterBackgroundStop = false
+                }
                 actions.append(.wakeSendQueues(.foreground))
             }
         case .inactive:
