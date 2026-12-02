@@ -80,3 +80,52 @@ final class ChatInteractionBench: TranscriptUITestCase {
         }
     }
 }
+
+/// Runs after the timing blocks so accessibility queries cannot warm either timed build.
+final class ChatLayoutComparison: TranscriptUITestCase {
+    @MainActor func testScriptedFrames() throws {
+        continueAfterFailure = false
+        var frames = [String: [Double]]()
+        func capture(_ name: String, _ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 15), name)
+            let frame = element.frame
+            XCTAssertGreaterThan(frame.width, 0, name)
+            XCTAssertGreaterThan(frame.height, 0, name)
+            frames[name] = [frame.minX, frame.minY, frame.width, frame.height].map { Double($0) }
+        }
+
+        let home = XCUIApplication()
+        home.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        home.launch()
+        for id in ["home.section.assistants", "home.section.chats", "home.list", "home.account",
+                   "home.search.open", "home.create", "phone.tab.chats", "phone.tab.drive",
+                   "phone.tab.store", "phone.tab.team_space", "home.roster.row.!atum-plain:atum.test",
+                   "home.roster.row.!lan:atum.test"] {
+            capture(id, element(home, id))
+        }
+        home.terminate()
+
+        let folded = launchChat(ScriptedScenario.chatBubbles.rawValue)
+        capture("folded.latest", latest(folded))
+        capture("folded.toggle", element(folded, "message.fold.chat.bubbles.long"))
+        capture("folded.question", element(folded, AccessibilityID.row(id: "chat.bubbles.0003")))
+        capture("folded.transcript", transcript(folded))
+        capture("folded.composer", composerField(folded))
+        folded.terminate()
+
+        let keyboard = launchChat(ScriptedScenario.chatKeyboard.rawValue)
+        composerField(keyboard).tap()
+        keyboard.typeText("Layout")
+        capture("typing.keyboard", keyboard.keyboards.firstMatch)
+        capture("typing.send", element(keyboard, AccessibilityID.composerSend))
+        capture("typing.composer", composerField(keyboard))
+        capture("typing.transcript", transcript(keyboard))
+        capture("typing.latest", latest(keyboard))
+        keyboard.terminate()
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        print("ATUM_LAYOUT_FRAMES " + String(decoding: try encoder.encode(frames), as: UTF8.self))
+    }
+}

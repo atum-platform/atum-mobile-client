@@ -22,6 +22,10 @@ on:
         description: "With chat_baseline, measure direct roster readiness and chat open/send only"
         type: boolean
         default: false
+      compare_layout:
+        description: "With chat_baseline and UI test products, compare roster, folded chat and keyboard layout"
+        type: boolean
+        default: false
       profile_chat:
         description: "Sample the scripted roster and chat startup on this runner"
         type: boolean
@@ -50,7 +54,13 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
       - name: Record the checked commit
+        env:
+          INVALID_LAYOUT_COMBINATION: ${{ inputs.compare_layout && (inputs.chat_baseline == '' || inputs.roster_timing_only) }}
         run: |
+          if [[ "$INVALID_LAYOUT_COMBINATION" == true ]]; then
+            echo "Layout comparisons require chat_baseline and cannot use roster_timing_only." >&2
+            exit 2
+          fi
           echo "Checked commit: $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Select a standard hosted iPhone simulator
         run: |
@@ -78,6 +88,7 @@ jobs:
             swift test --package-path ios -j 2 --filter "$FILTER"
           fi
       - name: Compare chat interactions on the same simulator
+        id: paired
         if: inputs.chat_baseline != ''
         env:
           BASE_SHA: ${{ inputs.chat_baseline }}
@@ -121,6 +132,25 @@ jobs:
       - name: Sample scripted app startup
         if: inputs.profile_chat
         run: bash benchmarks/chat/ui/profile-startup.sh
+      - name: Compare scripted UI frames on the same simulator
+        if: "!cancelled() && inputs.compare_layout && steps.paired.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          udid=${IOS_DESTINATION##*id=}
+          for variant in baseline candidate; do
+            products="$LANE_TEST_PRODUCTS"
+            if [[ "$variant" == baseline ]]; then products="$LANE_BASE_TEST_PRODUCTS"; fi
+            specs=("$products"/*.xctestrun)
+            [[ ${#specs[@]} == 1 && -f "${specs[0]}" ]]
+            if xcrun simctl get_app_container "$udid" com.atum.mobile >/dev/null 2>&1; then
+              xcrun simctl uninstall "$udid" com.atum.mobile
+            fi
+            xcrun simctl install "$udid" "$products/Debug-iphonesimulator/AtumMobile.app"
+            xcodebuild -xctestrun "${specs[0]}" -destination "$IOS_DESTINATION" \
+              -parallel-testing-enabled NO -only-testing:AtumMobileUITests/ChatLayoutComparison/testScriptedFrames \
+              test-without-building | tee "$RUNNER_TEMP/layout-$variant.log"
+          done
+          python3 benchmarks/chat/ui/compare-layout.py "$RUNNER_TEMP"/layout-{baseline,candidate}.log | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload result bundle
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
