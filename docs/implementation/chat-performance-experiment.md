@@ -232,3 +232,7 @@ All 695 hosted app tests passed, including the comparison of the compiled and so
 The same production sources subsequently built locally in Release for a generic arm64 iPhone with signing disabled. The app contained its privacy manifest, both extensions, one copy of the Matrix framework and all five language tables. The resource-only catalog bundle contained 2,134,855 bytes and declared no executable. Reading that Release bundle reproduced all 31,495 tested source outputs. This checked packaging without installing or distributing the app.
 
 Reliability coverage in the hosted suite included 41 Matrix security/session tests, eight timeline pagination/publication tests, four pinned-SDK chat-action tests, and the formatting-only link-edit regression. These exercise recovery, overlapping operations and content updates under controlled conditions. Production crash frequency, message-delivery failure rate and recovery rates have not been measured on this experimental branch.
+
+### Lost send acknowledgment
+
+A focused loopback test now accepts a Matrix message PUT and deliberately closes the connection before returning its event ID. It submits two messages through the app's send rules and pinned SDK adapter. The fixture records transaction paths and accepted bodies, and the assertions require the retry to reuse the original transaction, preserve send order, and deliver each logical message once. This checks the ambiguous-success case without contacting a live account. Hosted execution is pending.

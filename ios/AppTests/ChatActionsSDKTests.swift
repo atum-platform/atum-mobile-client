@@ -88,6 +88,45 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
+    func testLostAcknowledgmentRetriesTheSameTransactionBeforeTheNextSend() async throws {
+        let server = try ChatActionsHomeserver(dropFirstSendAcknowledgment: true)
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let client = try await fixtureClient(endpoint: endpoint)
+        let roomID = "!fixture:example.test"
+        let room = try await client.joinRoomById(roomId: roomID)
+        let mapper = ItemMapperRoom(roomID: roomID, context: RoomContext(kind: .person, ownUserID: room.ownUserId()),
+                                    isEncrypted: false, knownNames: [:], catalogBotUserIDs: [], languageCode: "en")
+        let source = try await SDKTimelineSource.make(room: room, mapperRoom: mapper, aliases: [:])
+        let errors = QueueErrorRecorder()
+        let subscription = client.subscribeToSendQueueStatus(listener: errors)
+        defer { subscription.cancel() }
+
+        try await SendQueueRules.send(text: "First message", replyTo: nil, on: source)
+        try await SendQueueRules.send(text: "Second message", replyTo: nil, on: source)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        var repaired = 0
+        while server.sendCount < 2, ContinuousClock.now < deadline {
+            if errors.count > repaired {
+                repaired = errors.count
+                try await SendQueueRules.repair(.enableRoomQueue, on: source)
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let attempts = server.transactionAttempts
+        XCTAssertGreaterThanOrEqual(attempts.count, 3, "the first accepted PUT must be retried")
+        XCTAssertEqual(Set(attempts).count, 2, "a retry must keep its original transaction ID")
+        if let first = attempts.first, let last = attempts.last {
+            XCTAssertNotEqual(first, last)
+            let firstAttempts = attempts.prefix { $0 == first }.count
+            XCTAssertGreaterThanOrEqual(firstAttempts, 2, "the second message overtook the retry")
+            XCTAssertTrue(attempts.dropFirst(firstAttempts).allSatisfy { $0 == last })
+        }
+        XCTAssertEqual(server.acceptedBodies, ["First message", "Second message"])
+        await source.stop()
+        try await client.pause()
+    }
+
     func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
@@ -252,7 +291,12 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
     private var uploaded: Data?
     private var previews = 0
 
-    init() throws {
+    private let dropFirstSendAcknowledgment: Bool
+    private var eventIDsByTransaction = [String: String]()
+    private var attempts = [String]()
+
+    init(dropFirstSendAcknowledgment: Bool = false) throws {
+        self.dropFirstSendAcknowledgment = dropFirstSendAcknowledgment
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: parameters)
@@ -261,6 +305,8 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
     var latestUpload: Data? { queue.sync { uploaded } }
     var latestSend: [String: Any]? { queue.sync { sends.last } }
     var sendCount: Int { queue.sync { sends.count } }
+    var transactionAttempts: [String] { queue.sync { attempts } }
+    var acceptedBodies: [String] { queue.sync { sends.compactMap { $0["body"] as? String } } }
     var authenticatedPreviews: Int { queue.sync { previews } }
     var mentionFlags: [String: String] {
         queue.sync {
@@ -345,8 +391,22 @@ private final class ChatActionsHomeserver: @unchecked Sendable {
             reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)
             return
         } else if path.contains("/send/m.room.message/"), method == "PUT" {
-            if let content = try? JSONSerialization.jsonObject(with: body) as? [String: Any] { sends.append(content) }
-            response = ["event_id": sends.count == 1 ? "$forwarded" : "$message\(sends.count)"]
+            // Matrix PUT transactions are idempotent. Commit the first event, then
+            // optionally drop its response so the real SDK has to resolve the ambiguity.
+            let transaction = path.components(separatedBy: "?")[0]
+            attempts.append(transaction)
+            if let id = eventIDsByTransaction[transaction] {
+                response = ["event_id": id]
+            } else if let content = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                sends.append(content)
+                let id = sends.count == 1 ? "$forwarded" : "$message\(sends.count)"
+                eventIDsByTransaction[transaction] = id
+                if dropFirstSendAcknowledgment && attempts.count == 1 { connection.cancel(); return }
+                response = ["event_id": id]
+            } else {
+                status = "400 Bad Request"
+                response = ["errcode": "M_BAD_JSON"]
+            }
         } else if path.contains("/event/"), let content = sends.first {
             response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
                         "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]
