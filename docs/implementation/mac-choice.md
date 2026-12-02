@@ -137,3 +137,10 @@ ranked order once per place load (this document, "The ranked order is read for t
 only when it matters"). The expected request list now includes
 `work_plan_eligibility_read`; the stub still answers 404 (an older Shell), so the place
 assertion is unchanged. Verified with `swiftc -parse` only (no Xcode on this Mac).
+
+UI shard 3 of the same run (46856069870) failed one of 65:
+`HomeShellUITests.swift:1187: error: ... testHomeSearchChannelsMessagesFilesAppearances :
+XCTAssertTrue failed - the messages tab did not select`. The Home search tabs are not part of
+this PR; in the log the tap on `home.search.tab.messages` itself took about 12 s on the loaded
+hosted simulator, after which the 5 s `isSelected` wait expired. `showSearchTab` now waits up to
+20 s (it returns as soon as the tab is selected). Verified with `swiftc -parse` only.
