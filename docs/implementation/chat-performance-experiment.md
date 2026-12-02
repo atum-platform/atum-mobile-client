@@ -147,3 +147,19 @@ The [hosted native mark and startup check](https://github.com/atum-platform/atum
 When refreshing an existing page or subscribing to redactions, the app previously asked the Matrix SDK about every visible room. It now intersects the current visibility set with the room IDs on that page before reading membership and encryption state. Full searches still count all eligible rooms. No eligibility decision is cached between refreshes.
 
 A local fixture executed the old and new retained-result methods with counted room lookups, 1,000 visible rooms and six hits. It produced the same ordered hits and reduced joined-room lookups from 1,000 to four. It also checked duplicate hits, removed access, non-encrypted and departed rooms, unavailable history, empty results and one redaction subscription per eligible hit room. This is a count of adapter calls using a test double, not measured SDK latency.
+
+### Counterbalanced simulator results before compact storage
+
+The [resumed comparison](https://github.com/atum-platform/atum-mobile-client/actions/runs/46834232071/attempts/2) completed on one hosted simulator. It compared base `c38ef94f` with candidate `4d096b9c`, using first base/candidate and then candidate/base. The candidate included shared Markdown blocks and the compiled eclipse, and predates the search and compact-storage changes. Each median pools six measurements.
+
+| Measurement | Base | Candidate |
+| --- | ---: | ---: |
+| Store creation to first published chat snapshot | 1,108.5 ms | 1,051 ms |
+| Send handling to local-echo publication | 209.5 ms | 189.5 ms |
+| Roster launch to responsive first frame | 2.873 s | 2.930 s |
+| Scroll gesture duration | 2.916 s | 3.118 s |
+| Photo-viewer peak physical memory | 148,857 kB | 148,480 kB |
+
+First-snapshot and send medians improved by 5% and 10%, respectively. Launch was 2% slower at the pooled median: the candidate's two block medians were 3.524 and 2.830 s, against 2.896 and 2.867 s for the base. Scroll duration was 7% longer. XCTest did not export a hitch measurement for either scrolling or photo zoom, so duration alone cannot establish a frame-pacing change. The photo memory measurement covers a small scripted image and differed by less than 1%.
+
+The run at the compact-storage revision should be evaluated separately. The lane can reuse the candidate test products from its paired comparison for subsequent app tests and explicitly reports when a requested hitch measurement is absent.

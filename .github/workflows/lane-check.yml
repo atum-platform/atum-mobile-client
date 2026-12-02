@@ -75,7 +75,7 @@ jobs:
           BASE_SHA: ${{ inputs.chat_baseline }}
         run: bash benchmarks/chat/ui/run-pair.sh "$BASE_SHA"
       - name: Debug build of the app and tests without signing
-        if: inputs.chat_baseline == '' || inputs.app_tests != '' || inputs.profile_chat
+        if: inputs.chat_baseline == ''
         run: |
           set -euo pipefail
           xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
@@ -95,13 +95,18 @@ jobs:
           else
             for c in $CLASSES; do args+=("-only-testing:AtumMobileTests/$c"); done
           fi
-          xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
+          products="${LANE_TEST_PRODUCTS:-$RUNNER_TEMP/dd/Build/Products}"
+          specifications=("$products"/*.xctestrun)
+          [[ ${#specifications[@]} == 1 && -f "${specifications[0]}" ]]
+          if [[ -n "${LANE_TEST_PRODUCTS:-}" ]]; then
+            # The last timing block installed the baseline. Start AppTests with fresh candidate data.
+            xcrun simctl uninstall "${IOS_DESTINATION##*id=}" com.atum.mobile
+          fi
+          xcodebuild -xctestrun "${specifications[0]}" \
             -destination "$IOS_DESTINATION" -destination-timeout 60 \
-            -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
-            -disableAutomaticPackageResolution \
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             -resultBundlePath "$RUNNER_TEMP/lane.xcresult" \
-            "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
+            "${args[@]}" test-without-building
       - name: Sample scripted app startup
         if: inputs.profile_chat
         run: bash benchmarks/chat/ui/profile-startup.sh

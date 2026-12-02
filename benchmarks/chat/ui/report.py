@@ -59,3 +59,6 @@ if __name__ == "__main__":
         b = second[name, unit]
         print(variant, name, statistics.median(a + b), unit, f"n={len(a) + len(b)}",
               "block medians", statistics.median(a), statistics.median(b))
+    for test in ("testTranscriptScroll", "testPhotoViewerZoom"):
+        if not any(test in name and "hitch" in name.lower() for name, _ in first):
+            print(variant, test, "XCTest returned no hitch measurement")

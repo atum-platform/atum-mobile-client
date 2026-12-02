@@ -2,7 +2,7 @@
 # Sample a disposable simulator, with the existing account-free Debug fixtures.
 set -euo pipefail
 udid=${IOS_DESTINATION##*id=}
-app="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/AtumMobile.app"
+app="${LANE_TEST_PRODUCTS:-$RUNNER_TEMP/dd/Build/Products}/Debug-iphonesimulator/AtumMobile.app"
 xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl install "$udid" "$app"

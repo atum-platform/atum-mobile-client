@@ -58,3 +58,8 @@ done
 for variant in baseline candidate; do
   python3 benchmarks/chat/ui/report.py "$variant" "$root/results-$variant-1" "$root/results-$variant-2" | tee -a "$GITHUB_STEP_SUMMARY"
 done
+
+# Later AppTests and profiling can use the candidate already built by this comparison.
+if [[ -n "${GITHUB_ENV:-}" ]]; then
+  echo "LANE_TEST_PRODUCTS=$root/dd-candidate/Build/Products" >> "$GITHUB_ENV"
+fi
