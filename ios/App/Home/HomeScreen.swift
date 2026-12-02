@@ -1099,6 +1099,7 @@ struct HomeScreen: View {
         // Not drawn: the search layer's row and the roster's row under it
         // share a label, so UI tests address each by its layer.
         .accessibilityIdentifier((fromSearch ? "home.search.row." : "home.roster.row.") + row.roomID), row: row)
+        .accessibilityHidden(searchPresented && !fromSearch)
     }
 
     private func rowView(_ row: HomeRow, now: Date, searching: Bool) -> some View {
