@@ -68,7 +68,7 @@ struct AgentScreenHost: ViewModifier {
             .onChange(of: screen?.isStopped) { _, stopped in
                 if stopped == true { presented = false }
             }
-            .fullScreenCover(isPresented: $presented) {
+            .atumFullScreenCover(isPresented: $presented) {
                 if let screen, !screen.isStopped {
                     AgentScreenPage(screen: screen, design: design, name: name) { presented = false }
                 }

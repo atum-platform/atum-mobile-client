@@ -59,6 +59,24 @@ struct ChatFace: Equatable {
                         candidates: [], userID: userID)
     }
 
+    /// TOUCH2 (spec H1): the face in the message menu's header, Element X's
+    /// sender avatar. Anyone else's message uses `incoming`. My own uses my
+    /// member photo, or else the profile the event carries, and never the
+    /// room's face, which in a 1:1 chat belongs to the other side. `ownName`
+    /// is the monogram's fallback when neither has a name.
+    static func menuSender(_ item: ChatItem, kind: RoomKind, roomTitle: String, roomFace: ChatFace?,
+                           members: [String: ChatInfoMember], ownName: String) -> ChatFace {
+        guard item.isOwn else {
+            return incoming(item, kind: kind, roomTitle: roomTitle, roomFace: roomFace, members: members)
+        }
+        let member = members[item.sender]
+        let name = [member?.name, item.senderName].compactMap { $0 }.first { !$0.isEmpty } ?? ownName
+        return ChatFace(name: name, kind: .person,
+                        matrixAvatarURI: member?.matrixAvatarURI ?? item.senderAvatarURI,
+                        avatar: nil, sha256: nil, candidates: [],
+                        userID: item.sender.isEmpty ? nil : item.sender)
+    }
+
     /// A reader in a Seen row, as desktop's `MatrixSendState` draws one: the
     /// member's own photo when the member list has them; in a 1:1 chat (my
     /// assistant's, an app's, a person's) the room's face, which is the

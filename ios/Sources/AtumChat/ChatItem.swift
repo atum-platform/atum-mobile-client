@@ -133,6 +133,8 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// A7/A8). Nil for every other row.
     public var progress: ChatProgress?
     public var companyTurn: CompanyTurnMarker? = nil
+    /// The bound assistant's recognized result status, if this is a notice.
+    public var turnStatus: ChatTurnStatus? = nil
     /// The agent's fallback notice (agent-turns/1.7, `ChatSubscriptionFallback`)
     /// on the empty `m.notice` itself. Such an item is never a row of its own:
     /// the projection folds it onto the answer it replies to.

@@ -110,6 +110,28 @@ public struct PetStageModel: Equatable, Sendable {
         return next
     }
 
+    /// Desktop's pointer-up after a carry (`stage.tsx:547-602`, `rest.ts:75`):
+    /// she lands on the floor nearest `x` (her only surface on the phone),
+    /// stands idle facing the way she was carried, and the next beat comes
+    /// a second later. Out of sight when the line has no room. Nil before
+    /// the first beat placed her.
+    public static let settleMs = 1_000.0
+
+    @discardableResult
+    public mutating func land(at x: Double, now: Double, world: Engine.World, facingRight: Bool) -> Engine.State? {
+        guard var current = state else { return nil }
+        current.now = now
+        current.x = Engine.nearestFree(x, world.free) ?? x
+        current.visible = !world.free.isEmpty
+        current.facing = facingRight ? 1 : -1
+        current.motion = nil
+        current.routine = nil
+        current.intent = Engine.Intent(pose: .idle, mirror: facingRight)
+        current.wakeAt = now + Self.settleMs
+        state = current
+        return current
+    }
+
     /// When the host should beat next: at the end of a walk or a dwell, or
     /// never (asleep, still, away) until something changes.
     public var nextBeat: Double? {

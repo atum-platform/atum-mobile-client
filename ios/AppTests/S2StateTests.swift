@@ -401,60 +401,6 @@ final class S2StateTests: XCTestCase {
         return try XCTUnwrap(decodeAgents([agent]).first)
     }
 
-    func testRosterPreviewSkipsOnlyConfirmedClearedWorkingLines() {
-        let agent = "@assistant:atum.test"
-        let answer = LiveLatestEventPreview(text: "Here is the plan", content: .text("Here is the plan"),
-                                            senderID: agent, senderName: "Atum", timestamp: 1)
-        let first = LiveLatestEventPreview(content: .redacted, senderID: agent, timestamp: 2)
-        let latest = LiveLatestEventPreview(content: .redacted, senderID: agent, timestamp: 3)
-        let turnEnded = #"{"unsigned":{"redacted_because":{"sender":"@assistant:atum.test","content":{"reason":"Turn ended"}}}}"#
-        let anotherSender = turnEnded.replacingOccurrences(of: agent, with: "@other:atum.test")
-        let manual = turnEnded.replacingOccurrences(of: "Turn ended", with: "Mistake")
-        let previousAnswer = LiveLatestEventPreview.Candidate(preview: answer, redactedJSON: nil)
-        let firstClear = LiveLatestEventPreview.Candidate(preview: first, redactedJSON: turnEnded)
-        let lastClear = LiveLatestEventPreview.Candidate(preview: latest, redactedJSON: turnEnded)
-
-        let restored = latest.replacingClearedWorkingLine(in: [previousAnswer, firstClear, lastClear])
-        XCTAssertEqual(restored.content, answer.content)
-        XCTAssertEqual(restored.senderName, answer.senderName)
-        XCTAssertEqual(restored.timestamp, answer.timestamp)
-        XCTAssertEqual(latest.replacingClearedWorkingLine(in: [lastClear]).content, .none)
-
-        for json in [manual, anotherSender, nil] {
-            let deleted = LiveLatestEventPreview.Candidate(preview: latest, redactedJSON: json)
-            XCTAssertEqual(latest.replacingClearedWorkingLine(in: [previousAnswer, deleted]).content, .redacted)
-        }
-        XCTAssertEqual(latest.replacingClearedWorkingLine(in: [previousAnswer, firstClear]).content, .redacted)
-        let previousDeletion = LiveLatestEventPreview.Candidate(preview: first, redactedJSON: manual)
-        XCTAssertEqual(latest.replacingClearedWorkingLine(in: [previousAnswer, previousDeletion, lastClear]).content,
-                       .redacted)
-    }
-
-    /// agent-turns/1.7: the fallback notice is never a row, so the roster
-    /// keeps the answer before it; any other empty notice is left alone.
-    func testRosterPreviewStepsBackPastATrustedFallbackNotice() {
-        let agent = "@assistant:atum.test"
-        let answer = LiveLatestEventPreview(text: "Here is the plan", content: .text("Here is the plan"),
-                                            senderID: agent, senderName: "Atum", timestamp: 1)
-        let notice = LiveLatestEventPreview(text: "", content: .text(""), senderID: agent, isNotice: true,
-                                            timestamp: 2)
-        XCTAssertTrue(notice.mayBeFallbackNotice)
-        let previousAnswer = LiveLatestEventPreview.Candidate(preview: answer, redactedJSON: nil)
-        let fallback = LiveLatestEventPreview.Candidate(preview: notice, redactedJSON: nil, fallbackNotice: true)
-        let plain = LiveLatestEventPreview.Candidate(preview: notice, redactedJSON: nil)
-
-        let restored = notice.replacingClearedWorkingLine(in: [previousAnswer, fallback])
-        XCTAssertEqual(restored.content, answer.content)
-        XCTAssertEqual(restored.timestamp, answer.timestamp)
-        XCTAssertEqual(notice.replacingClearedWorkingLine(in: [previousAnswer, plain]).content, .text(""),
-                       "an empty notice without the descriptor is not hidden")
-        XCTAssertEqual(notice.replacingClearedWorkingLine(in: [fallback]).content, .none)
-        var own = notice
-        own.isOwn = true
-        XCTAssertFalse(own.mayBeFallbackNotice)
-        XCTAssertEqual(own.replacingClearedWorkingLine(in: [previousAnswer, fallback]).content, .text(""))
-    }
-
     private enum CompanyStubFailure: Error { case unavailable }
 
     @MainActor

@@ -38,11 +38,15 @@ public struct ShareDirectory: Codable, Equatable, Sendable {
     public init(account: ShareAccount, chats: [ShareChat]) { self.account = account; self.chats = chats }
 
     /// REL-B2: until the person allows third-party AI processing, the Share
-    /// sheet offers no assistant chats (Atum's own or another assistant).
-    /// People, groups and apps (which run their own disclosure) stay.
-    public func admittingAssistants(_ allowed: Bool) -> ShareDirectory {
+    /// sheet offers no assistant chats (Atum's own or another assistant),
+    /// and no group or team room an assistant reads (`gatedRoomIDs`, from
+    /// `AIProviderConsentPolicy.gatesRoom`). People, people-only groups and
+    /// apps (which run their own disclosure) stay.
+    public func admittingAssistants(_ allowed: Bool, gatedRoomIDs: Set<String> = []) -> ShareDirectory {
         guard !allowed else { return self }
-        return ShareDirectory(account: account, chats: chats.filter { $0.face != .atum && $0.face != .assistant })
+        return ShareDirectory(account: account, chats: chats.filter {
+            $0.face != .atum && $0.face != .assistant && !gatedRoomIDs.contains($0.id)
+        })
     }
 }
 

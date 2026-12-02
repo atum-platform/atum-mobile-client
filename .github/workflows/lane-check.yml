@@ -56,6 +56,13 @@ jobs:
           FILTER: ${{ inputs.swift_filter }}
         run: |
           set -euo pipefail
+          # GitHub release downloads of the SDK's binary targets intermittently
+          # answer 618 under load; resolve with a short retry before testing.
+          for attempt in 1 2 3; do
+            swift package --package-path ios resolve && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
           if [ "$FILTER" = "all" ]; then
             swift test --package-path ios -j 2
           else

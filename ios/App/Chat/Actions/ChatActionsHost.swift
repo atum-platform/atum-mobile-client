@@ -89,7 +89,7 @@ struct ChatActionsHost: ViewModifier {
                                 follow: { Task { await follow() } },
                                 openEarlier: { Task { await openEarlier() } })
             }
-            .sheet(item: Binding(get: { live.forwardRequest }, set: { live.forwardRequest = $0 })) { request in
+            .atumSheet(item: Binding(get: { live.forwardRequest }, set: { live.forwardRequest = $0 })) { request in
                 ForwardPickerSheet(model: pickerModel(request), design: design,
                                    refreshKey: sessionKey.roomCount,
                                    loadThumbnail: { [model] uri, side in

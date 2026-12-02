@@ -173,7 +173,9 @@ final class AgentDeskBellUITests: TranscriptUITestCase {
         face.tap()
         let item = app.buttons.matching(identifier: "home.account.attention.sign_in").firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 3), boundedHierarchy(app))
-        XCTAssertTrue(app.staticTexts[expected.bell].exists)
+        // Desktop names the list "Notifications" to assistive tech only.
+        XCTAssertEqual(element(app, "home.account.attention.list").label, expected.bell)
+        XCTAssertFalse(app.staticTexts[expected.bell].exists, "no visible heading, as on desktop")
         XCTAssertTrue(app.buttons.matching(identifier: "home.account.settings").firstMatch.exists,
                       "Settings is the list's last row")
         keepScreenshot("w4-e3-bell-list-\(tag)", of: app)

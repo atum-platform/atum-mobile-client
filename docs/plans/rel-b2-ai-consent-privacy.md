@@ -281,3 +281,23 @@ These gaps were found:
 6. **App Store Connect label:** add Other Data › Other Data Types (linked, App
    Functionality), as the audit's §4 says.
 - 1 Dec (coordinator): lane check 46566692479 failed on a duplicate `@MainActor` on `testU18…` (`S6SystemUITests.swift:661`). Removed the extra attribute.
+
+## 6. Finalize (REL-B4/B2, 1 Dec 2026)
+
+The owner accepted every recommendation. The details are in
+`docs/implementation/2026-12-01-rel-b4-b2-finalize.md`,
+`docs/release/b4-iap-position.md` and `docs/release/privacy-label-1.0.md`.
+Changes against §2 and §5 above:
+
+- **Wording:** the phone copy (`AIConsentPendingCopy`, five locales) now
+  replaces the export's `aiConsentTitle`/`aiConsentHelp`. It names OpenRouter
+  and the model provider, says what happens on Not now, and gives the
+  Settings path. Copy gaps 1 and 2 (§4) are closed.
+- **Known gaps 4a and 4b (§5) are closed:** groups and team rooms with an
+  assistant or company agent member, and Chief of Staff rooms, are gated in
+  the composer, Share and Forward.
+- **Storage (§5 item 5) is superseded:** the choice now lives in Matrix
+  account data (`io.atum.ai_provider_consent`). The device store is its
+  cache, so a reinstall or a new phone doesn't ask again.
+- **Gap 4c (§5)** is still open: Settings editors for assistant
+  instructions and routines.

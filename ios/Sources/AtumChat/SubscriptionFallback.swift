@@ -148,10 +148,13 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
     }
 
     /// Desktop `workRelayFallbackReason` (`relay-view.ts`) for this notice's
-    /// reason: how the composer chip says why a Mac plan fell back.
+    /// reason: how the composer chip says why a Mac plan fell back. `macOff`
+    /// is only a Mac known to be off; `timeout` is a Mac that was on but did
+    /// not answer in time, never "off" (desktop #223, owner 1 Dec).
     public var relayReason: RelayTurnChrome.FallbackReason {
         switch reason {
-        case .offline, .timeout: .macOff
+        case .offline: .macOff
+        case .timeout: .macSlow
         case .consentOff: .consentOff
         case .switchOff: .switchOff
         case .rateLimited: .limit

@@ -501,6 +501,31 @@ public struct ConversationCore: Sendable {
         return []
     }
 
+    /// R19 consent round 2: the dispatch fence could not tell yet whether an
+    /// assistant reads this room (members or the agent roster still
+    /// loading). The send stays as my own row with a clock, after earlier
+    /// held sends, until `releaseHeldSends` asks the fence again. Leaving
+    /// the chat puts it back in the composer, like any held send.
+    public mutating func holdSend(text: String, replyToEventID: String?, now: Date) {
+        var held = newHeld(text: text, replyToEventID: replyToEventID, now: now)
+        if let index = handing.firstIndex(where: { $0.text == text }) { held = handing.remove(at: index) }
+        pendingSends.append(held)
+        localChange = .inPlace
+    }
+
+    /// Held sends go out again, in tap order, when a timeline is attached
+    /// (each meets the dispatch fence again).
+    public mutating func releaseHeldSends(now: Date) -> [ConversationEffect] {
+        guard isAttached, !pendingSends.isEmpty else { return [] }
+        let flushed = pendingSends
+        pendingSends.removeAll()
+        if handing.isEmpty { knownEchoIDs = Set(displayRows.filter(\.item.isLocalEcho).map(\.id)) }
+        handing += flushed
+        handingSince = now
+        localChange = .inPlace
+        return flushed.map { .send(text: $0.text, replyToEventID: $0.replyToEventID) }
+    }
+
     /// The SDK refused a send and the store put its text back in the
     /// composer: its held row, if any, goes.
     public mutating func sendRefused(text: String) {
@@ -743,6 +768,11 @@ public struct ConversationCore: Sendable {
     private mutating func returnHeldSends() {
         guard !pendingSends.isEmpty else { return }
         let texts = pendingSends.map(\.text)
+        // F6: a held reply keeps its target (when the composer has none).
+        if editTarget == nil, replyTarget == nil,
+           let reply = pendingSends.lazy.compactMap(\.replyToEventID).first {
+            replyTarget = reply
+        }
         pendingSends.removeAll()
         localChange = .inPlace
         if editTarget != nil {

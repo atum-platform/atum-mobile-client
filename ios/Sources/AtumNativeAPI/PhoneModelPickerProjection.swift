@@ -85,11 +85,19 @@ public enum PhoneModelPickerProjection {
         public let displayName: String
         public let selected: Bool
         public let selectable: Bool
+        /// The Macs that list this model (a Mac that lists no models serves
+        /// the whole plan), as desktop's plan rows carry them (`bf9d4732`).
+        public var machines: [WorkPlanMachine] = []
         public var connectionID: String { id.plan == .codex ? "chatgpt_plan" : id.plan.pickerID }
+        /// Desktop `macsOff`: Macs are known and every one is off, so nothing
+        /// could answer with this model now. The row waits.
+        public var macsOff: Bool { !machines.isEmpty && machines.allSatisfy { !$0.online } }
     }
 
     /// The Work identity includes the plan even when two catalogs report the
     /// same model ID. A saved model stays visible if its catalog omits it.
+    /// A model whose Macs are all off is listed but cannot be chosen
+    /// (desktop `ready = selectable && !macsOff`).
     public static func workRows(state: PhoneModelPickerWorkSelectionState?) -> [WorkRow] {
         guard let state else { return [] }
         let current = state.readySnapshot?.selection
@@ -97,8 +105,13 @@ public enum PhoneModelPickerProjection {
             SubscriptionModelListing.isListed($0.choice.model, plan: $0.choice.plan)
         }.map { model in
             let name = ModelDisplayName.name(model: model.choice.model, displayName: model.name)
+            let machines = (state.planMachines[model.choice.plan] ?? []).filter {
+                $0.models.map { listed in listed.contains(model.choice.model) } ?? true
+            }
+            let macsOff = !machines.isEmpty && machines.allSatisfy { !$0.online }
             return WorkRow(id: model.choice, displayName: name,
-                           selected: current?.matchesModel(model.choice) == true, selectable: true)
+                           selected: current?.matchesModel(model.choice) == true, selectable: !macsOff,
+                           machines: machines)
         }
         if let saved = state.snapshot?.selection, SubscriptionModelListing.isListed(saved.model, plan: saved.plan),
            !rows.contains(where: { $0.id.matchesModel(saved) }),

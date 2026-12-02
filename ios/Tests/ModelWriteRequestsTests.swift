@@ -71,7 +71,7 @@ final class ManagedModelPickerStateTests: XCTestCase {
 
         let result = await state.save(from: before, choice: .offer(model: "nhat-thuc", effort: .high),
                                          requestID: requestID,
-                                      refreshAfterSecondConflict: false, isCurrent: { true }, fetch: { before }) { _, _ in after }
+                                      refreshAfterSecondConflict: false, isCurrent: { true }, fetch: { before }) { _, _, _ in after }
         guard case .saved = result else { return XCTFail("Expected a save") }
         // A pre-write read can report the same revision and still hold old policy or choice.
         finish?.resume(returning: Snapshot(revision: 8, model: before.model))
@@ -95,7 +95,7 @@ final class ManagedModelPickerStateTests: XCTestCase {
                     notice.yield(())
                     notice.finish()
                 }
-            }) { _, _ in
+            }) { _, _, _ in
                 olderWrites += 1
                 throw ManagedModelFenceConflict.revision
             }
@@ -103,7 +103,7 @@ final class ManagedModelPickerStateTests: XCTestCase {
         _ = await started.first(where: { _ in true })
         _ = await state.save(from: before, choice: .offer(model: "nhat-thuc", effort: .high),
                                          requestID: ModelWriteRequests<NativeID>.freshID(),
-                             refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { before }) { _, _ in after }
+                             refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { before }) { _, _, _ in after }
         finish?.resume(returning: before)
         guard case .failed = await pending.value else { return XCTFail("The older pick was superseded") }
         XCTAssertEqual(olderWrites, 1)
@@ -116,7 +116,7 @@ final class ManagedModelPickerStateTests: XCTestCase {
         let choice = ManagedModelPickerChoice.offer(model: "nhat-thuc", effort: .high)
         var writes: [(Snapshot, NativeID)] = []
         let failed = await state.save(from: before, choice: choice, requestID: requestID,
-                                      refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { after }) { fence, id in
+                                      refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { after }) { fence, id, _ in
             writes.append((fence, id))
             if writes.count == 1 { throw ManagedModelFenceConflict.policy }
             throw NativeDomainClientFailure.transportUnavailable
@@ -129,7 +129,7 @@ final class ManagedModelPickerStateTests: XCTestCase {
         let latest = Snapshot(revision: 9, model: "nhat-thuc")
         _ = try await state.read(isCurrent: { true }) { latest }
         let result = await state.save(from: latest, choice: choice, requestID: ModelWriteRequests<NativeID>.freshID(),
-                                      refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { latest }) { fence, id in
+                                      refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { latest }) { fence, id, _ in
             XCTAssertEqual(fence, after)
             XCTAssertEqual(id, actualID)
             return latest
@@ -148,7 +148,7 @@ final class ManagedModelPickerStateTests: XCTestCase {
                                       refreshAfterSecondConflict: true, isCurrent: { true }, fetch: {
             XCTFail("Only a fence conflict can re-read")
             return after
-        }) { _, _ in
+        }) { _, _, _ in
             writes += 1
             throw NativeDomainClientFailure.http(refusal)
         }

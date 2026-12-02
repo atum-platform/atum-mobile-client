@@ -61,6 +61,7 @@ public struct AssistantTurnSignal: Equatable, Sendable {
             guard !item.isOwn, !item.interim, !item.isProgressLine, item.threadRoot == nil,
                   let eventID = item.eventID, eventID.hasPrefix("$") else { return nil }
             switch item.kind {
+            case .notice where item.turnStatus?.closesTurn == false: return nil
             case .message, .notice, .image, .file: return Reply(eventID: eventID, timestamp: item.timestamp)
             default: return nil
             }
@@ -97,8 +98,12 @@ public struct AssistantTurnSignal: Equatable, Sendable {
                 continue
             }
             if !item.isOwn {
-                if item.interim { continue }
-                if let replyTo = item.replyTo { ended.insert(replyTo) } else { agentSpokeAfter = true }
+                if item.interim || item.turnStatus?.closesTurn == false { continue }
+                if let replyTo = item.replyTo {
+                    ended.insert(replyTo)
+                } else if item.turnStatus == nil {
+                    agentSpokeAfter = true
+                }
                 continue
             }
             // My message: the newest top-level one decides.
@@ -220,6 +225,17 @@ public struct AssistantTurnStop: Equatable, Sendable {
     }
     public var scheduledStopConfirmed: Bool { confirmedSchedule != nil }
     public var scheduleMarkerCleared: Bool { clearedSchedule != nil }
+    public var presentsScheduledStop: Bool {
+        if case .schedule = selection { return true }
+        return unavailableSchedule || clearedSchedule != nil
+    }
+
+    /// A scheduled run is working but names no exact job and execution:
+    /// Stop shows, disabled (desktop `matrixStopRoute` → `unavailable`, whose
+    /// control carries the "Stop target unavailable" tooltip).
+    public var targetUnavailable: Bool {
+        selection == nil && clearedSchedule == nil && unavailableSchedule
+    }
 
     public static let scheduledRetryDelay: Duration = .seconds(15)
     /// Desktop `MATRIX_STOP_SETTLE_MS`: how long an unconfirmed Stop keeps

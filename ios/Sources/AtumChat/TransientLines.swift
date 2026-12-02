@@ -13,6 +13,11 @@ public enum TransientLines {
         let sender: String
         let root: String?
     }
+
+    private struct ReplySource: Hashable {
+        let lane: SenderThread
+        let eventID: String
+    }
     /// The fixed "waiting/waited for your Mac" status lines older builds
     /// posted as ordinary notices (no marker). They are working text, so they
     /// are transient too.
@@ -57,6 +62,8 @@ public enum TransientLines {
     public static func visibleItems(_ items: [ChatItem], agents: Set<String>, now: Date? = nil,
                                     settledSchedules: Set<ChatScheduleExecution> = []) -> [ChatItem] {
         var ended = Set<SenderThread>()
+        var closedSources = Set<ReplySource>()
+        var nextAnswer = [ReplySource: String]()
         var kept: [ChatItem] = []
         kept.reserveCapacity(items.count)
         for item in items.reversed() {
@@ -73,17 +80,36 @@ public enum TransientLines {
                 continue
             }
             let lane = SenderThread(sender: item.sender, root: item.threadRoot)
+            let source = (item.companyTurn?.trigger ?? item.replyTo).flatMap {
+                $0.hasPrefix("$") ? ReplySource(lane: lane, eventID: $0) : nil
+            }
             if isTransientLine(item, agents: agents) {
                 if let execution = item.progress?.schedule, settledSchedules.contains(execution) { continue }
                 if let now, let expiry = scheduleExpiry(item), now >= expiry { continue }
                 // Exact company and cron progress lines settle independently
                 // of ordinary messages, including another execution's result.
                 let exact = item.companyTurn != nil || item.progress?.schedule != nil
-                if item.progress?.phase == .settled || (!exact && ended.contains(lane)) {
+                if item.progress?.phase == .settled
+                    || (!exact && (ended.contains(lane) || source.map(closedSources.contains) == true)) {
                     continue
                 }
-            } else if !item.interim && !isPending(item) && !isFailed(item) && !isUndecryptable(item) {
-                ended.insert(lane)
+            } else if !isPending(item) && !isFailed(item) && !isUndecryptable(item) {
+                if item.kind == .message, let source, !item.body.isEmpty {
+                    // A publisher may redact a repeated remark after the
+                    // answer arrives. Suppress the duplicate immediately if
+                    // the next answer explicitly names the same source.
+                    // Unlinked narration uses the publisher's redaction.
+                    if item.interim {
+                        if nextAnswer[source] == item.body { continue }
+                    } else {
+                        nextAnswer[source] = item.body
+                    }
+                }
+                if let status = item.turnStatus {
+                    if status.closesTurn, let source { closedSources.insert(source) }
+                } else if !item.interim {
+                    ended.insert(lane)
+                }
             }
             kept.append(item)
         }

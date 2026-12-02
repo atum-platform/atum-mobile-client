@@ -44,6 +44,11 @@ Pre-PR lane builds and focused tests run on hosted runners too: see
     r17 renamed the Thinking-level save test when it adopted T3's Reasoning
     page. The quarantine is retained from the hosted failure in PR #51,
     shard 2. See "Thinking-level save" below.
+  - `ChatInfoUITests/testAPersonalityEditKeepsTheOtherDevicesPurposeInDarkAtAX5`
+    (added quarantined, 2 Dec, r19): on hosted runners the About editor opens
+    and renders at AX5, but none of eight harness variants (drags, scrolls,
+    identifier lookups) brought its length hint on screen. Test-harness issue,
+    not a product regression; follow-up AX5-ABOUT in atum-mobile#50.
   - `HomeShellUITests/testHomeSearchChannelsMessagesFilesAccessibilityAudit`
     (added quarantined, 14 Nov): the same element-less "Dynamic Type font
     sizes are unsupported" finding, frame zero. A build-Mac diagnostic audited
@@ -790,6 +795,29 @@ beneath them. See [the HDR1 plan](plans/hdr1-root-headers.md).
 - **Drive tests:** the root search is the Kit field (`drive.search`, a text
   field), and Cancel (`drive.search.cancel`) ends it, as on Home.
 
+## Top scroll edge in sheets and covers (HDR2, 2026-12-01)
+
+Owner report: "every page on mobile seems to have that weird ledge on the
+header." HDR1's soft edge did not reach sheets and covers that never
+reinstalled `atumDesign`. Fifteen of them still drew the hard edge: the
+assistant card's model picker, routines, the media viewer, Select Text and
+others. Every app sheet and cover now presents through `atumSheet` /
+`atumFullScreenCover`, which pins the soft edge on the presented root. UIKit
+scroll views (PDFKit, the media zoom view) set it themselves. See
+[the HDR2 inventory](plans/hdr2-ledge-inventory.md).
+
+- **Guard:** `tests/test_scroll_edge_seam.py` (public-client design-lint
+  step) fails on a bare `.sheet(`/`.fullScreenCover(` under `ios/App`, a
+  hard/automatic edge, an opaque bar appearance, or a UIKit scroll view
+  without `atumSoftScrollEdges`.
+- **Probe:** `-AtumUITestScrollEdgeProbe` with `-AtumUITestProbeDir` writes the
+  UIKit-resolved top edge of every vertical scroll view under a bar to
+  `scroll-edges.txt`. `assertSoftTopEdges` fails on `hard` or `automatic`, logs
+  `MEASURE hdr2.edge …` and keeps a `hdr2-edge-<surface>` screenshot. It is used
+  by `HomeShellUITests`, `ChatInfoUITests`,
+  `PhoneModelPickerCatalogUITests`, `StoreCommerceUITests` and
+  `DriveRevampUITests`.
+
 ## Session log (2026-11-30, PR #126 shard 2)
 
 Run 46387990159 on `b3e6d7f6` failed twice on the hosted iOS 26.2 simulator.
@@ -826,3 +854,15 @@ filtered classes. The pull-request trigger covers the actual shard 2.
 Local `build-for-testing` passed on Xcode 27. CoreSimulator stalled launching
 the test runner before any test case ran. Restarting the iPhone 16e simulator
 and reinstalling the app allowed a warm-up launch.
+
+## Shards select test classes, not files (1 Dec 2026)
+
+The planner used to pass each `*UITests.swift` file name as `-only-testing:AtumMobileUITests/<name>`. A file whose classes are named differently therefore ran nothing, silently: `ComposerAndMenuUITests.swift` holds `ComposerUITests`, `MessageMenuUITests`, `TurnStopUITests` and `PhoneModelPickerVisualsUITests`, and `AccountConnectionsPickerUITests` and `ExpiredSessionUITests` sat in files with other names. The planner now reads every `class <Name>UITests:` declaration from files that aren't local-only. `LOCAL_ONLY` still excludes whole files by stem. `HOSTED_TESTS` also runs REL-B2's consent regressions (`S6SystemUITests/testU18…`, `testU19…`), because that file is local-only.
+
+## Exact method selectors and U20/U21 (1 Dec 2026, fix round r19)
+
+`HOSTED_TESTS` now also lists `S6SystemUITests/testU20GroupWithAssistantAsksBeforeContentReachesAI` (B2/B4 finalize (b)) and `S6SystemUITests/testU21DeleteAccountInTheApp` (REL-DEL). Both drive scripted hosts only, as U5, U18 and U19 do. They use no network, the default content size and light appearance, and their timeouts are 5 to 15 s, so they need neither the content-size runner nor the build Mac. The `only` dispatch input used to compare each selector's class against the list, so an exact `Class/testMethod` value planned an empty matrix. The input now accepts class names and exact method selectors. A method selector runs when it is a hosted method or its class is eligible. A class name still selects the class and its hosted methods.
+
+## Package resolution retries (1 Dec 2026)
+
+Hosted runs intermittently failed with `badResponseStatusCode(618)` when downloading the SDK's binary targets (YbridOpus, YbridOgg) from GitHub releases, usually when many runs started at once. Public CI keeps no shared caches, so `lane-check.yml` and `public-client.yml` now resolve packages with up to three attempts (30 s, then 60 s back-off) before building or testing.

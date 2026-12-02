@@ -154,6 +154,7 @@ public final class AppWorkspaceReads {
         }
 
         let id = UUID()
+        let purchaseRouteID = app.bot?.purchaseRouteID
         let task = Task { [weak self] in
             let result: Result<AppWorkspaceSnapshot, Error>
             do {
@@ -162,20 +163,24 @@ public final class AppWorkspaceReads {
             } catch {
                 result = .failure(error)
             }
-            return self?.finish(result, for: key, id: id) ?? false
+            return self?.finish(result, for: key, id: id, purchaseRouteID: purchaseRouteID) ?? false
         }
         flights[key] = Flight(id: id, task: task)
         let success = await task.value
         return success && !Task.isCancelled && cache[key] != nil
     }
 
-    private func finish(_ result: Result<AppWorkspaceSnapshot, Error>, for key: Key, id: UUID) -> Bool {
+    private func finish(_ result: Result<AppWorkspaceSnapshot, Error>, for key: Key, id: UUID,
+                        purchaseRouteID: String?) -> Bool {
         guard flights[key]?.id == id else { return false }
         flights[key] = nil
         switch result {
         case .success(let workspace):
             guard workspace.slug == key.slug, workspace.appVersionID == key.versionID else { return false }
             cache[key] = CachedWorkspace(value: workspace, readAt: now())
+            // REL-B4 (fix round r19): links to this app's checkout pages are
+            // held in every room, not only in its own chat.
+            workspace.recordCommerceOrigin(purchaseRouteID: purchaseRouteID)
             withdrawnLooks.remove(key)
             if workspace.hasLookProjection { saveLook(workspace.look, key: key) }
             return true

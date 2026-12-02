@@ -25,6 +25,10 @@ public struct AccountPlanRow: Equatable, Sendable {
     public var offersConnect: Bool {
         state == .notConnected || state == .needsAttention || state == .needsRenew
     }
+
+    /// Desktop `accountPlanUse` is `ready`: connected or last seen anywhere.
+    /// Only a ready plan can read "in use" and offer Stop using.
+    public var isReady: Bool { !offersConnect }
 }
 
 /// A plan row's one line (desktop `accountPlanLine`).
@@ -55,12 +59,14 @@ public enum AccountConnectionsLoad: Equatable, Sendable {
 }
 
 public enum AccountConnectionsView {
-    /// Every plan, with ready plans and plans signed in first, then plans needing
-    /// action, last-seen plans and disconnected plans. Ties keep the plan order.
+    /// Every plan, as desktop's AI plans section orders it (`accountPlanRows`
+    /// then the `accountPlanUse` rank): ready plans first (connected or signed
+    /// in, then last seen), then plans to connect (needing action, then not
+    /// connected). Ties keep the plan order.
     public static func planRows(_ registry: AccountConnections?, readiness: WorkPlanReadiness? = nil,
                                 now: Date = .now) -> [AccountPlanRow] {
         let rank: [AccountPlanState: Int] = [
-            .connected: 0, .signedIn: 0, .needsRenew: 1, .needsAttention: 1, .stale: 2, .notConnected: 3
+            .connected: 0, .signedIn: 0, .stale: 1, .needsRenew: 2, .needsAttention: 2, .notConnected: 3
         ]
         return AccountPlan.allCases
             .map { planRow(registry, $0, readiness: readiness, now: now) }
@@ -167,7 +173,10 @@ public enum AccountConnectionsCopy {
         }
     }
 
-    public static let subscriptions = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.subscriptions")
+    /// The first heading, "AI plans" (desktop `connections-section.tsx` titles
+    /// the section with `aiPlans`; `subscriptions` is no longer drawn).
+    public static let aiPlans = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.aiPlans")
+    /// The last heading, "Apps & data".
     public static let dataAndTools = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.dataAndTools")
     public static let notConnected = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.notConnected")
     public static let inCloud = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.inCloud")
@@ -178,6 +187,19 @@ public enum AccountConnectionsCopy {
     public static let needsMac = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.sheet.needsMac")
     public static let close = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.sheet.close")
     public static let tryAgain = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.progress.tryAgain")
+    /// Phone only: signed in on a Mac, but the grant to cloud assistants is
+    /// missing or expired ("Connect again"; desktop reads no such state).
+    public static let needsRenew = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.needsRenew")
+    /// A ready plan the owner's assistants use now: its Stop using
+    /// (desktop `firstRun.stopUsing`).
+    public static let stopUsing = Phrase("src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.stopUsing")
+
+    /// "{Plan} · your assistants use it" (desktop `firstRun.inUse`). The phone
+    /// has no Mac-local plan label, so it names the plan, as desktop does
+    /// when this Mac reports none.
+    public static func inUse(_ plan: AccountPlan) -> Phrase {
+        Phrase("src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.inUse", [plan.productName])
+    }
     /// "Works in Work for now": desktop's reason for a plan's models that run
     /// in Work on a Mac (`model-picker.tsx` `connectionWords.picker.inWork`).
     public static let pickerInWork = Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.picker.inWork")
@@ -190,7 +212,7 @@ public enum AccountConnectionsCopy {
         case let .onMacs(names): Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.onMacs", [names])
         case let .lastSeen(names): Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.lastSeen", [names])
         case .inCloud: inCloud
-        case .needsRenew: needsMac
+        case .needsRenew: needsRenew
         case .needsAttention: Phrase("src.matrix.mobile-copy.mobileScreensCopy.connections.needsAttention")
         case .notConnected: notConnected
         }

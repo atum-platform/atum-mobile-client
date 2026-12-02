@@ -126,41 +126,56 @@ struct HomeAccountFace: View {
             : settingsTitle + ", " + design.text(AttentionBellPolicy.prefixKey) + " " + summary
     }
 
+    /// Desktop's account menu (`rail-account.tsx`, `attention-indicator.tsx`):
+    /// the attention rows first, on a sunk rounded ground and named
+    /// "Notifications" only to assistive tech (no visible heading), each with
+    /// its item's tone dot; then the account's Settings row.
     private var list: some View {
         VStack(alignment: .leading, spacing: kit.space(.s1)) {
-            Text(design.text(AttentionBellPolicy.notificationsKey))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .padding(.horizontal, kit.space(.s3))
-                .padding(.top, kit.space(.s3))
-                .padding(.bottom, kit.space(.s2))
-                .accessibilityAddTraits(.isHeader)
-            ForEach(items, id: \.self) { kind in
-                row(title: label(kind), dot: true) {
-                    presented = false
-                    open(kind)
+            VStack(alignment: .leading, spacing: kit.space(.s1) / 2) { // desktop gap-0.5
+                ForEach(items, id: \.self) { kind in
+                    row(title: label(kind), dot: dotColor(kind)) {
+                        presented = false
+                        open(kind)
+                    }
+                    .accessibilityIdentifier("home.account.attention." + kind.rawValue)
                 }
-                .accessibilityIdentifier("home.account.attention." + kind.rawValue)
             }
+            .padding(kit.space(.s1))
+            .background(RoundedRectangle(cornerRadius: kit.phoneRadius(.sm), style: .continuous)
+                .fill(kit.color(.sunk, scheme: scheme)))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(verbatim: design.text(AttentionBellPolicy.notificationsKey)))
+            .accessibilityIdentifier("home.account.attention.list")
             Divider()
                 .padding(.horizontal, kit.space(.s3))
-            row(title: settingsTitle, dot: false) {
+            row(title: settingsTitle, dot: nil) {
                 presented = false
                 openSettings()
             }
             .accessibilityIdentifier("home.account.settings")
-            .padding(.bottom, kit.space(.s2))
         }
+        .padding(kit.space(.s1))
         .frame(width: 300, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.account.attention")
     }
 
-    private func row(title: String, dot: Bool, action: @escaping () -> Void) -> some View {
+    /// Desktop's row `Dot`: warn for every cause the phone knows
+    /// (`agent-attention.ts`: only a damaged device is danger). The face's
+    /// own badge stays red, as desktop's face does.
+    private func dotColor(_ kind: AttentionBellPolicy.Kind) -> Color {
+        switch AttentionBellPolicy.tone([kind]) {
+        case .danger?: kit.color(.danger, scheme: scheme)
+        case .warn?, nil: kit.color(.warn, scheme: scheme)
+        }
+    }
+
+    private func row(title: String, dot: Color?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: kit.space(.s2)) {
-                if dot {
-                    Circle().fill(badgeColor).frame(width: 8, height: 8).accessibilityHidden(true)
+                if let dot {
+                    Circle().fill(dot).frame(width: 8, height: 8).accessibilityHidden(true)
                 }
                 Text(verbatim: title)
                     .font(.subheadline)

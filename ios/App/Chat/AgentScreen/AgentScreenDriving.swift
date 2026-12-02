@@ -114,6 +114,10 @@ extension LiveAppModel {
             agentPrincipal: desk.agent.principal, agentUserID: agentUserID))
         return AgentScreenEntry(identity: identity) { [weak self] in
             guard let self, agentScreenEntry(roomID: roomID)?.identity == identity else { return nil }
+            // F3: opening the Screen hands the agent this device's view; the
+            // account's Allow is read from the server now, not from a cache.
+            guard await aiConsentFreshAnswer() == .allowed,
+                  agentScreenEntry(roomID: roomID)?.identity == identity else { return nil }
             let engine = await agentScreen(roomID: roomID)
             return agentScreenEntry(roomID: roomID)?.identity == identity ? engine : nil
         }

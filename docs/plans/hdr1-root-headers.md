@@ -177,9 +177,20 @@ On the PR, the UI shards that cover this lane are `HomeShellUITests`
   system `UISearchBar`. It is visible while the first load runs, so the row
   does not jump when the catalog lands.
 
+## Follow-up: HDR2
+
+Sheets and covers are separate presentation hierarchies. Fifteen that did not
+reinstall `atumDesign` kept the hard edge. HDR2 routes every presentation
+through `atumSheet`/`atumFullScreenCover` and sets UIKit scroll views
+directly. See [hdr2-ledge-inventory.md](hdr2-ledge-inventory.md).
+
 ## Status
 
 These are local commits on `feat/hdr1-root-headers` and have not been pushed.
 The order is plan, soft edges with the audit, shared header with Home, then
 Discover and Drive. The coordinator pushes to `wip/hdr1` and dispatches the
 lane check above.
+
+- 1 Dec (SMALL1): Team Space's root now uses the one row as a coordinator
+  decision; see `docs/plans/small1-ux-decisions.md`. Return in the root
+  header's field also ends editing now.

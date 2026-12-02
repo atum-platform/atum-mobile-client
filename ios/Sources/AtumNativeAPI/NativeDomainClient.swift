@@ -32,7 +32,7 @@ public enum NativeDomainClientFailure: Error, Equatable, Sendable, CustomStringC
 /// the resend after a 401 refresh: a token read or a forced refresh can take
 /// long enough for the caller's preconditions (open checkout, the signed-in
 /// account, the live client) to change. `false` sends nothing.
-public typealias NativeDispatchGate = @MainActor () -> Bool
+public typealias NativeDispatchGate = @MainActor @Sendable () -> Bool
 
 /// A dispatch gate said no: nothing was sent for this attempt.
 public struct NativeDispatchBlocked: Error, Equatable, Sendable {
@@ -78,6 +78,8 @@ public struct AgentsRead: Sendable {
     private static let chatGPTRelayURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/chatgpt-relay")!
     private static let providerConnectionsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/provider-connections")!
     private static let driveAccountURL = DriveContract.accountURL
+    /// REL-DEL: atum.account-deletion/1 native routes (GET status, POST request).
+    private static let accountDeletionURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/account/deletion")!
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -617,6 +619,41 @@ public struct AgentsRead: Sendable {
 
     public func storeCatalog() async throws -> StoreCatalogResponse {
         try await storeRead(StoreCatalogResponse.self, path: "catalog")
+    }
+
+    /// REL-DEL: the deletion status read, raw, for the flow's tolerant reader
+    /// (`AccountDeletionWire`). A 503 means the server has deletion switched
+    /// off. One 401 refresh, as other reads.
+    public func accountDeletionStatus() async throws -> AccountDeletionHTTPReply {
+        try requireActiveTask()
+        let token = try await authorize()
+        try requireActiveTask()
+        var result = try await perform(url: Self.accountDeletionURL, token: token, method: "GET", body: nil,
+                                       maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144)
+        if result.status == 401 {
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token))
+            try requireActiveTask()
+            result = try await perform(url: Self.accountDeletionURL, token: refreshed, method: "GET", body: nil,
+                                       maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144)
+            if result.status == 401 { reportTerminalRejection(refreshed) }
+        }
+        return AccountDeletionHTTPReply(status: result.status, body: result.body)
+    }
+
+    /// REL-DEL: a POST channel bound to the bearer current now. The D1 profile
+    /// recovers a lost answer only for the original bearer and exact body,
+    /// so the channel never refreshes, never reports a 401 (the account is
+    /// fenced once accepted) and keeps this client alive for replays. The
+    /// bearer stays inside the channel.
+    public func accountDeletionSubmission() async throws -> AccountDeletionSubmission {
+        try requireActiveTask()
+        let token = try await authorize()
+        try requireActiveTask()
+        return NativeAccountDeletionSubmission(bearer: token) { body in
+            let result = try await self.perform(url: Self.accountDeletionURL, token: token, method: "POST", body: body,
+                                                maximumRequestBodyBytes: 20_480, maximumResponseBodyBytes: 65_536)
+            return AccountDeletionHTTPReply(status: result.status, body: result.body)
+        }
     }
 
     public func wallet() async throws -> WalletResponse {
@@ -1262,11 +1299,12 @@ public struct AgentsRead: Sendable {
     /// Writes exactly one destination choice under the provider's revision
     /// and policy fences. Only the decoded response may be shown as saved.
     public func writeManagedModelDestination(agentPrincipal: NativeID,
-                                             value: ManagedModelDestinationWrite) async throws
+                                             value: ManagedModelDestinationWrite,
+                                             isCurrent: NativeDispatchGate = { true }) async throws
         -> ManagedModelDestinationSnapshot {
         let snapshot = try await putModelChoice(
             ManagedModelDestinationSnapshot.self,
-            url: agentURL(agentPrincipal, suffix: "model-destinations"), value: value
+            url: agentURL(agentPrincipal, suffix: "model-destinations"), value: value, isCurrent: isCurrent
         )
         guard snapshot.agentPrincipal == agentPrincipal else {
             throw NativeDomainClientFailure.invalidResponse
@@ -1279,7 +1317,7 @@ public struct AgentsRead: Sendable {
     /// subscription and a model it serves now; a refusal changes nothing.
     public func writeManagedModelSubscription(agentPrincipal: NativeID,
                                               value: ManagedModelSubscriptionWrite,
-                                              isCurrent: @MainActor () -> Bool = { true }) async throws
+                                              isCurrent: NativeDispatchGate = { true }) async throws
         -> ManagedModelDestinationSnapshot {
         let snapshot = try await putModelChoice(
             ManagedModelDestinationSnapshot.self,
@@ -1292,7 +1330,7 @@ public struct AgentsRead: Sendable {
     }
 
     private func putModelChoice<Snapshot: Decodable, Write: Encodable>(
-        _ type: Snapshot.Type, url: URL, value: Write, isCurrent: @MainActor () -> Bool = { true }
+        _ type: Snapshot.Type, url: URL, value: Write, isCurrent: NativeDispatchGate
     ) async throws -> Snapshot {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
@@ -1384,6 +1422,34 @@ public struct AgentsRead: Sendable {
         }
         let snapshot = try decode(WorkPlanMachinesSnapshot.self, data: answer)
         return try snapshot.machines(for: plan, now: .now)
+    }
+
+    /// Whether the owner's assistants use this plan now: the account consent
+    /// in the same owner read as the Mac facts (desktop `readPlanConsent`).
+    public func workPlanConsent(
+        plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
+    ) async throws -> Bool {
+        let request = try JSONEncoder().encode(WorkPlanMachinesReadRequest(provider: plan.rawValue))
+        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return try decode(WorkPlanMachinesSnapshot.self, data: answer).consentOn(for: plan)
+    }
+
+    /// Stop using (desktop `revokePlanConsent`): revokes the account consent
+    /// for one plan on every Mac. Only the platform's `off` record for that
+    /// plan returns; anything else throws, so the row is read again.
+    public func revokeWorkPlanConsent(
+        plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
+    ) async throws {
+        let request = try JSONEncoder().encode(WorkPlanConsentRevokeRequest(provider: plan.rawValue))
+        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        let record = try decode(WorkPlanConsentRecord.self, data: answer)
+        guard record.provider == plan, record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
     }
 
     /// A single compare-and-swap. The picker owns the eligibility and retry
@@ -2063,7 +2129,8 @@ public struct AgentsRead: Sendable {
                             Self.companiesURL.path, Self.companyCapabilitiesURL.path,
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
-                            Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path]
+                            Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
+                            Self.accountDeletionURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)

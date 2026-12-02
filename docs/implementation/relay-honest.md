@@ -201,3 +201,53 @@ already reads both behind `design.copy.contains` with desktop's own words as
 the fallback, so both keys join the test's `PENDING` set. Remove them once the
 desktop export carries them and the phone re-pins. Verified with
 `python3 -m unittest tests.test_copy_keys_in_pin` (8 tests pass).
+
+### Merge into r19 (`feat/r19-integration`, 2 Dec)
+
+`origin/main` (RELAY-HONEST #134) was merged into the r19 release candidate.
+Both behaviours survive: r19's `turnStatus = nil` gate and main's
+`subscriptionFallback` parse run sequentially in `ItemMapper`; `ChatItem` keeps
+`turnStatus` plus the three fallback fields. r19 moved the roster preview into
+`RowPreview.LatestEvent`, so main's `fallbackNotice` / `hiddenFromTranscript` /
+`mayBeFallbackNotice` and the step-back past a trusted fallback notice live
+there (`LiveLatestEventPreview` is gone). The picker keeps r19's `planMachines`
+and `refreshMachines` plus main's `eligibilityState` (set right after
+`planEligibility`, before the Macs refresh). The fallback-notice roster test now
+lives in `ClearedWorkingLineTests`. Not compiled locally (no Xcode builds on this
+machine); CI is the compiler.
+
+### A slow Mac is not an off Mac (desktop #223, 2 Dec)
+
+Owner bug: the model picker said the Mac was off while both Macs were on; the
+cloud Work call had timed out. Ported from atum-desktop PR #223
+(`workRelayFallbackReason`, `docs/relay-timeout-copy-1201.md` there):
+
+| `subscription_fallback` reason | Before | After |
+|---|---|---|
+| `offline` | `macOff` | `macOff` |
+| `timeout` | `macOff` | `macSlow` (new, `mac_slow`) |
+| `consent_off`, `switch_off`, `rate_limited` | unchanged | unchanged |
+| `refused`, `grant_invalid`, `unattended` | `other` | `other` |
+
+`ChatSubscriptionFallback.relayReason` (`SubscriptionFallback.swift`) is the
+phone's only derivation of a relay fallback reason; it feeds the composer
+chip's `relayFallback` warning (`PhoneModelPickerProjection.chipWarning`).
+Desktop's `unreachable` → `other` needs no phone change: the phone's notice
+parser has no `unreachable` reason and drops unknown reasons, as desktop's does.
+The "Answered with a fallback" line already mapped `timeout` to
+`COPY.fallbackWhy.slow`.
+
+Copy: `mobileScreensCopy.relay.fallbackWhy.mac_slow` is not in the pinned
+export yet (the pin is hash-locked in `manifest.json`/`atum-design.lock`, so it
+is not hand-edited). It joins `PENDING` in `tests/test_copy_keys_in_pin.py`
+and `PhoneModelPickerPendingCopy` with desktop's words verbatim: en "your Mac
+didn’t answer in time", vi "máy Mac của bạn chưa trả lời kịp"; ja, zh and
+zh-Hant repeat the English, as desktop's `mobile-copy.ts` exports them.
+`PhoneModelPickerCopy.chipWarning` asks the pin first (`copy.contains`).
+Remove the pending entry once the desktop export carries the key and the
+phone re-pins. No visual or layout change.
+
+Tests: `SubscriptionFallbackTests` (timeout → `macSlow`),
+`AccountConnectionsTests.testASlowMacIsNotCalledOff`,
+`RelayHonestCopyTests.testASlowMacHasTheDesktopsWordsInEveryLocale` and
+`testATimedOutWorkCallSaysTheMacDidNotAnswerInTimeNotThatItWasOff`.

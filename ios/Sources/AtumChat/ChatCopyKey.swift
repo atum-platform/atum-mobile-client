@@ -4,9 +4,6 @@
 public enum ChatCopyKey: String, CaseIterable, Sendable {
     // Delivery (B7, B8)
     case pending = "src.matrix.copy.copies.pending"
-    /// Desktop keeps it for the forward dialog's button; never a receipt
-    /// (#89: a bubble says read only through its readers' faces).
-    case sent = "src.matrix.chat-copy.copies.sent"
     case seen = "src.matrix.chat-copy.copies.seen"
     case seenBy = "src.matrix.chat-copy.copies.seenBy"
     case notSent = "src.matrix.chat-copy.copies.notSent"
@@ -158,6 +155,8 @@ public enum ChatCopyKey: String, CaseIterable, Sendable {
     case appBotNoticeAndyLeaving = "src.matrix.mobile-copy.mobileChatCopy.appBot.notice.andy_leaving"
     case appBotStart = "shared.matrix-app-chat-copy.matrixAppChatCopy.startBot"
     case appBotOpen = "shared.matrix-app-chat-copy.matrixAppChatCopy.openBot"
+    /// The app chat's "+" (desktop's app-DM composer menu trigger).
+    case appBotActions = "shared.matrix-app-chat-copy.matrixAppChatCopy.actions"
     case appBotFillIn = "src.matrix.mobile-copy.mobileChatCopy.appBot.fillIn"
     case appBotContinueTitle = "src.matrix.mobile-copy.mobileChatCopy.appBot.continueOnMac.title"
     case appBotContinueSetupBody = "src.matrix.mobile-copy.mobileChatCopy.appBot.continueOnMac.setupBody"
@@ -175,6 +174,9 @@ public enum ChatCopyKey: String, CaseIterable, Sendable {
     case turnStopping = "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopping"
     case turnStopRefused = "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopRefused"
     case scheduledStopped = "shared.matrix-agent-status-copy.matrixAgentStatusCopy.stopped"
+    /// The disabled Stop's tooltip when no exact turn or scheduled run can be
+    /// named (`app.tsx` inline, copied into `mobileScreensCopy.cloud`).
+    case stopTargetUnavailable = "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopTargetUnavailable"
 
     // In-chat search (HC-6): desktop `chat-search-copy.ts`.
     case searchChat = "src.matrix.chat-search-copy.copies.search"

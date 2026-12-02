@@ -38,6 +38,10 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
     public fileprivate(set) var readState: PhoneModelPickerReadState = .unavailable
     public fileprivate(set) var saveState: SaveState = .idle
     public fileprivate(set) var planEligibility: WorkPlanEligibilitySnapshot?
+    /// Each selectable plan's Macs from the owner's Work subscription read
+    /// (desktop `agentPlans.machines`). A plan whose read failed has none,
+    /// so its rows stay choosable, as before.
+    public fileprivate(set) var planMachines: [AccountPlan: [WorkPlanMachine]] = [:]
     /// The plan-eligibility read's own state: the phone's counterpart of the
     /// desktop's `readAgentPlans` settling (pending, a value, or `null`).
     public fileprivate(set) var eligibilityState: PhoneModelPickerReadState = .unavailable
@@ -107,18 +111,24 @@ public struct WorkSelectionCalls {
         -> WorkPlanEligibilitySnapshot
     public typealias Write = @MainActor (NativeID, WorkModelSelection, Int64, NativeDispatchGate) async throws
         -> WorkModelSelectionWriteResult
+    public typealias ReadMachines = @MainActor (AccountPlan, NativeDispatchGate) async throws -> [WorkPlanMachine]
 
     let read: Read
     let readEligibility: ReadEligibility
     let write: Write
+    let readMachines: ReadMachines?
 
-    public init(read: @escaping Read, readEligibility: @escaping ReadEligibility, write: @escaping Write) {
+    public init(read: @escaping Read, readEligibility: @escaping ReadEligibility, write: @escaping Write,
+                readMachines: ReadMachines? = nil) {
         self.read = read
         self.readEligibility = readEligibility
         self.write = write
+        self.readMachines = readMachines
     }
 
-    @MainActor public init(client: NativeDomainClient,
+    /// `readsMachines`: also read each selectable plan's Macs (the live app);
+    /// off by default so a caller that only selects sends no extra request.
+    @MainActor public init(client: NativeDomainClient, readsMachines: Bool = false,
                            didSave: @escaping @MainActor () -> Void = {}) {
         read = { agent, isCurrent in try await client.workSelection(agentPrincipal: agent, isCurrent: isCurrent) }
         readEligibility = { agent, isCurrent in
@@ -129,6 +139,11 @@ public struct WorkSelectionCalls {
                                                           expectedRevision: revision, isCurrent: isCurrent)
             if case .saved = result { didSave() }
             return result
+        }
+        if readsMachines {
+            readMachines = { plan, isCurrent in try await client.workPlanMachines(plan: plan, isCurrent: isCurrent) }
+        } else {
+            readMachines = nil
         }
     }
 }
@@ -149,6 +164,7 @@ public final class PhoneModelPickerWorkSelection {
     private let readSelection: ReadSelection
     private let readEligibility: ReadEligibility
     private let writeSelection: WriteSelection
+    private let readMachines: WorkSelectionCalls.ReadMachines?
     private let isCurrent: NativeDispatchGate
     private var state = PhoneModelPickerWorkSelectionState()
     private var retired = false
@@ -170,16 +186,19 @@ public final class PhoneModelPickerWorkSelection {
                   writeSelection: { selection, revision, current in
                       try await calls.write(agentPrincipal, selection, revision, current)
                   },
+                  readMachines: calls.readMachines,
                   isCurrent: isCurrent)
     }
 
     public init(agentPrincipal: NativeID, readSelection: @escaping ReadSelection,
                 readEligibility: @escaping ReadEligibility, writeSelection: @escaping WriteSelection,
+                readMachines: WorkSelectionCalls.ReadMachines? = nil,
                 isCurrent: @escaping NativeDispatchGate) {
         self.agentPrincipal = agentPrincipal
         self.readSelection = readSelection
         self.readEligibility = readEligibility
         self.writeSelection = writeSelection
+        self.readMachines = readMachines
         self.isCurrent = isCurrent
     }
 
@@ -282,7 +301,7 @@ public final class PhoneModelPickerWorkSelection {
         }
 
         // A publication can expire while the picker is open.
-        await refreshEligibility(within: .init(), isCurrent: current)
+        await refreshEligibility(within: .init(), machines: false, isCurrent: current)
         let canWrite: NativeDispatchGate = {
             current() && self.state.eligibility.allows(choice)
                 && (choice.effort.map { self.state.readySnapshot?.efforts.contains($0) == true } ?? true)
@@ -385,7 +404,10 @@ public final class PhoneModelPickerWorkSelection {
         return snapshot
     }
 
-    private func refreshEligibility(within budget: PhoneModelPickerRead, isCurrent: @escaping NativeDispatchGate) async {
+    /// `machines`: also re-read each selectable plan's Macs (a picker read;
+    /// the save path's eligibility check skips it and keeps the last Macs).
+    private func refreshEligibility(within budget: PhoneModelPickerRead, machines: Bool = true,
+                                    isCurrent: @escaping NativeDispatchGate) async {
         guard isCurrent(), !Task.isCancelled else { return }
         state.eligibilityState = .loading
         let answer = await budget.withinSource {
@@ -398,5 +420,26 @@ public final class PhoneModelPickerWorkSelection {
         }
         state.planEligibility = answer
         state.eligibilityState = answer == nil ? .failed : .ready
+        if machines { await refreshMachines(for: answer, within: budget, isCurrent: isCurrent) }
+    }
+
+    /// Desktop `agentPlans.machines`: each selectable plan's Macs, so a model
+    /// whose Macs are all off waits and every plan row can name its Macs.
+    private func refreshMachines(for eligibility: WorkPlanEligibilitySnapshot?, within budget: PhoneModelPickerRead,
+                                 isCurrent: @escaping NativeDispatchGate) async {
+        guard let readMachines, let eligibility else {
+            state.planMachines = [:]
+            return
+        }
+        let plans = eligibility.plans.compactMap { $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil }
+        var machines: [AccountPlan: [WorkPlanMachine]] = [:]
+        for plan in plans {
+            let answer = await budget.withinSource {
+                try? await readMachines(plan, isCurrent)
+            } ?? nil
+            guard isCurrent(), !Task.isCancelled else { return }
+            if let answer { machines[plan] = answer }
+        }
+        state.planMachines = machines
     }
 }

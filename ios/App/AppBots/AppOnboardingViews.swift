@@ -69,8 +69,9 @@ struct AppOnboardingSheet: View {
             }
         }
         .interactiveDismissDisabled(!canDismiss)
-        .fullScreenCover(item: $termsPage) { page in
-            SafariView(url: page.url).ignoresSafeArea()
+        .atumFullScreenCover(item: $termsPage) { page in
+            // REL-B4: the app's own terms, in the browser that never reaches a checkout.
+            AppContentBrowser(url: page.url, design: design) { termsPage = nil }.ignoresSafeArea()
         }
         .accessibilityIdentifier("app.onboarding.sheet")
     }

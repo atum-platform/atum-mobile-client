@@ -126,6 +126,18 @@ final class SendQueueRulesTests: XCTestCase {
         XCTAssertEqual(enabled.calls, ["abortSend(transaction(\"t2\"))"])
     }
 
+    /// REL-B2 (R19 fix round): when the consent fence refuses the room, "Xóa"
+    /// still removes the failed request but never wakes the disabled queue,
+    /// so what waited behind it cannot reach an assistant without consent.
+    func testDeleteUnderTheConsentFenceLeavesADisabledQueueAsleep() async throws {
+        let disabled = RecordingSource(queueEnabled: false)
+        let wakes = Wakes()
+        try await SendQueueRules.abort(.transaction("t1"), on: disabled, wakesQueue: false,
+                                       woke: { wakes.add($0) })
+        XCTAssertEqual(disabled.calls, ["abortSend(transaction(\"t1\"))"])
+        XCTAssertEqual(wakes.all, [])
+    }
+
     func testDeliveryRetryFollowsTheFailureKind() {
         // Recoverable → wake the room queue; else retry the parked request by
         // its own ID. The hotfix's `MobileSendRecoveryPolicy.retryAction`

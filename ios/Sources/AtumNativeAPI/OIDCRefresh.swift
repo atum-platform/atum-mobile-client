@@ -164,6 +164,8 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         switch kind {
         case .domain: client = clients.domain; scope = "openid"
         case .drive: client = MASPublicClients.drive; scope = "openid"
+        // Deletion's fresh sign-in is never kept or refreshed.
+        case .reauthentication: throw OIDCGrantFailure.invalidIdentity
         case let .matrix(deviceID):
             guard deviceID.range(of: "\\A[A-Za-z0-9._-]{1,255}\\z", options: .regularExpression) != nil else { throw OIDCGrantFailure.invalidIdentity }
             client = clients.matrix

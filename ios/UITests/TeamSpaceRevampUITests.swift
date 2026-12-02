@@ -150,8 +150,9 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         let value = { menu.value as? String ?? "" }
         XCTAssertTrue(menu.waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertEqual(value(), expected.chat)
-        XCTAssertEqual(menu.frame.midY, app.navigationBars.firstMatch.frame.midY,
-                       accuracy: app.navigationBars.firstMatch.frame.height / 2, "the view menu is on the bar")
+        let header = element(app, "phone.rootHeader")
+        XCTAssertEqual(menu.frame.midY, header.frame.midY,
+                       accuracy: header.frame.height / 2, "the view menu is on the root header row")
         let boardPage = companyViewMenuItem(app, id: "company.page.board", name: expected.board)
         XCTAssertTrue(boardPage.waitForExistence(timeout: 3), boundedHierarchy(app))
         keepScreenshot("p6-view-menu-chat-\(tag)", of: app)
@@ -187,13 +188,13 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
     @MainActor
     private func checkHeaderSearch(_ app: XCUIApplication, expected: Words, tag: String) {
         XCTAssertTrue(element(app, "company.channel.general").waitForExistence(timeout: 3))
-        let field = app.searchFields.firstMatch
-        if !field.exists { app.swipeDown(velocity: .slow) }
+        // SMALL1: the field is in the root header row, not a drawer.
+        let field = element(app, "company.search")
         XCTAssertTrue(field.waitForExistence(timeout: 3), boundedHierarchy(app))
         field.tap()
         field.typeText("zzqx")
         XCTAssertTrue(app.staticTexts[expected.noMatches].waitForExistence(timeout: 3), boundedHierarchy(app))
-        field.buttons.firstMatch.tap()
+        element(app, "company.search.clear").tap()
 
         field.typeText("launch")
         let row = app.buttons.matching(identifier: "company.search.messages").firstMatch

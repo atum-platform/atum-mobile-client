@@ -75,16 +75,19 @@ public enum ManagedModelPickerChoice: Equatable, Sendable {
     /// `revalidate`, when given, is the write's precondition: it is checked
     /// again before the automatic retry after a fence conflict and after a
     /// refusal, so a retry never reuses a decision that no longer holds.
+    /// Pass the gate supplied to `write` through to the transport so a newer
+    /// pick can also stop the old request during authorization.
     public func save(from snapshot: Snapshot, choice: ManagedModelPickerChoice, requestID: NativeID,
-                     refreshAfterSecondConflict: Bool, isCurrent: () -> Bool, fetch: () async throws -> Snapshot,
-                     isSelectionCurrent: () -> Bool = { true }, revalidate: (() async -> Bool)? = nil,
-                     write: @MainActor (Snapshot, NativeID) async throws -> Snapshot) async -> SaveResult {
+                     refreshAfterSecondConflict: Bool, isCurrent: @escaping NativeDispatchGate,
+                     fetch: () async throws -> Snapshot, isSelectionCurrent: @escaping NativeDispatchGate = { true },
+                     revalidate: (() async -> Bool)? = nil,
+                     write: @MainActor (Snapshot, NativeID, @escaping NativeDispatchGate) async throws -> Snapshot) async -> SaveResult {
         guard isSelectionCurrent() else { return .cancelled }
         guard isCurrent(), !Task.isCancelled else { return .failed }
         latestIntent += 1
         let intent = latestIntent
-        func current() -> Bool {
-            isSelectionCurrent() && isCurrent() && !Task.isCancelled && latestIntent == intent
+        let current: NativeDispatchGate = {
+            isSelectionCurrent() && isCurrent() && !Task.isCancelled && self.latestIntent == intent
         }
         func inactiveResult() -> SaveResult { isSelectionCurrent() ? .failed : .cancelled }
 
@@ -111,7 +114,7 @@ public enum ManagedModelPickerChoice: Equatable, Sendable {
             // retry even if it loses its response or its view goes away.
             pending = (choice, fence, id)
             do {
-                let saved = try await write(fence, id)
+                let saved = try await write(fence, id, current)
                 guard current() else { return inactiveResult() }
                 pending = nil
                 if let held, saved[keyPath: revision] < held[keyPath: revision] { return .saved(held) }

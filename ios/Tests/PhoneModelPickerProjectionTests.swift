@@ -65,6 +65,16 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         )
     }
 
+    /// SMALL1: the projection still carries the announcement for the
+    /// contract, and the picker's `listed` rule leaves only the served models.
+    func testThePickerListsTheLineUpWithoutTheAnnouncement() throws {
+        let entries = PhoneModelPickerProjection.cloud(try cloudSnapshot()).map {
+            PhoneModelPickerCatalog.Entry(row: $0, label: $0.displayName, subtitle: "")
+        }
+        XCTAssertEqual(entries.filter(\.isComingSoon).map(\.model), [ManagedModelLineup.announcedID])
+        XCTAssertEqual(PhoneModelPickerCatalog.listed(entries).map(\.model), ManagedModelLineup.servedAliases)
+    }
+
     func testCloudProjectsTheLineUpWithOfferEligibilityAndCleanNames() throws {
         let rows = PhoneModelPickerProjection.cloud(try cloudSnapshot())
         XCTAssertEqual(rows.map(\.source), [.atum, .atum, .atum])
@@ -624,13 +634,13 @@ final class PhoneModelPickerProjectionTests: XCTestCase {
         XCTAssertEqual(PhoneModelPickerProjection.settledDestinationPick(tap, destination: receipt), tap.selecting(true))
 
         let first = await state.save(from: before, choice: choice, requestID: id,
-                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { before }) { _, _ in
+                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { before }) { _, _, _ in
             throw NativeDomainClientFailure.transportUnavailable
         }
         guard case .failed = first else { return XCTFail("Expected a lost response") }
         let latest = try await state.read(isCurrent: { true }) { held }
         let retry = await state.save(from: latest, choice: choice, requestID: ModelWriteRequests<NativeID>.freshID(),
-                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { held }) { fence, key in
+                                     refreshAfterSecondConflict: true, isCurrent: { true }, fetch: { held }) { fence, key, _ in
             XCTAssertEqual(fence, before)
             XCTAssertEqual(key, id)
             return receipt

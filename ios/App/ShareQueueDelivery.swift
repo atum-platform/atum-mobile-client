@@ -14,9 +14,13 @@ final class ShareQueueDelivery {
     private let preparer = AttachmentPreparer.shared
 
     func prepare(job: ShareJob, delivery: ShareJob.Delivery, queue: ShareQueue,
-                 session: LiveMatrixSession, eligible: () -> Bool) async throws {
+                 session: LiveMatrixSession, eligible: () -> Bool,
+                 admits: () async -> Bool = { true }) async throws {
         await clean()
         guard eligible() else { throw ShareQueueFailure.accountChanged }
+        // REL-B2: the picker's consent check was made when the directory was
+        // published; recheck it, with proven members, at delivery.
+        guard await admits(), eligible() else { throw ShareQueueFailure.accountChanged }
         try session.runtime.requireCurrent()
         let room = try session.room(id: delivery.roomID)
         guard room.membership() == .joined, !room.isSpace(), room.successorRoom() == nil,

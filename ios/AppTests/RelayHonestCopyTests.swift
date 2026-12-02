@@ -148,4 +148,40 @@ final class RelayHonestCopyTests: XCTestCase {
         XCTAssertEqual(copy.relayNote(.connect), copy.text(.relayGreyedConnect))
         XCTAssertEqual(copy.relayNote(.unavailable), copy.text(.relayGreyedUnavailable))
     }
+
+    // MARK: Desktop #223: a slow Mac is not an off Mac
+
+    /// Desktop `relay-copy.ts` / `mobile-copy.ts` `relay.fallbackWhy.mac_slow`,
+    /// verbatim; ja, zh and zh-Hant read the English, as desktop exports them.
+    private static let macSlow: [String: String] = [
+        "en": "your Mac didn’t answer in time", "vi": "máy Mac của bạn chưa trả lời kịp",
+        "ja": "your Mac didn’t answer in time", "zh": "your Mac didn’t answer in time",
+        "zh-Hant": "your Mac didn’t answer in time",
+    ]
+
+    func testASlowMacHasTheDesktopsWordsInEveryLocale() throws {
+        let pin = try AtumCopy()
+        let key = PhonePickerCopyKey.relayFallbackWhyMacSlow.rawValue
+        for locale in pin.locales {
+            let expected = try XCTUnwrap(Self.macSlow[locale], locale)
+            let words = pin.contains(key) ? try pin.text(key, locale: locale)
+                : PhoneModelPickerPendingCopy.text(.relayFallbackWhyMacSlow, locale: locale)
+            XCTAssertEqual(words, expected, locale)
+        }
+    }
+
+    @MainActor
+    func testATimedOutWorkCallSaysTheMacDidNotAnswerInTimeNotThatItWasOff() throws {
+        let design = try LiveDesign()
+        let copy = PhoneModelPickerCopy(design: design)
+        let fallback = ChatSubscriptionFallback(plan: .chatGPT, reason: .timeout, servedBy: "secret-alias")
+        XCTAssertEqual(fallback.relayReason, .macSlow)
+        let slow = copy.chipWarning(.relayFallback(fallback.relayReason, plan: .codex, model: "GPT-6 Luna"))
+        let off = copy.chipWarning(.relayFallback(.macOff, plan: .codex, model: "GPT-6 Luna"))
+        XCTAssertNotEqual(slow, off)
+        XCTAssertFalse(slow.contains("%") || slow.contains("secret-alias"), slow)
+        if let why = Self.macSlow[design.locale] {
+            XCTAssertTrue(slow.hasSuffix(why), slow)
+        }
+    }
 }

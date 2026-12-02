@@ -62,7 +62,7 @@ struct ScriptedSecurityHost: View {
                                         mode: .offer, onSaved: {}, close: {})
                 }
             case .sheet:
-                Color.clear.sheet(isPresented: .constant(true)) {
+                Color.clear.atumSheet(isPresented: .constant(true)) {
                     SecuritySheet(design: design, actions: actions(platformSave: true))
                 }
             case .incoming:

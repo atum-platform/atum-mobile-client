@@ -120,6 +120,11 @@ enum S6ScriptedScenario: String, CaseIterable {
     case signOutPlain = "signout.plain"
     case signOutSaveKey = "signout.save-key"
     case accountLegal = "account.legal"
+    /// REL-DEL: Settings › Account › Delete account… over a scripted
+    /// deletion service (disclosure, confirm, a scripted fresh sign-in, 202).
+    case accountDeletion = "account.deletion"
+    /// The server has deletion switched off (503): the email request shows.
+    case accountDeletionOff = "account.deletion-off"
     /// Settings › Your devices with two other sessions (one unnamed), and
     /// recovery not set up; the sign-out page is intercepted, never opened.
     case accountDevices = "account.devices"
@@ -151,6 +156,9 @@ enum S6ScriptedScenario: String, CaseIterable {
     case connectionsFailed = "connections.failed"
     /// Antigravity lands on a Mac while its connect sheet is open.
     case connectionsLands = "connections.lands"
+    /// The mixed registry with the owner's assistants using ChatGPT (account
+    /// consent on): its row reads "in use" with Stop using, which turns it off.
+    case connectionsInUse = "connections.in-use"
 
     /// REL-B2/B6 first run over a per-launch consent store: the real welcome
     /// (with its usage-data switch), a scripted sign-in, then the real
