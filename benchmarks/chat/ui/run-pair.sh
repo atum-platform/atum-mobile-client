@@ -13,6 +13,8 @@ root=$(mktemp -d "$RUNNER_TEMP/chat-pair.XXXXXX")
 xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b
 
+build_action=build-for-testing
+if [[ "${ROSTER_TIMING_ONLY:-false}" == true && -z "${APP_TESTS:-}" ]]; then build_action=build; fi
 for variant in baseline candidate; do
   revision=$(git rev-parse HEAD)
   if [[ "$variant" == baseline ]]; then revision=$baseline; fi
@@ -20,31 +22,50 @@ for variant in baseline candidate; do
   checkout="$root/$variant"
   mkdir -p "$checkout"
   git archive "$revision" | tar -x -C "$checkout"
-  cat benchmarks/chat/ui/ChatInteractionBench.swift >> "$checkout/ios/UITests/ChatFirstPaintUITests.swift"
+  if [[ "${ROSTER_TIMING_ONLY:-false}" != true ]]; then
+    cat benchmarks/chat/ui/ChatInteractionBench.swift >> "$checkout/ios/UITests/ChatFirstPaintUITests.swift"
+  fi
   args=(-project "$checkout/ios/AtumMobile.xcodeproj" -scheme AtumMobile -configuration Debug
         -destination "$IOS_DESTINATION" -destination-timeout 60 -derivedDataPath "$root/dd-$variant"
         -clonedSourcePackagesDirPath "$root/spm" -disableAutomaticPackageResolution -jobs 3
         COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO)
-  xcodebuild "${args[@]}" build-for-testing > "$root/build-$variant.log" || {
+  xcodebuild "${args[@]}" "$build_action" > "$root/build-$variant.log" || {
     tail -100 "$root/build-$variant.log"; exit 1;
   }
   # test-without-building needs only the products; free object files before building the other revision.
   python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$root/dd-$variant/Build/Intermediates.noindex"
 done
 
+if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then
+  swiftc -O -parse-as-library benchmarks/chat/ui/roster-ready.swift -o "$root/roster-ready"
+fi
+
 # Both products are ready before timing starts. Each build runs once early and once late.
 for round in 1 2; do
   if [[ "$round" == 1 ]]; then order=(baseline candidate); else order=(candidate baseline); fi
   for variant in "${order[@]}"; do
     products="$root/dd-$variant/Build/Products"
+    xcrun simctl uninstall "$udid" com.atum.mobile 2>/dev/null || true
+    xcrun simctl install "$udid" "$products/Debug-iphonesimulator/AtumMobile.app"
+    if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then
+      container=$(xcrun simctl get_app_container "$udid" com.atum.mobile data)
+      for sample in 0 1 2 3; do
+        launch=$(xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster \
+          -AppleLanguages '(vi)' -AppleLocale vi_VN -UIPreferredContentSizeCategoryName UICTContentSizeCategoryL)
+        ms=$("$root/roster-ready" "${launch##*: }" "$container/Library/Caches/atum-probe.jsonl")
+        xcrun simctl terminate "$udid" com.atum.mobile
+        if (( sample > 0 )); then
+          echo "$variant block $round sample $sample process-to-ready-roster $ms ms" | tee -a "$GITHUB_STEP_SUMMARY"
+        fi
+      done
+      continue
+    fi
     specifications=("$products"/*.xctestrun)
     [[ ${#specifications[@]} == 1 && -f "${specifications[0]}" ]]
     args=(-xctestrun "${specifications[0]}" -destination "$IOS_DESTINATION" -destination-timeout 60
           -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1)
     dir="$root/results-$variant-$round"
     mkdir -p "$dir"
-    xcrun simctl uninstall "$udid" com.atum.mobile 2>/dev/null || true
-    xcrun simctl install "$udid" "$products/Debug-iphonesimulator/AtumMobile.app"
     xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster
     xcrun simctl terminate "$udid" com.atum.mobile
     xcodebuild "${args[@]}" -only-testing:AtumMobileUITests/ChatInteractionBench/testOpenAndSend test-without-building
@@ -55,9 +76,11 @@ for round in 1 2; do
     xcrun xcresulttool get test-results metrics --path "$dir/metrics.xcresult" > "$dir/metrics.json"
   done
 done
-for variant in baseline candidate; do
-  python3 benchmarks/chat/ui/report.py "$variant" "$root/results-$variant-1" "$root/results-$variant-2" | tee -a "$GITHUB_STEP_SUMMARY"
-done
+if [[ "${ROSTER_TIMING_ONLY:-false}" != true ]]; then
+  for variant in baseline candidate; do
+    python3 benchmarks/chat/ui/report.py "$variant" "$root/results-$variant-1" "$root/results-$variant-2" | tee -a "$GITHUB_STEP_SUMMARY"
+  done
+fi
 
 # Later AppTests and profiling can use the candidate already built by this comparison.
 if [[ -n "${GITHUB_ENV:-}" ]]; then

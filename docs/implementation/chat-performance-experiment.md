@@ -1,6 +1,8 @@
 # Chat performance experiment
 
-Branch base: `c38ef94f`. The goal is to shorten waits and reduce unnecessary work without changing screens or product behavior. These measurements cover local processing after Matrix has supplied plain timeline values. They exclude network time, decryption, SwiftUI layout, and display refresh.
+The experiment compares `c38ef94f` with changes on `t3/orient-repo-t3-playbook`. It keeps the Matrix SDK responsible for sync, encryption, sends and local search. Local release measurements cover timeline CPU and memory. The hosted comparisons run real iOS screens with scripted room data and exclude live homeserver and network latency.
+
+**Keep the branch experimental.** The integrated candidate used 69% less peak memory in the 10,000-message projection workload, and its first chat snapshot arrived 216.5 ms sooner on the simulator. Responsive roster launch took 693 ms longer, send-to-echo was essentially unchanged, and no hitch count was exported. A whole-app 10× speedup has not been established. See the [integrated measurements](#integrated-simulator-result) for the exact revision, test results and limits.
 
 ## Which layer owns the work?
 
@@ -18,7 +20,7 @@ The SDK patch packs serve different purposes. The selected phone source pack add
 
 The app pins the [Atum Swift SDK distribution](https://github.com/atum-platform/atum-matrix-rust-components-swift/tree/60db161abd5fce4c768dcdec2881db1a16c87dce). Its generated Swift API and the app's direct call sites establish what this build can use. The [upstream timeline API](https://docs.rs/matrix-sdk-ui/0.20.0/matrix_sdk_ui/timeline/struct.Timeline.html) also describes ordered batched updates, native sends, pagination and receipts.
 
-## Local timings
+## Local timings for the first optimization
 
 Release builds on the same Apple Silicon Mac, Swift 6.4.2. Each timing is the median of three process medians, each containing nine timed operations after one warm-up. Baseline and candidate processes ran in alternating order. Checksums matched for every workload. Host load affects absolute times.
 
@@ -163,3 +165,36 @@ The [resumed comparison](https://github.com/atum-platform/atum-mobile-client/act
 First-snapshot and send medians improved by 5% and 10%, respectively. Launch was 2% slower at the pooled median: the candidate's two block medians were 3.524 and 2.830 s, against 2.896 and 2.867 s for the base. Scroll duration was 7% longer. XCTest did not export a hitch measurement for either scrolling or photo zoom, so duration alone cannot establish a frame-pacing change. The photo memory measurement covers a small scripted image and differed by less than 1%.
 
 The run at the compact-storage revision should be evaluated separately. The lane can reuse the candidate test products from its paired comparison for subsequent app tests and explicitly reports when a requested hitch measurement is absent.
+
+### Upstream SDK compatibility check
+
+The official Swift distribution's November 23 release, `26.11.23`, points to Rust SDK commit `f4a94ad6`. Comparing its generated Swift API against the app's pinned `60db161a` fork and checking actual phone call sites identified four required methods absent from that release:
+
+| Pinned API used by the phone | Why the nearby upstream API differs |
+| --- | --- |
+| `Room.accountDataRaw` | The phone performs one-shot, room-scoped reads, including custom Atum keys for titles, look selection, and thread attention. Upstream's room account-data observer handles a limited set of event types. |
+| `Room.fetchGlobalAccountDataRaw` | The phone requests authoritative server data for post-write reconciliation. Upstream Swift `Client.accountData` reads from the local state store. A server fetch exists in Rust, but the generated Swift binding lacks this one-shot fetch. |
+| `Client.loginWithOauthCallbackWithJournal` | The phone stages newly issued credentials and records exchange progress. Upstream's regular callback completes SDK login without the phone's journal/custody parameters. |
+| `Client.recoverLostOauthExchange` | The phone uses its pending exchange during interrupted sign-in recovery. The official Swift API does not expose this recovery method. |
+
+The upstream room-list defaults also omit the app-specific Atum state requests, and its proxy-error classifier singles out HTTP 520 where the phone patch covers 520–529. A dependency-only switch to this official release would lose behavior. This source comparison did not measure performance of either binary. [Official Swift release](https://github.com/matrix-org/matrix-rust-components-swift/releases/tag/26.11.23) · [Released Swift API](https://github.com/matrix-org/matrix-rust-components-swift/blob/73da84886b8858695e579b6d50d5c845704dc11f/Sources/MatrixRustSDK/matrix_sdk_ffi.swift) · [Upstream room observers](https://github.com/matrix-org/matrix-rust-sdk/blob/f4a94ad6141846f9ddaa8be5117260d1311196b9/bindings/matrix-sdk-ffi/src/client.rs#L1047) · [Upstream cached and server account reads](https://github.com/matrix-org/matrix-rust-sdk/blob/f4a94ad6141846f9ddaa8be5117260d1311196b9/crates/matrix-sdk/src/account.rs#L986) · [Upstream proxy retry classification](https://github.com/matrix-org/matrix-rust-sdk/blob/f4a94ad6141846f9ddaa8be5117260d1311196b9/crates/matrix-sdk/src/error.rs#L264)
+
+The 66 files under `sdk/` occupy 1,022,748 bytes of tracked source and provenance data. The app and extension project inputs and Swift package resource declarations do not package those patch packs. Removing them would discard reproducibility records without reducing the shipped client.
+
+## Integrated simulator result
+
+The [integrated run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46848203032) built `c38ef94f` and `bdcfa058` before measuring either one. It ran base/candidate and then candidate/base on a single hosted iPhone simulator, with three measurements per block. All 694 app tests passed using that same candidate build. The exact production sources also passed 2,389 local Swift package tests. A separate Swift 6 strict-concurrency executable edited 16,000 independent copies of a populated message across 32 tasks and verified that the original values survived.
+
+| Measurement | Base median | Candidate median | Change |
+| --- | ---: | ---: | ---: |
+| Store creation to first published chat snapshot | 2,437 ms | 2,220.5 ms | 8.9% shorter |
+| Send handling to local-echo publication | 299.5 ms | 298.5 ms | 0.3% shorter |
+| Roster launch to responsive first frame | 4.630 s | 5.323 s | 15.0% longer |
+| Scroll gesture duration | 2.657 s | 2.719 s | 2.3% longer |
+| Photo-viewer peak physical memory | 148,521 kB | 146,973 kB | 1.0% lower |
+
+Launch was slower in both blocks: 4.222 versus 4.600 s in the first and 4.944 versus 5.915 s in the second (base then candidate in each numerical pair). The UIKit automation log includes process startup, establishing an automation session and waiting for idle; its stage timings do not attribute the difference to a specific app function. XCTest exported duration and memory values, but no hitch count for either variant. Scroll duration alone cannot establish a frame-pacing regression or improvement.
+
+A local release recheck with the integrated AtumChat sources (six process pairs, alternating order) gave 58.50 versus 16.70 ms for a 10,000-row full projection (3.50× faster). Grouping those rows was 13.29× faster and the shared-link workload with one link per ten messages was 27.58× faster. These gains and the memory reduction coexist with the measured roster-launch regression. The next diagnostic should isolate process launch to the existing nonempty-roster probe from time spent reaching XCTest's responsive-frame endpoint, on the same account-free fixtures.
+
+The optional `roster_timing_only` comparison uses macOS `proc_pidinfo` to read the simulator app process's kernel start timestamp and the existing `launch.home_first_frame` marker written after the roster has ready, nonempty rows. Both timestamps use the same host clock. It starts the same scripted app directly through `simctl`, skips one warm-up per installation, and records six launches per revision in the same reversed block order. It uses ordinary Debug app builds when app tests are not requested. The timestamp reader was checked locally against a live process with a stale probe line followed by a fresh record. This diagnostic measures app readiness separately from XCTest's responsive-first-frame endpoint.

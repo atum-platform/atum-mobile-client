@@ -14,6 +14,10 @@ on:
         description: "Optional base commit SHA for paired scripted chat performance measurements"
         required: false
         default: ""
+      roster_timing_only:
+        description: "With chat_baseline, compare process start to the first nonempty roster without UI automation"
+        type: boolean
+        default: false
       profile_chat:
         description: "Sample the scripted roster and chat startup on this runner"
         type: boolean
@@ -73,6 +77,8 @@ jobs:
         if: inputs.chat_baseline != ''
         env:
           BASE_SHA: ${{ inputs.chat_baseline }}
+          ROSTER_TIMING_ONLY: ${{ inputs.roster_timing_only }}
+          APP_TESTS: ${{ inputs.app_tests }}
         run: bash benchmarks/chat/ui/run-pair.sh "$BASE_SHA"
       - name: Debug build of the app and tests without signing
         if: inputs.chat_baseline == ''
