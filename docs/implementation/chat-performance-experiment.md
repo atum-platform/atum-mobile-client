@@ -2,7 +2,7 @@
 
 The experiment compares `c38ef94f` with changes on `t3/orient-repo-t3-playbook`. It keeps the Matrix SDK responsible for sync, encryption, sends and local search. Local release measurements cover timeline CPU and memory. The hosted comparisons run real iOS screens with scripted room data and exclude live homeserver and network latency.
 
-**Keep the branch experimental.** The integrated candidate used 69% less peak memory in the 10,000-message projection workload, and its first chat snapshot arrived 216.5 ms sooner on the simulator. XCTest responsive roster launch took 693 ms longer; a separate direct measurement reached usable rows 332 ms sooner. Send-to-echo was essentially unchanged, and no hitch count was exported. A whole-app 10× speedup has not been established. See the [integrated measurements](#integrated-simulator-result) for the exact revision, test results and limits.
+**Verified branch result.** On the hosted simulator, the final candidate reached usable roster rows 5% sooner, reached a responsive first frame 12% sooner, and published its first chat snapshot 19% sooner. Send-to-echo increased by 9.5 ms. All 695 app tests passed. The large-history projection used 69% less peak memory locally. A universal 10× speedup and smoother scroll frame pacing remain unproven. See the [final comparison](#compiled-catalog-integrated-result) for the exact revision and tradeoffs.
 
 ## Which layer owns the work?
 
@@ -211,3 +211,20 @@ The experiment now includes a resource-only `AtumCopyTables.bundle`. Xcode compi
 The prototype preserved all 31,495 reference lookups across the five shipped locales, including signed 64-bit bounds and independently varied arguments for two-number keys. An iPhone resource-bundle build confirmed the localized resource layout. The bundle has no executable and requires no separate signing identity. It adds approximately **2.1 MiB installed**. The source catalog remains bundled for compatibility.
 
 In eight alternating pairs of fresh optimized UIKit/Mac Catalyst processes, loading the catalog and resolving a Vietnamese plural took a median **63.28 ms from source and 15.83 ms from compiled tables**. Peak process footprint was **22.44 and 6.62 MiB**, respectively. In a warm 1,000-lookup check, repeated plain English strings took 0.365 and 0.376 ms, while formatted English routine counts took 2.61 and 3.21 ms. The compiled Vietnamese formatted case took 1.75 versus 2.14 ms. These are catalog measurements. The hosted comparison now measures direct process-to-ready-roster launches alongside XCTest's interactive metrics in the same run, followed by candidate app tests including compiled-table parity.
+
+### Compiled-catalog integrated result
+
+The [combined verification run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46889267203) passed on `9671a062` against base `c38ef94f`. It measured process-to-ready roster, XCTest interactions and app-test behavior using the same candidate build. Each median contains six observations per revision; each revision ran once early and once late. This compares the complete branch with its base and does not isolate the catalog change by itself.
+
+| Measurement | Base | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Process start to ready, nonempty roster | 3,017.8 ms | 2,859.2 ms | 5.3% shorter |
+| Responsive first frame (XCTest) | 4.729 s | 4.166 s | 11.9% shorter |
+| Store creation to first published chat snapshot | 2,085 ms | 1,687 ms | 19.1% shorter |
+| Send handling to local-echo publication | 283.5 ms | 293.0 ms | 3.4% longer |
+| Scroll gesture duration | 2.605 s | 2.677 s | 2.8% longer |
+| Photo-viewer peak physical memory | 147,473 kB | 143,778 kB | 2.5% lower |
+
+Both roster endpoints favored the candidate in both blocks. The chat snapshot block medians were 2,863 / 1,710 ms on the base and 1,657 / 1,717 ms on the candidate; the pooled chat improvement was not consistent in magnitude between blocks. Send-to-echo was slightly longer in both blocks. XCTest again exported no hitch count. Gesture duration measures time spent on the gesture and deceleration, not missed display updates.
+
+All 695 hosted app tests passed, including the comparison of the compiled and source catalogs for every shipped key and locale. The local Swift package suite passed 2,389 tests. A separate incremental unsigned iPhone build changed a plural to plain text and confirmed Xcode removed the obsolete plural entry. Verification uses synthetic accounts and room fixtures. It excludes live homeserver latency, device radio behavior and App Store signing or distribution.
