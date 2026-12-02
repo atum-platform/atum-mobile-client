@@ -193,7 +193,7 @@ final class ChatInfoUITests: TranscriptUITestCase {
         let field = element(app, "assistant.card.personality.field")
         XCTAssertTrue(field.waitForExistence(timeout: 3),
                       "no About editor after the Personality tap: row \(rowFrame), enabled \(personality.isEnabled)\n"
-                      + boundedHierarchy(app))
+                      + boundedHierarchy(app, limit: 60_000))
         _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
         for _ in 0..<3 where !app.keyboards.firstMatch.exists {
             field.tap()

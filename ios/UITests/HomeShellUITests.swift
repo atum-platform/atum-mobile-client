@@ -376,7 +376,9 @@ final class HomeShellUITests: TranscriptUITestCase {
         let people = element(app, "company.overview.members")
         let ai = element(app, "company.settings.hiringPreparing")
         let (shown, hidden) = tab == "people" ? (people, ai) : (ai, people)
-        XCTAssertTrue(shown.waitForExistence(timeout: 3), "the sheet did not open on \(tab)",
+        // 8 s: hosted runners took over 3 s to settle the sheet on its tab
+        // (run 46769849777); the tab is asserted, not its speed.
+        XCTAssertTrue(shown.waitForExistence(timeout: 8), "the sheet did not open on \(tab)",
                       file: file, line: line)
         XCTAssertFalse(hidden.exists, "the sheet opened on another tab than \(tab)", file: file, line: line)
     }

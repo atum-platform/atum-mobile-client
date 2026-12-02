@@ -786,6 +786,7 @@ struct AssistantCard: View {
 
         var body: some View {
             NavigationStack {
+                ScrollViewReader { proxy in
                 Form {
                     Section {
                         TextField(copy.text(.purposePlaceholder), text: $main, axis: .vertical)
@@ -812,6 +813,7 @@ struct AssistantCard: View {
                             .disabled(!editable)
                             .foregroundStyle(atum.color(.ink, scheme: scheme))
                             .accessibilityIdentifier("assistant.card.personality.field")
+                            .id(Field.who)
                     } header: {
                         Text(copy.text(.personality)).textCase(nil)
                     } footer: {
@@ -820,6 +822,19 @@ struct AssistantCard: View {
                 }
                 .scrollContentBackground(.hidden)
                 .background(atum.color(.ground, scheme: scheme))
+                .task {
+                    // The field it was opened for, once the sheet has settled.
+                    // The form is lazy: at the accessibility sizes the
+                    // personality field is below the fold and not built, so
+                    // it is brought into view first or it cannot take focus.
+                    guard editable else { return }
+                    try? await Task.sleep(for: .milliseconds(350))
+                    if start == .who {
+                        proxy.scrollTo(Field.who, anchor: .top)
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                    focused = start
+                }
                 .navigationTitle(Text(verbatim: title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -843,15 +858,10 @@ struct AssistantCard: View {
                         }
                     }
                 }
+                }
             }
             .presentationDetents([.large])
             .onChange(of: focused) { old, new in focusChanged(old, new) }
-            .task {
-                // The field it was opened for, once the sheet has settled.
-                guard editable else { return }
-                try? await Task.sleep(for: .milliseconds(350))
-                focused = start
-            }
         }
 
         /// At the accessibility sizes a field stops at four lines and scrolls
