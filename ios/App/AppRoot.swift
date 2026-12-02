@@ -912,22 +912,22 @@ struct AppRoot: View {
             }
         let locale = Locale(identifier: design.locale)
         let liveRows = ordered.map { HomeRow(product: $0, locale: locale) }
-        let exits = model.exitedPersonalChatRoomIDs
-        let cached = model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
+        func eligibleCachedRows() -> [ChatListSnapshot.Room] {
+            let exits = model.exitedPersonalChatRoomIDs
+            return model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
+        }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
             // All three sources settled: the live projection is the truth,
             // including a genuinely empty list. The one exception is a
             // delivery-outcome notice at the head of a chat: its warning was
             // suppressed, so keep the last real message the cache holds.
-            rows = ChatListSnapshot.authoritative(cached: cached,
-                                                  live: liveRows.map(\.snapshotRow))
-                .map { HomeRow(snapshot: $0) }
+            rows = ChatListSnapshot.restoringDeliveryPreviews(in: liveRows, cachedRows: eligibleCachedRows)
         } else if model.hasCachedChatList {
             // Cold launch or a partial refresh: paint the last complete list
             // with its photos and real previews, and let live counts and
             // newer messages move in place.
-            rows = ChatListSnapshot.merged(cached: cached,
+            rows = ChatListSnapshot.merged(cached: eligibleCachedRows(),
                                            live: liveRows.map(\.snapshotRow),
                                            liveIsAuthoritative: false)
                 .map { HomeRow(snapshot: $0) }

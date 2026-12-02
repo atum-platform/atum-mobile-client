@@ -33,6 +33,31 @@ func messages(count: Int) -> [ChatItem] {
 let room = RoomContext(kind: .group, ownUserID: "me")
 let calendar = Calendar(identifier: .gregorian)
 
+if arguments == ["--roster-previews"] {
+    for count in [40, 1_000, 4_000] {
+        let cached = (0..<count).map { index in
+            let id = "room-\(index)"
+            return ChatListSnapshot.Room(id: id, roomID: id, kind: .person, name: id,
+                                         preview: .init(prefix: .none, value: .text(id), sendState: .sent))
+        }
+        for noticeSpacing in [0, 100, 1] {
+            var live = cached
+            if noticeSpacing > 0 {
+                for i in stride(from: 0, to: count, by: noticeSpacing) {
+                    live[i].latestWasDeliveryNotice = true
+                    live[i].preview.value = .empty
+                }
+            }
+            measure("authoritative-\(count)-notice-spacing-\(noticeSpacing)") {
+                let merged = ChatListSnapshot.authoritative(cached: cached, live: live)
+                precondition(merged.first?.preview == cached.first?.preview)
+                return merged.count
+            }
+        }
+    }
+    exit(0)
+}
+
 if arguments == ["--send-update"] {
     for count in [40, 2_200, 10_000] {
         let history = messages(count: count)

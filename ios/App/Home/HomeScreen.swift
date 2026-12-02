@@ -14,7 +14,7 @@ enum HomeLoadState: Hashable {
 
 /// A display-safe Home row. Matrix objects and catalog clients remain outside
 /// this boundary; the live and scripted adapters both produce the same value.
-struct HomeRow: Identifiable, Equatable {
+struct HomeRow: Identifiable, Equatable, ChatListPreviewRow {
     enum Kind: Equatable {
         case atum
         case assistant
