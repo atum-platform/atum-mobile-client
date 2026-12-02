@@ -236,7 +236,10 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // never ran before the crash fix): scroll it by its margin, clear of
         // its fields, until the hint is whole on screen, down first, then up.
         func dragEditor(up: Bool) {
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: up ? 0.7 : 0.3))
+            // x 24 pt: inside the floating sheet's own margin (its edge is at
+            // 16). Outside it, a drag lands on the dimmed backdrop and
+            // dismisses the sheet (run 46781676311).
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 24 / app.frame.width, dy: up ? 0.7 : 0.3))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
                        withVelocity: .slow, thenHoldForDuration: 0.1)
         }
