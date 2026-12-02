@@ -670,7 +670,7 @@ final class LiveAppModel {
         return LiveProductPresentation(
             rooms: LiveProductRoomList(availability: roomAvailability(rows: rows),
                                        rooms: rows),
-            store: storePresentation,
+            store: storePresentation(rooms: rows),
             notificationPrompt: notificationPromptVisible
         )
     }
@@ -8595,7 +8595,7 @@ final class LiveAppModel {
     }
 
     /// The chat list's rows (`LiveRosterRows`, pure) from the live values.
-    private func productRooms() -> [LiveProductRoom] {
+    func productRooms() -> [LiveProductRoom] {
         let output = LiveRosterRows.rows(LiveRosterRows.Input(
             agents: agentsRead.value?.agents ?? [],
             privateCosBindings: companyWorkspace.privateCosBindings,
@@ -8621,24 +8621,18 @@ final class LiveAppModel {
         for (groupKey, count) in output.agentDuplicatePlainRoomCounts {
             logDuplicatePlainAgentRooms(groupKey: groupKey, count: count)
         }
-        return output.rows
-            .filter { !$0.isInvitation || !suppressedInvitationIDs.contains($0.id) }
-            .map { room in
-                room.withRosterState(
-                    unreadOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .unread)
-                    ]?.desired,
-                    pinnedOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .pinned)
-                    ]?.desired,
-                    mutedOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .muted)
-                    ]?.desired,
-                    lowPriorityOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .lowPriority)
-                    ]?.desired
-                )
-            }
+        let rows = suppressedInvitationIDs.isEmpty ? output.rows : output.rows.filter {
+            !$0.isInvitation || !suppressedInvitationIDs.contains($0.id)
+        }
+        guard !pendingRoomMutations.isEmpty else { return rows }
+        return rows.map { room in
+            room.withRosterState(
+                unreadOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .unread)]?.desired,
+                pinnedOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .pinned)]?.desired,
+                mutedOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .muted)]?.desired,
+                lowPriorityOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .lowPriority)]?.desired
+            )
+        }
     }
 
     private func reconcileRoomMutations(with rooms: [LiveMatrixRoomRow], revision: UInt64,
@@ -8769,8 +8763,8 @@ final class LiveAppModel {
             }
     }
 
-    private var storePresentation: LiveProductStoreRead {
-        let openableRooms = Set(productRooms().filter {
+    private func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
+        let openableRooms = Set(rooms.lazy.filter {
             $0.canOpen && !$0.isInvitation && !$0.id.hasPrefix("app:")
         }.map(\.id))
         let items = (storeCatalogRead.value?.items ?? [])
@@ -8808,11 +8802,13 @@ final class LiveAppModel {
         let catalogApps = appsRead.value?.apps ?? []
         let shortcutAppIDs = Set(MobileAppRosterPolicy.entries(from: catalogApps, shortcuts: appShortcuts)
             .map { $0.app.appID })
-        let apps = Self.storeListedApps(catalogApps)
+        let listedApps = Self.storeListedApps(catalogApps)
+        let choices = LiveRosterRows.botChatChoices(for: listedApps, rooms: liveMatrix?.rooms ?? [],
+                                                   invites: liveMatrix?.invites ?? [], pointers: appBotPointers,
+                                                   catalogBotUserIDs: LiveRosterRows.catalogBotUserIDs(catalogApps))
+        let apps = listedApps
             .map { app in
-                let choice = app.bot.flatMap {
-                    botChatChoice(forBot: $0.userID.rawValue, appID: app.appID.rawValue)
-                }
+                let choice = choices[app.appID]
                 let roomID = choice.flatMap {
                     $0.action == .open && openableRooms.contains($0.roomID) ? $0.roomID : nil
                 }

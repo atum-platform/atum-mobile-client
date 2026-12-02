@@ -1508,7 +1508,7 @@ struct AppRoot: View {
     }
 
     private func roomDestination(for roomID: String) -> RoomRootDestination? {
-        guard let room = model.presentation().rooms.rooms.first(where: { $0.id == roomID }) else {
+        guard let room = model.productRooms().first(where: { $0.id == roomID }) else {
             return nil
         }
         return RoomRootDestination.authoritative(
@@ -1634,7 +1634,7 @@ struct AppRoot: View {
     /// The signed-in room list's classification input; nil without an account.
     private var roomClassificationInput: RoomClassificationInput? {
         guard case .signedIn = model.stage else { return nil }
-        let rooms = model.presentation().rooms.rooms
+        let rooms = model.productRooms()
         return RoomClassificationInput(
             roomIDs: rooms.map(\.id).sorted(),
             typeClaims: rooms.filter(\.claimsConversationType).map(\.id).sorted(),

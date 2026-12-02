@@ -2226,6 +2226,23 @@ final class S2StateTests: XCTestCase {
         XCTAssertTrue(row.claimsConversationType)
     }
 
+    func testCatalogChatChoicesKeepEachBotsRoomsInvitationsAndPointersSeparate() throws {
+        let firstBot = "@app-moon:atumplatform.com"
+        let secondBot = "@app-andy:atumplatform.com"
+        let first = try decodeMoon(appID: "00000000-0000-4000-8000-2b418dd90794", botID: firstBot)
+        let second = try decodeMoon(appID: "00000000-0000-4000-8000-3762abd3a19a", botID: secondBot)
+        let room = rosterRoom("!moon:atum.test", userID: firstBot, latest: 1, text: "Hello")
+        let unknown = rosterRoom("!unknown:atum.test", userID: secondBot, latest: 2, isEncrypted: nil)
+        let invites = [LiveMatrixInvite(roomID: "!andy:atum.test", inviterID: secondBot, isEncrypted: false),
+                       LiveMatrixInvite(roomID: "!company:atum.test", inviterID: secondBot, isEncrypted: false,
+                                        roomType: ConversationRoomType.value)]
+        let choices = LiveRosterRows.botChatChoices(for: [first, second], rooms: [room, unknown], invites: invites,
+                                                    pointers: [second.appID.rawValue: room.roomID],
+                                                    catalogBotUserIDs: [firstBot, secondBot])
+        XCTAssertEqual(choices[first.appID], .init(roomID: room.roomID, action: .open, reason: .mostHistory))
+        XCTAssertEqual(choices[second.appID], .init(roomID: "!andy:atum.test", action: .join, reason: .invited))
+    }
+
     private func rosterRoom(_ id: String, userID: String, latest: UInt64,
                             roomType: String? = nil, text: String? = nil,
                             previewContent: RowPreview.Content? = nil,

@@ -2,7 +2,7 @@
 
 The experiment compares `c38ef94f` with changes on `t3/orient-repo-t3-playbook`. It keeps the Matrix SDK responsible for sync, encryption, sends and local search. Local release measurements cover timeline CPU and memory. The hosted comparisons run real iOS screens with scripted room data and exclude live homeserver and network latency.
 
-**Verified branch result.** On the hosted simulator, the final candidate reached usable roster rows 5% sooner, reached a responsive first frame 12% sooner, and published its first chat snapshot 19% sooner. Send-to-echo increased by 9.5 ms. All 695 app tests passed. The large-history projection used 69% less peak memory locally. A universal 10× speedup and smoother scroll frame pacing remain unproven. See the [final comparison](#compiled-catalog-integrated-result) for the exact revision and tradeoffs.
+**Hosted comparison at `9671a062`.** The candidate reached usable roster rows 5% sooner, reached a responsive first frame 12% sooner, and published its first chat snapshot 19% sooner. Send-to-echo increased by 9.5 ms. All 695 app tests passed. The large-history projection used 69% less peak memory locally. A universal 10× speedup and smoother scroll frame pacing remain unproven. [Comparison and tradeoffs](#compiled-catalog-integrated-result)
 
 ## Which layer owns the work?
 
@@ -301,3 +301,22 @@ xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile \
 The resulting framework shrank from 138,415,200 to 118,081,896 bytes. Every other installed file retained its size. Comparing the framework in the two branch archives found identical bytes and virtual addresses for all 35 file-backed sections, including code, Swift metadata and unwind information. The export and chained-fixup tables, function starts, data-in-code table, imports, linked libraries and all 190,201 external text symbols in the Mach-O symbol table matched. All 84,486 removed local code symbols matched the compact archive’s dSYM by name and address. Its framework and dSYM UUIDs matched, and Apple’s symbolication tool resolved a sampled Rust function. Crash analysis using those local names requires the matching dSYM.
 
 All three archives contained the notification and Share extensions and one Matrix framework. All 31,495 localization comparisons passed against both branch archives. This verifies unsigned packaging and binary equivalence of the loaded code and data sections. Signed distribution and execution of the compact archive on a physical phone remain unverified. [Apple build settings reference](https://developer.apple.com/documentation/xcode/build-settings-reference)
+
+### Live Home roster and Store room selection
+
+The signed-in shell used to project every Matrix room once for Home and again to determine which rooms Store could open. Two routing paths also built the entire Store presentation to obtain the roster. Home and Store now share one projected row array for that update, and routing reads the roster directly. Rows pass through unchanged when there are no pending room overrides or suppressed invitations. Each projection reads the current private company bindings once.
+
+The catalog previously scanned all rooms and invitations for every bot. The bulk lookup now groups rooms by the SDK-derived bot identity and invitations by sender for the duration of the call. Home and Store supply their original candidate scopes separately. The single-app action and bulk lookup share the existing chooser, including its encryption, conversation-type, pointer and retired-room rules.
+
+Local optimized Swift measurements compared the parent at `87d2dbfa` with the candidate. The timed portion covers actual roster projection, room-state overrides, Store’s set of openable rooms and its bot-room choices. Each fixture contained eight additional invitations. Each value is the median of six process medians of nine iterations, with the process order reversed on alternating pairs. This measures synchronous preparation from in-memory inputs. It excludes the SDK fetch, rendering, unrelated Store products and end-to-end launch.
+
+| Joined rooms | Catalog bots | Private company bindings | Before | After | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 | 2 | 0 | 0.382 ms | 0.188 ms | 2.03× |
+| 1,000 | 2 | 0 | 8.987 ms | 3.960 ms | 2.27× |
+| 1,000 | 20 | 0 | 25.391 ms | 4.190 ms | 6.06× |
+| 4,000 | 20 | 0 | 102.587 ms | 16.891 ms | 6.07× |
+| 4,000 | 20 | 8 | 118.588 ms | 17.932 ms | 6.61× |
+| 4,000 | 100 | 0 | 380.361 ms | 18.003 ms | 21.13× |
+
+The 100-bot fixture exercises the decoded catalog’s maximum size. Small fixtures with zero or one bot also improved in every pair. Across 1,000 generated snapshots, both implementations produced identical ordered Home rows, agent choices, duplicate-room counts and per-app room choices. Cases included missing and cross-bot pointers, tied timestamps, duplicate room IDs, private bindings, invitations, retired rooms, hidden rows and unknown encryption. Separate checks compared all four room-override types with and without suppressed invitations. Ten focused roster XCTest methods passed against the SDK-neutral production Swift sources on macOS, including the two-bot invitation and pointer regression.
