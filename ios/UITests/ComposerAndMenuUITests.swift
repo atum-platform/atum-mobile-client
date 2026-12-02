@@ -693,15 +693,24 @@ final class MessageMenuUITests: WS3UITestCase {
         XCTAssertTrue(row.waitForExistence(timeout: Self.waitSeconds))
         let target = labelContains(row, "Dự án Góc Phố")
         XCTAssertTrue(target.waitForExistence(timeout: Self.waitSeconds))
-        let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
-        XCTAssertGreaterThan(start.screenPoint.x, 40, "clear of the back swipe's strip")
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
-                    withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
         let chip = element(app, "composer.reply")
-        XCTAssertTrue(chip.waitForExistence(timeout: Self.waitSeconds), "the swipe set the reply")
+        let transcript = element(app, AccessibilityID.transcript)
+        let menu = element(app, "menu.items")
+        var didReply = false
+        // On hosted run 46808601965 the synthesized drag briefly moved the
+        // entire chat, then settled without a reply. Retry once in that state.
+        for _ in 0..<2 {
+            let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+            XCTAssertGreaterThan(start.screenPoint.x, 40, "clear of the back swipe's strip")
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
+                        withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+            didReply = chip.waitForExistence(timeout: Self.waitSeconds)
+            XCTAssertTrue(transcript.exists, "the swipe did not go back")
+            XCTAssertFalse(menu.exists, "the swipe opened no menu")
+            if didReply { break }
+        }
+        XCTAssertTrue(didReply, "the swipe set the reply")
         XCTAssertTrue(chip.label.hasPrefix("Đang trả lời Atum"), chip.label)
-        XCTAssertTrue(element(app, AccessibilityID.transcript).exists, "the swipe did not go back")
-        XCTAssertFalse(element(app, "menu.items").exists, "the swipe opened no menu")
         keepEvidence("touch2-swipe-reply-chip", of: app)
     }
 
