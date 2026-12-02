@@ -4568,12 +4568,12 @@ final class LiveAppModel {
         mediaDrafts[roomID] = mediaComposer
         let localMediaDraft = localMediaDrafts[roomID] ?? ConversationLocalMediaDraft()
         localMediaDrafts[roomID] = localMediaDraft
-        let store = LiveConversationStore(info: info, draft: drafts[roomID] ?? "", history: .onScroll,
+        let store = LiveConversationStore(info: info, draft: savedDraft(for: roomID), history: .onScroll,
                                           mediaComposer: mediaComposer,
                                           localMediaDraft: localMediaDraft,
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: Self.typingFactory(for: info))
-        store.onUnsentAfterClose = { [weak self] text in self?.keepUnsentText(text, roomID: roomID) }
+        store.onUnsentAfterClose = unsentTextRestorer(for: roomID)
         let outgoingShareAccount = shareAccount
         store.onMessageSent = { [weak self] in
             LiveReporting.shared.messageSent()
@@ -4709,15 +4709,22 @@ final class LiveAppModel {
         return room
     }
 
-    /// A send refused after its chat was closed: its text joins the room's
-    /// draft (the open chat's composer if it was reopened meanwhile).
-    private func keepUnsentText(_ text: String, roomID: String) {
-        if let conversation, conversation.roomID == roomID {
-            conversation.restoreUnsent(text)
-            return
+    func savedDraft(for roomID: String) -> String { drafts[roomID] ?? "" }
+
+    /// A closed store may finish a send after sign-out. Only its original
+    /// account scope may restore the text, including into a reopened room.
+    func unsentTextRestorer(for roomID: String) -> @MainActor (String) -> Void {
+        let generation = accountScopeGeneration
+        return { [weak self] text in
+            guard let self, self.accountScopeGeneration == generation else { return }
+            if let conversation = self.conversation, conversation.roomID == roomID {
+                conversation.restoreUnsent(text)
+                return
+            }
+            self.drafts[roomID] = MobileComposerDraftPolicy.draftAfterRefusedSend(
+                currentDraft: self.savedDraft(for: roomID), sentBody: text, sameRoomOpen: true
+            ).draft
         }
-        drafts[roomID] = MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: drafts[roomID] ?? "",
-                                                                         sentBody: text, sameRoomOpen: true).draft
     }
 
     /// `/agents` and room membership can arrive after a deep link opened the

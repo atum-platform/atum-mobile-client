@@ -1318,6 +1318,10 @@ final class MatrixSecurityTests: XCTestCase {
                 XCTAssertEqual($0 as? OIDCGrantFailure, .reauthenticationRequired)
             }
         }
+        let draftRoom = "!draft:example.test"
+        let restoreUnsent = model.unsentTextRestorer(for: draftRoom)
+        restoreUnsent("Same account")
+        XCTAssertEqual(model.savedDraft(for: draftRoom), "Same account")
         let pendingID = UUID()
         if scenario == .pendingRecovery {
             try receiptStore.write(id: pendingID, storageKeyID: nil, pendingKey: "fixture-unsaved-recovery-key")
@@ -1370,6 +1374,9 @@ final class MatrixSecurityTests: XCTestCase {
 
         XCTAssertEqual(model.stage, .signedOut(nil))
         XCTAssertEqual(cleanupCalls, scenario == .approvalCleanupRequired ? 2 : 1)
+        let draftAfterSignOut = model.savedDraft(for: draftRoom)
+        restoreUnsent("Delayed refusal")
+        XCTAssertEqual(model.savedDraft(for: draftRoom), draftAfterSignOut)
         XCTAssertNoThrow(try reader.requireAbsent())
         XCTAssertNoThrow(try domainStore.requireAbsentForExplicitSignIn())
         XCTAssertNil(try marker.load())
