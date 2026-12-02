@@ -323,3 +323,15 @@ already accepts a contrast pass that times out with no finding; element
 detection is the other Xcode vision pass and now gets the same treatment.
 The other five audit types stay required, and a returned element-detection
 finding still fails. Verified with `swiftc -parse`; hosted CI runs the test.
+
+## Hosted CI fix: first Agent Screen presentation timeout, round 3 (2026-12-02)
+
+With the earlier fixes in, "App target and AppTests" (run 46856104380) failed one of 693:
+`AgentScreenGlueTests.testRouterReopeningCurrentRoomDismissesTheScreen`,
+`AgentScreenGlueTests.swift:157: XCTUnwrap failed ... Timed out waiting for the actual
+Screen presentation`. The test and the code it covers are not in this PR's diff (the
+same test passed on `feat/mac-choice-iphone`'s run), and it was the first window test in
+the process: it timed out at 11 s while the next test, `testSameRoomScopeStop…`, passed
+in 2 s. The helper's 5 s `until` deadline is now 30 s; it returns as soon as the
+condition holds, so passing runs are not slower. Verified with `swiftc -parse` only
+(no Xcode on this Mac).
