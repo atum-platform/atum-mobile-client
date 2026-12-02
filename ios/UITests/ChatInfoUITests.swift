@@ -231,7 +231,20 @@ final class ChatInfoUITests: TranscriptUITestCase {
         let keyboardDone = app.buttons.matching(identifier: "assistant.card.keyboard.done").firstMatch
         if keyboardDone.waitForExistence(timeout: 3) { keyboardDone.tap() }
         let hint = element(app, "assistant.card.long-persona")
-        XCTAssertTrue(hint.waitForExistence(timeout: 3) && hint.isHittable, "the length hint is not reachable at AX5")
+        _ = hint.waitForExistence(timeout: 3)
+        // At AX5 the editor is taller than the screen (W4-UI-B; this step
+        // never ran before the crash fix): scroll it by its margin, clear of
+        // its fields, until the hint is whole on screen, down first, then up.
+        func dragEditor(up: Bool) {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: up ? 0.7 : 0.3))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
+                       withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        for _ in 0..<5 where !(hint.exists && hint.isHittable) { dragEditor(up: true) }
+        for _ in 0..<5 where !(hint.exists && hint.isHittable) { dragEditor(up: false) }
+        XCTAssertTrue(hint.exists && hint.isHittable,
+                      "the length hint is not reachable at AX5: \(hint.exists ? "\(hint.frame)" : "absent")\n"
+                      + boundedHierarchy(app, limit: 60_000))
         XCTAssertTrue(app.staticTexts["Trợ lý có thể chỉ đọc một phần hướng dẫn này."].exists)
         keepScreenshot("w4-e4-persona-long-dark-ax5", of: app)
         closeAboutEditor(app)
