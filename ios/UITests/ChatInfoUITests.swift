@@ -242,10 +242,14 @@ final class ChatInfoUITests: TranscriptUITestCase {
         // As `scrollCardList`: by the form's own side margin (6 pt in from its
         // frame), which belongs to the list; a drag from the middle can start
         // on the long main field and scroll only its text.
-        let form = app.collectionViews.matching(identifier: "assistant.card.about.form").firstMatch
+        let form = element(app, "assistant.card.about.form")
         let purpose = element(app, "assistant.card.purpose")
         func dragEditor(up: Bool) {
-            guard form.exists else { trace.append("no form"); return }
+            guard form.exists else {
+                trace.append("no form: swipe")
+                if up { app.swipeUp() } else { app.swipeDown() }
+                return
+            }
             let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: up ? 0.75 : 0.25))
                 .withOffset(CGVector(dx: 6, dy: 0))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -250 : 250)),
