@@ -54,6 +54,13 @@ enum ConversationStartOutcome: Equatable {
     case failed(ConversationRefusal)
 }
 
+/// How a group DM conversion ended (`CompanyConversationStore.convert`).
+enum ConversationConvertResult: Equatable {
+    /// Converted: the same room, to reclassify as the company's private channel.
+    case converted(roomID: String)
+    case failed(ConversationRefusal)
+}
+
 /// A person the picker can offer.
 struct ConversationPerson: Identifiable, Equatable {
     let id: String
@@ -110,6 +117,9 @@ final class CompanyConversationStore {
                                            delayMilliseconds: CompanyConvergence.delayMilliseconds)
 
     @ObservationIgnored private var tracker = ConversationRequestTracker()
+    /// A conversion whose answer was lost, by company and conversation: replayed
+    /// under its request id only with exactly the same body.
+    @ObservationIgnored private var pendingConversions = [String: CompanyConversationConvertRequest]()
     @ObservationIgnored private var epoch: UInt64 = 0
 
     private func client() -> CompanyConversationsAPI? { clientProvider() }
@@ -379,6 +389,62 @@ final class CompanyConversationStore {
                              isCurrent: isCurrent) { client, company, request in
             try await client.expandCompanyConversation(companyID: company, sourceConversationID: source,
                                                        requestID: request, participantMemberRefs: refs)
+        }
+    }
+
+    /// Whether Add people on this conversation converts it (group DM addendum),
+    /// makes a new group (a DM), or is not offered.
+    func addPeopleMode(roomID: String) -> ConversationAddPeople {
+        guard let record = conversation(roomID: roomID), isFresh(roomID: roomID) else { return .none }
+        return ConversationAddPeople.resolve(
+            kind: record.kind, state: record.state, participants: record.participants.count,
+            roomReady: record.room.state == "ready" && record.room.roomId == roomID,
+            conversionAdvertised: directories[record.companyId.rawValue]?.groupConversion == true)
+    }
+
+    /// Add one person to a group DM by converting it to a private channel in
+    /// place (`…/convert`): same room, timeline, unread state and files. The
+    /// receipt must name the same ID and room. Never falls back to a fresh room.
+    /// Returns the room to reclassify, or a refusal.
+    func convert(companyID: String, conversationID: String, memberRef: String,
+                 name: String) async -> ConversationConvertResult {
+        guard canMutate(companyID: companyID), let client = client(), let company = try? NativeID(companyID),
+              let id = try? NativeID(conversationID),
+              let record = directories[companyID]?.conversations.first(where: { $0.id == id }),
+              let roomID = record.room.roomId,
+              addPeopleMode(roomID: roomID) == .convert else { return .failed(.plain(.unavailable)) }
+        let key = companyID + "\n" + conversationID
+        let pending = pendingConversions[key]
+        let requestID = pending.map { $0.requestId } ?? (try? NativeID(UUID().uuidString.lowercased()))
+        guard let requestID,
+              var request = CompanyConversationConvertRequest(
+                  requestId: requestID, expectedConversationGeneration: record.conversationGeneration,
+                  displayName: name, memberRef: memberRef) else { return .failed(.plain(.invalid)) }
+        // The same request id only for the identical body; any change is a new request.
+        if let pending, pending != request, let fresh = try? NativeID(UUID().uuidString.lowercased()),
+           let renewed = CompanyConversationConvertRequest(
+               requestId: fresh, expectedConversationGeneration: record.conversationGeneration,
+               displayName: name, memberRef: memberRef) {
+            request = renewed
+        }
+        pendingConversions[key] = request
+        let started = epoch
+        do {
+            let answer = try await client.convertCompanyConversation(companyID: company, conversationID: id,
+                                                                     request: request)
+            guard started == epoch else { return .failed(.lost) }
+            pendingConversions.removeValue(forKey: key)
+            guard answer.holds(conversationID: id, roomID: roomID) else { return .failed(.plain(.invalid)) }
+            return .converted(roomID: roomID)
+        } catch let error as CompanyAPIError {
+            guard started == epoch else { return .failed(.lost) }
+            let refusal = ConversationRefusal(error)
+            if !refusal.mayHaveCommitted { pendingConversions.removeValue(forKey: key) }
+            failureToken &+= 1
+            return .failed(refusal)
+        } catch {
+            failureToken &+= 1
+            return .failed(.lost)
         }
     }
 

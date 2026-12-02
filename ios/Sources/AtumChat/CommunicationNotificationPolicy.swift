@@ -32,11 +32,17 @@ public struct NotificationRoomEntry: Codable, Equatable, Sendable {
     public var faceFile: String?
     /// The name under that face (the agent's or app's), for the monogram.
     public var faceName: String?
+    /// A Team Space room's company, for its authority stamp.
+    public var companyID: String?
+    /// A private channel: its rich content needs a recent admitted read.
+    public var isPrivate: Bool?
 
     public init(kind: Kind, groupName: String? = nil, companyLogoURI: String? = nil,
-                companyName: String? = nil, faceFile: String? = nil, faceName: String? = nil) {
+                companyName: String? = nil, faceFile: String? = nil, faceName: String? = nil,
+                companyID: String? = nil, isPrivate: Bool? = nil) {
         self.kind = kind; self.groupName = groupName; self.companyLogoURI = companyLogoURI
         self.companyName = companyName; self.faceFile = faceFile; self.faceName = faceName
+        self.companyID = companyID; self.isPrivate = isPrivate
     }
 }
 
@@ -50,11 +56,57 @@ public struct NotificationRoomDirectory: Codable, Equatable, Sendable {
     public var version: Int
     public var ownUserID: String
     public var rooms: [String: NotificationRoomEntry]
+    /// Team Space rooms this account holds no current authority for (an ended
+    /// channel admission or company, an unconfirmed Team Space type). Their
+    /// pushes stay generic.
+    public var withheldRoomIDs: [String]?
+    /// When each company's admitted channel directory was last read successfully
+    /// (seconds since 1970). Absent: never, or the last read was refused or failed.
+    public var teamSpaceVerifiedAt: [String: Double]?
 
-    public init(ownUserID: String, rooms: [String: NotificationRoomEntry]) {
+    public init(ownUserID: String, rooms: [String: NotificationRoomEntry], withheldRoomIDs: [String]? = nil,
+                teamSpaceVerifiedAt: [String: Double]? = nil) {
         version = Self.currentVersion
         self.ownUserID = ownUserID
         self.rooms = rooms
+        self.withheldRoomIDs = withheldRoomIDs
+        self.teamSpaceVerifiedAt = teamSpaceVerifiedAt
+    }
+}
+
+/// Whether the notification extension may show a Team Space event's room name
+/// and text, or must keep the generic "New message". Shell revocation runs
+/// ahead of the Matrix ban, and the extension cannot ask the Shell, so rich
+/// Team Space content needs positive, current authority the app wrote:
+/// - a withheld room (revoked, or a Team Space type no directory confirms) is generic;
+/// - a Team Space room with no directory entry is generic;
+/// - a private channel is rich only within `privateChannelFreshness` of its
+///   company's last successful admitted read (a queued push after removal
+///   falls outside it, or the app has already withheld the room);
+/// - public channels and conversations with a current entry stay rich.
+public enum TeamSpacePushAuthority {
+    public static let privateChannelFreshness: TimeInterval = 15 * 60
+
+    public static func allowsRichContent(roomID: String, claimsTeamSpaceType: Bool,
+                                         directory: NotificationRoomDirectory?, ownUserID: String,
+                                         now: Date) -> Bool {
+        let trusted = directory.flatMap { $0.version == NotificationRoomDirectory.currentVersion
+            && $0.ownUserID == ownUserID ? $0 : nil }
+        if trusted?.withheldRoomIDs?.contains(roomID) == true { return false }
+        let entry = trusted?.rooms[roomID]
+        switch entry?.kind {
+        case .teamChannel?:
+            guard entry?.isPrivate == true else { return true }
+            guard let company = entry?.companyID, let stamp = trusted?.teamSpaceVerifiedAt?[company] else {
+                return false
+            }
+            let age = now.timeIntervalSince1970 - stamp
+            return age >= -60 && age <= privateChannelFreshness
+        case .teamConversation?, .teamDirect?:
+            return true
+        case .assistant?, .appBot?, nil:
+            return !claimsTeamSpaceType
+        }
     }
 }
 

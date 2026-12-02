@@ -351,3 +351,7 @@ Merged public `main` at `184f30ed`.
 Keep Board source and UI test project membership alongside R19's App Store capture fixture. Present Board cards with R19's `atumSheet` so the card sheet gets the common soft scroll edge. The original Board branch and Team Space wave 1 share a merge base; Board was independent before the local integration.
 
 The public workflow's Python checks, offline export and copy inventory verification, design lint, and project plist lint passed locally. Full discovery includes tests for private SDK tooling and legacy pins that already fail on public main. App and UI builds still need the hosted macOS lane.
+
+## Team Space integration
+
+Merged the prepared Team Space head `4f91271b` into Board. Keep both guarded pending-copy table registrations. Board links and channel admission share the workspace and scripted host, with both routes and Xcode source groups present.

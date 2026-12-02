@@ -65,9 +65,14 @@ extension CompanyWorkspaceModel {
     func readInviteReadiness(scope: UInt64) async {
         guard teamSpaceProfile.admin, let client = invitesClient() else {
             inviteReadiness = nil
+            directoryInvitations = false
             return
         }
         let epoch = inviteEpoch
+        // Wire 1.10: a refused probe (or the 1.3 message) means not available.
+        let directory = (try? await client.companyDirectoryInvitations()) ?? false
+        guard scope == generation, epoch == inviteEpoch else { return }
+        directoryInvitations = directory
         do {
             let readiness = try await client.companyInviteReadiness()
             guard scope == generation, epoch == inviteEpoch else { return }
@@ -207,5 +212,69 @@ extension CompanyWorkspaceModel {
         } catch {
             return .failed(nil)
         }
+    }
+}
+
+// MARK: Team Space wave 1: channel admission hooks and email invitations
+
+extension CompanyWorkspaceModel {
+    /// A channel's wave 1 controls (members, add people, edit, leave, archive,
+    /// restore); nil while channel admission is off or the room is not an admitted channel.
+    func channelHooks(roomID: String, openRoom: @escaping (String) -> Void,
+                      onExit: @escaping () -> Void) -> TeamSpaceChannelHooks? {
+        guard let admitted = channelAdmission.snapshot(roomID: roomID) else { return nil }
+        let companyID = admitted.companyID
+        return TeamSpaceChannelHooks(store: channelAdmission, companyID: companyID,
+                                     channelID: admitted.snapshot.channel.id.rawValue,
+                                     roster: { [weak self] in self?.members(companyID: companyID) ?? [] },
+                                     openRoom: openRoom, onExit: onExit)
+    }
+
+    /// Browse channels and the admission-aware create on Workplace; nil while channel admission is off.
+    var channelListHooks: TeamSpaceChannelListHooks? {
+        guard teamSpaceProfile.channels, channelAdmissionProvider() != nil else { return nil }
+        return TeamSpaceChannelListHooks(
+            store: channelAdmission,
+            roster: { [weak self] in self?.members(companyID: $0) ?? [] },
+            canCreate: { [weak self] in self?.channelCreationAllowed(companyID: $0) ?? false })
+    }
+
+    /// Whether the invite sheet offers people from the directory (wire 1.10): the
+    /// 1.3 durable invitation family (owners and admins) and the 1.10 probe.
+    func offersDirectoryInvitations(companyID: String) -> Bool {
+        let abilities = inviteAbilities(companyID: companyID)
+        return directoryInvitations && abilities.invite && abilities.method == .admin
+    }
+
+    /// Invite an existing account picked from the people directory (wire 1.10,
+    /// Mattermost's add-members picker): the platform resolves the Matrix user ID.
+    func invite(companyID: String, matrixUserID: String) async -> CompanyInviteOutcome {
+        guard offersDirectoryInvitations(companyID: companyID), let client = invitesClient(),
+              let id = try? NativeID(companyID), let user = try? NativeMatrixUser(matrixUserID),
+              let request = try? NativeID(UUID().uuidString.lowercased()) else {
+            return .refused(.denied, reason: nil)
+        }
+        let epoch = inviteEpoch
+        do {
+            try await client.inviteToCompany(companyID: id, requestID: request, memberMatrixUser: user)
+        } catch let error as CompanyAPIError {
+            guard epoch == inviteEpoch else { return .unavailable }
+            switch error {
+            case let .refused(refusal, reason, _): return .refused(refusal, reason: reason)
+            case .transport, .unavailable, .invalid: return .unavailable
+            }
+        } catch {
+            return .unavailable
+        }
+        guard epoch == inviteEpoch else { return .unavailable }
+        await refreshCompany(companyID)
+        return .invited
+    }
+
+    /// One email invitation (wire 1.9), when this person may send one here.
+    func inviteByEmail(companyID: String, email: String) async -> CompanyInviteOutcome {
+        guard inviteAbilities(companyID: companyID).inviteEmail else { return .refused(.denied, reason: nil) }
+        return await channelAdmission.inviteByEmail(companyID: companyID, email: email,
+                                                    locale: copy?.design.locale ?? "en")
     }
 }

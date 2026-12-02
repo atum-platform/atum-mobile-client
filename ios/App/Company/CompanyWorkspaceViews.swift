@@ -121,6 +121,9 @@ struct TeamSpaceActions {
     var openChannel: ((_ roomID: String, _ companyID: String) async -> RoomOpenResult)?
     /// The Settings request with this serial was shown or dropped; the router clears it.
     var settingsRequestShown: ((UInt64) -> Void)?
+    /// Team Space wave 1 (channel admission on): Browse channels and the create
+    /// with public/private, purpose, header and people. Nil keeps the TS-13 create.
+    var channelAdmission: TeamSpaceChannelListHooks?
 }
 
 /// Workplace is a separate mode from Personal Home. It reuses the existing
@@ -147,6 +150,8 @@ struct TeamSpaceScreen: View {
     @State private var showsInvite = false
     @State private var showsJoin = false
     @State private var showsCreateChannel = false
+    @State private var showsBrowseChannels = false
+    @State private var showsAdmissionCreate = false
     @State private var archivedExpanded = false
     /// The page per company (desktop keeps it in the company's space preferences).
     @State private var pages = [String: CompanySpaceTab]()
@@ -311,6 +316,8 @@ struct TeamSpaceScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
+        // Team Space faces are the app squircle (owner, 2026-12-01; Slack's look).
+        .environment(\.atumAvatarSurface, .teamSpace)
         // The page's identifier names the page only. Applied outside the
         // header's `safeAreaBar` it also renamed the header row's container,
         // so `phone.rootHeader` and the switcher in it left the tree (r19
@@ -480,6 +487,34 @@ struct TeamSpaceScreen: View {
         }
         .onChange(of: presentation.canCreateChannel) { _, allowed in
             if !allowed { showsCreateChannel = false }
+        }
+        .atumSheet(isPresented: $showsBrowseChannels) {
+            if let workspace = presentation.workspace, let hooks = actions.channelAdmission {
+                TeamSpaceBrowseChannelsView(design: design, companyID: workspace.id, hooks: hooks,
+                                            openRoom: { actions.openRoom($0) })
+                    .id(workspace.id)
+                    .environment(\.atumAvatarSurface, .teamSpace)
+                    .atumDesign(visual: atum)
+            }
+        }
+        .atumSheet(isPresented: $showsAdmissionCreate) {
+            if let workspace = presentation.workspace, let hooks = actions.channelAdmission {
+                NavigationStack {
+                    TeamSpaceCreateChannelView(design: design, companyID: workspace.id, hooks: hooks) { roomID in
+                        showsAdmissionCreate = false
+                        if let roomID { actions.openRoom(roomID) }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(design.text("src.matrix.chat-copy.copies.cancel")) { showsAdmissionCreate = false }
+                                .accessibilityIdentifier("company.channel.create.cancel")
+                        }
+                    }
+                }
+                .id(workspace.id)
+                .environment(\.atumAvatarSurface, .teamSpace)
+                .atumDesign(visual: atum)
+            }
         }
         .confirmationDialog(copy.leaveTitle(company: presentation.workspace?.title ?? ""),
                             isPresented: $confirmsLeave, titleVisibility: .visible) {
@@ -1118,12 +1153,23 @@ struct TeamSpaceScreen: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             sectionHeader(copy.channelsTitle, id: "company.section")
             Spacer(minLength: 8)
-            if presentation.canCreateChannel, actions.invites != nil {
+            if (presentation.canCreateChannel && actions.invites != nil) || actions.channelAdmission != nil {
                 Menu {
-                    Button { showsCreateChannel = true } label: {
-                        Label { Text(verbatim: team.createChannelItem) } icon: { Image(atum.symbol(.plus)) }
+                    // Wave 1 (Mattermost's "+": Browse channels, Create new channel).
+                    if actions.channelAdmission != nil {
+                        Button { showsBrowseChannels = true } label: {
+                            Label { Text(verbatim: team.browseChannelsItem) } icon: { Image(atum.symbol(.search)) }
+                        }
+                        .accessibilityIdentifier("company.channel.browse.open")
                     }
-                    .accessibilityIdentifier("company.channel.create.open")
+                    if presentation.canCreateChannel {
+                        Button {
+                            if actions.channelAdmission != nil { showsAdmissionCreate = true } else { showsCreateChannel = true }
+                        } label: {
+                            Label { Text(verbatim: team.createChannelItem) } icon: { Image(atum.symbol(.plus)) }
+                        }
+                        .accessibilityIdentifier("company.channel.create.open")
+                    }
                 } label: {
                     Image(atum.symbol(.plus))
                         .font(.body)
@@ -1172,11 +1218,10 @@ struct TeamSpaceScreen: View {
             HStack(spacing: 8) {
                 // FlowPhone › Team: "#" in a 28 pt ink-3 column, the name in
                 // ink, semibold while unread.
-                Text(verbatim: "#")
-                    .font(.title3)
-                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                // Wave 1: a private channel wears a lock instead of "#" (Slack, Mattermost).
+                TeamSpaceChannelGlyph(design: design, visibility: channel.isPrivate ? .private : .public,
+                                      font: .title3)
                     .frame(width: hashColumn)
-                    .accessibilityHidden(true)
                 Text(verbatim: channel.title)
                     .font(.body.weight(channel.isBold ? .semibold : .regular))
                     .foregroundStyle(atum.color(.ink, scheme: scheme))

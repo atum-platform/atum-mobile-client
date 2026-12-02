@@ -62,6 +62,20 @@ public struct CompanyThreadAttention: Equatable, Sendable {
         return CompanyThreadAttention(followed: yes, unfollowed: no)
     }
 
+    /// The record with automatic follows added, decided against this (the
+    /// latest) record: a root the person explicitly unfollowed, or already
+    /// follows, is left alone, so a queued automatic write never overrides a
+    /// deliberate choice made after it was scheduled. Nil when nothing changes
+    /// or the limit would pass.
+    public func addingAutomaticFollows(_ rootIDs: [String]) -> CompanyThreadAttention? {
+        var yes = followed
+        for rootID in rootIDs where Self.isRootID(rootID) && !unfollowed.contains(rootID) {
+            yes.insert(rootID)
+        }
+        guard yes != followed, yes.count <= Self.maximum else { return nil }
+        return CompanyThreadAttention(followed: yes, unfollowed: unfollowed)
+    }
+
     /// The account-data content, keys and lists sorted (`{"followed":…,"unfollowed":…,"v":1}`).
     public var contentJSON: String {
         let body: [String: Any] = ["v": 1, "followed": followed.sorted(), "unfollowed": unfollowed.sorted()]
@@ -169,6 +183,29 @@ public enum CompanyThreads {
     public static let roomMaximum = 100
     /// The company list keeps at most this many (desktop `MATRIX_COMPANY_THREADS_MAX`).
     public static let companyMaximum = 200
+    /// Team Space wave 1: how many pages of one room's server thread list a read
+    /// may take so older followed threads come back (bounded by `roomMaximum`).
+    public static let catchUpPages = 4
+    /// At most this many automatic follows are written per room per read.
+    public static let autoFollowWritesPerRead = 5
+
+    /// Team Space wave 1 (Mattermost: you automatically follow threads you
+    /// start, reply to or are mentioned in, and that follow is kept on the
+    /// server so it settles on every device). The roots the automatic rule
+    /// follows that carry no explicit choice yet, newest first, at most
+    /// `autoFollowWritesPerRead`. Writing them as explicit follows keeps the
+    /// thread followed after the mention leaves the newest page; an explicit
+    /// unfollow still wins and is never overwritten.
+    public static func automaticFollowsToKeep(_ threads: [CompanyThread],
+                                              attention: CompanyThreadAttention) -> [String] {
+        let roots = sorted(threads)
+            .filter { $0.followed && CompanyThreadAttention.isRootID($0.root.eventID) }
+            .map(\.root.eventID)
+            .filter { !attention.followed.contains($0) && !attention.unfollowed.contains($0) }
+        var seen = Set<String>()
+        return Array(roots.filter { seen.insert($0).inserted }
+            .prefix(min(autoFollowWritesPerRead, max(0, CompanyThreadAttention.maximum - attention.followed.count))))
+    }
 
     /// Projects one room's server thread list onto the desktop's rows. The
     /// unread state and mentions come from the homeserver's notification list
@@ -220,7 +257,8 @@ public enum CompanyThreads {
         switch filter {
         case .recent: threads
         case .following: threads.filter(\.followed)
-        case .unread: threads.filter(\.unread)
+        // Desktop `company-threads.tsx` and Mattermost CRT: Unread lists followed threads only.
+        case .unread: threads.filter { $0.followed && $0.unread }
         }
     }
 

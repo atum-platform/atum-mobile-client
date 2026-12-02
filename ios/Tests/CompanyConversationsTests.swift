@@ -283,7 +283,7 @@ final class CompanyConversationsTests: XCTestCase {
             people[0]["principal"] = "x"
             $0["participants"] = people
         }))
-        // A DM has two; a group three to nine.
+        // A DM has two; a group three to nine (rooms made before the eight-person limit still decode).
         XCTAssertThrowsError(try CompanyConversationWire.decodeAnswer(edit { $0["kind"] = "group_dm" }))
         // A room that is not ready cannot carry an id, and a ready one must.
         XCTAssertThrowsError(try CompanyConversationWire.decodeAnswer(edit {
@@ -367,16 +367,18 @@ final class CompanyConversationsTests: XCTestCase {
                        "an expansion does not offer the people already in the conversation")
     }
 
-    func testThePickerBoundIsEightOthers() {
+    func testThePickerBoundIsSevenOthersEightInAll() {
+        // team-space-authority v1: a new group has at most eight people including its initiator.
+        XCTAssertEqual(ConversationPeople.maximumParticipants, CompanyConversation.newGroupMaximumParticipants)
         XCTAssertFalse(ConversationPeople.canStart(selectedOthers: 0))
         XCTAssertTrue(ConversationPeople.canStart(selectedOthers: 1))
-        XCTAssertTrue(ConversationPeople.canStart(selectedOthers: 8))
-        XCTAssertFalse(ConversationPeople.canStart(selectedOthers: 9))
-        XCTAssertTrue(ConversationPeople.canAddAnother(selectedOthers: 7))
-        XCTAssertFalse(ConversationPeople.canAddAnother(selectedOthers: 8))
+        XCTAssertTrue(ConversationPeople.canStart(selectedOthers: 7))
+        XCTAssertFalse(ConversationPeople.canStart(selectedOthers: 8))
+        XCTAssertTrue(ConversationPeople.canAddAnother(selectedOthers: 6))
+        XCTAssertFalse(ConversationPeople.canAddAnother(selectedOthers: 7))
         // Kept people count toward the bound of an expansion.
-        XCTAssertTrue(ConversationPeople.canStart(selectedOthers: 1, keptOthers: 7))
-        XCTAssertFalse(ConversationPeople.canStart(selectedOthers: 2, keptOthers: 7))
+        XCTAssertTrue(ConversationPeople.canStart(selectedOthers: 1, keptOthers: 6))
+        XCTAssertFalse(ConversationPeople.canStart(selectedOthers: 2, keptOthers: 6))
         XCTAssertFalse(ConversationPeople.canStart(selectedOthers: 0, keptOthers: 2))
     }
 
@@ -388,11 +390,11 @@ final class CompanyConversationsTests: XCTestCase {
         XCTAssertNil(ConversationPeople.refs(selfRef: anh, others: [anh]), "no duplicates")
         XCTAssertNil(ConversationPeople.refs(selfRef: anh, others: ["@bao:example.invalid"]), "never a Matrix id")
         XCTAssertNil(ConversationPeople.refs(selfRef: anh, others: ["bao"]), "never a handle")
-        let nine = (0..<8).map { index in
+        let seven = (0..<7).map { index in
             String(repeating: String(UnicodeScalar(UInt8(65 + index))), count: 43)
         }
-        XCTAssertEqual(ConversationPeople.refs(selfRef: anh, others: nine)?.count, 9)
-        XCTAssertNil(ConversationPeople.refs(selfRef: anh, others: nine + [chi]), "ten is over the limit")
+        XCTAssertEqual(ConversationPeople.refs(selfRef: anh, others: seven)?.count, 8)
+        XCTAssertNil(ConversationPeople.refs(selfRef: anh, others: seven + [chi]), "nine is over the new-group limit")
     }
 
     // MARK: Request identity

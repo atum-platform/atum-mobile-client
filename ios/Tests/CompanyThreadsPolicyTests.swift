@@ -106,7 +106,11 @@ final class CompanyThreadsPolicyTests: XCTestCase {
                                      followed: true)
         XCTAssertEqual(CompanyThreads.filter([unread, followed], by: .recent).count, 2)
         XCTAssertEqual(CompanyThreads.filter([unread, followed], by: .following).map(\.root.eventID), ["$b"])
-        XCTAssertEqual(CompanyThreads.filter([unread, followed], by: .unread).map(\.root.eventID), ["$a"])
+        // Unread lists followed threads only (desktop and Mattermost CRT).
+        XCTAssertEqual(CompanyThreads.filter([unread, followed], by: .unread).map(\.root.eventID), [])
+        var followedUnread = unread
+        followedUnread.followed = true
+        XCTAssertEqual(CompanyThreads.filter([followedUnread, followed], by: .unread).map(\.root.eventID), ["$a"])
         XCTAssertEqual(CompanyThreads.badge([unread, followed]), .dot)
         unread.highlights = 2
         XCTAssertEqual(CompanyThreads.badge([unread, followed]), .mention(2))
