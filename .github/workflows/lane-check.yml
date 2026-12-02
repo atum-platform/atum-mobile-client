@@ -10,6 +10,10 @@ on:
       ref:
         description: "Branch or commit to check (for example wip/w4-af-picker-cleanup)"
         required: true
+      chat_baseline:
+        description: "Optional base commit SHA for paired scripted chat performance measurements"
+        required: false
+        default: ""
       app_tests:
         description: "Space-separated AtumMobileTests classes; 'all' runs every AppTest; empty skips AppTests"
         required: false
@@ -61,7 +65,13 @@ jobs:
           else
             swift test --package-path ios -j 2 --filter "$FILTER"
           fi
+      - name: Compare chat interactions on the same simulator
+        if: inputs.chat_baseline != ''
+        env:
+          BASE_SHA: ${{ inputs.chat_baseline }}
+        run: bash benchmarks/chat/ui/run-pair.sh "$BASE_SHA"
       - name: Debug build of the app and tests without signing
+        if: inputs.chat_baseline == '' || inputs.app_tests != ''
         run: |
           set -euo pipefail
           xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
