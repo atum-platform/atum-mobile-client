@@ -14,6 +14,10 @@ on:
         description: "Optional base commit SHA for paired scripted chat performance measurements"
         required: false
         default: ""
+      profile_chat:
+        description: "Sample the scripted roster and chat startup on this runner"
+        type: boolean
+        default: false
       app_tests:
         description: "Space-separated AtumMobileTests classes; 'all' runs every AppTest; empty skips AppTests"
         required: false
@@ -71,7 +75,7 @@ jobs:
           BASE_SHA: ${{ inputs.chat_baseline }}
         run: bash benchmarks/chat/ui/run-pair.sh "$BASE_SHA"
       - name: Debug build of the app and tests without signing
-        if: inputs.chat_baseline == '' || inputs.app_tests != ''
+        if: inputs.chat_baseline == '' || inputs.app_tests != '' || inputs.profile_chat
         run: |
           set -euo pipefail
           xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
@@ -98,6 +102,9 @@ jobs:
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             -resultBundlePath "$RUNNER_TEMP/lane.xcresult" \
             "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Sample scripted app startup
+        if: inputs.profile_chat
+        run: bash benchmarks/chat/ui/profile-startup.sh
       - name: Upload result bundle
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

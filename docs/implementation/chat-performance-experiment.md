@@ -94,3 +94,11 @@ The experiment now includes removing unused code and consolidating duplicate imp
 * Replaced manual grapheme-distance calculations per detected web link with Foundation's attributed-substring range conversion. Retained the original grapheme-boundary check and reused the system link detector. A new Unicode regression checks exact linked text in separate Markdown paragraphs, including a link-looking code span.
 
 An optimized local comparison of 120 messages containing web links took 20.25 ms before and 6.13 ms after (3.30×). For 120 plain messages the medians were 1.37 and 1.36 ms. Three alternating process pairs each used nine timed iterations after warm-up. Linked text, targets and run counts matched across the fixtures. The integrated Swift package suite passed 2,388 tests; design lint and the desktop export verifier passed.
+
+### Native eclipse mark
+
+The same eclipse appears on Home, in the account and sign-in flow, and on assistant brand tiles. Its Canvas renderer compiled three regular expressions, extracted numeric SVG attributes and rebuilt circle paths and gradient stops on each draw. The design importer now extracts the exact SVG bytes from the pinned desktop mark into a vector-preserving Xcode image set. SwiftUI uses the compiled asset at the existing frame sizes. An interrupted import restores the earlier pin, resources and image together, and offline verification checks the image bytes.
+
+The asset compiled with both the macOS and iPhone Simulator asset compilers. Local SwiftUI pixel comparisons covered 16, 32, 44 and 76 points at 1×, 2× and 3×. Across those twelve renders, the largest channel difference was 1 on a 0–255 scale; the geometry and canvas dimensions matched. One hundred 32-point redraws at 3× took a median 20.98 ms with the parser and 13.86 ms with the native asset (optimized macOS build, nine paired trials after warm-up). This measures drawing work, not overall launch duration.
+
+The hosted lane now accepts an optional `profile_chat` flag. After building, it samples the scripted roster and chat processes on a disposable simulator using macOS `sample`, reporting the largest inclusive stack counts for application symbols. Profiling is independent of the paired timing measurements and uses the existing Debug fixtures.
