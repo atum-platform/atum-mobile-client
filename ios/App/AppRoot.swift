@@ -134,6 +134,8 @@ struct AppRoot: View {
                                 onOpenLegal: openLegal,
                                 usageDataEnabled: reporting.usageDataEnabled,
                                 setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
+                // REL-DEL: a signed-out deletion receipt's progress.
+                .accountDeletionReceiptEntry(design: design)
             case .authorizingMatrix, .preparingDevice, .authorizingDomain:
                 S6WelcomeScreen(design: design, presentation: .busy,
                                 onContinue: {}, onOpenLegal: openLegal,
@@ -163,9 +165,13 @@ struct AppRoot: View {
                     // REL-B2: the third-party AI question, once per account,
                     // only after sign-in has succeeded and the launch cover is
                     // gone. It never gates the shell: both answers close it.
+                    // Finalize (c): it waits for the account's copy (Matrix
+                    // account data), so an answer given on another device is
+                    // never asked again; after 8 s the device cache decides.
                     let asksAIConsent = !coversLaunch && AIProviderConsentPolicy.promptsAfterSignIn(
                         model.aiProviderConsent,
-                        dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID)
+                        dismissedThisSession: aiConsentDismissedAccount == account.matrixUserID,
+                        accountRecordSettled: model.aiProviderConsentSettled)
                     product(account)
                         // ML5: another own device's emoji request, as one quiet banner.
                         .deviceVerificationRequests(
@@ -175,7 +181,12 @@ struct AppRoot: View {
                         .overlay {
                             if coversLaunch { S6BootWait(design: design) }
                         }
-                        .sheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
+                        .task(id: account.matrixUserID) {
+                            try? await Task.sleep(for: .seconds(8))
+                            guard !Task.isCancelled else { return }
+                            model.settleAIProviderConsent()
+                        }
+                        .atumSheet(isPresented: Binding(get: { asksAIConsent }, set: { presented in
                             // Closed without an answer: wait for the next launch.
                             if !presented, model.aiProviderConsent == nil {
                                 aiConsentDismissedAccount = account.matrixUserID
@@ -241,16 +252,19 @@ struct AppRoot: View {
         .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
             validatePendingPush()
         }
-        .fullScreenCover(item: $legalLinks.presented) { page in
+        .atumFullScreenCover(item: $legalLinks.presented) { page in
             SafariView(url: page.url).ignoresSafeArea()
         }
-        .fullScreenCover(item: Binding(
+        .atumFullScreenCover(item: Binding(
             get: { model.appContentPage },
             set: { if $0 == nil { model.dismissAppContent() } }
         )) { page in
-            SafariView(url: page.url).ignoresSafeArea()
+            // REL-B4: a third-party app's own page, in the browser that never
+            // reaches a checkout (`LinkPolicy.appContentDecision`).
+            AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
+                .ignoresSafeArea()
         }
-        .sheet(item: Binding(
+        .atumSheet(item: Binding(
             get: { model.appOnboarding },
             set: { if $0 == nil { model.cancelAppOnboarding() } }
         )) { item in
@@ -265,13 +279,13 @@ struct AppRoot: View {
             )
             .atumDesign(design)
         }
-        .sheet(item: $roomlessAppFallback) { request in
+        .atumSheet(item: $roomlessAppFallback) { request in
             ContinueOnMacSheet(request: request, design: design) {
                 roomlessAppFallback = nil
             }
             .atumDesign(design)
         }
-        .sheet(isPresented: $statusRecoverySheet, onDismiss: {
+        .atumSheet(isPresented: $statusRecoverySheet, onDismiss: {
             let allowUnfinished = statusAllowUnfinishedAfterLegacySave
             statusAllowUnfinishedAfterLegacySave = false
             guard statusSavedLegacyKey else { return }
@@ -289,7 +303,7 @@ struct AppRoot: View {
                                  return true
                              })
         }
-        .sheet(item: $statusPendingRecoverySave, onDismiss: {
+        .atumSheet(item: $statusPendingRecoverySave, onDismiss: {
             guard statusSavedPendingKey else { return }
             statusSavedPendingKey = false
             if model.statusRequiresRecoverySave { statusRecoverySheet = true }
@@ -855,7 +869,13 @@ struct AppRoot: View {
             signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) },
             aiProviderConsent: AccountAIProviderConsent(
                 allowed: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent),
-                set: { model.setAIProviderConsent($0 ? .allowed : .declined) })
+                set: { model.setAIProviderConsent($0 ? .allowed : .declined) }),
+            accountDeletion: AccountDeletionActions(
+                makeService: { model.accountDeletionService() },
+                // The server ended every session at acceptance; the recovery
+                // key belongs to an account that is going away.
+                signOut: { await model.signOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: true) },
+                open: { UIApplication.shared.open($0) })
         )
     }
 
@@ -1079,6 +1099,8 @@ struct AppRoot: View {
                     roomPins: groupThreads.panelPins(roomID: roomID)
                 ),
                 appBot: model.appBotPresentation(roomID: roomID),
+                loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
+                appBotComposerReadKey: model.appComposerReadKey(roomID: roomID),
                 appBotCatalog: model.appBotCatalogPresentation(),
                 onOpenAppBot: { router.open(app: $0) },
                 // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
@@ -1138,9 +1160,11 @@ struct AppRoot: View {
                 agentScreen: model.agentScreenEntry(roomID: roomID),
                 headerSeed: model.chatHeaderSeed(roomID: roomID),
                 transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic,
-                // REL-B2: an assistant chat asks before anything reaches it.
-                aiConsentAllow: AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent)
-                    ? nil : { model.setAIProviderConsent(.allowed) }
+                // REL-B2: any chat an assistant reads (its own chat, a group
+                // or team room with an assistant member) asks before anything
+                // reaches it.
+                aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
+                    ? { model.setAIProviderConsent(.allowed) } : nil
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))

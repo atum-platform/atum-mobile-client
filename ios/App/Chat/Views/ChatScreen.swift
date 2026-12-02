@@ -45,6 +45,14 @@ struct ChatScreen: View {
     var teamSpaceChat = false
     var infoActions = ChatInfoActions()
     var appBot: AppBotPresentation? = nil
+    /// Reads the app's manifest for the composer's `+` while this app chat is
+    /// open, retrying a failed read (desktop `useAppBotComposerActions`).
+    var loadAppBotComposerActions: (@MainActor @Sendable () async -> Void)? = nil
+    /// What the `+` manifest read depends on: the room, the app and its
+    /// version, whether the app is ready and still lacks that manifest, and
+    /// whether the account can read it (`LiveAppModel.appComposerReadKey`).
+    /// Nil: no read.
+    var appBotComposerReadKey: AppComposerReadKey? = nil
     var appBotCatalog = AppBotCatalogPresentation.empty
     var onOpenAppBot: @MainActor @Sendable (String) -> Void = { _ in }
     /// A tapped `#atum-board/…` link: Team space → that company → Board (and card).
@@ -97,10 +105,12 @@ struct ChatScreen: View {
     /// state from the rows.
     var transcriptAvailability: ChatTranscriptAvailability = .automatic
     /// REL-B2 (guideline 5.1.2(i)): set while this account has not allowed
-    /// third-party AI processing. In an assistant chat the exported question
-    /// takes the composer's place (the transcript stays readable, the back
-    /// button stays) and Allow calls this. Nil, or any other chat kind: the
-    /// normal composer.
+    /// third-party AI processing and an assistant reads this chat (the
+    /// person's assistant chat, a group or team room with an assistant
+    /// member, a Chief of Staff room: `AIProviderConsentPolicy.gatesRoom`,
+    /// decided by the host). The question takes the composer's place (the
+    /// transcript stays readable, the back button stays) and Allow calls
+    /// this. Nil: the normal composer.
     var aiConsentAllow: (@MainActor () -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
@@ -118,6 +128,9 @@ struct ChatScreen: View {
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
     @State private var composerModelPresented = false
+    /// PET-SEAT: the composer's measured drop from its top to its glass,
+    /// where the companion's feet stand.
+    @State private var composerSurfaceInset: CGFloat = 0
     @State private var addPeoplePresented = false
     @State private var agentScreenPresented = false
     /// HC-6: the chat's own search (desktop header search).
@@ -348,7 +361,7 @@ struct ChatScreen: View {
                                       working: Self.agentWorking(store.snapshot.rows),
                                       presented: $agentScreenPresented))
             .messageActionSheets(presenter, design: design, actions: actions)
-            .sheet(isPresented: $addPeoplePresented) {
+            .atumSheet(isPresented: $addPeoplePresented) {
                 if let conversation = conversationChat {
                     let kept = conversation.kept
                     ConversationPickerSheet(
@@ -369,7 +382,7 @@ struct ChatScreen: View {
             // inside the app's NavigationStack, it left the whole chat blank on
             // iPhone (CI 2026-11-06, every scripted chat). The iPad column waits
             // for an inspector placed outside the stack (M1 follow-up).
-            .sheet(isPresented: $infoPresented) {
+            .atumSheet(isPresented: $infoPresented) {
                 if let info {
                     ChatPanelHost(design: design, info: info, actions: panelActions,
                                   loadMatrixThumbnail: loadMatrixThumbnail,
@@ -386,11 +399,15 @@ struct ChatScreen: View {
                 // A panel never outlives its chat or its account.
                 if !ChatPanelPolicy.staysOpen(from: old, to: new) { infoPresented = false }
             }
-            .sheet(item: $appBotPresenter.continueRequest) { request in
+            .atumSheet(item: $appBotPresenter.continueRequest) { request in
                 ContinueOnMacSheet(request: request, design: design) {
                     appBotPresenter.continueRequest = nil
                 }
                 .atumDesign(design)
+            }
+            .task(id: appBotComposerReadKey) {
+                guard appBotComposerReadKey?.startsRead == true else { return }
+                await loadAppBotComposerActions?()
             }
             .task(id: appBotProjection) {
                 let projected = await Task.detached(priority: .userInitiated) {
@@ -444,10 +461,16 @@ struct ChatScreen: View {
                 }
             }
             .onDisappear { store.setTurnStopAnnouncement(nil) }
-            .fullScreenCover(item: $links.presented) { page in
-                SafariView(url: page.url).ignoresSafeArea()
+            .atumFullScreenCover(item: $links.presented) { page in
+                if links.isAppChat {
+                    // REL-B4: an app's links never reach its checkout.
+                    AppContentBrowser(url: page.url, design: design) { links.presented = nil }
+                        .ignoresSafeArea()
+                } else {
+                    SafariView(url: page.url).ignoresSafeArea()
+                }
             }
-            .fullScreenCover(item: $mediaPresenter.viewer) { request in
+            .atumFullScreenCover(item: $mediaPresenter.viewer) { request in
                 MediaViewer(request: request, design: design, access: mediaAccess,
                             namespace: mediaNamespace) {
                     mediaPresenter.viewer = nil
@@ -484,17 +507,16 @@ struct ChatScreen: View {
                    conversationChat == nil, firstRunContext == nil {
                     AgentPetStage(roomID: store.roomID, design: design, away: covered,
                                   working: !store.typingNames.isEmpty,
-                                  activity: store.snapshot.rows.count &* 31 &+ store.draft.count)
+                                  activity: store.snapshot.rows.count &* 31 &+ store.draft.count,
+                                  floorDrop: composerSurfaceInset)
                 }
                 composer(modelVisible: !covered)
             }
         }
     }
 
-    /// REL-B2: the consent card's Allow, only in an assistant chat.
-    private var aiConsentGate: (@MainActor () -> Void)? {
-        store.kind == .assistant ? aiConsentAllow : nil
-    }
+    /// REL-B2: the consent card's Allow, in any chat the host gates.
+    private var aiConsentGate: (@MainActor () -> Void)? { aiConsentAllow }
 
     /// The composer, split out of `body` so the type checker stays within its
     /// time limit (TS-6b's thread placeholder tipped the inline call over).
@@ -507,7 +529,8 @@ struct ChatScreen: View {
                             modelPickerPresented: $composerModelPresented,
                             turnStopActions: turnStop,
                             placeholder: thread?.composerPlaceholder,
-                            voiceNotes: thread == nil ? voiceNotes : nil)
+                            voiceNotes: thread == nil ? voiceNotes : nil,
+                            surfaceInset: $composerSurfaceInset)
     }
 
     /// Add people (a new conversation with the larger group; not on a read-only

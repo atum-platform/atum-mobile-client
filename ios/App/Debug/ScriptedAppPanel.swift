@@ -9,7 +9,9 @@ import Foundation
 /// `AppPanelPagesPolicy`. The route names and glyphs are desktop's playground
 /// fixture (`matrix/playground/app-look-fixtures.ts`). A page's launch is
 /// recorded for the UI probe and answers "could not open": no network, no
-/// Safari.
+/// Safari. The same manifest places Readings and Match in the composer (and
+/// Top up, which the phone keeps off), so a scripted Moon chat's `+` lists
+/// the app's actions through the real `AppComposerActionsPolicy`.
 @MainActor
 enum ScriptedAppPanel {
     enum Mode: String {
@@ -45,6 +47,22 @@ enum ScriptedAppPanel {
                 return nil
             }
         )
+    }
+
+    /// The scripted Moon chat's `+` menu: empty without the flag, so every
+    /// other scripted app chat keeps its composer as it was.
+    static func composerActions(locale: String,
+                                arguments: [String] = ProcessInfo.processInfo.arguments) -> [AppBotComposerAction] {
+        guard let mode = mode(arguments: arguments) else { return [] }
+        let app = descriptor(linked: mode != .connect)
+        let manifest: AppWorkspaceSnapshot? = switch mode {
+        case .pages, .connect: Self.workspace(pages: true)
+        case .empty: Self.workspace(pages: false)
+        case .failed: nil
+        }
+        return AppComposerActionsPolicy.actions(app: app, workspace: manifest).map {
+            AppBotComposerAction(routeID: $0.id, label: $0.label.localized(locale: locale), icon: $0.icon)
+        }
     }
 
     private static func descriptor(linked: Bool) -> AppDescriptor {
@@ -95,15 +113,17 @@ enum ScriptedAppPanel {
     private static let version = "00000000-0000-4000-8000-00000000b0a1"
 
     private static func workspace(pages: Bool) -> AppWorkspaceSnapshot {
-        func route(_ id: String, _ en: String, _ vi: String, _ icon: String) -> [String: Any] {
+        func route(_ id: String, _ en: String, _ vi: String, _ icon: String,
+                   placements: [String] = ["menu"]) -> [String: Any] {
             ["id": id, "label": ["vi": vi, "en": en], "icon": icon, "path": "/" + id,
-             "placements": ["menu"], "session": "required"]
+             "placements": placements, "session": "required"]
         }
         let routes = [route("chat", "Chat", "Trò chuyện", "message")] + (pages ? [
             route("library", "Library", "Thư viện", "books"),
-            route("readings", "Readings", "Luận Giải", "book-2"),
-            route("match", "Match", "Nhân Duyên", "hearts"),
+            route("readings", "Readings", "Luận Giải", "book-2", placements: ["menu", "composer"]),
+            route("match", "Match", "Nhân Duyên", "hearts", placements: ["menu", "composer"]),
             route("tarot", "Tarot", "Tarot", "cards"),
+            route("top-up", "Top up", "Nạp tin nhắn", "coin", placements: ["composer"]),
         ] : [])
         var object: [String: Any] = [
             "profile": "atum.app-workspace/1",
@@ -128,7 +148,11 @@ enum ScriptedAppPanel {
                 ],
             ] as [String: Any]
         }
-        return decode(AppWorkspaceSnapshot.self, object)
+        let workspace = decode(AppWorkspaceSnapshot.self, object)
+        // As `AppWorkspaceReads` does for a live read (REL-B4 fix round r19):
+        // Moon's `/top-up` is then held wherever its link is pasted.
+        workspace.recordCommerceOrigin(purchaseRouteID: "top-up")
+        return workspace
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, _ object: Any) -> T {

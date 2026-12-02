@@ -103,7 +103,8 @@ final class ItemMapper {
         // A company proof can arrive after these events were cached. Keep
         // the marker as a display fact and let the projector check the
         // current binding, sender and audience before using it.
-        let mayCarryMarkers = room.context.companyTurnScope != nil || room.context.transientAgentUserIDs.contains(sender)
+        let mayCarryMarkers = !event.isOwn
+            && (room.context.companyTurnScope != nil || room.context.transientAgentUserIDs.contains(sender))
         let markers = mayCarryMarkers && (kind == .notice || kind == .message) &&
             !hiddenPlaintext
             ? AtumTurnMarkers.parse(json: event.lazyProvider.latestJson(),
@@ -141,6 +142,11 @@ final class ItemMapper {
                 json: event.lazyProvider.debugInfo().originalJson, originalSender: sender)
         )
         markers.apply(to: &item)
+        // Company markers are admitted separately against a fresh binding.
+        // Personal outcomes only come from this chat's selected assistant.
+        if room.context.companyTurnScope != nil || sender != room.context.workingLineSenderID {
+            item.turnStatus = nil
+        }
         // agent-turns/1.7: an agent's fallback notice, read from its original
         // content only (desktop `message.ts` `matrixSubscriptionFallback(original)`).
         // The projection folds it onto the answer it replies to.

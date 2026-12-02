@@ -60,6 +60,44 @@ final class AtumTurnMarkersTests: XCTestCase {
         XCTAssertTrue(AtumTurnMarkers.parse(json: #"{"content":{"msgtype":"m.text","io.atum.interim":true}}"#).interim)
     }
 
+    func testOnlyPlainInterimTextIsMarkedAndAReplacementCanFinalizeIt() {
+        let interim = #"{"msgtype":"m.text","body":"Preview","io.atum.interim":true}"#
+        let edit = """
+        {"msgtype":"m.text","io.atum.interim":true,
+         "m.new_content":{"msgtype":"m.text","body":"Answer"},
+         "m.relates_to":{"rel_type":"m.replace","event_id":"$preview"}}
+        """
+        var item = F.text("preview", from: F.agent)
+        AtumTurnMarkers.parse(json: interim).apply(to: &item)
+        XCTAssertTrue(item.interim)
+        AtumTurnMarkers.parse(json: edit, originalJSON: interim).apply(to: &item)
+        XCTAssertFalse(item.interim)
+        XCTAssertFalse(AtumTurnMarkers.parse(json: #"{"msgtype":"m.notice","io.atum.interim":true}"#).interim)
+        XCTAssertFalse(AtumTurnMarkers.parse(
+            json: #"{"msgtype":"m.text","io.atum.interim":true,"io.atum.result":{}}"#).interim)
+    }
+
+    func testCloudOutcomeCodesDecodeWithoutInterferingWithFallback() {
+        for code in ChatTurnStatus.allCases {
+            let wire = """
+            {"msgtype":"m.notice","body":"Fallback","io.atum.result":{"status":"\(code.rawValue)"}}
+            """
+            var item = F.notice("status", from: F.agent, "Fallback")
+            AtumTurnMarkers.parse(json: wire).apply(to: &item)
+            XCTAssertEqual(item.turnStatus, code)
+            XCTAssertEqual(item.body, "Fallback")
+        }
+        let unknown = #"{"msgtype":"m.notice","body":"Future status","io.atum.result":{"status":"future"}}"#
+        XCTAssertNil(AtumTurnMarkers.parse(json: unknown).outcome)
+        let text = #"{"msgtype":"m.text","body":"Reply","io.atum.result":{"status":"failed"}}"#
+        XCTAssertNil(AtumTurnMarkers.parse(json: text).outcome)
+        let edit = """
+        {"content":{"msgtype":"m.notice","io.atum.result":{"status":"resuming_on_device"},
+        "m.new_content":{"msgtype":"m.notice","body":"Stopped","io.atum.result":{"status":"stopped"}}}}
+        """
+        XCTAssertEqual(AtumTurnMarkers.parse(json: edit).outcome, .stopped)
+    }
+
     func testReplacementWithoutMarkerDoesNotRestoreOriginalProgress() {
         let raw = #"{"content":{"io.atum.progress":{"phase":"working"},"m.new_content":{"msgtype":"m.notice","body":"Outcome"}}}"#
         XCTAssertNil(AtumTurnMarkers.parse(json: raw).progress)
@@ -113,8 +151,7 @@ extension AtumTurnMarkersTests {
         XCTAssertEqual(line, WorkingLineText(current: "Exported line", steps: [
             .init(text: "Finished", done: true), .init(text: "Next", done: false)
         ]))
-        XCTAssertEqual(WorkingLineText(body: "", presentation: .videoConsentRequired) { _, _ in nil }.current,
-                       "Waiting for you to allow video…")
+        XCTAssertNil(WorkingLineText(body: "", presentation: .videoConsentRequired) { _, _ in nil }.current)
         XCTAssertEqual(WorkingLineText(body: "Publisher line", presentation: .approvalWait) { _, _ in nil }.current,
                        "Publisher line")
         XCTAssertEqual(WorkingLineText(body: "Old header", presentation: nil) { _, _ in nil }.current, "Old header")

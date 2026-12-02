@@ -29,7 +29,12 @@ final class NativeAPITests: XCTestCase {
         let source = try fixtures()
         for fixture in source.manifest.fixtures {
             let data = try source.data(fixture.file)
-            if fixture.expect == "accept" {
+            if fixture.file == "wallet-names-principal.response.json" {
+                // The pinned provider schema rejects this extra field. The phone
+                // ignores it and continues to use its authenticated wallet route.
+                XCTAssertEqual(try NativeAPI.decode(WalletResponse.self, from: data),
+                               try source.decode(WalletResponse.self, "wallet.response.json"))
+            } else if fixture.expect == "accept" {
                 XCTAssertNoThrow(try decodeMessage(fixture.message, data), fixture.file)
             } else {
                 XCTAssertEqual(fixture.expect, "reject")
@@ -100,6 +105,25 @@ final class NativeAPITests: XCTestCase {
         XCTAssertThrowsError(try wallet(spendable: 0, unbilled: NativeAPI.maximumInteger + 1))
         XCTAssertThrowsError(try wallet(spendable: -1, unbilled: 25_000_001))
         XCTAssertThrowsError(try wallet(spendable: true, unbilled: 25_000_000))
+    }
+
+    func testWalletLiveProjectionIgnoresAdditiveFieldsAtEveryLevel() throws {
+        let data = try edited("wallet.response.json") { object in
+            object["spendableMicroProtons"] = 20_000_000
+            object["unbilledMicroProtons"] = 5_000_000
+            object["futureMetadata"] = ["version": "next"]
+            var balances = object["balances"] as! [String: Any]
+            balances["futureBalance"] = [1, 2]
+            object["balances"] = balances
+            var allowance = object["allowance"] as! [String: Any]
+            allowance["futurePolicy"] = NSNull()
+            object["allowance"] = allowance
+        }
+        let wallet = try NativeAPI.decode(WalletResponse.self, from: data)
+        let legacy = try fixtures().decode(WalletResponse.self, "wallet.response.json")
+        XCTAssertEqual(wallet.displayMicroProtons, 20_000_000)
+        XCTAssertEqual(wallet.balances, legacy.balances)
+        XCTAssertEqual(wallet.allowance, legacy.allowance)
     }
 
     func testHistoryPreservesSignedAmountsCursorAndRequiredNulls() throws {

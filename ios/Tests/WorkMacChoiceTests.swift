@@ -103,7 +103,7 @@ import XCTest
         let one = picker(machines: [mini], facts: [fact(mini, "Mac mini", online: true)])
         await one.picker.reload()
         XCTAssertNil(one.picker.runsOn)
-        XCTAssertNil(one.picker.value?.planMachines, "one Mac is no choice, so its facts are not read")
+        XCTAssertEqual(one.picker.value?.planMachines[.claude]?.map(\.id), [mini], "Work rows still use the facts")
 
         let older = picker(machines: nil, facts: [])
         await older.picker.reload()

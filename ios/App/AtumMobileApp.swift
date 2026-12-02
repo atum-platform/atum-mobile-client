@@ -19,6 +19,7 @@ struct AtumMobileApp: App {
         disablesAnimations = AtumDebugLaunch.configure(arguments: arguments)
         AtumDebugLaunch.configureS6(arguments: arguments)
         AtumScriptedLaunch.configure(arguments: arguments)
+        ScrollEdgeProbe.start(arguments: arguments)
         #if targetEnvironment(simulator)
         // Simulator proof of communication notifications only: `simctl` cannot
         // grant notification permission, so a UI test passes this flag and
@@ -72,6 +73,72 @@ struct AtumMobileApp: App {
         #endif
     }
 }
+
+#if DEBUG
+/// HDR2, Debug only (`-AtumUITestScrollEdgeProbe` with
+/// `-AtumUITestProbeDir`): twice a second, the resolved top scroll edge of
+/// every vertical scroll view that sits under a bar (its top safe area is
+/// not zero), written to `scroll-edges.txt` as one line whenever it changes:
+/// `n=<count> | top=<soft|hard|automatic>[/hidden] <class> y=<window y>
+/// h=<height> safe=<top inset> | …`. `automatic` is what iOS 26 resolved to
+/// the hard edge under a bar (the ledge); the UI tests require `soft`.
+/// Text views, keyboards and scroll views under 200 pt are left out.
+@MainActor
+enum ScrollEdgeProbe {
+    static let file = "scroll-edges.txt"
+    private static var timer: Timer?
+    private static var last = ""
+
+    static func start(arguments: [String]) {
+        guard arguments.contains("-AtumUITestScrollEdgeProbe"), UITestProbe.folder != nil, timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+            Task { @MainActor in write() }
+        }
+    }
+
+    private static func write() {
+        let entries = snapshot()
+        let line = (["n=\(entries.count)"] + entries).joined(separator: " | ")
+        guard line != last else { return }
+        last = line
+        UITestProbe.append(line, to: file)
+    }
+
+    static func snapshot() -> [String] {
+        var entries: [String] = []
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        for window in windows where !window.isHidden {
+            let name = String(describing: type(of: window))
+            if name.contains("Keyboard") || name.contains("TextEffects") { continue }
+            visit(window, in: window, into: &entries)
+        }
+        return entries
+    }
+
+    private static func visit(_ view: UIView, in window: UIWindow, into entries: inout [String]) {
+        guard !view.isHidden, view.alpha > 0.01 else { return }
+        if let scroll = view as? UIScrollView, !(scroll is UITextView),
+           scroll.bounds.width >= 200, scroll.bounds.height >= 200,
+           scroll.alwaysBounceVertical || scroll.contentSize.height > scroll.bounds.height + 1,
+           scroll.safeAreaInsets.top > 0 {
+            let edge = scroll.topEdgeEffect
+            let frame = scroll.convert(scroll.bounds, to: window)
+            entries.append("top=\(describe(edge.style))\(edge.isHidden ? "/hidden" : "") "
+                           + "\(String(describing: type(of: scroll))) y=\(Int(frame.minY)) "
+                           + "h=\(Int(frame.height)) safe=\(Int(scroll.safeAreaInsets.top))")
+        }
+        for subview in view.subviews { visit(subview, in: window, into: &entries) }
+    }
+
+    static func describe(_ style: UIScrollEdgeEffect.Style) -> String {
+        if style == .soft { return "soft" }
+        if style == .hard { return "hard" }
+        return "automatic"
+    }
+}
+#endif
 
 /// Feeds `LiveScenePhaseRelay` from a leaf view. Reading `scenePhase` in
 /// `AtumMobileApp` would make the app's body depend on it and rebuild

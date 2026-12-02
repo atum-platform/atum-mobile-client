@@ -90,6 +90,48 @@ final class HomeChatsSearchPolicyTests: XCTestCase {
         XCTAssertNil(HomeChatsSearchPolicy.scopeAfterLeaving(.messages, to: .messages, scope: .deviceOnly))
     }
 
+    // MARK: SMALL1 quick chips (Unread, Favourites)
+
+    private func unreadRow(_ id: String, _ kind: HomeRow.Kind = .person, notifications: Int = 1,
+                           pinned: Bool = false, canOpen: Bool = true) -> HomeRow {
+        HomeRow(id: id, kind: kind, name: id,
+                badgeInput: .init(notifications: notifications, hasUnreadActivity: notifications > 0),
+                isPinned: pinned, canOpen: canOpen)
+    }
+
+    func testQuickChipsFilterUnreadAndFavouritesInRosterOrderAssistantsFirst() {
+        let rows = [unreadRow("!lan", pinned: true), unreadRow("!read", notifications: 0),
+                    unreadRow("!luna", .assistant), unreadRow("!fav", notifications: 0, pinned: true),
+                    unreadRow("!closed", canOpen: false)]
+        XCTAssertEqual(HomeChatsSearchPolicy.quickFiltered(rows, by: .unread).map(\.id), ["!luna", "!lan"])
+        XCTAssertEqual(HomeChatsSearchPolicy.quickFiltered(rows, by: .favourites).map(\.id), ["!lan", "!fav"])
+        XCTAssertEqual(HomeChatsSearchPolicy.quickFilterChips(rows, selected: nil), [.unread, .favourites])
+    }
+
+    func testAChipShowsOnlyWithSomethingToListUnlessItIsChosen() {
+        let read = [unreadRow("!read", notifications: 0)]
+        XCTAssertEqual(HomeChatsSearchPolicy.quickFilterChips(read, selected: nil), [])
+        XCTAssertEqual(HomeChatsSearchPolicy.quickFilterChips(read, selected: .unread), [.unread],
+                       "the chosen chip stays so a tap can clear it")
+        XCTAssertFalse(HomeChatsSearchPolicy.quickFilters.contains(.all), "All is the chips being off")
+    }
+
+    func testATapChoosesAChipAndASecondTapClearsIt() {
+        XCTAssertEqual(HomeChatsSearchPolicy.toggled(nil, tapping: .unread), .unread)
+        XCTAssertNil(HomeChatsSearchPolicy.toggled(.unread, tapping: .unread))
+        XCTAssertEqual(HomeChatsSearchPolicy.toggled(.unread, tapping: .favourites), .favourites)
+    }
+
+    func testQuickChipWordsArePinnedInAllLocales() throws {
+        let design = try LiveDesign()
+        for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
+            for key in [ChatSearchCopyKey.filterUnread, .filterFavourites] {
+                XCTAssertFalse(try design.copy.text(key.rawValue, locale: locale).isEmpty, "\(key) in \(locale)")
+            }
+        }
+        XCTAssertEqual(try design.copy.text(ChatSearchCopyKey.filterUnread.rawValue, locale: "en"), "Unread")
+    }
+
     /// Every tab, section and control word resolves from the pinned export
     /// in all five locales (no invented wording).
     func testSearchWordsArePinnedInAllLocales() throws {

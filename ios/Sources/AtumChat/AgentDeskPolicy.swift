@@ -51,6 +51,19 @@ public enum AgentDeskPolicy {
         return (nil, [WorkingLineText.Step(text: step, done: done)] + text.steps)
     }
 
+    /// The quiet line under the routines when the host listed only some
+    /// (desktop `agent-desk.tsx` `schedule.truncated`, `copy.moreRoutines`):
+    /// "+N more" when the host says how many it left out, otherwise "More
+    /// routines available" (the `n=null` branch; `n=0` reads the same).
+    /// Nil when the list is whole.
+    public static func moreRoutines(truncated: Bool, remaining: Int64?) -> (key: String, count: Int64)? {
+        guard truncated else { return nil }
+        guard let remaining else { return (moreRoutinesKey + ".n=null", 0) }
+        return (moreRoutinesKey, max(0, remaining))
+    }
+
+    public static let moreRoutinesKey = "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.moreRoutines"
+
     /// Whole minutes since `since`, or nil under one (desktop `matrixAgentDeskMinutes`).
     public static func minutes(since: Date?, now: Date) -> Int? {
         guard let since else { return nil }

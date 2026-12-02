@@ -260,7 +260,7 @@ struct ChatMembersPage: View {
         } message: { confirmation in
             if let body = confirmationBody(confirmation.action) { Text(verbatim: body) }
         }
-        .sheet(item: $reporting) { request in
+        .atumSheet(item: $reporting) { request in
             ReportSheet(design: design, subject: .person) { reason in
                 await actions.reportPerson?(request.userID, reason) ?? false
             }

@@ -463,6 +463,17 @@ struct ChatInfoHome: View {
 
     private var kit: AtumKit { design.kit }
     private var ink: Color { atum.color(.ink, scheme: scheme) }
+
+    /// The header's chat name. Explicit, as every other row's ink: on an app's
+    /// look (`AppPanelLookScope`) the panel's scheme follows the ground's tone,
+    /// but an uncoloured name in the List's UIKit cell draws the window's
+    /// primary, near-white on a light ground in Dark Mode (r17 owner report).
+    /// Desktop parity: `app-bots/panel.tsx` puts the whole panel in the
+    /// ground's `ak-light`/`ak-dark`, so the name takes the ground's ink.
+    static func titleInk(_ atum: AtumVisualSystem, scheme: ColorScheme) -> Color {
+        atum.color(.ink, scheme: scheme)
+    }
+
     /// The panel's grouped rows keep the panel's own cell colour on the sheet.
     private var rowBackground: Color { atum.color(.cell, scheme: scheme) }
 
@@ -534,7 +545,7 @@ struct ChatInfoHome: View {
                 Text(design.text("src.matrix.chat-copy.copies.blockPersonBody"))
             }
         }
-        .sheet(item: $reporting) { request in
+        .atumSheet(item: $reporting) { request in
             ReportSheet(design: design, subject: .person) { reason in
                 await actions.reportPerson?(request.userID, reason) ?? false
             }
@@ -770,6 +781,7 @@ struct ChatInfoHome: View {
             HStack(spacing: kit.space(.s2)) {
                 Text(verbatim: info.title)
                     .font(.title2.weight(.semibold))
+                    .foregroundStyle(Self.titleInk(atum, scheme: scheme))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                 if case let .app(verification) = info.kind {

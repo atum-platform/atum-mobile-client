@@ -529,7 +529,7 @@ final class LiveAppModel {
         return state
     }
 
-    private func modelPickerScope(client: NativeDomainClient, roomID: String, principal: NativeID) -> @MainActor () -> Bool {
+    private func modelPickerScope(client: NativeDomainClient, roomID: String, principal: NativeID) -> NativeDispatchGate {
         let generation = accountScopeGeneration
         return { [weak self] in
             self?.accountScopeGeneration == generation && self?.domainClient === client
@@ -596,10 +596,28 @@ final class LiveAppModel {
     @ObservationIgnored private var lastRenewalAttemptAt: Date?
     @ObservationIgnored private var isSceneActive = false
     @ObservationIgnored private let shareIntake = ShareIntake()
-    /// REL-B2: the per-account third-party AI choice (device-local; the
-    /// platform records none). `aiConsentRevision` makes a write observable.
+    /// REL-B2: the per-account third-party AI choice. The account's copy is
+    /// Matrix account data (`AIProviderConsentRecord.accountDataType`); this
+    /// store is the device's cache of it. `aiConsentRevision` makes a write
+    /// observable.
     @ObservationIgnored private let aiConsentStore = AIProviderConsentStore()
     private var aiConsentRevision: UInt64 = 0
+    /// The account whose account-data copy has been read this session (or
+    /// whose read gave up), so the post-sign-in question can ask.
+    private var aiConsentSettledAccount: String?
+    /// One account read at a time; later callers share it. Its value is
+    /// whether the homeserver's copy was read (R19 consent round 2: every
+    /// assistant handoff reads it fresh, `aiConsentFreshAnswer`).
+    @ObservationIgnored private var aiConsentSyncTask: Task<Bool, Never>?
+    /// F4: open chats (main and focused threads) whose sends meet the fence,
+    /// asked again when the answer, a member list or the agent roster
+    /// changes.
+    @ObservationIgnored private let aiConsentStores = NSHashTable<LiveConversationStore>.weakObjects()
+    @ObservationIgnored private var aiConsentInputsTask: Task<Void, Never>?
+    /// F6: reply targets of items refused or held after their chat closed,
+    /// for the room's next composer (text goes to `drafts`, media to
+    /// `mediaDrafts`).
+    @ObservationIgnored private var unsentReplies = [String: String]()
     @ObservationIgnored private var keepAliveTask: Task<Void, Never>?
     @ObservationIgnored private var keepAliveSleep: Task<Void, Error>?
     @ObservationIgnored private var keepAliveGeneration: UInt64 = 0
@@ -2604,7 +2622,7 @@ final class LiveAppModel {
             ),
             makeWorkSelection: { [weak self] in
                 guard let self, current() else { return nil }
-                let calls = WorkSelectionCalls(client: client, didSave: { [weak self] in
+                let calls = WorkSelectionCalls(client: client, readsMachines: true, didSave: { [weak self] in
                     guard current() else { return }
                     self?.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
                 })
@@ -2672,7 +2690,8 @@ final class LiveAppModel {
         let generation = assistantLifecycleGeneration
         let accountGeneration = appAccountGeneration
         let unavailableTargets = assistantTurnStopUnavailable[route.agentPrincipal] ?? []
-        return AssistantTurnStopActions(unavailableTargets: unavailableTargets) { [weak self, weak store] intent in
+        return AssistantTurnStopActions(unavailableTargets: unavailableTargets,
+                                        supportsScheduledStop: route.supportsScheduledStop) { [weak self, weak store] intent in
             guard let self, let store, self.conversation === store, self.domainClient === client,
                   self.appAccountGeneration == accountGeneration,
                   self.assistantLifecycleGeneration == generation,
@@ -2946,15 +2965,15 @@ final class LiveAppModel {
             refreshAfterSecondConflict: false,
             isCurrent: current, fetch: { try await client.managedModels(agentPrincipal: agent.principal) },
             isSelectionCurrent: selectionIsCurrent
-        ) { fence, id in
+        ) { fence, id, isCurrent in
             let write = try ManagedModelWrite(requestId: id, snapshot: fence, model: model, effort: effort)
             if let work {
                 return try await client.writeManagedModelEffort(
                     agentPrincipal: agent.principal, value: write, work: work,
-                    isCurrent: { current() && selectionIsCurrent() }
+                    isCurrent: isCurrent
                 )
             }
-            return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write)
+            return try await client.writeManagedModel(agentPrincipal: agent.principal, value: write, isCurrent: isCurrent)
         }
         switch result {
         case let .saved(value):
@@ -3137,11 +3156,12 @@ final class LiveAppModel {
         let result = await saveAssistantDestinationChoice(roomID: roomID, snapshot: snapshot,
                                                           choice: .destination(destination, model: model, effort: effort),
                                                           requestID: requestID) {
-            client, principal, fence, id, _ in
+            client, principal, fence, id, isCurrent in
             let write = try ManagedModelDestinationWrite(
                 requestId: id, snapshot: fence, destination: destination, model: model, effort: effort
             )
-            return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write)
+            return try await client.writeManagedModelDestination(agentPrincipal: principal, value: write,
+                                                                 isCurrent: isCurrent)
         }
         switch result {
         case let .saved(value): return .saved(value)
@@ -3170,7 +3190,20 @@ final class LiveAppModel {
             isCurrent: current,
             read: { try? await client?.accountConnections() },
             readReadiness: { await client?.workPlanReadiness() ?? .unavailable },
-            makePoll: { Self.accountPlanPoll(client: client, isCurrent: current) }
+            makePoll: { Self.accountPlanPoll(client: client, isCurrent: current) },
+            readConsent: { plan in
+                guard let client, current() else { return nil }
+                return try? await client.workPlanConsent(plan: plan, isCurrent: current)
+            },
+            revokeConsent: { plan in
+                guard let client, current() else { return false }
+                do {
+                    try await client.revokeWorkPlanConsent(plan: plan, isCurrent: current)
+                    return true
+                } catch {
+                    return false
+                }
+            }
         )
     }
 
@@ -3211,7 +3244,7 @@ final class LiveAppModel {
                                                 effort: ManagedModelEffort,
                                                 requestID: NativeID,
                                                 consent: ChatGPTTrainingConsent?,
-                                                isSelectionCurrent: @escaping @MainActor () -> Bool) async
+                                                isSelectionCurrent: @escaping NativeDispatchGate) async
         -> AssistantModelDestinationSaveResult {
         var recheck: ChatGPTTrainingRecheck?
         if source == .chatGPTPlan {
@@ -3251,10 +3284,10 @@ final class LiveAppModel {
 
     private func saveAssistantDestinationChoice(
         roomID: String, snapshot: ManagedModelDestinationSnapshot, choice: ManagedModelPickerChoice,
-        requestID: NativeID, isSelectionCurrent: @escaping @MainActor () -> Bool = { true },
+        requestID: NativeID, isSelectionCurrent: @escaping NativeDispatchGate = { true },
         revalidate: (() async -> Bool)? = nil,
         write: @MainActor (NativeDomainClient, NativeID, ManagedModelDestinationSnapshot, NativeID,
-                           @MainActor () -> Bool) async throws -> ManagedModelDestinationSnapshot
+                           @escaping NativeDispatchGate) async throws -> ManagedModelDestinationSnapshot
     ) async -> ManagedModelPickerState<ManagedModelDestinationSnapshot>.SaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.agentPrincipal == agent.principal else { return .failed }
@@ -3263,10 +3296,8 @@ final class LiveAppModel {
             from: snapshot, choice: choice, requestID: requestID, refreshAfterSecondConflict: true,
             isCurrent: current, fetch: { try await client.managedModelDestinations(agentPrincipal: agent.principal) },
             isSelectionCurrent: isSelectionCurrent, revalidate: revalidate
-        ) { fence, id in
-            try await write(client, agent.principal, fence, id) {
-                current() && isSelectionCurrent()
-            }
+        ) { fence, id, isCurrent in
+            try await write(client, agent.principal, fence, id, isCurrent)
         }
         if case .saved = result {
             let affectsCloudRoute: Bool = switch choice {
@@ -3776,16 +3807,20 @@ final class LiveAppModel {
                                                   routeID: routeID),
               case .signedIn = stage else { return false }
         let generation = appAccountGeneration
+        // The signed launch belongs to the chat that asked: a slow response
+        // never opens (or fails) over the next conversation.
+        let originRoomID = conversation?.roomID
         appRouteFailed = false
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 let response = try await client.launchApp(slug: descriptor.app, value: request)
                 guard self.domainClient === client, self.appAccountGeneration == generation,
-                      case .signedIn = self.stage else { return }
+                      case .signedIn = self.stage, self.conversation?.roomID == originRoomID else { return }
                 self.appContentPage = AppContentPage(url: response.launchURL)
             } catch {
-                guard self.domainClient === client, self.appAccountGeneration == generation else { return }
+                guard self.domainClient === client, self.appAccountGeneration == generation,
+                      self.conversation?.roomID == originRoomID else { return }
                 self.appRouteFailed = true
             }
         }
@@ -3903,8 +3938,43 @@ final class LiveAppModel {
                                                  readFailed: failed)
             },
             refresh: { [weak self] in await self?.refreshAppWorkspace(slug: slug) ?? false },
-            launch: { [weak self] routeID in await self?.launchAppPage(slug: slug, routeID: routeID) }
+            launch: { [weak self] routeID in
+                await self?.launchAppPage(slug: slug, routeID: routeID, roomID: roomID)
+            }
         )
+    }
+
+    /// R19 fix round: the `+` manifest read's task key. The presentation alone
+    /// omitted readiness and the manifest version, so a chat opened before
+    /// the app or the account was ready never started the read.
+    func appComposerReadKey(roomID: String) -> AppComposerReadKey? {
+        guard let slug = appDescriptor(roomID: roomID)?.app,
+              let app = appsRead.value?.apps.first(where: { $0.app == slug }) else { return nil }
+        var signedIn = false
+        if case .signedIn = stage { signedIn = true }
+        return AppComposerReadKey(
+            roomID: roomID, slug: slug, appVersionID: app.appVersionID.rawValue,
+            needsWorkspace: AppComposerActionsPolicy.needsWorkspace(app, workspace: appWorkspaceReads.workspace(for: app)),
+            canRead: signedIn && domainClient != nil)
+    }
+
+    /// An app chat's `+` needs its app's manifest (desktop
+    /// `useAppBotComposerActions`). While the chat is open and the app is
+    /// ready without a manifest for its current version, read it; after a
+    /// failed read, try again at 3, 10 and 30 s, then wait for the chat to
+    /// change. A held manifest costs nothing here: the prefetch and the
+    /// panel keep it fresh.
+    func loadAppComposerActions(roomID: String) async {
+        guard let slug = appDescriptor(roomID: roomID)?.app else { return }
+        var retries = AppComposerActionsPolicy.readRetryDelays[...]
+        while !Task.isCancelled {
+            guard let app = appsRead.value?.apps.first(where: { $0.app == slug }),
+                  AppComposerActionsPolicy.needsWorkspace(app, workspace: appWorkspaceReads.workspace(for: app))
+            else { return }
+            if await refreshAppWorkspace(slug: slug) { return }
+            guard let delay = retries.popFirst() else { return }
+            try? await Task.sleep(for: delay)
+        }
     }
 
     /// Panel opens and onboarding can await this app's manifest. A failed
@@ -3917,7 +3987,7 @@ final class LiveAppModel {
 
     /// One panel page's signed launch URL, behind the same gate as the
     /// composer's route (`AppPanelPagesPolicy.opens`). Nil when it cannot open.
-    private func launchAppPage(slug: String, routeID: String) async -> URL? {
+    private func launchAppPage(slug: String, routeID: String, roomID: String) async -> URL? {
         guard let client = domainClient, case .signedIn = stage,
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }),
               let workspace = appWorkspaceReads.workspace(for: descriptor),
@@ -3929,8 +3999,9 @@ final class LiveAppModel {
         let generation = appAccountGeneration
         do {
             let response = try await client.launchApp(slug: slug, value: request)
+            // A slow launch never opens over the next conversation.
             guard domainClient === client, appAccountGeneration == generation,
-                  case .signedIn = stage else { return nil }
+                  case .signedIn = stage, conversation?.roomID == roomID else { return nil }
             return response.launchURL
         } catch {
             return nil
@@ -4577,7 +4648,11 @@ final class LiveAppModel {
                                           localMediaDraft: localMediaDraft,
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: Self.typingFactory(for: info))
-        store.onUnsentAfterClose = { [weak self] text in self?.keepUnsentText(text, roomID: roomID) }
+        store.onUnsentAfterClose = { [weak self] item in self?.keepUnsent(item, roomID: roomID) }
+        registerAIConsentFence(store, roomID: roomID)
+        if let reply = unsentReplies.removeValue(forKey: roomID) {
+            store.restoreUnsent(.init(text: "", replyToEventID: reply))
+        }
         let outgoingShareAccount = shareAccount
         store.onMessageSent = { [weak self] in
             LiveReporting.shared.messageSent()
@@ -4715,13 +4790,27 @@ final class LiveAppModel {
 
     /// A send refused after its chat was closed: its text joins the room's
     /// draft (the open chat's composer if it was reopened meanwhile).
-    private func keepUnsentText(_ text: String, roomID: String) {
-        if let conversation, conversation.roomID == roomID {
-            conversation.restoreUnsent(text)
+    /// F6: an item refused (or held) after its chat closed goes to the
+    /// room's open composer, or waits whole for the next one: text in the
+    /// room's draft, media in its media composer, the reply target for the
+    /// next open. Nothing is restored twice.
+    private func keepUnsent(_ item: LiveConversationStore.UnsentSend, roomID: String) {
+        if let conversation, conversation.roomID == roomID, !conversation.isClosed {
+            conversation.restoreUnsent(item)
             return
         }
-        drafts[roomID] = MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: drafts[roomID] ?? "",
-                                                                         sentBody: text, sameRoomOpen: true).draft
+        if !item.text.isEmpty {
+            drafts[roomID] = MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: drafts[roomID] ?? "",
+                                                                             sentBody: item.text,
+                                                                             sameRoomOpen: true).draft
+        }
+        if let reply = item.replyToEventID, unsentReplies[roomID] == nil { unsentReplies[roomID] = reply }
+        if !item.attachments.isEmpty {
+            localMediaDrafts[roomID]?.removePending(ids: Set(item.attachments.map(\.id)))
+            let composer = mediaDrafts[roomID] ?? ChatMediaComposerState()
+            mediaDrafts[roomID] = composer
+            composer.restore(item.attachments)
+        }
     }
 
     /// `/agents` and room membership can arrive after a deep link opened the
@@ -5587,11 +5676,16 @@ final class LiveAppModel {
             self.reconcileFounderBindingFromKnownMarker()
             self.notesSelfRoomsChanged(rooms)
             self.refreshConversationIdentity()
+            self.aiConsentInputsChanged()
         }
         matrix.onRoomMutationAcknowledged = { [weak self, weak matrix] id in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             self.roomPublicationRevision &+= 1
             self.reconcileRoomMutations(with: matrix.rooms, revision: self.roomPublicationRevision, acknowledgedRoomID: id)
+        }
+        matrix.sendQueueWakeScope = { [weak self, weak matrix] readsServer in
+            guard let self, let matrix, self.liveMatrix === matrix else { return .rooms([]) }
+            return await self.aiConsentSendQueueScope(readsServer: readsServer)
         }
         matrix.onSessionInvalid = { [weak self, weak matrix] in
             guard let self, let matrix else { return }
@@ -5611,6 +5705,7 @@ final class LiveAppModel {
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
+                await self?.reconcileAIProviderConsent()
             }
         }
         matrix.onInitialSyncCompleted = { [weak self, weak matrix] in
@@ -5619,6 +5714,7 @@ final class LiveAppModel {
                 await self?.refreshAppShortcuts()
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
+                await self?.reconcileAIProviderConsent()
             }
         }
         matrix.onSyncRecovered = { [weak self, weak matrix] in
@@ -5627,11 +5723,17 @@ final class LiveAppModel {
             Task { @MainActor [weak self] in
                 await self?.refreshFirstRunMarker()
                 await self?.refreshFounderChat()
+                // REL-B2: another device may have answered while offline.
+                await self?.reconcileAIProviderConsent()
             }
         }
         matrix.onForegroundReturn = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
-            Task { @MainActor [weak self] in await self?.refreshDomainOnForeground() }
+            // REL-B2: another device may have answered meanwhile.
+            Task { @MainActor [weak self] in
+                await self?.refreshDomainOnForeground()
+                await self?.reconcileAIProviderConsent()
+            }
         }
     }
 
@@ -6519,11 +6621,46 @@ final class LiveAppModel {
             .signIn(clients: clients, metadata: metadata, transport: transport, revocations: oidcRevocations)
     }
 
-    private func makeMASPresenter() throws -> MASWebAuthPresenter {
+    private func makeMASPresenter(flows: OIDCFlows = OIDCFlows()) throws -> MASWebAuthPresenter {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard let anchor = scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow,
               anchor.isKeyWindow else { throw OIDCFailure.browserUnavailable }
-        return MASWebAuthPresenter(anchor: anchor, flows: OIDCFlows())
+        return MASWebAuthPresenter(anchor: anchor, flows: flows)
+    }
+
+    /// REL-DEL: the live deletion service for the signed-in account, or nil
+    /// (no domain client yet) so Settings offers the email request instead.
+    /// The fresh sign-in uses the client the bearer was issued to: the
+    /// combined Matrix client, or the separate domain client.
+    func accountDeletionService() -> AccountDeletionService? {
+        guard case .signedIn = stage, let domainClient, let current = context else { return nil }
+        let clientID: String
+        if current.runtime.ticket.usesCombinedGrant {
+            clientID = MASProduction.combinedMatrixClientID
+        } else {
+            guard let domain = (try? clients ?? MASProduction.clients())?.domain else { return nil }
+            clientID = domain
+        }
+        let transport = transport, revocations = oidcRevocations, known = metadata
+        return LiveAccountDeletionService(domain: domainClient) { [weak self] nonce in
+            guard let self else { throw AccountDeletionReauthFailure.failed }
+            let metadata: MASMetadata
+            if let known { metadata = known } else {
+                do { metadata = try await MASProduction.metadata(using: transport) }
+                catch { throw AccountDeletionReauthFailure.failed }
+            }
+            let flows = OIDCFlows()
+            let presenter: MASWebAuthPresenter
+            do { presenter = try self.makeMASPresenter(flows: flows) }
+            catch { throw AccountDeletionReauthFailure.failed }
+            let reauth = AccountDeletionReauthentication(
+                clientID: clientID, metadata: metadata, transport: transport, revocations: revocations, flows: flows
+            ) { flow in
+                do { return try await presenter.authorize(flow, ephemeral: true) }
+                catch MASWebAuthFailure.cancelled { throw AccountDeletionReauthFailure.cancelled }
+            }
+            return try await reauth.proof(nonce: nonce)
+        }
     }
 
     private func replayPendingOIDCRevocations() {
@@ -8221,6 +8358,7 @@ final class LiveAppModel {
         assistantProjections.reconcileAssistants(nativeDisplay.roster.entry?.value ?? [])
         if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
         refreshConversationIdentity()
+        aiConsentInputsChanged()
         configureCommerceTargets(client: client, accountID: current.runtime.ticket.session.userID)
         return try? result.get()
     }
@@ -8424,30 +8562,351 @@ final class LiveAppModel {
         guard let account = shareAccount, let session = liveMatrix, session.isReady, session.hasPublishedRooms else { return nil }
         let directory = ShareIntake.directory(account: account, products: rooms, rooms: session.rooms,
                                              workspace: companyWorkspace, allows: allowsShareTarget)
-            // REL-B2: no assistant chats in the Share sheet until Allow.
-            .admittingAssistants(AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent))
+            // REL-B2: no chat an assistant reads in the Share sheet until
+            // Allow: assistant chats, and groups or team rooms with an
+            // assistant member (finalize (b)).
+            .admittingAssistants(AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent),
+                                 gatedRoomIDs: aiConsentGatedRoomIDs(session.rooms.map(\.roomID)))
         return ShareIntake.Input(directory: directory, sessionID: ObjectIdentifier(session))
     }
 
     // MARK: REL-B2 third-party AI consent
 
-    /// The signed-in account's answer to "Allow AI providers to process your
-    /// task?"; nil until asked. Read from the device store on each access, so
-    /// an account switch reads that account's own answer.
+    /// The signed-in account's answer to "Allow third-party AI for
+    /// assistants?"; nil until asked. Read from the device cache on each
+    /// access, so an account switch reads that account's own answer.
     var aiProviderConsent: AIProviderConsentChoice? {
         _ = aiConsentRevision
         guard case let .signedIn(account) = stage else { return nil }
         return aiConsentStore.choice(accountID: account.matrixUserID)
     }
 
-    /// Allow or Not now, from the post-sign-in question, an assistant chat's
-    /// card or Settings. Local only: no network, nothing that can fail or
-    /// hold sign-in.
+    /// Whether the account's copy has been read this session (or the read
+    /// gave up), so the post-sign-in question may ask without overriding an
+    /// answer given on another device.
+    var aiProviderConsentSettled: Bool {
+        guard case let .signedIn(account) = stage else { return false }
+        return aiConsentSettledAccount == account.matrixUserID
+    }
+
+    /// Allow or Not now, from the post-sign-in question, a chat's card or
+    /// Settings. The device cache is written at once (nothing can fail or
+    /// hold sign-in); the account's copy follows in the background, and a
+    /// failed write is retried by the next sync (the device answer is newer).
     func setAIProviderConsent(_ choice: AIProviderConsentChoice) {
         guard case let .signedIn(account) = stage else { return }
-        aiConsentStore.record(choice, accountID: account.matrixUserID)
+        let record = AIProviderConsentRecord(choice: choice,
+                                             updatedAt: Int64(Date().timeIntervalSince1970 * 1_000))
+        aiConsentStore.store(record, accountID: account.matrixUserID)
+        aiConsentSettledAccount = account.matrixUserID
         aiConsentRevision &+= 1
         LiveFlowLog.session(.aiProviderConsent, outcome: choice.rawValue)
+        aiConsentInputsChanged(answerChanged: true)
+        // An Allow wakes the session's queues once a server read confirms it.
+        if choice == .allowed { Task { @MainActor [weak self] in _ = await self?.reconcileAIProviderConsent() } }
+        guard let current = context else { return }
+        Task { @MainActor in
+            do {
+                try await current.runtime.client.setAccountData(eventType: AIProviderConsentRecord.accountDataType,
+                                                                content: record.accountDataJSON)
+            } catch {
+                LiveFlowLog.session(.aiProviderConsent, outcome: "account_write_failed")
+            }
+        }
+    }
+
+    /// Reads the account's copy and reconciles the device cache with it:
+    /// on session readiness and initial sync, on foreground return and sync
+    /// recovery, and right before every assistant handoff
+    /// (`aiConsentFreshAnswer`). The SDK's account-data listener only takes
+    /// the standard types (`AccountDataEventType`), not
+    /// `io.atum.ai_provider_consent`, so the phone reads at these moments
+    /// instead. Concurrent callers share one read. True when the
+    /// homeserver's copy was read.
+    @discardableResult
+    func reconcileAIProviderConsent() async -> Bool {
+        if let running = aiConsentSyncTask { return await running.value }
+        // P0: an explicit `Task<Bool, Never>`; a closure ending in `self?.…`
+        // would infer an optional result.
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            return await self.syncAIProviderConsent()
+        }
+        aiConsentSyncTask = task
+        let proven = await task.value
+        if aiConsentSyncTask == task { aiConsentSyncTask = nil }
+        return proven
+    }
+
+    /// R19 consent round 2 (F3): the account's CURRENT server decision,
+    /// read now, for an assistant handoff (chat send, edit, retry, queue
+    /// wake, Agent Screen). No cached window: a failed read is `unreadable`
+    /// and the handoff waits. A device answer newer than the server's (an
+    /// Allow tapped a moment ago whose upload is in flight) wins by time, as
+    /// in `AIProviderConsentSync`.
+    func aiConsentFreshAnswer() async -> AIProviderConsentFreshAnswer {
+        guard case let .signedIn(account) = stage, !signOutInProgress else { return .unreadable }
+        guard AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return .notAsked }
+        let proven = await reconcileAIProviderConsent()
+        guard proven, case let .signedIn(now) = stage, now.matrixUserID == account.matrixUserID,
+              !signOutInProgress else { return .unreadable }
+        return AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) ? .allowed : .notAllowed
+    }
+
+    /// After sign-in, once the Matrix session can read account data: adopt
+    /// the account's answer when it is newer (a new phone never asks again),
+    /// or upload the device's when the account lacks it or it is older.
+    /// True when the homeserver's copy was read.
+    private func syncAIProviderConsent() async -> Bool {
+        guard case let .signedIn(account) = stage, !signOutInProgress,
+              let current = context, let matrix = liveMatrix, matrix.isReady else { return false }
+        let accountID = account.matrixUserID
+        let remote: AIProviderConsentRecord?
+        var proven = false
+        do {
+            // The homeserver's copy: authoritative even before this session
+            // has synced, and current even when another device changed it
+            // since the last sync.
+            remote = AIProviderConsentRecord.decode(accountDataJSON: try await matrix.serverGlobalAccountData(
+                eventType: AIProviderConsentRecord.accountDataType))
+            proven = true
+        } catch {
+            // Offline or refused: the SDK's synced store still answers for
+            // the post-sign-in question, but proves nothing for assistant
+            // sends.
+            guard FirstRunMarkerReadiness.canRead(sessionReady: matrix.isReady,
+                                                  completedInitialSync: matrix.hasCompletedInitialSync) else {
+                return false
+            }
+            do {
+                remote = AIProviderConsentRecord.decode(accountDataJSON: try await current.runtime.client.accountData(
+                    eventType: AIProviderConsentRecord.accountDataType))
+            } catch {
+                LiveFlowLog.session(.aiProviderConsent, outcome: "account_read_failed")
+                settleAIProviderConsent(accountID: accountID)
+                return false
+            }
+        }
+        guard case let .signedIn(now) = stage, now.matrixUserID == accountID,
+              context?.runtime === current.runtime, liveMatrix === matrix else { return false }
+        let resolution = AIProviderConsentSync.resolve(local: aiConsentStore.record(accountID: accountID),
+                                                       remote: remote)
+        if let adopt = resolution.adopt {
+            let changed = aiConsentStore.choice(accountID: accountID) != adopt.choice
+            aiConsentStore.store(adopt, accountID: accountID)
+            aiConsentRevision &+= 1
+            LiveFlowLog.session(.aiProviderConsent, outcome: "account_adopted")
+            if changed { aiConsentInputsChanged(answerChanged: true) }
+        }
+        settleAIProviderConsent(accountID: accountID)
+        if proven {
+            matrix.lifecycle?.consentAnswerRead(
+                allowed: AIProviderConsentPolicy.allowsAssistantContent(aiConsentStore.choice(accountID: accountID)))
+        }
+        if let upload = resolution.upload {
+            do {
+                try await current.runtime.client.setAccountData(eventType: AIProviderConsentRecord.accountDataType,
+                                                                content: upload.accountDataJSON)
+            } catch {
+                LiveFlowLog.session(.aiProviderConsent, outcome: "account_write_failed")
+            }
+        }
+        return proven
+    }
+
+    /// The account's copy could not be read in time: the device cache
+    /// decides, so the question is never held back for good.
+    func settleAIProviderConsent() {
+        guard case let .signedIn(account) = stage else { return }
+        settleAIProviderConsent(accountID: account.matrixUserID)
+    }
+
+    private func settleAIProviderConsent(accountID: String) {
+        guard aiConsentSettledAccount != accountID else { return }
+        aiConsentSettledAccount = accountID
+    }
+
+    /// Finalize (b), R19 consent round 2 (F4): whether this room's composer
+    /// shows the consent card, and whether Share or Forward leaves it out.
+    /// Only on POSITIVE identification by the shared rule
+    /// (`AIProviderConsentPolicy.gatesRoom`): the person's assistant chat, a
+    /// Chief of Staff room, a company thread bound to its agent, or a room
+    /// with one of the account's agents or a company agent among its known
+    /// members. A room whose members or agent roster are still loading is
+    /// never gated here (a people chat never shows the AI question); its
+    /// sends, Shares and Forwards meet the dispatch fence instead
+    /// (`aiConsentDispatch`), which waits for the members and holds.
+    ///
+    /// `focusedContext` is a focused thread store's own context: a Team Space
+    /// thread carries its company-agent binding there, not in the room's.
+    func aiConsentGatesRoom(roomID: String, focusedContext: RoomContext? = nil) -> Bool {
+        let choice = aiProviderConsent
+        guard case let .signedIn(account) = stage,
+              !AIProviderConsentPolicy.allowsAssistantContent(choice) else { return false }
+        let room = liveMatrix?.rooms.first(where: { $0.roomID == roomID })
+        let present = room.map { Set($0.memberUserIDs).union($0.memberProfiles.map(\.userID)) } ?? []
+        if let focusedContext,
+           AIProviderConsentPolicy.gatesRoom(focusedContext, membership: .known(present),
+                                             companyAgentUserIDs: companyAgentUserIDs, choice: choice) {
+            return true
+        }
+        guard let room,
+              let info = conversationInfo(roomID: roomID, title: room.displayName, ownUserID: account.matrixUserID)
+        else {
+            // Before the room row exists only an open assistant chat is known.
+            return conversation?.roomID == roomID && conversation?.kind == .assistant
+        }
+        return AIProviderConsentPolicy.gatesRoom(info.context, membership: .known(present),
+                                                 companyAgentUserIDs: companyAgentUserIDs, choice: choice)
+    }
+
+    /// How long the dispatch fence waits for the SDK's member read of a room
+    /// whose member list is not complete yet (F4).
+    static let aiConsentMemberReadTimeout: Duration = .seconds(3)
+
+    /// The contexts the fence judges a room by: the sending store's own (a
+    /// focused thread's binding) and the room's.
+    private func aiConsentContexts(roomID: String, context: RoomContext?) -> [RoomContext] {
+        var contexts: [RoomContext] = context.map { [$0] } ?? []
+        if case let .signedIn(account) = stage,
+           let row = liveMatrix?.rooms.first(where: { $0.roomID == roomID }),
+           let info = conversationInfo(roomID: roomID, title: row.displayName, ownUserID: account.matrixUserID) {
+            contexts.append(info.context)
+        }
+        return contexts
+    }
+
+    /// Whether an assistant reads this room, from what is already on the
+    /// phone (the room row; no SDK read). The `/agents` roster still loading
+    /// is `unknown`, never "no assistant".
+    private func aiConsentReach(roomID: String, contexts: [RoomContext],
+                                membership: AIProviderConsentMembership? = nil) -> AIProviderConsentReach {
+        let row = liveMatrix?.rooms.first(where: { $0.roomID == roomID })
+        let present = row.map { Set($0.memberUserIDs).union($0.memberProfiles.map(\.userID)) } ?? []
+        let known: AIProviderConsentMembership = membership
+            ?? (row?.membersConfirmed == true ? .known(present) : .unknown)
+        return AIProviderConsentPolicy.reach(contexts, membership: known, presentUserIDs: present,
+                                             agentRosterKnown: agentsRead.value != nil,
+                                             companyAgentUserIDs: companyAgentUserIDs)
+    }
+
+    /// R19 consent round 2, the dispatch fence: a chat send, an edit, a
+    /// failed send's retry, a token-parked retry, a queue wake, a Share
+    /// delivery and a Forward each ask here right before the SDK gets the
+    /// message. A room proven free of assistants always passes, without a
+    /// consent read. A room whose members are not complete first waits
+    /// briefly for the SDK's member read (`provenMemberUserIDs`); still
+    /// unknown (or the agent roster still loading), the item is held, never
+    /// bounced. An assistant room needs Allow confirmed by a read of the
+    /// account's server copy made now (`aiConsentFreshAnswer`); otherwise the
+    /// item goes back to the composer whole. `context` is the sending
+    /// store's own; nil derives the room's.
+    func aiConsentDispatch(roomID: String, context: RoomContext? = nil) async -> AIProviderConsentDispatch {
+        guard case let .signedIn(account) = stage, !signOutInProgress else { return .restore }
+        var reach = aiConsentReach(roomID: roomID, contexts: aiConsentContexts(roomID: roomID, context: context))
+        if reach == .unknown {
+            let membership = await aiConsentProvenMembership(roomID: roomID)
+            guard case let .signedIn(now) = stage, now.matrixUserID == account.matrixUserID, !signOutInProgress
+            else { return .restore }
+            reach = aiConsentReach(roomID: roomID, contexts: aiConsentContexts(roomID: roomID, context: context),
+                                   membership: membership)
+        }
+        if reach == .none { return .admit }
+        let answer = await aiConsentFreshAnswer()
+        guard case let .signedIn(now) = stage, now.matrixUserID == account.matrixUserID, !signOutInProgress
+        else { return .restore }
+        let decision = AIProviderConsentPolicy.dispatch(reach: reach, freshAnswer: answer)
+        switch decision {
+        case .admit: break
+        case .restore: LiveFlowLog.session(.aiProviderConsent, outcome: "dispatch_held")
+        case .hold: LiveFlowLog.session(.aiProviderConsent, outcome: "dispatch_unresolved")
+        }
+        return decision
+    }
+
+    /// Share delivery and Forward: only an admitted room receives. A held
+    /// Share waits in its queue and is retried; a Forward reports failure.
+    func aiConsentAdmitsDispatch(roomID: String, context: RoomContext? = nil) async -> Bool {
+        await aiConsentDispatch(roomID: roomID, context: context) == .admit
+    }
+
+    /// The SDK's complete member list, waiting at most
+    /// `aiConsentMemberReadTimeout`; `unknown` when it is not complete.
+    private func aiConsentProvenMembership(roomID: String) async -> AIProviderConsentMembership {
+        guard let session = liveMatrix, let room = try? session.room(id: roomID) else { return .unknown }
+        // The SDK read may not observe cancellation, so the first of the read
+        // and the deadline answers (both on the main actor: no race).
+        let read = AIConsentMemberRead()
+        Task { @MainActor in
+            let members = try? await session.provenMemberUserIDs(of: room)
+            read.finish(members)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.aiConsentMemberReadTimeout)
+            read.finish(nil)
+        }
+        let members = await read.value()
+        guard let members else { return .unknown }
+        return .known(members)
+    }
+
+    /// Wires a chat store into the dispatch fence and the held-send retry.
+    func registerAIConsentFence(_ store: LiveConversationStore, roomID: String) {
+        store.aiConsentDispatch = { [weak self] context in
+            await self?.aiConsentDispatch(roomID: roomID, context: context) ?? .restore
+        }
+        aiConsentStores.add(store)
+    }
+
+    /// F2/F4: the answer, a member list or the agent roster changed. Open
+    /// chats ask the fence again about held sends, and the session's send
+    /// queues are re-evaluated (rooms now admitted wake; rooms now reaching
+    /// an assistant without Allow sleep). Coalesced to one pass per turn of
+    /// the main actor.
+    func aiConsentInputsChanged(answerChanged: Bool = false) {
+        if answerChanged { liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: true) }
+        guard aiConsentInputsTask == nil else { return }
+        aiConsentInputsTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self else { return }
+            self.aiConsentInputsTask = nil
+            for store in self.aiConsentStores.allObjects { store.retryHeldDispatch() }
+            self.liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: false)
+        }
+    }
+
+    /// F2: which send queues a session start, foreground return, sync
+    /// recovery or consent change may wake. Every room on an Allow confirmed
+    /// by a server read made now (`readsServer`; a later successful read
+    /// reports through `SessionLifecycle.consentAnswerRead`); otherwise only
+    /// rooms proven to reach no assistant (complete members and agent
+    /// roster). The rest stay asleep until `aiConsentInputsChanged`
+    /// re-evaluates. Sign-in is never held:
+    /// this runs inside the session's own lifecycle, after it started.
+    func aiConsentSendQueueScope(readsServer: Bool) async -> SendQueueWakeScope {
+        guard case .signedIn = stage, !signOutInProgress, let session = liveMatrix else { return .rooms([]) }
+        var answer = AIProviderConsentFreshAnswer.notAsked
+        if readsServer { answer = await aiConsentFreshAnswer() }
+        if answer == .allowed { return .all }
+        guard liveMatrix === session else { return .rooms([]) }
+        let admitted = session.rooms.compactMap { row -> String? in
+            let reach = aiConsentReach(roomID: row.roomID, contexts: aiConsentContexts(roomID: row.roomID,
+                                                                                       context: nil))
+            return AIProviderConsentPolicy.wakesSendQueue(reach: reach, freshAnswer: answer) ? row.roomID : nil
+        }
+        return .rooms(Set(admitted))
+    }
+
+    /// The rooms among `roomIDs` that wait for Allow (Share and Forward):
+    /// positively identified assistant rooms only (F4).
+    func aiConsentGatedRoomIDs(_ roomIDs: [String]) -> Set<String> {
+        guard !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return [] }
+        return Set(roomIDs.filter { aiConsentGatesRoom(roomID: $0) })
+    }
+
+    /// Company agents the account can see: the Chief of Staff bindings.
+    private var companyAgentUserIDs: Set<String> {
+        Set(companyWorkspace.privateCosStates.values.compactMap { $0.view.binding?.agentUserId })
     }
 
     func updateShareIntake(_ input: ShareIntake.Input?) {
@@ -8457,7 +8916,12 @@ final class LiveAppModel {
             guard let self, let session, self.liveMatrix === session,
                   self.shareAccount == account,
                   let row = session.rooms.first(where: { $0.roomID == roomID }) else { return false }
-            return self.allowsShareTarget(row)
+            // REL-B2: the final delivery checks consent too, not only room
+            // eligibility (unconfirmed members count as an assistant member).
+            return self.allowsShareTarget(row) && !self.aiConsentGatesRoom(roomID: roomID)
+        } admits: { [weak self, weak session] roomID in
+            guard let self, let session, self.liveMatrix === session, self.shareAccount == account else { return false }
+            return await self.aiConsentAdmitsDispatch(roomID: roomID)
         }
     }
 
@@ -9217,6 +9681,10 @@ extension LiveAppModel {
             sendContinuation: { [weak self, weak activeChat] ask, body, transactionID in
                 guard let self, let matrix = self.liveMatrix, let activeChat, isCurrent(),
                       activeChat.agentScreenAskEventID == ask else { throw AgentScreenFailure.forbidden }
+                // F3: the continuation reaches the agent; it needs the
+                // account's Allow read from the server now.
+                guard await self.aiConsentFreshAnswer() == .allowed, isCurrent(), self.liveMatrix === matrix,
+                      activeChat.agentScreenAskEventID == ask else { throw AgentScreenFailure.forbidden }
                 try await matrix.sendAgentScreenContinuation(
                     scope: scope, agentUserID: agentUserID, body: body, transactionID: transactionID,
                     canSend: { [weak self, weak activeChat] in
@@ -9262,5 +9730,39 @@ extension LiveAppModel {
     private func stopAgentScreen() {
         activeAgentScreen?.stop()
         activeAgentScreen = nil
+    }
+}
+
+/// F4: the first of the SDK member read and its deadline answers.
+private final class AIConsentMemberRead: @unchecked Sendable {
+    private let lock = NSLock()
+    /// Outer nil: no answer yet.
+    private var result: Set<String>??
+    private var waiter: CheckedContinuation<Set<String>?, Never>?
+
+    func finish(_ members: Set<String>?) {
+        lock.lock()
+        guard result == nil else {
+            lock.unlock()
+            return
+        }
+        result = .some(members)
+        let waiting = waiter
+        waiter = nil
+        lock.unlock()
+        waiting?.resume(returning: members)
+    }
+
+    func value() async -> Set<String>? {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if let result {
+                lock.unlock()
+                continuation.resume(returning: result)
+                return
+            }
+            waiter = continuation
+            lock.unlock()
+        }
     }
 }

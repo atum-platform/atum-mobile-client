@@ -107,4 +107,54 @@ final class HomeChatsSearchUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(5) { field.placeholderValue == "Search" }, "the private scope outlived its tab")
         XCTAssertNotEqual(field.value as? String, "launch", "the private term reached Chats")
     }
+
+    /// SMALL1 (coordinator decision, 1 Dec 2026): Unread and Favourites,
+    /// the filters the removed funnel held, are quick chips at the top of the
+    /// empty Chats tab. A chip lists only its chats; a second tap clears it.
+    @MainActor
+    func testUnreadAndFavouritesChipsFilterTheChatsAndClearOnASecondTap() {
+        let app = launchHome()
+        let open = element(app, "home.search.open")
+        XCTAssertTrue(open.waitForExistence(timeout: 15), boundedHierarchy(app))
+        open.tap()
+        let unread = element(app, "home.search.filter.unread")
+        let favourites = element(app, "home.search.filter.favourites")
+        XCTAssertTrue(unread.waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(favourites.exists, boundedHierarchy(app))
+        XCTAssertEqual(unread.label, "Unread")
+        XCTAssertEqual(favourites.label, "Favourites")
+        XCTAssertFalse(unread.isSelected)
+        XCTAssertTrue(element(app, "home.search.faces").exists, "nothing chosen: the faces row")
+        XCTAssertFalse(element(app, "home.filter").exists, "no header filter button came back")
+
+        // The search layer's rows only: the covered roster's rows stay in the
+        // tree under the search with the same labels (r18 shard 3), so a
+        // label query alone found the roster's read "Chị Mai" (r19 shard 2).
+        func chat(_ name: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.search.row.' AND label BEGINSWITH %@",
+                                             name)).firstMatch
+        }
+
+        // Unread: the chats with unread activity, nothing read.
+        unread.tap()
+        XCTAssertTrue(waitFor(5) { unread.isSelected }, boundedHierarchy(app))
+        XCTAssertTrue(waitFor(5) { !self.element(app, "home.search.faces").exists }, "a chip replaces the faces")
+        XCTAssertTrue(chat("Luna").waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(chat("Gia đình").exists, boundedHierarchy(app))
+        XCTAssertFalse(chat("Chị Mai").exists, "a read chat is not under Unread")
+        XCTAssertFalse(chat("Nhà phân tích").exists, "a read chat is not under Unread")
+        keepScreenshot("small1-unread", of: app)
+
+        // Favourites replaces Unread: only the favourite.
+        favourites.tap()
+        XCTAssertTrue(waitFor(5) { favourites.isSelected && !unread.isSelected }, boundedHierarchy(app))
+        XCTAssertTrue(chat("Lan").waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertFalse(chat("Luna").exists, "Luna is not a favourite")
+
+        // A second tap clears it: the faces and recents come back.
+        favourites.tap()
+        XCTAssertTrue(waitFor(5) { !favourites.isSelected }, boundedHierarchy(app))
+        XCTAssertTrue(element(app, "home.search.faces").waitForExistence(timeout: 5), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "home.section.recent").exists, boundedHierarchy(app))
+    }
 }

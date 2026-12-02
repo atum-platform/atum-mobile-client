@@ -33,7 +33,7 @@ extension PhoneModelPickerProjection {
         guard let state, let snapshot = state.readySnapshot, let selection = snapshot.selection,
               let ranked = state.planEligibility?.plans.first(where: { $0.plan == selection.plan.rawValue })?.machines,
               ranked.count >= 2 else { return nil }
-        let facts = Dictionary((state.planMachines ?? []).filter { $0.plan == selection.plan }.map { ($0.id, $0) },
+        let facts = Dictionary((state.planMachines[selection.plan] ?? []).map { ($0.id, $0) },
                                uniquingKeysWith: { first, _ in first })
         let macs = ranked.map { id -> WorkRunsOn.Mac in
             let fact = facts[id]

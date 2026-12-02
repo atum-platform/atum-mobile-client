@@ -235,6 +235,10 @@ struct AccountActions {
     /// task?" (Settings › Privacy › Memory, the design export's Settings row),
     /// so the post-sign-in answer can be changed either way. Nil hides the row.
     var aiProviderConsent: AccountAIProviderConsent? = nil
+    /// REL-DEL: Settings › Account › Delete account… in the app. Nil keeps
+    /// the email request (`DeleteAccountRequestSheet`), which the native
+    /// sheet also falls back to while the server has deletion switched off.
+    var accountDeletion: AccountDeletionActions? = nil
 }
 
 /// REL-B2: the Settings switch's value and its write (local, cannot fail).

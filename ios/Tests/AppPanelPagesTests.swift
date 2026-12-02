@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 import XCTest
 @testable import AtumNativeAPI
@@ -104,14 +105,17 @@ final class AppPanelPagesTests: XCTestCase {
         XCTAssertEqual(menu.map(\.glyph), ["books", "book-2", "hearts"])
     }
 
-    /// Every declared session page opens, as on desktop, except commerce pages
-    /// (the app's purchase route and `AppOnboardingPolicy.commerceRouteIDs`).
+    /// Every declared session page opens, as on desktop. REL-B4: commerce
+    /// pages (the app's purchase route and `LinkPolicy.commerceRouteIDs`)
+    /// are not drawn at all.
     func testDeclaredSessionPagesOpenExceptCommerce() throws {
         let value = try workspace(routes: moonRoutes)
         let pages = AppPanelPagesPolicy.pages(value, app: try app())
         XCTAssertEqual(pages.filter(\.opens).map(\.id), ["library", "readings", "match"])
         let withShop = try workspace(routes: moonRoutes + [route("pricing", "Pricing")])
-        XCTAssertFalse(AppPanelPagesPolicy.pages(withShop, app: try app()).first { $0.id == "pricing" }?.opens ?? true)
+        XCTAssertNil(AppPanelPagesPolicy.pages(withShop, app: try app()).first { $0.id == "pricing" })
+        let withTopUp = try workspace(routes: moonRoutes + [route("top_up", "Top up"), route("upgrade", "Upgrade")])
+        XCTAssertEqual(AppPanelPagesPolicy.pages(withTopUp, app: try app()).map(\.id), ["library", "readings", "match"])
         XCTAssertTrue(AppPanelPagesPolicy.pages(value, app: try app(consent: "required")).allSatisfy { !$0.opens })
         let noLaunch = try workspace(routes: moonRoutes.map { $0.replacingOccurrences(of: "required", with: "none") },
                                      launch: "null")
@@ -146,5 +150,51 @@ final class AppPanelPagesTests: XCTestCase {
         let other = try workspace(routes: moonRoutes, version: "00000000-0000-4000-8000-0000000000ff")
         XCTAssertEqual(AppPanelPagesPolicy.state(app: moon, workspace: other, readFailed: false),
                        .unavailable(retry: true))
+    }
+}
+
+/// REL-B4 fix round r19: the workspace keeps its `web_origin` and route paths
+/// so `LinkPolicy` can hold the app's commerce pages from any room.
+final class AppWorkspaceCommerceOriginTests: XCTestCase {
+    private let version = "00000000-0000-4000-8000-00000000b0a1"
+
+    private func workspace(origin: String, routes: [(String, String)]) throws -> AppWorkspaceSnapshot {
+        let routeJSON = routes.map { id, path in
+            #"{"id":"\#(id)","label":{"vi":"\#(id)","en":"\#(id)"},"icon":"book","path":"\#(path)","placements":["menu"],"session":"required"}"#
+        }.joined(separator: ",")
+        let data = Data("""
+        {"profile":"atum.app-workspace/1","descriptor":{"app":"moon","app_version_id":"\(version)"},
+         "manifest":{"profile":"atum.remote-app-manifest/1","app":{"slug":"moon","app_version_id":"\(version)"},
+          "launch":{"profile":"atum.app-launch/1","path":"/atum/launch"},"routes":[\(routeJSON)]},
+         "web_origin":\(origin),"network_origins":[]}
+        """.utf8)
+        return try NativeAPI.decode(AppWorkspaceSnapshot.self, from: data)
+    }
+
+    func testWorkspaceRetainsWebOriginAndRoutePaths() throws {
+        let value = try workspace(origin: #""https://moon.atumplatform.com""#,
+                                  routes: [("readings", "/readings"), ("top-up", "/wallet/refill"), ("gems", "/gems")])
+        XCTAssertEqual(value.webOrigin, URL(string: "https://moon.atumplatform.com"))
+        XCTAssertEqual(value.routes.map(\.path), ["/readings", "/wallet/refill", "/gems"])
+        XCTAssertEqual(value.commerceRoutePaths(purchaseRouteID: nil), ["/wallet/refill"])
+        XCTAssertEqual(value.commerceRoutePaths(purchaseRouteID: "gems"), ["/wallet/refill", "/gems"])
+    }
+
+    func testMalformedWebOriginIsDroppedWithoutFailingTheManifest() throws {
+        for origin in [#""not a url""#, #""ftp://moon.example""#, "null", "42"] {
+            XCTAssertNil(try workspace(origin: origin, routes: [("chat", "/chat")]).webOrigin, origin)
+        }
+    }
+
+    func testRecordingHoldsTheAppsPurchasePathEverywhere() throws {
+        let value = try workspace(origin: #""https://gem-app.r19-workspace.test""#,
+                                  routes: [("readings", "/readings"), ("gems", "/gem-shop")])
+        let shop = URL(string: "https://gem-app.r19-workspace.test/gem-shop/42")!
+        guard case .openInApp = LinkPolicy.decision(for: shop) else { return XCTFail("unrecorded origin opens") }
+        value.recordCommerceOrigin(purchaseRouteID: "gems")
+        XCTAssertEqual(LinkPolicy.decision(for: shop), .hold)
+        guard case .openInApp = LinkPolicy.decision(for: URL(string: "https://gem-app.r19-workspace.test/readings")!) else {
+            return XCTFail("non-commerce route opens")
+        }
     }
 }

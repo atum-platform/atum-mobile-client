@@ -107,7 +107,7 @@ struct AssistantSubscriptionActions {
     /// under (nil for any other plan); the save re-checks it before an
     /// automatic retry and after a refusal. The selection must remain live for each send.
     let save: @MainActor (ManagedModelDestinationSnapshot, ManagedModelDestinationSource, String, ManagedModelEffort,
-                          NativeID, ChatGPTTrainingConsent?, @escaping @MainActor () -> Bool) async
+                          NativeID, ChatGPTTrainingConsent?, @escaping NativeDispatchGate) async
         -> AssistantModelDestinationSaveResult
     /// The one-time training-off confirmation a ChatGPT pick needs first.
     /// Without it a ChatGPT pick is never written (`ChatGPTTrainingGate`).
@@ -349,6 +349,7 @@ struct PhoneConversationModelPicker: View {
                         if let model = thinking?.model { chooseEffort(level, shownModel: model) }
                     },
                     planConnects: PhoneModelPickerList.planConnects(account),
+                    planSignInAgain: PhoneModelPickerList.planSignInAgain(account),
                     makeConnectionsPoll: destinations?.subscriptions?.makeConnectionsPoll,
                     onConnectionsChanged: { registry in
                         if destinations?.subscriptions?.read.isCurrent() == true { accountState.landed(registry) }
@@ -822,6 +823,7 @@ struct PhoneModelDestinationsPicker: View {
                     savingRow: savingRow,
                     saveFailed: saveFailed || workSaveFailed,
                     planConnects: PhoneModelPickerList.planConnects(account),
+                    planSignInAgain: PhoneModelPickerList.planSignInAgain(account),
                     makeConnectionsPoll: actions.subscriptions?.makeConnectionsPoll,
                     onConnectionsChanged: { registry in
                         if actions.subscriptions?.read.isCurrent() == true { accountState.landed(registry) }

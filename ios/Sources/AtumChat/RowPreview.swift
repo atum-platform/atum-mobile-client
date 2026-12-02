@@ -67,6 +67,81 @@ public enum RowPreview {
         case none
     }
 
+    /// The roster source's preview before locale and room presentation.
+    public struct LatestEvent: Equatable, Sendable {
+        public struct Candidate: Sendable {
+            let preview: LatestEvent
+            let redactedJSON: String?
+            /// An agent-turns/1.7 fallback notice (`ChatSubscriptionFallback.parse`
+            /// accepted its raw content): never a row in the chat, so never the
+            /// roster's second line either.
+            let fallbackNotice: Bool
+
+            public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false) {
+                self.preview = preview
+                self.redactedJSON = redactedJSON
+                self.fallbackNotice = fallbackNotice
+            }
+
+            var clearedWorkingLine: Bool {
+                guard preview.content == .redacted, let sender = preview.senderID else { return false }
+                return ClearedWorkingLine.matches(json: redactedJSON, originalSender: sender)
+            }
+
+            /// Hidden from the transcript: the roster steps back past it.
+            var hiddenFromTranscript: Bool { clearedWorkingLine || fallbackNotice }
+        }
+
+        /// Someone else's notice with an empty body: only the cached timeline's
+        /// raw content can tell whether it is a fallback notice.
+        public var mayBeFallbackNotice: Bool { !isOwn && isNotice && content.isBlankText }
+
+        public let text: String?
+        public let content: Content
+        public let senderID: String?
+        public let senderName: String?
+        public let isOwn: Bool
+        public let isNotice: Bool
+        public let sendState: SendState
+        public let timestamp: UInt64?
+
+        public init(text: String? = nil, content: Content = .none,
+                    senderID: String? = nil, senderName: String? = nil,
+                    isOwn: Bool = false, isNotice: Bool = false,
+                    sendState: SendState = .sent, timestamp: UInt64? = nil) {
+            self.text = text
+            self.content = content
+            self.senderID = senderID
+            self.senderName = senderName
+            self.isOwn = isOwn
+            self.isNotice = isNotice
+            self.sendState = sendState
+            self.timestamp = timestamp
+        }
+
+        /// Match the SDK's summary against its cached timeline before walking
+        /// back. An ordinary deletion or a missing redaction keeps its preview.
+        /// A fallback notice (agent-turns/1.7) is hidden from the transcript
+        /// too, so the roster steps back past it the same way.
+        public func replacingClearedWorkingLine(in cached: [Candidate]) -> Self {
+            guard content == .redacted || mayBeFallbackNotice, let index = cached.lastIndex(where: {
+                $0.preview.content == content && $0.preview.timestamp == timestamp
+                    && $0.preview.senderID == senderID
+            }), cached[index].hiddenFromTranscript else { return self }
+
+            for candidate in cached[..<index].reversed() where !candidate.hiddenFromTranscript {
+                let preview = candidate.preview
+                if preview.content == .none { continue }
+                if case let .text(body) = preview.content, body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || RowPreview.suppressesPreview(body: body, isOwn: preview.isOwn, isNotice: preview.isNotice) {
+                    continue
+                }
+                return preview
+            }
+            return Self()
+        }
+    }
+
     public struct LocalizedLine: Equatable, Sendable {
         public var localeIdentifier: String
         public var text: String
@@ -144,5 +219,13 @@ public enum RowPreview {
         text = links.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
         text.removeAll { "*_~`#>".contains($0) }
         return text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+}
+
+extension RowPreview.Content {
+    /// agent-turns/1.7 notices may carry a whitespace-only body (the spec requires a non-empty one).
+    public var isBlankText: Bool {
+        if case let .text(value) = self { return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return false
     }
 }

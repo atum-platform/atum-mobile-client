@@ -38,13 +38,13 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
     public fileprivate(set) var readState: PhoneModelPickerReadState = .unavailable
     public fileprivate(set) var saveState: SaveState = .idle
     public fileprivate(set) var planEligibility: WorkPlanEligibilitySnapshot?
+    /// Each selectable plan's Macs from the owner's Work subscription read
+    /// (desktop `agentPlans.machines`). A plan whose read failed has none,
+    /// so its rows stay choosable, as before.
+    public fileprivate(set) var planMachines: [AccountPlan: [WorkPlanMachine]] = [:]
     /// The plan-eligibility read's own state: the phone's counterpart of the
     /// desktop's `readAgentPlans` settling (pending, a value, or `null`).
     public fileprivate(set) var eligibilityState: PhoneModelPickerReadState = .unavailable
-    /// work-route/1.5: the names and wake state of the saved plan's Macs
-    /// (the Work subscription read), read only when that plan ranks two or
-    /// more Macs. Nil until read or when the read failed.
-    public fileprivate(set) var planMachines: [WorkPlanMachine]?
 
     public var readySnapshot: WorkModelSelectionSnapshot? {
         readState == .ready ? snapshot : nil
@@ -131,7 +131,9 @@ public struct WorkSelectionCalls {
         self.readMachines = readMachines
     }
 
-    @MainActor public init(client: NativeDomainClient,
+    /// `readsMachines`: also read each selectable plan's Macs (the live app);
+    /// off by default so a caller that only selects sends no extra request.
+    @MainActor public init(client: NativeDomainClient, readsMachines: Bool = false,
                            didSave: @escaping @MainActor () -> Void = {}) {
         read = { agent, isCurrent in try await client.workSelection(agentPrincipal: agent, isCurrent: isCurrent) }
         readEligibility = { agent, isCurrent in
@@ -149,7 +151,11 @@ public struct WorkSelectionCalls {
             if case .saved = result { didSave() }
             return result
         }
-        readMachines = { plan, isCurrent in try await client.workPlanMachines(plan: plan, isCurrent: isCurrent) }
+        if readsMachines {
+            readMachines = { plan, isCurrent in try await client.workPlanMachines(plan: plan, isCurrent: isCurrent) }
+        } else {
+            readMachines = nil
+        }
     }
 }
 
@@ -163,7 +169,6 @@ public final class PhoneModelPickerWorkSelection {
         -> WorkModelSelectionWriteResult
     public typealias WriteMac = @MainActor (WorkModelSelection, WorkMacChoice, Int64, NativeDispatchGate)
         async throws -> WorkModelSelectionWriteResult
-    public typealias ReadMachines = @MainActor (AccountPlan, NativeDispatchGate) async throws -> [WorkPlanMachine]
 
     public let agentPrincipal: NativeID
     public var value: PhoneModelPickerWorkSelectionState? { scopeIsCurrent ? state : nil }
@@ -177,7 +182,7 @@ public final class PhoneModelPickerWorkSelection {
     private let readEligibility: ReadEligibility
     private let writeSelection: WriteSelection
     private let writeMac: WriteMac?
-    private let readMachines: ReadMachines?
+    private let readMachines: WorkSelectionCalls.ReadMachines?
     private let isCurrent: NativeDispatchGate
     private var state = PhoneModelPickerWorkSelectionState()
     private var retired = false
@@ -210,7 +215,7 @@ public final class PhoneModelPickerWorkSelection {
 
     public init(agentPrincipal: NativeID, readSelection: @escaping ReadSelection,
                 readEligibility: @escaping ReadEligibility, writeSelection: @escaping WriteSelection,
-                writeMac: WriteMac? = nil, readMachines: ReadMachines? = nil,
+                writeMac: WriteMac? = nil, readMachines: WorkSelectionCalls.ReadMachines? = nil,
                 isCurrent: @escaping NativeDispatchGate) {
         self.agentPrincipal = agentPrincipal
         self.readSelection = readSelection
@@ -240,7 +245,6 @@ public final class PhoneModelPickerWorkSelection {
                 async let selection = refreshSelection(within: budget, isCurrent: current)
                 async let eligibility: Void = refreshEligibility(within: budget, isCurrent: current)
                 _ = await (selection, eligibility)
-                await refreshMachines(within: budget, isCurrent: current)
             }
             reloadTask = (mine, task)
             await task.value
@@ -331,7 +335,7 @@ public final class PhoneModelPickerWorkSelection {
         }
 
         // A publication can expire while the picker is open.
-        await refreshEligibility(within: .init(), isCurrent: current)
+        await refreshEligibility(within: .init(), machines: false, isCurrent: current)
         let canWrite: NativeDispatchGate = {
             current() && self.state.eligibility.allows(choice)
                 && (choice.effort.map { self.state.readySnapshot?.efforts.contains($0) == true } ?? true)
@@ -377,9 +381,6 @@ public final class PhoneModelPickerWorkSelection {
                 state.snapshot = .init(revision: saved.revision, selection: saved.selection, efforts: base.efforts,
                                        deviceServiceID: saved.deviceServiceID)
                 state.readState = .ready
-                if mac == nil, saved.selection?.plan != base.selection?.plan {
-                    await refreshMachines(within: .init(), isCurrent: current)
-                }
                 return
             }
 
@@ -440,7 +441,10 @@ public final class PhoneModelPickerWorkSelection {
         return snapshot
     }
 
-    private func refreshEligibility(within budget: PhoneModelPickerRead, isCurrent: @escaping NativeDispatchGate) async {
+    /// `machines`: also re-read each selectable plan's Macs (a picker read;
+    /// the save path's eligibility check skips it and keeps the last Macs).
+    private func refreshEligibility(within budget: PhoneModelPickerRead, machines: Bool = true,
+                                    isCurrent: @escaping NativeDispatchGate) async {
         guard isCurrent(), !Task.isCancelled else { return }
         state.eligibilityState = .loading
         let answer = await budget.withinSource {
@@ -453,6 +457,27 @@ public final class PhoneModelPickerWorkSelection {
         }
         state.planEligibility = answer
         state.eligibilityState = answer == nil ? .failed : .ready
+        if machines { await refreshMachines(for: answer, within: budget, isCurrent: isCurrent) }
+    }
+
+    /// Desktop `agentPlans.machines`: each selectable plan's Macs, so a model
+    /// whose Macs are all off waits and every plan row can name its Macs.
+    private func refreshMachines(for eligibility: WorkPlanEligibilitySnapshot?, within budget: PhoneModelPickerRead,
+                                 isCurrent: @escaping NativeDispatchGate) async {
+        guard let readMachines, let eligibility else {
+            state.planMachines = [:]
+            return
+        }
+        let plans = eligibility.plans.compactMap { $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil }
+        var machines: [AccountPlan: [WorkPlanMachine]] = [:]
+        for plan in plans {
+            let answer = await budget.withinSource {
+                try? await readMachines(plan, isCurrent)
+            } ?? nil
+            guard isCurrent(), !Task.isCancelled else { return }
+            if let answer { machines[plan] = answer }
+        }
+        state.planMachines = machines
     }
 
     /// Reads the saved plan's Mac facts (names, awake) once that plan ranks

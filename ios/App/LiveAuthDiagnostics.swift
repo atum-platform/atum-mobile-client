@@ -279,8 +279,13 @@ enum LiveFlowLog {
         /// Owner decision 2026-10-19: the once-per-sign-in `POST /assistant`
         /// that reports the disclosure version shown on the sign-in screen.
         case cloudPlacement = "cloud_placement"
-        /// REL-B2: the third-party AI answer (`allowed` or `declined`), local only.
+        /// REL-B2: the third-party AI answer (`allowed` or `declined`) and its
+        /// account-data sync (`account_adopted`, `account_read_failed`,
+        /// `account_write_failed`). No answer or ID leaves the device here.
         case aiProviderConsent = "ai_provider_consent"
+        /// REL-B4: a third-party app page tried to reach a checkout or
+        /// payment page, or another app, and was refused (`navigation_blocked`).
+        case appContent = "app_content"
     }
 
     /// Send-queue health. Outcomes are closed failure classes or reasons.

@@ -145,7 +145,7 @@ struct S6WelcomeScreen: View {
                     Text(AccountSettingsCopy.text(.shareUsageData, design: design))
                         .font(.footnote)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    Text(AccountSettingsCopy.text(.shareUsageDataHelp, design: design))
+                    Text(AIConsentText.text(design, .usageDataHelp))
                         .font(.caption)
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
                         .fixedSize(horizontal: false, vertical: true)
@@ -311,12 +311,31 @@ struct S6StatusScreen: View {
     private func copy(_ key: String) -> String { design.text(key) }
 }
 
-/// REL-B2 (App Store guideline 5.1.2(i)): "Allow AI providers to process
-/// your task?", the exported help line, Allow and, in the sheet, Not now.
-/// Every word is the design export's (`mobilePhoneCopy.aiConsentTitle`,
-/// `aiConsentHelp`, `allow`, `notNow`, all five locales). The desktop asks
-/// nothing comparable; its catalog marks these keys phone-only, and the
-/// export's `ai-consent` screen is this card (Allow, or Not now back to chat).
+/// REL-B4/B2 finalize: the consent and usage-data words
+/// (`AIConsentPendingCopy`, five locales) until the export pins their keys;
+/// then the pinned value wins.
+@MainActor
+enum AIConsentText {
+    // PENDING-COPY:shared.matrix-phone-ai-consent-copy.copy.title
+    // PENDING-COPY:shared.matrix-phone-ai-consent-copy.copy.body
+    // PENDING-COPY:shared.matrix-phone-ai-consent-copy.copy.declineNote
+    // PENDING-COPY:shared.matrix-phone-ai-consent-copy.copy.chatBody
+    // PENDING-COPY:shared.matrix-phone-ai-consent-copy.copy.settingsTitle
+    // PENDING-COPY:shared.matrix-phone-ai-consent-copy.copy.settingsHelp
+    // PENDING-COPY:shared.matrix-phone-ai-consent-copy.copy.usageDataHelp
+    static func text(_ design: LiveDesign, _ key: AIConsentPendingCopy.Key) -> String {
+        if design.copy.contains(key.exportKey) { return design.text(key.exportKey) }
+        return AIConsentPendingCopy.text(key, locale: design.locale)
+    }
+}
+
+/// REL-B2 (App Store guideline 5.1.2(i)), finalized: "Allow third-party AI
+/// for assistants?", who processes what (the model's provider, through
+/// OpenRouter), where it applies (assistant, group and team chats), Allow
+/// and, in the sheet, Not now with the promise that chats with people keep
+/// working. Allow and Not now are the export's (`mobilePhoneCopy.allow`,
+/// `notNow`); the rest is `AIConsentText`. The desktop asks nothing
+/// comparable; the export's `ai-consent` screen is this card.
 struct AIProviderConsentCard: View {
     enum Placement: Equatable { case sheet, chat }
 
@@ -331,17 +350,26 @@ struct AIProviderConsentCard: View {
 
     var body: some View {
         VStack(spacing: kit.space(.s3)) {
-            Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentTitle"))
+            Text(AIConsentText.text(design, .title))
                 .font(placement == .sheet ? .title3.weight(.semibold) : .headline)
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.aiConsentHelp"))
+            Text(AIConsentText.text(design, placement == .sheet ? .body : .chatBody))
                 .font(placement == .sheet ? .body : .footnote)
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("ai-consent.body")
+            if placement == .sheet {
+                Text(AIConsentText.text(design, .declineNote))
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ai-consent.decline-note")
+            }
             Button(action: allow) {
                 Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.allow"))
                     .frame(maxWidth: .infinity)

@@ -41,11 +41,13 @@ enum MASWebAuthFailure: Error, Equatable {
         }
     }
 
-    func authorize(_ flow: OIDCFlow) async throws -> OIDCAcceptedCallback {
+    /// `ephemeral`: no MAS or provider cookies (account deletion's fresh
+    /// sign-in, D1 native profile P1). Sign-in keeps the shared session.
+    func authorize(_ flow: OIDCFlow, ephemeral: Bool = false) async throws -> OIDCAcceptedCallback {
         guard session == nil else { throw OIDCFailure.browserBusy }
         guard flows.isIssued(flow.state) else { throw OIDCFailure.unknownOrUsedState }
         do {
-            return try await present(flow.authorizationURL) { url in
+            return try await present(flow.authorizationURL, ephemeral: ephemeral) { url in
                 do { return try self.flows.consume(url, expectedState: flow.state) }
                 catch OIDCFailure.invalidCallback { throw Self.classifyInvalidCallback(url) }
             }

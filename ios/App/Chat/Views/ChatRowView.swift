@@ -152,15 +152,194 @@ private struct ChatRowMenu: ViewModifier {
     @Environment(\.chatActions) private var actions
     @Environment(\.chatOwnUserID) private var ownUserID
     @Environment(\.messageActions) private var presenter
+    @Environment(\.chatPinMenu) private var pinMenu
+    @Environment(\.chatForwardMenu) private var forwardMenu
 
     func body(content: Content) -> some View {
         if let theme, let presenter {
+            // TOUCH2: the swipe replies wherever the menu offers "Trả lời".
+            let items = MessageMenuRules.items(for: row.item, in: kind, threads: presenter.openThread != nil,
+                                               pins: pinMenu?.context, forward: forwardMenu?.context)
+            let actions = actions
+            let rowID = row.id
             content.messageMenu(row: row, kind: kind, roomTitle: roomTitle,
                                 ownUserID: ownUserID.isEmpty ? nil : ownUserID,
                                 parsedBody: parsedBody,
                                 design: theme.design, actions: actions, presenter: presenter)
+                .messageSwipeToReply(enabled: SwipeToReply.isAvailable(menuItems: items), design: theme.design) {
+                    actions.reply(rowID)
+                }
         } else {
             content
+        }
+    }
+}
+
+// MARK: - Swipe to reply (TOUCH2)
+
+extension View {
+    /// TOUCH2 (docs/plans/touch2-element-x.md, spec S1–S5): swipe a message
+    /// right to reply, as in Element X. The bubble follows the finger and
+    /// slows as it goes (`SwipeToReply.offset`). A reply glyph fades in at
+    /// the bubble's leading edge. Passing the threshold gives one heavy tick,
+    /// and lifting the finger past it runs `reply` (the menu's own "Trả lời",
+    /// so the composer shows the reply chip and focuses). The bubble then
+    /// springs back.
+    func messageSwipeToReply(enabled: Bool, design: LiveDesign,
+                             reply: @escaping @MainActor () -> Void) -> some View {
+        modifier(MessageSwipeToReply(enabled: enabled, design: design, reply: reply))
+    }
+}
+
+private struct MessageSwipeToReply: ViewModifier {
+    let enabled: Bool
+    let design: LiveDesign
+    let reply: @MainActor () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.chatReducesMotion) private var reduceMotion
+    /// How far the bubble has moved right, in points.
+    @State private var offset: Double = 0
+    /// A finger is on the bubble and moving it.
+    @State private var dragging = false
+    @State private var tracker = SwipeToReply.Tracker()
+
+    /// One generator for every row: the tick at the threshold (spec S2).
+    @MainActor private static let haptic = UIImpactFeedbackGenerator(style: .heavy)
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .offset(x: offset)
+                .overlay(alignment: .leading) { glyph }
+                .animation(followAnimation, value: offset)
+                .gesture(MessageSwipeRecognizer { pan in handle(pan) })
+        } else {
+            content
+        }
+    }
+
+    /// The reply glyph sits just left of the bubble's resting place. It
+    /// slides out with the bubble and fades in over the threshold distance.
+    private var glyph: some View {
+        Image(design.symbol(MessageMenuActions.glyph(.reply).rawValue))
+            .font(.body)
+            .foregroundStyle(design.kit.color(.ink, scheme: scheme))
+            .frame(width: SwipeToReply.threshold)
+            .opacity(SwipeToReply.iconOpacity(offset: offset))
+            .offset(x: -SwipeToReply.threshold + min(offset, SwipeToReply.threshold))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    /// Element X's follow spring (spec S3). Under Reduce Motion the bubble
+    /// tracks the finger directly and returns with the short Reduce Motion
+    /// ease, so nothing springs. Nothing animates under the UI-test flag.
+    private var followAnimation: Animation? {
+        if ChatMotion.disabledForUITests { return nil }
+        if reduceMotion { return dragging ? nil : Motion.standard.animation(reduceMotion: true) }
+        return .interactiveSpring().speed(0.5) // design-lint: allow: TOUCH2 S3
+    }
+
+    private func handle(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            Self.haptic.prepare()
+            tracker.reset()
+            dragging = true
+            follow(pan)
+        case .changed:
+            follow(pan)
+        case .ended:
+            let replies = SwipeToReply.replies(offset: offset)
+            settle()
+            if replies { reply() }
+        case .cancelled, .failed:
+            settle()
+        default:
+            break
+        }
+    }
+
+    private func follow(_ pan: UIPanGestureRecognizer) {
+        let translation = pan.translation(in: nil)
+        offset = SwipeToReply.offset(translationX: translation.x, translationY: translation.y)
+        if tracker.update(offset: offset) {
+            Self.haptic.impactOccurred()
+        }
+    }
+
+    private func settle() {
+        dragging = false
+        tracker.reset()
+        offset = 0
+    }
+}
+
+/// The swipe's UIKit pan (spec S4). It never recognises beside another
+/// recognizer, and it starts only for a rightward, mostly sideways move, so a
+/// vertical scroll always wins (`SwipeToReply.shouldBegin`). A touch in the
+/// leading edge strip is never taken, and the pan waits for the system's
+/// edge back swipe to fail, so swiping back from the edge always works. The
+/// iOS 26 content back swipe waits for this pan to fail instead: on a
+/// message, a sideways swipe replies; anywhere else it still goes back.
+/// UIKit rather than SwiftUI's `DragGesture`, which fights the scroll view
+/// on iOS 18 and later.
+private struct MessageSwipeRecognizer: UIGestureRecognizerRepresentable {
+    let changed: @MainActor (UIPanGestureRecognizer) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let recognizer = UIPanGestureRecognizer()
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        changed(recognizer)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            false
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !SwipeToReply.startsInBackSwipeEdge(x: touch.location(in: nil).x)
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            let translation = pan.translation(in: pan.view)
+            return SwipeToReply.shouldBegin(velocityX: velocity.x, velocityY: velocity.y,
+                                            translationX: translation.x, translationY: translation.y)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
+            other is UIScreenEdgePanGestureRecognizer
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            Self.isContentBackSwipe(other)
+        }
+
+        /// Whether `recognizer` is a navigation controller's iOS 26
+        /// full-width back swipe.
+        @MainActor private static func isContentBackSwipe(_ recognizer: UIGestureRecognizer) -> Bool {
+            var responder: UIResponder? = recognizer.view
+            while let current = responder {
+                if let navigation = current as? UINavigationController {
+                    return recognizer === navigation.interactiveContentPopGestureRecognizer
+                }
+                responder = current.next
+            }
+            return false
         }
     }
 }
@@ -272,14 +451,16 @@ enum ChatRowText {
 
     /// B7: the delivery mark in words; nil when it shows nothing. A settled,
     /// unread message says nothing here (desktop #89: no "Sent" receipt);
-    /// "Đã xem" is the faces' state.
+    /// the read state is the faces' own label, said the same way here as
+    /// desktop's `MatrixSendState` `aria-label` and `ReaderAvatarMarks`:
+    /// "Đã xem" in my assistant's chat, "Đã xem · N" in every other room.
     static func delivery(_ mark: DeliveryMark, kind: RoomKind, copy: ChatCopy) -> String? {
         switch mark {
         case .none: nil
         case .sending: copy.text(.pending)
         case .failed: copy.text(.notSent)
         case let .seen(readerCount):
-            kind == .group && readerCount > 0 ? copy.text(.seenBy, .number(Int64(readerCount))) : copy.text(.seen)
+            kind == .assistant ? copy.text(.seen) : copy.text(.seenBy, .number(Int64(max(readerCount, 1))))
         }
     }
 
