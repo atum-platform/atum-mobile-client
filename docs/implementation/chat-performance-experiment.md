@@ -40,15 +40,19 @@ Reproduce the candidate with `swift run --package-path benchmarks/chat -c releas
 
 ## Peak memory during timeline replacement
 
-The local release benchmark held the previous display snapshot while building its replacement eight times. Each trial started a fresh process with the same group-chat fixture and compiler, and Darwin's `/usr/bin/time -l` supplied peak physical footprint. The table gives medians from five process pairs with alternating run order. Checksums matched at each history size.
+The local release benchmark held the previous display snapshot while building its replacement eight times. Each trial started a fresh process with the same group-chat fixture and compiler, and Darwin's `/usr/bin/time -l` supplied peak physical footprint. These are medians from six trials, using all six orders of the three builds. Checksums matched at each history size.
 
-| Input messages | Base MiB | Branch MiB |
-| --- | ---: | ---: |
-| 200 | 4.28 | 3.28 |
-| 2,200 | 20.20 | 14.66 |
-| 10,000 | 82.11 | 58.42 |
+| Input messages | Base `c38ef94f` (MiB) | Before storage change (MiB) | Compact storage (MiB) |
+| --- | ---: | ---: | ---: |
+| 200 | 4.28 | 3.28 | 2.60 |
+| 2,200 | 20.19 | 14.66 | 8.38 |
+| 10,000 | 82.14 | 58.44 | 25.59 |
 
-At 10,000 messages the projection process peaked 23.69 MiB lower (29%). The benchmark excludes the Matrix client, SwiftUI rendering, decoded media and unrelated app memory. To reproduce it, build `ChatBench` in release mode and run its binary under `/usr/bin/time -l` with `--projection-memory N`, choosing 200, 2,200 or 10,000 rows and passing the integer without separators. Use a fresh process for each trial. Use the same benchmark sources on each library revision.
+At 10,000 messages the projection process peaked 56.55 MiB lower than the original base (69%). The benchmark excludes the Matrix client, SwiftUI rendering, decoded media and unrelated app memory. To reproduce it, build `ChatBench` in release mode and run its binary under `/usr/bin/time -l` with `--projection-memory N`, choosing 200, 2,200 or 10,000 rows and passing the integer without separators. Use a fresh process for each trial and the same benchmark sources on each library revision.
+
+Six large optional fields previously occupied space in every timeline entry, including plain messages. Media, thread summaries, bot metadata, progress, company turn markers and company greetings now use private immutable payloads allocated only when present. Public properties still expose ordinary values. Editing a copied item replaces its payload without modifying another snapshot. On arm64 the item stride fell from 1,104 to 416 bytes, and the display row from 1,208 to 520 bytes. The storage is owned by the timeline values and introduces no shared cache.
+
+Four alternating pairs of additional release trials compared compact storage with the preceding implementation at 200, 2,200 and 10,000 items. Fixtures covered ordinary text, mixed histories, all-media histories, and images carrying bot metadata, a thread summary and progress on every item. All twelve cases used less peak memory and took less time to project. In the densest 10,000-item case, constructing items rose from 3.207 to 3.453 ms, while a projection fell from 24.873 to 17.449 ms. All 2,389 package tests passed, including independent allocation equality, hashing, mutation and clearing of copied payloads. The 1,800-timeline display parity comparison still matched the original base.
 
 ## Viewer redraws
 

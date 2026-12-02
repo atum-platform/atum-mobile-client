@@ -49,6 +49,20 @@ public struct ChatMedia: Equatable, Hashable, Sendable {
     }
 }
 
+/// Keep absent media and agent metadata to one pointer each in the unbounded timeline.
+/// Copies can share a populated payload: setting a field always creates a new value.
+private final class TimelinePayload<Value: Hashable & Sendable>: Hashable, Sendable {
+    let value: Value
+
+    init(_ value: Value) { self.value = value }
+
+    static func == (lhs: TimelinePayload, rhs: TimelinePayload) -> Bool {
+        lhs.value == rhs.value
+    }
+
+    func hash(into hasher: inout Hasher) { value.hash(into: &hasher) }
+}
+
 public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// Stable display identity (§2.3 rule 2), chosen in one place,
     /// `DisplayIdentityTable`, and never the SDK's raw
@@ -94,7 +108,11 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     public var body: String
     /// Image/file download inputs. Nil for text, notices, placeholders and
     /// legacy scripted media boxes that do not exercise S4 loading.
-    public var media: ChatMedia?
+    public var media: ChatMedia? {
+        get { storedMedia?.value }
+        set { storedMedia = newValue.map(TimelinePayload.init) }
+    }
+    private var storedMedia: TimelinePayload<ChatMedia>?
     public var isEdited: Bool
     /// Event ID this message replies to (`MsgLikeContent.inReplyTo`).
     public var replyTo: String?
@@ -104,7 +122,11 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// Historical Atum results used a thread relation for a top-level answer.
     public var isLegacyThreadResult = false
     /// The SDK's thread aggregate for this root, independent of list pages.
-    public var threadSummary: ChatThreadSummary? = nil
+    public var threadSummary: ChatThreadSummary? {
+        get { storedThreadSummary?.value }
+        set { storedThreadSummary = newValue.map(TimelinePayload.init) }
+    }
+    private var storedThreadSummary: TimelinePayload<ChatThreadSummary>?
     var isGroupThreadReply: Bool { threadRoot != nil && !isLegacyThreadResult }
     public var reactions: [ChatReaction]
     /// Users whose read receipt sits on this item, sorted.
@@ -118,7 +140,11 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// Strict per-message Bot API presentation metadata. Catalog transport
     /// mode never populates this; the SDK mapper requires the exact catalog
     /// bot sender and `io.atum.bot_api/1` envelope for every message.
-    public var botAPI: BotAPIMessage?
+    public var botAPI: BotAPIMessage? {
+        get { storedBotAPI?.value }
+        set { storedBotAPI = newValue.map(TimelinePayload.init) }
+    }
+    private var storedBotAPI: TimelinePayload<BotAPIMessage>?
     /// The sender's Matrix avatar URI (`ProfileDetails.avatarUrl`), for the
     /// squircle beside the last bubble of an incoming run (§9.1). Nil when
     /// the profile has no avatar.
@@ -131,8 +157,16 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     public var redactedAsEndedTurn: Bool = false
     /// The `io.atum.progress` marker on a working-line notice (agent-turns/1.4
     /// A7/A8). Nil for every other row.
-    public var progress: ChatProgress?
-    public var companyTurn: CompanyTurnMarker? = nil
+    public var progress: ChatProgress? {
+        get { storedProgress?.value }
+        set { storedProgress = newValue.map(TimelinePayload.init) }
+    }
+    private var storedProgress: TimelinePayload<ChatProgress>?
+    public var companyTurn: CompanyTurnMarker? {
+        get { storedCompanyTurn?.value }
+        set { storedCompanyTurn = newValue.map(TimelinePayload.init) }
+    }
+    private var storedCompanyTurn: TimelinePayload<CompanyTurnMarker>?
     /// The agent's fallback notice (agent-turns/1.7, `ChatSubscriptionFallback`)
     /// on the empty `m.notice` itself. Such an item is never a row of its own:
     /// the projection folds it onto the answer it replies to.
@@ -152,7 +186,11 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// The Chief of Staff greeting's pill and titled board link, parsed only
     /// in this account's company-private CoS room (desktop
     /// `privateCosAgentPill` / `privateCosBoardLink`). Nil everywhere else.
-    public var privateCosGreeting: PrivateCosGreeting?
+    public var privateCosGreeting: PrivateCosGreeting? {
+        get { storedPrivateCosGreeting?.value }
+        set { storedPrivateCosGreeting = newValue.map(TimelinePayload.init) }
+    }
+    private var storedPrivateCosGreeting: TimelinePayload<PrivateCosGreeting>?
 
     /// The Markdown the bubble renders: the greeting's safe projection
     /// (desktop `privateCosGreetingMarkdown`), else the body as sent. Copy
@@ -182,7 +220,7 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
         self.delivery = delivery
         self.eventOrTransactionId = eventOrTransactionId
         self.body = body
-        self.media = media
+        storedMedia = media.map(TimelinePayload.init)
         self.isEdited = isEdited
         self.replyTo = replyTo
         self.threadRoot = threadRoot
@@ -190,12 +228,12 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
         self.receiptUserIDs = receiptUserIDs
         self.resultFor = resultFor
         self.appBotMeta = appBotMeta
-        self.botAPI = botAPI
+        storedBotAPI = botAPI.map(TimelinePayload.init)
         self.senderAvatarURI = senderAvatarURI
         self.interim = interim
         self.redactedAsEndedTurn = redactedAsEndedTurn
-        self.progress = progress
-        self.privateCosGreeting = privateCosGreeting
+        storedProgress = progress.map(TimelinePayload.init)
+        storedPrivateCosGreeting = privateCosGreeting.map(TimelinePayload.init)
     }
 
     /// What a row is (plan §2.2: message | notice | image | file |
