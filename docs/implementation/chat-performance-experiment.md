@@ -321,7 +321,7 @@ Local optimized Swift measurements compared the parent at `87d2dbfa` with the ca
 
 The 100-bot fixture exercises the decoded catalog’s maximum size. Small fixtures with zero or one bot also improved in every pair. Across 1,000 generated snapshots, both implementations produced identical ordered Home rows, agent choices, duplicate-room counts and per-app room choices. Cases included missing and cross-bot pointers, tied timestamps, duplicate room IDs, private bindings, invitations, retired rooms, hidden rows and unknown encryption. Separate checks compared all four room-override types with and without suppressed invitations. Ten focused roster XCTest methods passed against the SDK-neutral production Swift sources on macOS, including the two-bot invitation and pointer regression.
 
-Xcode 27.2 successfully built the app, both extensions and the test bundles for a generic arm64 iPhone simulator at `1fa5a8f9`. The focused hosted run for that revision was canceled before receiving a runner. The full app suite at `17c9b25e` includes both requested test classes. [Full app regression run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46938042452)
+Xcode 27.2 successfully built the app, both extensions and the test bundles for a generic arm64 iPhone simulator at `1fa5a8f9`. The focused hosted run for that revision was canceled before receiving a runner. The full app suite at `17c9b25e` subsequently passed both requested test classes. [Full app regression run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46938042452)
 
 ### Live Home status and cached delivery previews
 
@@ -336,6 +336,11 @@ The package suite passed 2,391 tests. Five focused Home XCTest methods passed on
 
 ### Compact archive including the Home fixes
 
-Xcode 27.2 archived the experiment at `4def383e` for a generic arm64 iPhone with the checked-in Matrix archive configuration and signing disabled. Its app sources match `17c9b25e`. The archived application contains 165 regular files totaling **184,624,441 bytes (176.07 MiB)**, 17.63 MiB or 9.10% below the original standard archive. The Home changes added 1,112 bytes compared with the earlier compact archive. The app’s symbol file contains both the bulk bot-room selection and the live-preview merge.
+Xcode 27.2 archived the experiment at `4def383e` for a generic arm64 iPhone with the checked-in Matrix archive configuration and signing disabled. Its app sources match `17c9b25e`. The archived application contains 165 regular files totaling **184,624,441 bytes (176.07 MiB)**, 17.63 MiB or 9.10% below the original standard archive. This build was 1,112 bytes larger than the earlier compact archive. The app’s symbol file contains both the bulk bot-room selection and the live-preview merge.
 
 The app, Share extension, notification extension and single embedded Matrix framework all have matching arm64 dSYM UUIDs. All 31,495 localization comparisons passed against the archived bundle. The Matrix framework matched the standard branch framework on all 35 file-backed sections, four loader/function tables, imports, linked libraries and 190,201 external text symbols. Its dSYM retained every one of the 84,486 removed local code symbols by name and address. This check used pinned package ZIPs verified against their manifest checksums. The disposable package cache omitted non-iOS slices and extra debug files for Sentry variants outside the app’s build graph to fit the build disk. The linked Sentry and Matrix targets were complete.
+
+
+### Hosted verification of current app sources
+
+All 700 tests in the iPhone simulator app suite passed at `17c9b25e`. The archived revision `4def383e` has the same iOS sources and tests. The execution log recorded passing cases for live Home send state and Low Priority, the delivery-notice preview fallback, per-bot room and invitation selection, lost-acknowledgment retry ordering, and restoration of queued messages from an encrypted SQLite store. The test accounts and homeservers were synthetic. [Hosted app test log](https://github.com/atum-platform/atum-mobile-client/actions/runs/46938042452)
