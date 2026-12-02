@@ -20,3 +20,9 @@ The first verification run, 46925219627, built and ran the method. It reached
 the hint check, but the gesture at `(12, 529)` was still in the keyboard's
 glass above its reported keys. The next revision leaves room for the glass
 and anchors the gesture to the form padding beside the purpose field.
+
+The second run, 46943834373, scrolled the form, but the focused long purpose
+still filled the viewport. The same recording shows the hint immediately
+above Personality when opening via that row. The test now closes the editor
+after verifying Edit opens on Purpose, then reopens it on Personality to
+verify the full hint and its Vietnamese text after the rebased save.
