@@ -191,9 +191,10 @@ struct MessageBubbleRow: View {
                 if row.showsQuote {
                     QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: false)
                 }
-                let fold = foldState()
-                messageText(theme)
-                    .messageFold(fold.folded, lineHeight: foldLineHeight)
+                let blocks = messageBlocks(theme)
+                let fold = foldState(blocks)
+                messageText(theme, blocks: blocks)
+                    .messageFold(fold.folded, size: dynamicTypeSize)
                     .spokenMessage(speech, links: links, actions: actions)
                     .accessibilityIdentifier("message.body.\(row.id)")
                     .accessibilitySortPriority(1)
@@ -314,20 +315,21 @@ struct MessageBubbleRow: View {
         let style = bubbleStyle(theme, standardShape: standardShape, standardFill: standardFill)
         let shape = style.shape
         let fill = style.fill
+        let blocks = messageBlocks(theme)
+        let fold = foldState(blocks)
+        let corner = textPlacement(fold, blocks: blocks)
         Group {
             if row.showsQuote {
                 // The quote and the message are two elements in one bubble;
                 // the message is read first (B16), then the quote (B21).
-                let fold = foldState()
-                let corner = textPlacement(fold)
                 withMeta(theme, placement: corner, bottomPad: textBottom(fold),
                          onOwnFill: style.onOwnFill, ink: style.metaInk) {
                     BubbleStack(tightens: true) {
                         VStack(alignment: .leading, spacing: 6) {
                             QuoteView(row: row, roomTitle: roomTitle, onOwnBubble: style.onOwnFill,
                                       ink: style.quoteInk)
-                            messageText(theme, room: room(theme, corner), ink: style.text)
-                                .messageFold(fold.folded, lineHeight: foldLineHeight)
+                            messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text)
+                                .messageFold(fold.folded, size: dynamicTypeSize)
                                 .spokenMessage(speech, links: links, actions: actions)
                                 .accessibilityIdentifier("message.body.\(row.id)")
                                 .accessibilitySortPriority(1)
@@ -345,13 +347,11 @@ struct MessageBubbleRow: View {
                 .background(fill, in: shape)
                 .accessibilityElement(children: .contain)
             } else {
-                let fold = foldState()
-                let corner = textPlacement(fold)
                 withMeta(theme, placement: corner, bottomPad: textBottom(fold),
                          onOwnFill: style.onOwnFill, ink: style.metaInk) {
                     BubbleStack(tightens: true) {
-                        messageText(theme, room: room(theme, corner), ink: style.text)
-                            .messageFold(fold.folded, lineHeight: foldLineHeight)
+                        messageText(theme, blocks: blocks, room: room(theme, corner), ink: style.text)
+                            .messageFold(fold.folded, size: dynamicTypeSize)
                             .padding(.horizontal, 14)
                             .padding(.top, 9)
                             .padding(.bottom, fold.showsToggle ? 0 : 9)
@@ -438,9 +438,9 @@ struct MessageBubbleRow: View {
     /// heading or a list item ends in the corner's room; a code block, a
     /// table, a quote or a rule last, a fold toggle or Bot API buttons put
     /// the corner on its own row.
-    private func textPlacement(_ fold: FoldState) -> BubbleCornerPlacement {
+    private func textPlacement(_ fold: FoldState, blocks: [MarkdownBlocks.Block]) -> BubbleCornerPlacement {
         let endsInText = !fold.showsToggle && !hasKeyboard
-            && (row.item.isOwn || NativeRichText.endsInText(parsedBody ?? MessageMarkup.parse(row.item.markdownBody)))
+            && (row.item.isOwn || NativeRichText.endsInText(blocks))
         return cornerPlacement(endsInText: endsInText, text: row.item.body)
     }
 
@@ -493,17 +493,18 @@ struct MessageBubbleRow: View {
     /// Whether this message folds now, and whether it shows its toggle. Only
     /// text messages fold, and never while the open search marks words in
     /// them (a match could sit under the fold).
-    private func foldState() -> FoldState {
+    private func foldState(_ blocks: [MarkdownBlocks.Block]) -> FoldState {
         _ = foldTick
         guard case .message = row.item.kind, searchHighlight == nil else { return FoldState() }
-        let width = MessageFoldMeasure.textWidth(gutter: avatarSlot, flat: flat)
-        let long = MessageFoldMeasure.isLong(id: row.id, body: row.item.body, parsed: parsedBody,
-                                             isOwn: row.item.isOwn, textWidth: width, size: dynamicTypeSize)
+        // During a handover a projected greeting can temporarily lack its cached parse.
+        // The fold estimate for that state uses the original message body.
+        let needsOriginal = parsedBody == nil && row.item.markdownBody != row.item.body
+        let long = MessageFoldMeasure.isLong(id: row.id, body: row.item.body,
+                                             blocks: needsOriginal ? MarkdownBlocks.blocks(MessageMarkup.parse(row.item.body)) : blocks,
+                                             isOwn: row.item.isOwn, gutter: avatarSlot, flat: flat, size: dynamicTypeSize)
         return FoldState(folded: MessageFoldStore.session.isFolded(row.id, isLong: long, isGrowing: isGrowing),
                          showsToggle: MessageFoldBook.showsToggle(isLong: long, isGrowing: isGrowing))
     }
-
-    private var foldLineHeight: CGFloat { MessageFoldMeasure.lineHeight(dynamicTypeSize) }
 
     private func foldToggle(_ theme: ChatTheme, folded: Bool, ink: Color? = nil) -> some View {
         MessageFoldToggle(rowID: row.id, folded: folded) {
@@ -557,14 +558,22 @@ struct MessageBubbleRow: View {
                 .foregroundStyle(theme.design.kit.color(.onBubbleOwn, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            NativeRichText(bodyText: row.item.markdownBody, parsed: parsedBody, metaRoom: room)
+            NativeRichText(blocks: MarkdownBlocks.blocks(parsedBody ?? MessageMarkup.parse(row.item.markdownBody)),
+                           metaRoom: room)
         }
     }
 
-    /// The text. Its time and "đã sửa" are in the bubble's corner
-    /// (`BubbleMeta`); `room` ends its last line with the corner's room.
+    /// One set of display blocks for folding, corner placement and drawing.
+    private func messageBlocks(_ theme: ChatTheme) -> [MarkdownBlocks.Block] {
+        guard !row.item.isOwn else { return [] }
+        let parsed = parsedBody ?? MessageMarkup.parse(row.item.markdownBody)
+        let displayed = searchHighlight.map { searchPainted(parsed, $0, theme) } ?? parsed
+        return MarkdownBlocks.blocks(displayed)
+    }
+
+    /// The time and edit mark occupy `room` at the end of the last line.
     /// `ink` is a look pack's declared text colour (W4-AH2).
-    private func messageText(_ theme: ChatTheme, room: AttributedString? = nil,
+    private func messageText(_ theme: ChatTheme, blocks: [MarkdownBlocks.Block], room: AttributedString? = nil,
                              ink: Color? = nil) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if row.item.isOwn {
@@ -578,14 +587,8 @@ struct MessageBubbleRow: View {
                         .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if let searchHighlight {
-                NativeRichText(bodyText: row.item.markdownBody,
-                               parsed: searchPainted(parsedBody ?? MessageMarkup.parse(row.item.markdownBody),
-                                                     searchHighlight, theme),
-                               metaRoom: room)
-                    .fixedSize(horizontal: false, vertical: true)
             } else {
-                NativeRichText(bodyText: row.item.markdownBody, parsed: parsedBody, metaRoom: room)
+                NativeRichText(blocks: blocks, metaRoom: room)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

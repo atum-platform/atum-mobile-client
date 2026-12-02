@@ -17,8 +17,7 @@ import AtumNativeAPI
 ///   (`docs/decisions/2026-10-11-g-scroll.md`).
 /// - Text uses the given Dynamic Type style (`.body` for messages, D7), never
 ///   a fixed size.
-/// - `parsed` is the store's parse, made once per `(row id, body)` off the
-///   main actor (§2.3 rule 3); the view parses only when it has none yet.
+/// - The caller supplies the displayed blocks, shared with the fold and corner layout.
 /// - Every link tap goes to the chat's `ChatActions.openLink`, which asks
 ///   `LinkPolicy` and opens allowed links inside the app (§4.2 item 6);
 ///   nothing is handed to the Safari app.
@@ -27,8 +26,7 @@ import AtumNativeAPI
 /// - Links are ink, like the text (§0.2: never iOS blue), and underlined so
 ///   they read as links (judged on the device round).
 struct NativeRichText: View {
-    let bodyText: String
-    var parsed: AttributedString?
+    let blocks: [MarkdownBlocks.Block]
     var font: Font = .body
     /// The bubble corner's room (`BubbleMeta.room`), ending the last block
     /// when it is text (`endsInText`), as desktop's `::after` spacer ends
@@ -41,7 +39,6 @@ struct NativeRichText: View {
     @Environment(\.multilineTextAlignment) private var alignment
 
     var body: some View {
-        let blocks = MarkdownBlocks.blocks(parsed ?? MessageMarkup.parse(bodyText))
         // `BubbleStack`, not a `VStack`: a code block, a table or a rule
         // would stretch a VStack (and its bubble) to the widest bubble even
         // under one short line; here they take the text's width, or their
@@ -73,8 +70,8 @@ struct NativeRichText: View {
     /// a line with: a paragraph, a heading or a list item (desktop
     /// `data-matrix-meta-flow='markdown'`). A code block, a table, a quote or
     /// a rule gives the corner its own row.
-    static func endsInText(_ parsed: AttributedString) -> Bool {
-        guard let last = MarkdownBlocks.blocks(parsed).last else { return false }
+    static func endsInText(_ blocks: [MarkdownBlocks.Block]) -> Bool {
+        guard let last = blocks.last else { return false }
         return isText(last.kind)
     }
 
