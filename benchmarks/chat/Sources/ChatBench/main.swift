@@ -1,7 +1,10 @@
 import AtumChat
 import Foundation
 
-if CommandLine.arguments.dropFirst().elementsEqual(["--projection-parity"]) {
+let arguments = Array(CommandLine.arguments.dropFirst())
+let historySizes = [200, 2_200, 10_000]
+
+if arguments == ["--projection-parity"] {
     printProjectionParity()
     exit(0)
 }
@@ -20,13 +23,38 @@ func measure(_ label: String, _ operation: () -> Int) {
     print(label, "median_ms", samples.sorted()[4], "checksum", warmup)
 }
 
-for count in [200, 2_200, 10_000] {
-    let room = RoomContext(kind: .group, ownUserID: "me")
-    let calendar = Calendar(identifier: .gregorian)
-    let items = (0..<count).map { index in
+func messages(count: Int) -> [ChatItem] {
+    (0..<count).map { index in
         ChatItem(id: String(index), kind: .message, sender: (index / 2).isMultiple(of: 2) ? "a" : "b",
                  timestamp: Date(timeIntervalSince1970: Double(index)), body: "Hello there")
     }
+}
+
+let room = RoomContext(kind: .group, ownUserID: "me")
+let calendar = Calendar(identifier: .gregorian)
+
+if arguments.first == "--projection-memory" {
+    guard arguments.count == 2, let count = Int(arguments[1]), historySizes.contains(count) else {
+        print("Usage: ChatBench --projection-memory 200|2200|10000")
+        exit(2)
+    }
+    // Hold the prior publication while producing its replacement, as an open store does.
+    let items = messages(count: count)
+    var previous = [ChatRow]()
+    var checksum = 0
+    for _ in 0..<8 {
+        let next = Projection.rows(items, context: room, options: .s1, calendar: calendar)
+        checksum += next.count
+        if previous.last?.isLatest == true { checksum += 1 }
+        previous = next
+    }
+    precondition(checksum == count * 8 + 7)
+    print("rows", count, "checksum", checksum)
+    exit(0)
+}
+
+for count in historySizes {
+    let items = messages(count: count)
     let rows = items.map { ChatRow(item: $0) }
     measure("group-\(count)") {
         Grouping.layout(rows, context: room, calendar: calendar).filter { $0.showsFace }.count

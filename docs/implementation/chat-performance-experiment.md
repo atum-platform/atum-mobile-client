@@ -38,6 +38,18 @@ The group fixture has two senders, changing every two messages, to exercise many
 
 Reproduce the candidate with `swift run --package-path benchmarks/chat -c release ChatBench`. For the baseline, run the same benchmark package beside a copy of the base revision's `ios` directory. Compare release builds with the same Swift version and check the printed checksums.
 
+## Peak memory during timeline replacement
+
+The local release benchmark held the previous display snapshot while building its replacement eight times. Each trial started a fresh process with the same group-chat fixture and compiler, and Darwin's `/usr/bin/time -l` supplied peak physical footprint. The table gives medians from five process pairs with alternating run order. Checksums matched at each history size.
+
+| Input messages | Base MiB | Branch MiB |
+| --- | ---: | ---: |
+| 200 | 4.28 | 3.28 |
+| 2,200 | 20.20 | 14.66 |
+| 10,000 | 82.11 | 58.42 |
+
+At 10,000 messages the projection process peaked 23.69 MiB lower (29%). The benchmark excludes the Matrix client, SwiftUI rendering, decoded media and unrelated app memory. To reproduce it, build `ChatBench` in release mode and run its binary under `/usr/bin/time -l` with `--projection-memory N`, choosing 200, 2,200 or 10,000 rows and passing the integer without separators. Use a fresh process for each trial. Use the same benchmark sources on each library revision.
+
 ## Viewer redraws
 
 The exact baseline and candidate ImageIO decoder code ran under UIKit on Mac Catalyst, using the same generated 2,048 × 1,536 JPEG and twelve successive view evaluations. Each evaluation consumed the decoded image width. Across three trials the median total was 199.10 ms on the base and 16.78 ms on the branch (11.86×), including the first decode in both cases. The focused UIKit check also verified object identity for repeated evaluations, replacement when bytes or motion mode change, and invalid input. This measures the work called by the viewer, separate from gesture latency or frame pacing on a phone.
