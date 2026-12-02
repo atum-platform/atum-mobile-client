@@ -276,3 +276,28 @@ The conversation core checks its receipt target when receiving a projection or w
 The `--send-update` benchmark also times the conversation core receiving a projected local echo immediately after an accepted send. At 40, 2,200 and 10,000 loaded messages the median fell from 0.0064 to 0.0006 ms, 0.299 to 0.0034 ms and 1.366 to 0.0137 ms respectively. All six alternating process pairs improved at every size. The timing starts after row projection and ends before the view updates. A separate 10,000-row check with no eligible event exercised a full reverse scan for both all-pending and all-thread-reply histories.
 
 All 2,390 package tests passed. For 1,200 generated histories, the parent and candidate returned identical receipt targets and conversation effects, including the timed receipt action. Fixtures included accepted and failed sends, virtual rows, folded notice IDs and main-timeline filtering.
+
+### iPhone archive size and Matrix symbols
+
+Xcode 27.2 built unsigned Release archives for a generic arm64 iPhone from the original experiment baseline and the branch at `fac99cf3`. Both used the same package lock. The figures count regular file bytes in the archived application, including its extensions and frameworks. They exclude the separate crash-symbol files and do not estimate an App Store download.
+
+| Archived app | Bytes | MiB | Change from baseline |
+| --- | ---: | ---: | ---: |
+| Original baseline, standard archive | 203,107,010 | 193.70 | — |
+| Experiment, standard archive | 204,956,633 | 195.46 | +0.91% |
+| Experiment, Matrix symbol override | 184,623,329 | 176.07 | −9.10% |
+
+The compiled language tables added 2,134,855 bytes in the standard archive. The app executable shrank by 244,288 bytes, the extensions together shrank by 63,040 bytes and the asset catalog grew by 22,096 bytes. An exact-content comparison found 35,638 bytes of duplicate files in each standard app bundle. The largest duplicate was the 16,010-byte design-token file used by both the app and its Share extension.
+
+The optional archive configuration passes `-x` to Xcode’s existing strip step for the Matrix framework product. It removes local symbol names from the shipped library after Xcode generates the dSYM. To reproduce the unsigned local archive, run this command from the repository root.
+
+```sh
+xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -disableAutomaticPackageResolution -archivePath "$TMPDIR/AtumMobile.xcarchive" \
+  -xcconfig benchmarks/ios/MatrixArchive.xcconfig CODE_SIGNING_ALLOWED=NO archive
+```
+
+The resulting framework shrank from 138,415,200 to 118,081,896 bytes. Every other installed file retained its size. Comparing the framework in the two branch archives found identical bytes and virtual addresses for all 35 file-backed sections, including code, Swift metadata and unwind information. The export and chained-fixup tables, function starts, data-in-code table, imports, linked libraries and all 190,201 external text symbols in the Mach-O symbol table matched. All 84,486 removed local code symbols matched the compact archive’s dSYM by name and address. Its framework and dSYM UUIDs matched, and Apple’s symbolication tool resolved a sampled Rust function. Crash analysis using those local names requires the matching dSYM.
+
+All three archives contained the notification and Share extensions and one Matrix framework. All 31,495 localization comparisons passed against both branch archives. This verifies unsigned packaging and binary equivalence of the loaded code and data sections. Signed distribution and execution of the compact archive on a physical phone remain unverified. [Apple build settings reference](https://developer.apple.com/documentation/xcode/build-settings-reference)

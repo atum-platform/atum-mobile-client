@@ -1,0 +1,3 @@
+// Archive override. Xcode expands PRODUCT_NAME separately for each target.
+ATUM_STRIP_MatrixRustSDK = -x
+STRIPFLAGS = $(inherited) $(ATUM_STRIP_$(PRODUCT_NAME:identifier))
