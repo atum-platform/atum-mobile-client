@@ -23,13 +23,20 @@ final class TeamSpaceBoardUITests: TranscriptUITestCase {
         let board = companyViewMenuItem(app, id: "company.page.board", name: "Board")
         XCTAssertTrue(board.waitForExistence(timeout: 5), boundedHierarchy(app))
         board.tap()
-        XCTAssertTrue(element(app, "company.board.columns").waitForExistence(timeout: 5), boundedHierarchy(app))
+        // The columns' own identifier is not exposed on the horizontal ScrollView
+        // (the hosted hierarchy shows `teamSpace.screen` on it and no
+        // `company.board.columns`), so the board is "up" when its first column is.
+        XCTAssertTrue(element(app, "company.board.column.suggested").waitForExistence(timeout: 5), boundedHierarchy(app))
     }
+
+    /// The horizontal ScrollView the columns live in: it carries `teamSpace.screen`.
+    @MainActor
+    private func columnsScroller(_ app: XCUIApplication) -> XCUIElement { element(app, "teamSpace.screen") }
 
     @MainActor
     private func openCard(_ app: XCUIApplication, _ suffix: String) {
         let card = element(app, "company.board.card.00000000-0000-4000-8000-00000000" + suffix)
-        for _ in 0..<4 where !card.isHittable { element(app, "company.board.columns").swipeLeft() }
+        for _ in 0..<4 where !card.isHittable { columnsScroller(app).swipeLeft() }
         XCTAssertTrue(card.waitForExistence(timeout: 5), boundedHierarchy(app))
         card.tap()
         XCTAssertTrue(element(app, "company.board.card.sheet").waitForExistence(timeout: 5), boundedHierarchy(app))
@@ -90,7 +97,10 @@ final class TeamSpaceBoardUITests: TranscriptUITestCase {
 
             // List and Mine.
             companyViewMenuItem(app, id: "company.board.view.list", name: "List").tap()
-            XCTAssertTrue(element(app, "company.board.list").waitForExistence(timeout: 3), boundedHierarchy(app))
+            // Any row proves the list is up; its own identifier is not relied on.
+            let anyRow = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'company.board.row.'")).firstMatch
+            XCTAssertTrue(anyRow.waitForExistence(timeout: 3), boundedHierarchy(app))
             companyViewMenuItem(app, id: "company.board.mine", name: "Mine").tap()
             XCTAssertTrue(element(app, "company.board.row.00000000-0000-4000-8000-00000000c005")
                 .waitForExistence(timeout: 3), boundedHierarchy(app))

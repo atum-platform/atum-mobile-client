@@ -298,3 +298,16 @@ Verification on this Mac (no Xcode, disk ~5 GiB): the CI Python set
 test, `test_ios_project_sources`, `test_info_plist_localization`), `plutil -lint`
 on the project file, and `swiftc -parse` on the changed Swift files. Xcode build
 and tests run on hosted CI.
+
+## Hosted CI fix: UI shard 2 (2026-12-02)
+
+`TeamSpaceBoardUITests.testTheBoardShowsCardsAndTakesTheSlicesEdits` failed at
+`openBoard` (`company.board.columns` never existed). The failing hierarchy shows
+the board fully drawn (`company.board.column.suggested`, `.to_do`, `.in_progress`
+and their cards) but no element with `company.board.columns`: SwiftUI does not
+expose an identifier on that horizontal `ScrollView` (the same scroll view
+reports `teamSpace.screen`). The test now waits for the first column's
+identifier, swipes the columns through `teamSpace.screen`, and proves the List
+view with any `company.board.row.*`, so it no longer depends on identifiers the
+tree never exposes. App code is unchanged. Verified here with `swiftc -parse`
+only; hosted CI runs the test.
