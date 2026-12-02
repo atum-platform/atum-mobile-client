@@ -234,9 +234,8 @@ final class MatrixLiveRuntime {
             _ = try directories.requireExisting(generation: prepared.generation)
             let ready = try store.commitPrepared(prepared, marker: marker,
                                                  curve25519: curve, ed25519: ed, onReadyWrite: onReadyWrite)
-            try reader.recheck(ready)
             try delegate.activate(reader: reader, ticket: ready)
-            try delegate.requireCurrent()
+            try delegate.requireUnchangedSession()
             return MatrixLiveRuntime(client: client, ticket: ready, isLocalSearchAvailable: searchAvailable,
                                      reader: reader, delegate: delegate,
                                      sessionStore: store, marker: marker,
@@ -314,7 +313,7 @@ final class MatrixLiveRuntime {
                 onCustodyOwnsGrant()
             }
             try delegate.activate(reader: reader, ticket: ready)
-            try delegate.requireCurrent()
+            try delegate.requireUnchangedSession()
             let runtime = MatrixLiveRuntime(client: client, ticket: ready, isLocalSearchAvailable: searchAvailable,
                 reader: reader, delegate: delegate, sessionStore: store, marker: marker, recoveryStore: recoveryStore)
             return (runtime, account, betaFeatures)
@@ -380,7 +379,8 @@ final class MatrixLiveRuntime {
                   let ed = await client.encryption().ed25519Key() else {
                 throw MatrixLiveRuntimeFailure.identityMismatch
             }
-            try delegate.requireCurrent()
+            try delegate.requireUnchangedSession()
+            try reader.recheck(ticket)
             let runtime = MatrixLiveRuntime(client: client, ticket: ticket, isLocalSearchAvailable: searchAvailable,
                                             reader: reader, delegate: delegate,
                                             sessionStore: store, marker: marker,
@@ -406,7 +406,7 @@ final class MatrixLiveRuntime {
 
     func requireCurrent() throws {
         try reader.recheck(ticket)
-        try delegate.requireCurrent()
+        try delegate.requireUnchangedSession()
     }
 
     /// Observe only the SDK-owned recovery value required by S6's optional
@@ -1246,14 +1246,13 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
         lock.withLock { if value != session { unexpectedMutation = true } }
     }
 
-    func requireCurrent() throws {
-        guard !lock.withLock({ unexpectedMutation }) else {
-            throw MatrixLiveRuntimeFailure.unexpectedSessionMutation
+    /// The runtime checks its stored ticket through the reader. Here it also
+    /// needs to know whether the SDK tried to replace the activated session.
+    fileprivate func requireUnchangedSession() throws {
+        try lock.withLock {
+            guard !unexpectedMutation else { throw MatrixLiveRuntimeFailure.unexpectedSessionMutation }
+            guard authority != nil else { throw MatrixCustodyFailure.interruptedPreparation }
         }
-        guard let current = lock.withLock({ authority }) else {
-            throw MatrixCustodyFailure.interruptedPreparation
-        }
-        try current.0.recheck(current.1)
     }
 }
 

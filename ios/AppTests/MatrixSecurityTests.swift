@@ -1702,8 +1702,26 @@ final class MatrixSecurityTests: XCTestCase {
         return client
     }
 
+    func testLiveRuntimeChecksTheStoredSessionOnceOnEveryCall() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let custody = FixtureSignOutKeychain()
+        let runtime = try await provisionableRuntime(server, keychain: FixtureReceiptKeychain(),
+                                                     custody: custody, crossSign: false)
+        for _ in 0..<2 {
+            let before = custody.copyCount
+            try runtime.requireCurrent()
+            XCTAssertEqual(custody.copyCount - before, 2, "One inventory query and one read of the exact record")
+        }
+        XCTAssertEqual(custody.delete(MatrixCustodyRecord.match), errSecSuccess)
+        XCTAssertThrowsError(try runtime.requireCurrent()) {
+            XCTAssertEqual($0 as? MatrixCustodyFailure, .recoveryRequired)
+        }
+    }
+
     private func provisionableRuntime(_ server: SecurityFixtureHomeserver,
                                       keychain: FixtureReceiptKeychain,
+                                      custody: FixtureSignOutKeychain = FixtureSignOutKeychain(),
                                       gate: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate(),
                                       crossSign: Bool = true) async throws
         -> MatrixLiveRuntime {
@@ -1722,7 +1740,6 @@ final class MatrixSecurityTests: XCTestCase {
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let envelope = try await custodyEnvelope(client: client, clients: clients, metadata: metadata,
                                                  installation: installation)
-        let custody = FixtureSignOutKeychain()
         let item = MatrixCustodyRecord.match.merging([
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: try JSONEncoder().encode(envelope)
