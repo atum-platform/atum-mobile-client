@@ -22,6 +22,10 @@ on:
         description: "With chat_baseline, measure direct roster readiness and chat open/send only"
         type: boolean
         default: false
+      optimize_swift:
+        description: "With chat_baseline, optimize both simulator builds while retaining Debug fixtures and probes"
+        type: boolean
+        default: false
       compare_layout:
         description: "With chat_baseline and UI test products, compare roster, folded chat and keyboard layout"
         type: boolean
@@ -94,6 +98,7 @@ jobs:
           BASE_SHA: ${{ inputs.chat_baseline }}
           ROSTER_TIMING_ONLY: ${{ inputs.roster_timing_only }}
           SEND_TIMING_ONLY: ${{ inputs.send_timing_only }}
+          OPTIMIZE_SWIFT: ${{ inputs.optimize_swift }}
           APP_TESTS: ${{ inputs.app_tests }}
         run: bash benchmarks/chat/ui/run-pair.sh "$BASE_SHA"
       - name: Debug build of the app and tests without signing

@@ -4,12 +4,12 @@ The experiment compares `c38ef94f` with changes on `t3/orient-repo-t3-playbook`.
 
 ## Results by user interaction
 
-The integrated simulator comparison at `8220e580` measured a faster tap to local echo in both blocks. Chat opening and roster readiness had lower pooled medians and mixed block results. Several local component workloads exceeded 10×. A whole-app 10× improvement, scroll frame pacing on a physical phone and production crash rates remain unverified.
+The integrated simulator comparison at `70ef4b3a` measured faster chat opening and tap to local echo in both blocks. The roster result varied by block. All 22 measured accessibility frames matched exactly and all 707 app tests passed. Several local component workloads exceeded 10×. A whole-app 10× improvement, scroll frame pacing on a physical phone and production crash rates remain unverified.
 
 | Interaction or cost | Evidence on the experiment branch |
 | --- | --- |
-| Open a chat | Median time from store creation to first published rows fell from 2,711.5 to 2,186.5 ms at `8220e580`. The candidate was faster in the first block and slower in the second. [Integrated simulator results](#integrated-simulator-run-after-restoring-send-scheduling) |
-| Tap Send | Median tap to local-echo publication fell from 324 to 297 ms against the original baseline at `8220e580`, with both blocks faster. The branch uses the original task scheduling after an isolated trial failed to improve publication latency. [Integrated simulator results](#integrated-simulator-run-after-restoring-send-scheduling) · [Scheduling trial](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
+| Open a chat | Median time from store creation to first published rows fell from 2,005.5 to 1,509.5 ms at `70ef4b3a`. Both blocks improved. [Integrated simulator results](#integrated-simulator-run-with-layout-verification) |
+| Tap Send | Median tap to local-echo publication fell from 297.5 to 144.5 ms against the original baseline at `70ef4b3a`, with both blocks faster. The branch retains the original task scheduling. [Integrated simulator results](#integrated-simulator-run-with-layout-verification) · [Scheduling trial](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
 | Prepare the live Home roster and Store room choices | Local processing at `1fa5a8f9` was 2.03× faster for 40 rooms and two bots, 6.07× for 4,000 rooms and 20 bots, and 21.13× at the 100-bot catalog limit. [Fixture sizes and scope](#live-home-roster-and-store-room-selection) |
 | Display long histories and photos | At `70ef4b3a`, projecting 10,000 messages was 3.43× faster than the original baseline and peak process footprint during replacement fell from 82.08 to 25.53 MiB. A separate simulator comparison measured photo memory at 147,260 and 143,581 kB. [Integrated timeline measurements](#integrated-timeline-measurements) · [Photo measurements](#recovered-hosted-measurements-from-the-timed-out-comparison) |
 | Keep the reading position while scrolling | In a stable 2,200-row transcript, locating the reading anchor across 120 nearby offsets took 14.44 ms on the parent and 0.13 ms on the branch. This isolates CPU spent finding the row. [Scroll-anchor workload](#finding-the-reading-position-while-scrolling) |
@@ -514,3 +514,19 @@ The [paired run at `8220e580`](https://github.com/atum-platform/atum-mobile-clie
 | Tap to published local echo | 324 | 297 | 425 → 313 | 304 → 263 |
 
 The scripted message became accessible in every send. All 707 app tests passed, including the observation-based bot-link edit test, rapid send order after Back, anchor invalidation after a row moves, and the live runtime's stored-session check. The suite exercised a hosted simulator and loopback or scripted fixtures.
+
+### Integrated simulator run with layout verification
+
+The [paired test of `70ef4b3a` against `c38ef94f`](https://github.com/atum-platform/atum-mobile-client/actions/runs/46988639948) included the companion observation change. It used the same 40-message chat fixture, six samples per revision and reversed block order. The build configuration was Debug.
+
+| Median interval in ms | Baseline | Branch | First block, baseline → branch | Second block, baseline → branch |
+| --- | ---: | ---: | ---: | ---: |
+| Process start to ready roster | 2,662.3 | 2,612.2 | 2,909.9 → 2,582.1 | 2,234.8 → 2,642.4 |
+| Chat store creation to first published snapshot | 2,005.5 | 1,509.5 | 2,254 → 1,651 | 1,757 → 1,368 |
+| Tap to published local echo | 297.5 | 144.5 | 323 → 121 | 229 → 152 |
+
+The published echo arrived in 51.4% less time at the pooled median and XCTest found the outgoing text in every send. Chat opening took 24.7% less time. The ready-roster difference was 1.9%, with opposite directions in the two blocks. The comparison measures the whole branch against the original baseline and cannot attribute a latency change to an individual commit.
+
+All 707 app tests passed. Both UI runs recorded the same 22 distinct elements. Each of the 88 x, y, width and height values matched exactly, with a maximum difference of zero points. This covers the scripted Home roster, the folded chat, and the keyboard-open composer at standard text size on this simulator.
+
+The paired runner also accepts `optimize_swift=true` to measure both builds with `-O` and whole-module optimization. It checks the Swift driver invocations for the app and AtumChat before timing. The simulator still uses the Debug configuration to enable the scripted room and timing probes. A signed production build and live network delivery are outside this benchmark.

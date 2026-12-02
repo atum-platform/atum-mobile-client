@@ -33,9 +33,22 @@ for variant in baseline candidate; do
         -destination "$IOS_DESTINATION" -destination-timeout 60 -derivedDataPath "$root/dd-$variant"
         -clonedSourcePackagesDirPath "$root/spm" -disableAutomaticPackageResolution -jobs 3
         COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO)
+  if [[ "${OPTIMIZE_SWIFT:-false}" == true ]]; then
+    args+=(SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule)
+  fi
   xcodebuild "${args[@]}" "$build_action" > "$root/build-$variant.log" || {
     tail -100 "$root/build-$variant.log"; exit 1;
   }
+  if [[ "${OPTIMIZE_SWIFT:-false}" == true ]]; then
+    for module in AtumMobile AtumChat; do
+      awk -v name="$module" '/builtin-SwiftDriver --/ && index($0, " -module-name " name " ") &&
+        / -O / && / -whole-module-optimization / && / -D ?DEBUG / { found = 1 }
+        END { exit !found }' "$root/build-$variant.log" || {
+        echo "$variant $module: missing optimized compiler invocation with Debug fixtures" >&2; exit 1;
+      }
+      echo "$variant $module: verified -O -whole-module-optimization with DEBUG" | tee -a "$GITHUB_STEP_SUMMARY"
+    done
+  fi
   # test-without-building needs only the products; free object files before building the other revision.
   python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$root/dd-$variant/Build/Intermediates.noindex"
 done
