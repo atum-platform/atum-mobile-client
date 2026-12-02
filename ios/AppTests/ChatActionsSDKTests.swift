@@ -7,6 +7,32 @@ import XCTest
 
 @MainActor
 final class ChatActionsSDKTests: XCTestCase {
+    func testQueuedForegroundWorkRechecksTheSessionBeforeCallingMatrix() async {
+        enum Scenario: CaseIterable { case current, expired, expiresDuringStart, retired }
+        for scenario in Scenario.allCases {
+            let phases = LiveScenePhaseRelay()
+            let client = LifecycleFixtureClient(noHandle: .init())
+            let service = LifecycleFixtureService(noHandle: .init())
+            var current = true
+            service.onStart = { if scenario == .expiresDuringStart { current = false } }
+            let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: phases,
+                sessionIsCurrent: { current }, refreshDomainReads: {}, transportChanged: { _ in })
+            lifecycle.start()
+            phases.deliver(.active)
+            // The eligibility check at enqueue time already passed. Retirement
+            // drains the actions after stop, expiration drains them while started.
+            current = scenario != .expired
+            if scenario != .retired {
+                await lifecycle.waitForScheduledSDKActions()
+            }
+            await lifecycle.stop() // Drains all queued SDK work before inspecting calls.
+            let shouldStart = scenario == .current || scenario == .expiresDuringStart
+            XCTAssertEqual(service.starts, shouldStart ? 1 : 0, "\(scenario)")
+            XCTAssertEqual(client.wakes, scenario == .current ? 1 : 0, "\(scenario)")
+            XCTAssertEqual(service.stops, 1, "\(scenario)")
+        }
+    }
+
     func testPinnedSDKForwardAndReadbackAndPlainOnlyPreviews() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
@@ -270,6 +296,34 @@ final class ChatActionsSDKTests: XCTestCase {
             homeserverUrl: endpoint, oauthData: nil, slidingSyncVersion: .native
         ))
         return client
+    }
+}
+
+private final class LifecycleFixtureHandle: TaskHandle, @unchecked Sendable {
+    override func cancel() {}
+}
+
+private final class LifecycleFixtureService: SyncService, @unchecked Sendable {
+    @MainActor private(set) var starts = 0
+    @MainActor private(set) var stops = 0
+    @MainActor var onStart: (() -> Void)?
+    override func state(listener: SyncServiceStateObserver) -> TaskHandle { LifecycleFixtureHandle(noHandle: .init()) }
+    override func start() async {
+        await MainActor.run {
+            starts += 1
+            onStart?()
+        }
+    }
+    override func stop() async { await MainActor.run { stops += 1 } }
+}
+
+private final class LifecycleFixtureClient: Client, @unchecked Sendable {
+    @MainActor private(set) var wakes = 0
+    override func subscribeToSendQueueStatus(listener: SendQueueRoomErrorListener) -> TaskHandle {
+        LifecycleFixtureHandle(noHandle: .init())
+    }
+    override func enableAllSendQueues(enable: Bool) async {
+        if enable { await MainActor.run { wakes += 1 } }
     }
 }
 

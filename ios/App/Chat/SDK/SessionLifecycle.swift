@@ -52,6 +52,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     @ObservationIgnored private let client: Client
     @ObservationIgnored private let syncService: SyncService
+    @ObservationIgnored private let scenePhases: LiveScenePhaseRelay
     @ObservationIgnored private let sessionIsCurrent: @MainActor () -> Bool
     @ObservationIgnored private let refreshDomainReads: @MainActor () -> Void
     @ObservationIgnored private let transportChanged: @MainActor (SessionLifecyclePolicy.SyncState) -> Void
@@ -74,12 +75,13 @@ final class SessionLifecycle: SessionLifecycleControlling {
     ///   expire (the model's `MobileMatrixSessionKeepAlivePolicy` check).
     /// - `refreshDomainReads`: agents, apps, store and wallet, on every return
     ///   to the foreground (B30).
-    init(client: Client, syncService: SyncService,
+    init(client: Client, syncService: SyncService, scenePhases: LiveScenePhaseRelay = .shared,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
          refreshDomainReads: @escaping @MainActor () -> Void,
          transportChanged: @escaping @MainActor (SessionLifecyclePolicy.SyncState) -> Void) {
         self.client = client
         self.syncService = syncService
+        self.scenePhases = scenePhases
         self.sessionIsCurrent = sessionIsCurrent
         self.refreshDomainReads = refreshDomainReads
         self.transportChanged = transportChanged
@@ -100,7 +102,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         let logger = SessionSendQueueLogger()
         queueLogger = logger
         queueHandle = client.subscribeToSendQueueStatus(listener: logger)
-        scenePhaseToken = LiveScenePhaseRelay.shared.observe { [weak self] phase in
+        scenePhaseToken = scenePhases.observe { [weak self] phase in
             self?.scenePhaseChanged(phase)
         }
     }
@@ -109,7 +111,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     func stop() async {
         guard started else { return }
         started = false
-        if let scenePhaseToken { LiveScenePhaseRelay.shared.remove(scenePhaseToken) }
+        if let scenePhaseToken { scenePhases.remove(scenePhaseToken) }
         scenePhaseToken = nil
         stateHandle?.cancel()
         stateHandle = nil
@@ -119,8 +121,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         queueLogger = nil
         backgroundStop?.cancel()
         backgroundStop = nil
-        let pending = sdkTail
-        await pending?.value
+        await waitForScheduledSDKActions()
         await syncService.stop()
         backgroundTask?.end()
         backgroundTask = nil
@@ -171,18 +172,22 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     // MARK: Actions
 
+    func waitForScheduledSDKActions() async {
+        await sdkTail?.value
+    }
+
     private func run(_ actions: [SessionLifecyclePolicy.Action]) {
         for action in actions {
             switch action {
             case .startSync:
                 let service = syncService
-                enqueue { await service.start() }
+                enqueueWhileCurrent { await service.start() }
             case .stopSync:
                 let service = syncService
                 enqueue { await service.stop() }
             case let .wakeSendQueues(reason):
                 let client = client
-                enqueue {
+                enqueueWhileCurrent {
                     await client.enableAllSendQueues(enable: true)
                     LiveFlowLog.sendQueue(.allEnabled, outcome: reason.rawValue, roomID: nil)
                 }
@@ -207,6 +212,15 @@ final class SessionLifecycle: SessionLifecycleControlling {
             case .refreshDomainReads:
                 refreshDomainReads()
             }
+        }
+    }
+
+    /// A foreground or reconnect action can wait behind an earlier SDK call
+    /// until after sign-out, token expiry or runtime replacement.
+    private func enqueueWhileCurrent(_ work: @escaping @MainActor @Sendable () async -> Void) {
+        enqueue { [weak self] in
+            guard let self, self.started, self.sessionIsCurrent() else { return }
+            await work()
         }
     }
 
