@@ -393,14 +393,6 @@ final class LiveConversationStore: ConversationStore {
         mentionPicks.draftChanged(to: text)
     }
 
-    /// W4 E3: the open chat shows messages this phone could not open and the
-    /// account offers recovery, so the chat's info offers the quiet recovery
-    /// row (`RecoveryOffer.inChat`; the app sets `accountOffersRecovery`).
-    private(set) var offersRecovery = false
-    @ObservationIgnored var accountOffersRecovery = false {
-        didSet { if accountOffersRecovery != oldValue { sync() } }
-    }
-
     var replyTarget: String? {
         get { replyTargetValue }
         set {
@@ -1434,8 +1426,6 @@ final class LiveConversationStore: ConversationStore {
             mentionPicks.draftChanged(to: core.draft)
         }
         if core.bottomVisible != bottomVisibleValue { bottomVisibleValue = core.bottomVisible }
-        let offers = RecoveryOffer.inChat(kind: kind, rows: next.rows, accountOffersRecovery: accountOffersRecovery)
-        if offers != offersRecovery { offersRecovery = offers }
     }
 
     private func markProbes(_ snapshot: Snapshot) {

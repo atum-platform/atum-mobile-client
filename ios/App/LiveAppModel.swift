@@ -141,9 +141,7 @@ final class LiveAppModel {
     /// True while the Matrix runtime is being replaced with a renewed token.
     /// The open chat keeps its transcript; the reconnect notice stays hidden.
     private(set) var isRenewingMatrixSession = false
-    private(set) var matrixRecoverySnapshot: MatrixLiveRecoverySnapshot? {
-        didSet { conversation?.accountOffersRecovery = offersHistoryRecovery }
-    }
+    private(set) var matrixRecoverySnapshot: MatrixLiveRecoverySnapshot?
     private(set) var recoveryInProgress = false
     /// The one-time "allow notifications?" card on the chat list.
     private(set) var notificationPromptVisible = false
@@ -4580,7 +4578,6 @@ final class LiveAppModel {
             LiveReporting.shared.messageSent()
             if let outgoingShareAccount { self?.shareIntake.sent(roomID: roomID, account: outgoingShareAccount) }
         }
-        store.accountOffersRecovery = offersHistoryRecovery
         store.openTrace = trace
         conversation = store
         conversationAvatar = row.avatar
