@@ -1045,6 +1045,9 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(15) { self.peopleSearches().contains("peopleSearch lan") })
         XCTAssertTrue(waitFor(15) { !self.element(app, "home.people.searching").exists })
         XCTAssertFalse(element(app, "home.section.people").exists)
+        XCTAssertTrue(element(app, "home.search.row.!lan:atum.test").isHittable, boundedHierarchy(app))
+        XCTAssertFalse(element(app, "home.roster.row.!luna-plain:atum.test").exists,
+                       "the covered roster should be absent from the search accessibility tree")
         try auditIgnoringScrollEdges(app)
     }
 

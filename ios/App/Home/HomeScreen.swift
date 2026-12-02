@@ -582,7 +582,10 @@ struct HomeScreen: View {
                 // The bar's content is hosted apart from the roster too.
                 .accessibilityHidden(searchPresented)
             }
-            // The roster keeps its scroll place under the search, unread.
+            // Keep the list mounted for its scroll position. Hide the covered layer
+            // so the system audit cannot compare its text against the search screen.
+            .opacity(searchPresented ? 0 : 1)
+            .allowsHitTesting(!searchPresented)
             .accessibilityHidden(searchPresented)
             if searchPresented {
                 searchScreen
