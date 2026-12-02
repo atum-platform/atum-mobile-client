@@ -1204,7 +1204,7 @@ final class LiveConversationStore: ConversationStore {
         let previous = sendTail
         let roomID = roomID
         let roomKind = info.context.kind.rawValue
-        sendTail = Task { @MainActor [self] in
+        let submit: @MainActor @Sendable () async -> Void = { [self] in
             await previous?.value
             guard let controller = controller ?? closingController else {
                 sendLostTimeline(text, replyToEventID: replyToEventID, roomKind: roomKind)
@@ -1228,6 +1228,13 @@ final class LiveConversationStore: ConversationStore {
                     sendRefused(text, roomKind: roomKind)
                 }
             }
+        }
+        // A published timeline can start handing off the tap before the next
+        // SwiftUI layout pass. During attachment, defer held sends as before.
+        if controller != nil, lastSequence > 0 {
+            sendTail = Task.immediate(operation: submit)
+        } else {
+            sendTail = Task(operation: submit)
         }
     }
 

@@ -11,6 +11,29 @@ final class ChatBlipTimelineTests: XCTestCase {
     private let principal = "00000000-0000-4000-8000-000000000002"
     private let channel = "00000000-0000-4000-8000-000000000003"
 
+    func testRapidSendsFinishInTapOrderAfterClosingAPublishedChat() async {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let store = LiveConversationStore(info: info(RoomContext(kind: .person, ownUserID: own)))
+        let source = BlipTimelineSource(items: [message("prior", sender: agent)], firstSendGate: gate)
+        await store.attach(source: source)
+        await eventually { store.snapshot.rows.contains { $0.id == "prior" } }
+
+        store.draft = "First"
+        store.send()
+        XCTAssertEqual(store.draft, "")
+        store.draft = "Second"
+        store.send()
+        XCTAssertEqual(store.draft, "")
+        store.close()
+
+        await eventually { await source.sendEvents == [.began("First")] }
+        release.finish()
+        await eventually { await source.sendEvents.last == .stopped }
+        let events = await source.sendEvents
+        XCTAssertEqual(events, [.began("First"), .finished("First"), .began("Second"), .finished("Second"), .stopped])
+    }
+
     func testDirectoryNameAndUnrelatedBotUpdatesKeepTheTimelineAndProfiles() async {
         let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
         let store = LiveConversationStore(info: info(context, names: [agent: "Old name"]), draft: "draft")
@@ -170,17 +193,21 @@ final class ChatBlipTimelineTests: XCTestCase {
 
 private actor BlipTimelineSource: UnreadFlagTimelineSource {
     private enum ClearError: Error { case temporary }
+    enum SendEvent: Equatable, Sendable { case began(String), finished(String), stopped }
     nonisolated let outputs: AsyncStream<ChatTimelineOutput>
     private let continuation: AsyncStream<ChatTimelineOutput>.Continuation
     private let items: [ChatItem]
     private let clearFailures: Int
+    private let firstSendGate: AsyncStream<Void>?
+    private(set) var sendEvents = [SendEvent]()
     private(set) var starts = 0
     private(set) var clearAttempts = 0
     private(set) var receipts = [ChatReceipt]()
 
-    init(items: [ChatItem], clearFailures: Int = 0) {
+    init(items: [ChatItem], clearFailures: Int = 0, firstSendGate: AsyncStream<Void>? = nil) {
         self.items = items
         self.clearFailures = clearFailures
+        self.firstSendGate = firstSendGate
         (outputs, continuation) = AsyncStream.makeStream(of: ChatTimelineOutput.self)
     }
 
@@ -190,7 +217,10 @@ private actor BlipTimelineSource: UnreadFlagTimelineSource {
         continuation.yield(.pagination(.idle(hitTimelineStart: true)))
     }
 
-    func stop() { continuation.finish() }
+    func stop() {
+        sendEvents.append(.stopped)
+        continuation.finish()
+    }
     func replaceFirst(with item: ChatItem) { continuation.yield(.batch(.init(diffs: [.set(index: 0, item: item)]))) }
     func sendReceipt(_ receipt: ChatReceipt) { receipts.append(receipt) }
     func clearUnreadFlag() throws {
@@ -198,7 +228,15 @@ private actor BlipTimelineSource: UnreadFlagTimelineSource {
         if clearAttempts <= clearFailures { throw ClearError.temporary }
     }
 
-    func send(text: String, replyTo eventID: String?) async throws {}
+    func send(text: String, replyTo eventID: String?) async throws {
+        let isFirst = sendEvents.isEmpty
+        sendEvents.append(.began(text))
+        if isFirst, let firstSendGate {
+            var iterator = firstSendGate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        sendEvents.append(.finished(text))
+    }
     func edit(_ item: ChatEventRef, text: String) async throws {}
     func redact(_ item: ChatEventRef) async throws {}
     func toggleReaction(_ item: ChatEventRef, key: String) async throws {}
