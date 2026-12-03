@@ -119,9 +119,16 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
     /// private Keychain and require an exact read of the bytes just written.
     public func stageSDKGrant(attempt: UUID, installation: OIDCInstallation, accessToken: String, refreshToken: String?,
                               clients: MASPublicClients, metadata: MASMetadata) throws {
+        try stageSDKGrant(attempt: attempt, generation: installation.generation, accessToken: accessToken,
+                          refreshToken: refreshToken, clients: clients, metadata: metadata)
+    }
+
+    /// Archived exchange recovery stages against the original generation.
+    public func stageSDKGrant(attempt: UUID, generation: UUID, accessToken: String, refreshToken: String?,
+                              clients: MASPublicClients, metadata: MASMetadata) throws {
         var grant = OIDCRevocationGrant(sdkMatrixAccessToken: accessToken, refreshToken: refreshToken,
                                         clients: clients, metadata: metadata)
-        grant.sdkAdmissionGeneration = installation.generation
+        grant.sdkAdmissionGeneration = generation
         try grant.validate()
         let data = try insert(grant, id: attempt)
         let read = exact(attempt).merging([kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]) {
@@ -141,10 +148,25 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         return true
     }
 
+    public func hasStagedSDKGrant(attempt: UUID, generation: UUID, clientID: String) throws -> Bool {
+        let request = exact(attempt).merging([kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]) {
+            _, new in new
+        }
+        let (status, result) = operations.copy(request)
+        if status == errSecItemNotFound { return false }
+        guard status == errSecSuccess, let data = result as? Data, data.count <= 65_536,
+              let grant = try? JSONDecoder().decode(OIDCRevocationGrant.self, from: data),
+              (try? grant.validate()) != nil, grant.issuer == MASProduction.issuer,
+              grant.clientID == clientID, grant.sdkAdmissionGeneration == generation else {
+            throw OIDCGrantFailure.storageUnavailable
+        }
+        return true
+    }
+
     /// Run only outside admission. Unreadable custody keeps its cleanup
     /// record fenced. A ready envelope must hold the exact pair to retire it.
-    public func reconcileSDKGrants() throws {
-        for (id, grant) in try entries() {
+    public func reconcileSDKGrants(excluding archivedAttempts: Set<UUID> = []) throws {
+        for (id, grant) in try entries() where !archivedAttempts.contains(id) {
             guard let generation = grant.sdkAdmissionGeneration else { continue }
             let combined = grant.issuer == MASProduction.issuer && grant.clientID == MASProduction.combinedMatrixClientID
             let envelope = try MatrixCustodyRecord.load(issuer: grant.issuer,

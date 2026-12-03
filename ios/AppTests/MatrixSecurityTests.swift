@@ -505,6 +505,12 @@ final class MatrixSecurityTests: XCTestCase {
 
     private enum SDKExchangeLaunchCase: CaseIterable {
         case deferred, unresolved, ambiguousInvalidGrant, recoveredPair, replayServerError, alreadyStaged, corrupt, combinedExchange
+        case combinedUnresolved, combinedArchiveInterrupted, combinedAlreadyStaged
+
+        var combined: Bool {
+            self == .combinedExchange || self == .combinedUnresolved || self == .combinedArchiveInterrupted
+                || self == .combinedAlreadyStaged
+        }
     }
 
     func testSDKExchangeLaunchRecoveryRetryAndSignOut() async throws {
@@ -526,13 +532,13 @@ final class MatrixSecurityTests: XCTestCase {
         let archive = StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock)
         let script = try AuthStageTransport()
         script.setOnline(true)
-        let clients = try MASProduction.clients(combinedMatrixGrant: scenario == .combinedExchange)
+        let clients = try MASProduction.clients(combinedMatrixGrant: scenario.combined)
         let metadata = try await MASProduction.metadata(using: script.transport)
         let custody = MatrixSDKTokenCustody(journal: journal, exchanges: exchanges, installation: installation,
             marker: marker, clients: clients, metadata: metadata)
         let exchange = try pendingExchange(attempt: custody.attemptID, metadata: metadata, clientID: clients.matrix)
         try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
-        if scenario == .alreadyStaged {
+        if scenario == .alreadyStaged || scenario == .combinedAlreadyStaged {
             try await custody.stage(attemptId: exchange.attemptId, accessToken: "fixture-access", refreshToken: "fixture-refresh")
         } else if scenario == .corrupt {
             let record = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first)
@@ -584,13 +590,19 @@ final class MatrixSecurityTests: XCTestCase {
                     XCTFail("RC2 cannot replay a cleanup-only exchange")
                     throw OAuthError.CustodyFailed
                     #endif
+                case .combinedUnresolved, .combinedArchiveInterrupted:
+                    do {
+                        try await recoveryCustody.write(attemptId: replay.attemptId, exchange: nil)
+                        XCTFail("A combined exchange must have a staged pair before clearing")
+                    } catch OAuthError.CustodyFailed {}
+                    return .unresolved
                 case .replayServerError:
                     // An HTTP 500 reaches Swift as this closed SDK error,
                     // after the replay has updated the durable timestamp.
                     replay.lastPreparedAtMs += 1
                     try await recoveryCustody.write(attemptId: replay.attemptId, exchange: replay)
                     throw OAuthError.CustodyTokenExchangeFailed
-                case .alreadyStaged, .corrupt:
+                case .alreadyStaged, .combinedAlreadyStaged, .corrupt:
                     XCTFail("Known or unreadable custody must not be replayed")
                     throw OAuthError.CustodyFailed
                 }
@@ -598,7 +610,7 @@ final class MatrixSecurityTests: XCTestCase {
         await model.bootstrap()
         XCTAssertEqual(freshAttempts, 0)
         switch scenario {
-        case .alreadyStaged:
+        case .alreadyStaged, .combinedAlreadyStaged:
             XCTAssertEqual(model.stage, .recoveryRequired)
             XCTAssertNil(try exchanges.pending())
             XCTAssertTrue(try journal.containsSDKAttempt(custody.attemptID))
@@ -611,11 +623,16 @@ final class MatrixSecurityTests: XCTestCase {
             XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs])
             await model.retryFromStatus()
             XCTAssertEqual(freshAttempts, 1)
-        case .combinedExchange:
+        case .combinedExchange, .combinedUnresolved, .combinedArchiveInterrupted:
             XCTAssertEqual(model.stage, .unavailable)
             #if ATUM_MATRIX_SDK_COMBINED_OAUTH
-            XCTAssertNil(try exchanges.pending())
-            XCTAssertTrue(try journal.containsSDKAttempt(custody.attemptID))
+            if scenario == .combinedExchange {
+                XCTAssertNil(try exchanges.pending())
+                XCTAssertTrue(try journal.containsSDKAttempt(custody.attemptID))
+            } else {
+                XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
+                XCTAssertFalse(try journal.containsSDKAttempt(custody.attemptID))
+            }
             XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs])
             #else
             XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
@@ -631,12 +648,74 @@ final class MatrixSecurityTests: XCTestCase {
             XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs, rearmed])
             XCTAssertEqual(freshAttempts, 0)
         }
+        if scenario == .combinedArchiveInterrupted {
+            keychain.failArchiveService = MatrixSDKExchangeStore.service
+            guard case .failed = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
+                return XCTFail("Sign-out completed after the exchange archive update failed")
+            }
+            XCTAssertNil(try marker.load())
+            XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
+            XCTAssertTrue(try exchanges.archivedAttempts().isEmpty)
+            keychain.failArchiveService = nil
+            await model.retryBootstrap()
+            XCTAssertEqual(model.stage, .unavailable)
+        }
         guard case .signedOut = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
             return XCTFail("Sign out could not escape \(scenario)")
         }
         XCTAssertEqual(model.stage, .signedOut(nil))
         XCTAssertNil(try exchanges.pending())
         XCTAssertNil(try marker.load())
+        let restarted = MatrixSDKExchangeStore(operations: keychain)
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        let shouldArchive = scenario == .combinedUnresolved || scenario == .combinedArchiveInterrupted
+        #else
+        let shouldArchive = scenario.combined && scenario != .combinedAlreadyStaged
+        #endif
+        XCTAssertEqual(try restarted.archivedAttempts(), shouldArchive ? [custody.attemptID] : [])
+        guard shouldArchive else { return }
+        let archived = try XCTUnwrap(restarted.archived(custody.attemptID))
+        XCTAssertTrue(archived.belongs(to: installation))
+        XCTAssertTrue(archived.requiresCleanupOnly)
+        let archiveItem = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.archiveService).first)
+        XCTAssertEqual(archiveItem[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+
+        let replacement = try marker.createForExplicitSignIn(generation: UUID())
+        let next = MatrixSDKTokenCustody(journal: journal, exchanges: restarted, installation: replacement,
+                                         marker: marker, clients: try MASProduction.clients(), metadata: metadata)
+        let nextExchange = try pendingExchange(attempt: next.attemptID, metadata: metadata)
+        try await next.write(attemptId: nextExchange.attemptId, exchange: nextExchange)
+        let cleanup = MatrixSDKTokenCustody(journal: journal, exchanges: restarted, archived: archived,
+                                            clients: clients, metadata: metadata)
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        var replay = try archived.exchangeForRecovery()
+        XCTAssertTrue(replay.cleanupOnly)
+        replay.lastPreparedAtMs += 1
+        try await cleanup.write(attemptId: replay.attemptId, exchange: replay)
+        XCTAssertEqual(try restarted.archived(archived.attemptID)?.lastPreparedAtMs, replay.lastPreparedAtMs)
+        #endif
+        do {
+            try await cleanup.write(attemptId: exchange.attemptId, exchange: nil)
+            XCTFail("An ambiguous replay cleared the archived exchange")
+        } catch OAuthError.CustodyFailed {}
+        try await cleanup.stage(attemptId: exchange.attemptId, accessToken: "archived-access", refreshToken: "archived-refresh")
+        XCTAssertTrue(try journal.hasStagedSDKGrant(attempt: archived.attemptID,
+                                                    generation: installation.generation, clientID: clients.matrix))
+        try journal.reconcileSDKGrants(excluding: restarted.archivedAttempts())
+        XCTAssertFalse(try journal.hasPendingRevocations())
+        // A restart between the pair write and the SDK's nil callback can
+        // complete the same handoff without spending the code again.
+        if scenario == .combinedArchiveInterrupted {
+            XCTAssertTrue(try MatrixSDKExchangeStore(operations: keychain).clearArchivedIfStaged(archived, journal: journal))
+        } else {
+            try await cleanup.write(attemptId: exchange.attemptId, exchange: nil)
+        }
+        try journal.reconcileSDKGrants(excluding: restarted.archivedAttempts())
+        XCTAssertTrue(try journal.hasPendingRevocations())
+        XCTAssertNil(try restarted.archived(custody.attemptID))
+        XCTAssertEqual(try restarted.pending()?.attemptID, next.attemptID)
+        XCTAssertEqual(try marker.load(), replacement)
+        XCTAssertNoThrow(try fixture.reader(clients, metadata).requireAbsent())
     }
 
     private func makeSDKTokenCustody(keychain: FixtureSignOutKeychain,

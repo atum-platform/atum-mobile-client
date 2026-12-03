@@ -50,11 +50,15 @@ extension MatrixSDKExchangeStore.Pending {
 /// UniFFI may call from any executor. Serialize the durable write and
 /// installation check with the app's other Keychain custody operations.
 @MainActor final class MatrixSDKTokenCustody: OAuthIssuedTokenCustody, OAuthExchangeJournal {
+    private enum Owner {
+        case active(OIDCInstallation, OIDCInstallationMarker)
+        case archived(MatrixSDKExchangeStore.Pending)
+    }
+
     let attemptID: UUID
     private let journal: OIDCRevocationJournal
     private let exchanges: MatrixSDKExchangeStore
-    private let installation: OIDCInstallation
-    private let marker: OIDCInstallationMarker
+    private let owner: Owner
     private let clients: MASPublicClients
     private let metadata: MASMetadata
     private var issuedPair: (access: String, refresh: String?)?
@@ -64,8 +68,17 @@ extension MatrixSDKExchangeStore.Pending {
         self.attemptID = attemptID
         self.journal = journal
         self.exchanges = exchanges
-        self.installation = installation
-        self.marker = marker
+        owner = .active(installation, marker)
+        self.clients = clients
+        self.metadata = metadata
+    }
+
+    init(journal: OIDCRevocationJournal, exchanges: MatrixSDKExchangeStore, archived: MatrixSDKExchangeStore.Pending,
+         clients: MASPublicClients, metadata: MASMetadata) {
+        attemptID = archived.attemptID
+        self.journal = journal
+        self.exchanges = exchanges
+        owner = .archived(archived)
         self.clients = clients
         self.metadata = metadata
     }
@@ -73,18 +86,27 @@ extension MatrixSDKExchangeStore.Pending {
     func stage(attemptId: String, accessToken: String, refreshToken: String?) async throws {
         do {
             try requireCurrent(attemptId)
-            try journal.stageSDKGrant(attempt: attemptID, installation: installation, accessToken: accessToken,
-                                      refreshToken: refreshToken, clients: clients, metadata: metadata)
-            try requireCurrent(attemptId)
+            switch owner {
+            case let .active(installation, _):
+                try journal.stageSDKGrant(attempt: attemptID, installation: installation, accessToken: accessToken,
+                                          refreshToken: refreshToken, clients: clients, metadata: metadata)
+                issuedPair = (accessToken, refreshToken)
+            case let .archived(record):
+                try journal.stageSDKGrant(attempt: attemptID, generation: record.generation, accessToken: accessToken,
+                                          refreshToken: refreshToken, clients: clients, metadata: metadata)
+            }
         } catch {
             throw OAuthError.CustodyFailed
         }
-        issuedPair = (accessToken, refreshToken)
     }
 
     func write(attemptId: String, exchange: OAuthPendingExchange?) async throws {
         do {
             try requireCurrent(attemptId)
+            guard case let .active(installation, _) = owner else {
+                try writeArchived(exchange)
+                return
+            }
             if let exchange {
                 guard exchange.attemptId == attemptId, exchange.clientId == clients.matrix else {
                     throw OAuthError.CustodyFailed
@@ -103,17 +125,40 @@ extension MatrixSDKExchangeStore.Pending {
                     lastPreparedAtMs: exchange.lastPreparedAtMs, cleanupOnly: cleanupOnly)
                 try exchanges.save(pending, installation: installation)
             } else {
+                if clients.matrix == MASProduction.combinedMatrixClientID {
+                    guard try journal.hasStagedSDKGrant(attempt: attemptID, generation: installation.generation,
+                                                        clientID: clients.matrix) else { throw OAuthError.CustodyFailed }
+                }
                 try exchanges.clear(attemptID: attemptID, installation: installation)
             }
-            try requireCurrent(attemptId)
         } catch {
             throw OAuthError.CustodyFailed
         }
     }
 
+    private func writeArchived(_ exchange: OAuthPendingExchange?) throws {
+        guard let record = try exchanges.archived(attemptID) else { throw OAuthError.CustodyFailed }
+        if let exchange {
+            var expected = try record.exchangeForRecovery()
+            expected.lastPreparedAtMs = exchange.lastPreparedAtMs
+            guard expected == exchange else { throw OAuthError.CustodyFailed }
+            try exchanges.rearmArchived(record, lastPreparedAtMs: exchange.lastPreparedAtMs)
+        } else {
+            guard try exchanges.clearArchivedIfStaged(record, journal: journal) else { throw OAuthError.CustodyFailed }
+        }
+    }
+
     private func requireCurrent(_ attemptId: String) throws {
-        guard attemptId == attemptID.uuidString, try marker.load() == installation else {
-            throw OAuthError.CustodyFailed
+        guard attemptId == attemptID.uuidString else { throw OAuthError.CustodyFailed }
+        switch owner {
+        case let .active(installation, marker):
+            guard try marker.load() == installation else { throw OAuthError.CustodyFailed }
+        case let .archived(original):
+            guard clients.matrix == MASProduction.combinedMatrixClientID,
+                  let current = try exchanges.archived(attemptID),
+                  current.installationID == original.installationID, current.generation == original.generation else {
+                throw OAuthError.CustodyFailed
+            }
         }
     }
 
@@ -130,7 +175,7 @@ extension MatrixSDKExchangeStore.Pending {
     }
 
     func exchange(client: Client, callback: URL) async throws {
-        guard clients.matrix != MASProduction.combinedMatrixClientID else { throw OAuthError.CustodyFailed }
+        guard case .active = owner, clients.matrix != MASProduction.combinedMatrixClientID else { throw OAuthError.CustodyFailed }
         try await client.loginWithOauthCallbackWithJournal(callbackUrl: callback.absoluteString, endpoints: endpoints,
                                                           attemptId: attemptID.uuidString, custody: self, journal: self)
     }
@@ -138,7 +183,7 @@ extension MatrixSDKExchangeStore.Pending {
     #if ATUM_MATRIX_SDK_COMBINED_OAUTH
     func exchangeCombined(client: Client, callback: URL, nonce: String, transport: MASHTTP) async throws
         -> VerifiedCombinedSDKIdentity {
-        guard clients.matrix == MASProduction.combinedMatrixClientID else { throw OAuthError.CustodyFailed }
+        guard case .active = owner, clients.matrix == MASProduction.combinedMatrixClientID else { throw OAuthError.CustodyFailed }
         let verifier = MatrixSDKCombinedVerifier(custody: self, nonce: nonce, metadata: metadata, transport: transport)
         try await client.loginWithCombinedOauthCallback(callbackUrl: callback.absoluteString, endpoints: endpoints,
             attemptId: attemptID.uuidString, custody: self, journal: self, verifier: verifier)

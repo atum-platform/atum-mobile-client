@@ -19,11 +19,23 @@ before `whoami` and the ready custody write.
 
 The exchange Keychain record persists the cleanup-only flag. Existing records
 for the combined client are cleanup-only even if the field is absent or
-false. RC2 retains an unresolved cleanup-only record for explicit sign-out
-or recovery with the matching SDK. An already-staged pair still takes the
-existing revocation route. With RC3, `stagedForCleanup` schedules ordinary
-revocation and leaves the app requiring a fresh sign-in. Legacy exchange
-replay and restore of previously admitted custody use the existing paths.
+false. On status sign-out, the app moves an unresolved combined exchange to an
+attempt-specific Keychain archive after archiving the installation. The exact
+Keychain update preserves the original bytes and protection. If interrupted
+before that update, the pending slot still owns the exchange and status
+sign-out can finish the move. The archive leaves the active slot available
+for a new installation.
+
+Launch and foreground retry archived custody independently of session restore.
+RC2 can hand off a known pair to revocation. With RC3, a replay uses the
+original attempt and generation with a cleanup-only SDK client. An ambiguous
+`invalid_grant` or a nil journal callback without a staged pair preserves the
+record. The revocation journal fences an already-staged pair while the exchange
+archive exists. After exact archive removal, the existing revocation drain
+delivers the pair. If interrupted between staging and removal, the next pass
+verifies the staged pair and completes the handoff before spending the code
+again. Legacy exchange replay, ordinary status sign-out and restore of
+previously admitted custody keep their existing paths.
 
 ## Local verification
 
@@ -44,19 +56,42 @@ replay and restore of previously admitted custody use the existing paths.
   the device Release and simulator Debug configurations, each with the new
   compilation condition on and off. `git diff --check` passed.
 
+### Status sign-out follow-up
+
+- A one-job macOS SwiftPM harness passed 99 XCTest cases with zero failures
+  using the current native modules, app exchange store and in-memory Keychain.
+  Its two archive fixtures verified a failed relabel after marker archival,
+  restart with the original bytes and protection, a second archived attempt
+  beside a replacement installation's pending slot, and a restart after pair
+  staging. They also verified the staged-pair, legacy and corrupt-record
+  sign-out paths.
+- The exchange store passed Swift 6 host type checking. The changed iOS
+  sources and `MatrixSecurityTests` parsed for device Release and simulator
+  Debug with the SDK condition on and off. `git diff --check` passed.
+- The iOS AppTests were added to the existing SDK exchange fixture. The
+  screenshot build occupied the Xcode build lane, so this pass used macOS
+  execution and iOS source parsing. iOS AppTests execution, linkage against
+  the matched RC3 binary, and real SDK replay remain integration checks.
+
 ## SDK integration gate
 
-The RC3 bindings and the matching binary checksum and build receipt are
-required before changing the SwiftPM pin. The dependent calls are isolated
-behind `ATUM_MATRIX_SDK_COMBINED_OAUTH`. Leave this compilation condition and
-`ATUM_IOS_COMBINED_SIGN_IN` unset in production. With the matched release, build
-the app and AppTests with the compilation condition in Debug and Release.
+The SDK repository's tags and published releases still end at RC2. The
+`feat/r20-combined-nonce` source checkout at `7ef9af254ecc3275f95792057dc98b9ffca26ad1`
+still declares the RC2 artifact and checksum in its SwiftPM manifest.
+Use the published RC3 Swift bindings only after verifying their paired
+XCFramework, checksum and build receipt. Update the revision in
+`ios/project.yml`, the generated `AtumMobile.xcodeproj/project.pbxproj` and the
+project workspace's `Package.resolved` in the same change. Set
+`ATUM_MATRIX_SDK_COMBINED_OAUTH` for both `AtumMobile` and `AtumMobileTests`
+in Debug and Release, and keep `ATUM_IOS_COMBINED_SIGN_IN` unset. Build and
+test both target configurations against the matched release.
 Verify the generated signatures for `urlForCombinedOauth`,
 `loginWithCombinedOauthCallback`, `OAuthCombinedIdTokenVerifier.verify`,
 `OAuthPendingExchange.cleanupOnly` and `OAuthExchangeRecovery.stagedForCleanup`.
 Run the iOS fixtures and verify the real SDK callback with a local responder.
 Cover valid token admission, missing or misbound ID tokens, and replay of
 both old and new combined journals through the SDK. Verify that replay stages
-the pair for revocation without making an SDK session ready. The physical
+the pair for revocation without making an SDK session ready, including after
+status sign-out and installation replacement. The physical
 iPhone and server-side activation checks in the preceding r20 note still
 apply before enabling the production setting.
