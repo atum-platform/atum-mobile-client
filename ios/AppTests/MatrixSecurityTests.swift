@@ -60,17 +60,200 @@ final class MatrixSecurityTests: XCTestCase {
         try await exerciseSDKOAuthCallback(mismatchedEndpoint: false)
     }
 
-    func testCombinedSDKSignInCanRetryRefusalAndReoffersAccountChoiceAfterSignOut() async throws {
-        let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
-        let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)
+    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+    func testCombinedSDKOAuthCallbackRequiresValidatedEndpointAndDurableJournal() async throws {
+        try await exerciseSDKOAuthCallback(mismatchedEndpoint: true, combined: true)
+        try await exerciseSDKOAuthCallback(mismatchedEndpoint: false, combined: true)
+    }
+
+    func testPublishedCombinedOAuthAdmissionAndInterruptedCleanup() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["ATUM_RC3_LOOPBACK_PKCS12"] != nil,
+            "Run scripts/test-rc3-combined-oauth.sh with a disposable simulator and a Debug build-for-testing")
+        let encoded = try XCTUnwrap(environment["ATUM_RC3_LOOPBACK_PKCS12"])
+        let identityData = try XCTUnwrap(Data(base64Encoded: encoded))
+        var imported: CFArray?
+        let options: [String: Any] = [kSecImportExportPassphrase as String: "loopback-fixture",
+                                      kSecImportToMemoryOnly as String: true]
+        XCTAssertEqual(SecPKCS12Import(identityData as CFData, options as CFDictionary, &imported), errSecSuccess)
+        let item = try XCTUnwrap((imported as? [[String: Any]])?.first)
+        let identity = try XCTUnwrap(item[kSecImportItemIdentity as String])
+        guard CFGetTypeID(identity as CFTypeRef) == SecIdentityGetTypeID() else {
+            return XCTFail("Loopback TLS fixture did not import an identity")
+        }
+        let tlsIdentity = try XCTUnwrap(sec_identity_create(identity as! SecIdentity))
+        let issuer = try XCTUnwrap(URL(string: MASProduction.issuer))
+        let server = try SecurityFixtureHomeserver(oauthIssuer: issuer, tlsIdentity: tlsIdentity)
         defer { server.stop() }
         let endpoint = try await server.start()
+        let origin = try XCTUnwrap(URL(string: endpoint))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = try AuthStageTransport()
+        script.setOnline(true)
+        let pinned = try await MASProduction.metadata(using: script.transport)
+        // Only the SDK's authorization and token URLs use the TLS listener.
+        // Every app-side MAS/Matrix proof and revocation uses this test's URLProtocol.
+        let metadata = MASMetadata(issuer: pinned.issuer, authorizationEndpoint: origin.appendingPathComponent("authorize"),
+            tokenEndpoint: origin.appendingPathComponent("token"), jwksURI: pinned.jwksURI,
+            revocationEndpoint: pinned.revocationEndpoint, signingAlgorithms: pinned.signingAlgorithms)
+        let clients = try MASProduction.clients(combinedMatrixGrant: true)
+
+        try await exercisePublishedCombinedOAuth(server: server, endpoint: endpoint, root: root.appendingPathComponent("sign-in"),
+            metadata: metadata, clients: clients, script: script, interrupted: false)
+        try await exercisePublishedCombinedOAuth(server: server, endpoint: endpoint, root: root.appendingPathComponent("cleanup"),
+            metadata: metadata, clients: clients, script: script, interrupted: true)
+        XCTAssertEqual(server.oauthTokenPosts, 3)
+        XCTAssertEqual(server.oauthWhoamiCalls, 1)
+        XCTAssertEqual(script.callCount(metadata.jwksURI), 1)
+        XCTAssertEqual(script.callCount(MASHTTP.domainMeURL), 1)
+        XCTAssertEqual(script.callCount(MASHTTP.matrixBindingURL), 1)
+        XCTAssertEqual(script.callCount(MatrixAuthenticatedDevice.whoamiURL), 1)
+    }
+
+    private func exercisePublishedCombinedOAuth(server: SecurityFixtureHomeserver, endpoint: String, root: URL,
+                                                metadata: MASMetadata, clients: MASPublicClients,
+                                                script: AuthStageTransport, interrupted: Bool) async throws {
+        let label = interrupted ? "cleanup" : "admission"
+        let device = interrupted ? "CLEANUPDEVICE" : "FIXTUREDEVICE"
+        let access = "fixture-\(label)-access", refresh = "fixture-\(label)-refresh", code = "fixture-\(label)-code"
+        let keychain = FixtureSignOutKeychain()
+        let marker = OIDCInstallationMarker(testDirectory: root)
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let exchanges = MatrixSDKExchangeStore(operations: keychain)
+        let journal = OIDCRevocationJournal(operations: keychain)
+        let custody = MatrixSDKTokenCustody(journal: journal, exchanges: exchanges, installation: installation,
+            marker: marker, clients: clients, metadata: metadata)
+        let reader = MatrixSessionReader(clients: clients, metadata: metadata, operations: keychain)
+        func makeClient() async throws -> Client {
+            try await ClientBuilder().homeserverUrl(url: endpoint)
+                .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh()
+                .autoEnableCrossSigning(autoEnableCrossSigning: false).autoEnableBackups(autoEnableBackups: false)
+                .slidingSyncVersionBuilder(versionBuilder: .native).build()
+        }
+        let client = try await makeClient()
+        let authorization = try await CombinedSDKAuthorization(deviceID: device, clientID: clients.matrix)
+            .makeAuthorization(on: client, metadata: metadata)
+        let (url, state, nonce) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
+            deviceID: device, endpoint: metadata.authorizationEndpoint)
+        let fields = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        let challenge = try XCTUnwrap(fields.first { $0.name == "code_challenge" }?.value)
+        let token = try script.combinedIDToken(nonce: nonce, code: code, bearer: access, metadata: metadata)
+        server.registerOAuthCode(code, response: .init(challenge: challenge, clientID: clients.matrix, deviceID: device,
+            access: access, refresh: refresh, idToken: token, interruptFirstPost: interrupted))
+        var callback = try XCTUnwrap(URLComponents(url: MASPublicClients.callback, resolvingAgainstBaseURL: false))
+        callback.queryItems = [.init(name: "state", value: state), .init(name: "code", value: code),
+                               .init(name: "iss", value: metadata.issuer)]
+        let callbackURL = try XCTUnwrap(callback.url)
+        XCTAssertThrowsError(try client.session())
+        XCTAssertNoThrow(try reader.requireAbsent())
+
+        if interrupted {
+            do {
+                _ = try await custody.exchangeCombined(client: client, callback: callbackURL, nonce: nonce, transport: script.transport)
+                return XCTFail("The interrupted token POST admitted a session")
+            } catch OAuthError.CustodyTokenExchangeFailed {}
+            XCTAssertEqual(server.oauthTokenPosts, 2)
+            XCTAssertThrowsError(try client.session())
+            XCTAssertNoThrow(try reader.requireAbsent())
+            XCTAssertFalse(try journal.containsSDKAttempt(custody.attemptID))
+            var exchange = try XCTUnwrap(exchanges.pending()).exchangeForRecovery()
+            XCTAssertTrue(exchange.cleanupOnly)
+            XCTAssertEqual(exchange.authorizationCode, code)
+            // Model the restart after RC3's three-minute retry window without a sleep.
+            let elapsed = UInt64(Date().timeIntervalSince1970 * 1_000) - 181_000
+            exchange.authorizationStartedAtMs = elapsed
+            exchange.lastPreparedAtMs = elapsed
+            try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
+            XCTAssertTrue(try marker.archiveForSignInAgain(id: installation.id))
+            try exchanges.finishSignOut(revocations: journal)
+            XCTAssertNil(try exchanges.pending())
+            let restarted = MatrixSDKExchangeStore(operations: keychain)
+            let restartedJournal = OIDCRevocationJournal(operations: keychain)
+            let archived = try XCTUnwrap(restarted.archived(custody.attemptID))
+            let replacement = try marker.createForExplicitSignIn(generation: UUID())
+            let cleanup = MatrixSDKTokenCustody(journal: restartedJournal, exchanges: restarted, archived: archived,
+                                               clients: clients, metadata: metadata)
+            let recovery = try await makeClient()
+            let result = try await recovery.recoverLostOauthExchange(exchange: archived.exchangeForRecovery(),
+                tokenEndpoint: metadata.tokenEndpoint.absoluteString, clientId: clients.matrix,
+                redirectUri: MASPublicClients.callback.absoluteString, custody: cleanup, journal: cleanup)
+            XCTAssertEqual(result, .stagedForCleanup)
+            XCTAssertThrowsError(try recovery.session())
+            XCTAssertNil(try restarted.archived(archived.attemptID))
+            XCTAssertTrue(try restartedJournal.hasStagedSDKGrant(attempt: archived.attemptID,
+                generation: installation.generation, clientID: clients.matrix))
+            XCTAssertFalse(try restartedJournal.hasPendingRevocations())
+            try restartedJournal.reconcileSDKGrants(excluding: restarted.archivedAttempts(),
+                                                   admittingGeneration: replacement.generation)
+            XCTAssertTrue(try restartedJournal.hasPendingRevocations())
+            script.install([metadata.revocationEndpoint: .init(status: 503)])
+            await restartedJournal.drain(using: script.transport, metadata: metadata)
+            XCTAssertEqual(script.revocationCalls, 2)
+            XCTAssertTrue(try restartedJournal.hasPendingRevocations())
+            script.install([metadata.revocationEndpoint: .init(status: 200)])
+            let retryJournal = OIDCRevocationJournal(operations: keychain)
+            await retryJournal.drain(using: script.transport, metadata: metadata)
+            XCTAssertEqual(script.revocationCalls, 4)
+            XCTAssertFalse(try retryJournal.containsSDKAttempt(archived.attemptID))
+            XCTAssertEqual(try marker.load(), replacement)
+            XCTAssertNoThrow(try reader.requireAbsent())
+            return
+        }
+
+        try script.prepareCombinedProof(clients: clients, device: device, meStatus: 200)
+        let verified = try await custody.exchangeCombined(client: client, callback: callbackURL, nonce: nonce,
+                                                          transport: script.transport)
+        let session = try client.session()
+        XCTAssertTrue(custody.matches(session))
+        XCTAssertEqual(session.accessToken, access)
+        XCTAssertEqual(session.refreshToken, refresh)
+        XCTAssertEqual(session.userId, "@me:example.org")
+        XCTAssertEqual(session.deviceId, device)
+        XCTAssertEqual(URL(string: session.homeserverUrl)?.host, "127.0.0.1")
+        XCTAssertEqual(session.slidingSyncVersion, .native)
+        XCTAssertNil(try exchanges.pending())
+        XCTAssertNoThrow(try reader.requireAbsent())
+        // Keep the app's production homeserver pin for the app custody proof.
+        // The SDK's own whoami goes to the loopback homeserver with the issued bearer.
+        let grant = MatrixSDKGrant(accessToken: session.accessToken, refreshToken: try XCTUnwrap(session.refreshToken),
+            userID: session.userId, deviceID: session.deviceId, homeserver: MatrixAuthenticatedDevice.homeserver,
+            clientID: clients.matrix)
+        let store = MatrixSessionKeychain(generation: installation.generation, clients: clients, metadata: metadata,
+            operations: keychain, refreshLockURL: root.appendingPathComponent("refresh.lock"))
+        let prepared = try await store.prepareCombinedSDKGrant(grant, verified: verified, deviceID: device,
+            passphrase: try store.reserveSDKStore(marker: marker), marker: marker, using: script.transport)
+        XCTAssertThrowsError(try reader.loadCurrent()) {
+            XCTAssertEqual($0 as? MatrixCustodyFailure, .interruptedPreparation)
+        }
+        let encryption = client.encryption()
+        await encryption.waitForE2eeInitializationTasks()
+        let curve = await encryption.curve25519Key(), ed = await encryption.ed25519Key()
+        _ = try store.commitPrepared(prepared.ticket, marker: marker, curve25519: XCTUnwrap(curve), ed25519: XCTUnwrap(ed))
+        XCTAssertEqual(try reader.loadCurrent().session.accessToken, access)
+        try journal.reconcileSDKGrants()
+        XCTAssertFalse(try journal.containsSDKAttempt(custody.attemptID))
+        XCTAssertEqual(script.revocationCalls, 0)
+    }
+    #endif
+
+    func testCombinedSDKSignInCanRetryRefusalAndReoffersAccountChoiceAfterSignOut() async throws {
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
+        let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)
+        #else
+        let server = try SecurityFixtureHomeserver()
+        #endif
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
         let sdk = try await ClientBuilder().homeserverUrl(url: endpoint)
             .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh().build()
         let sdkMetadata = MASMetadata(issuer: issuer.absoluteString,
             authorizationEndpoint: issuer.appendingPathComponent("authorize"),
             tokenEndpoint: issuer.appendingPathComponent("token"), jwksURI: issuer.appendingPathComponent("keys"),
             revocationEndpoint: issuer.appendingPathComponent("revoke"), signingAlgorithms: ["ES256"])
+        #endif
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -89,6 +272,7 @@ final class MatrixSecurityTests: XCTestCase {
         let metadata = try await MASProduction.metadata(using: script.transport)
         var states = Set<String>()
         var challenges = Set<String>()
+        var nonces = Set<String>()
         var devices = Set<String>()
         var attempts = 0
         var cancelNextAuthorization = true
@@ -122,8 +306,9 @@ final class MatrixSecurityTests: XCTestCase {
             sdkMatrixLoginPilot: true, combinedSDKGrantFixture: { request, custody in
                 XCTAssertEqual(request.clientID, productionClients.matrix)
                 XCTAssertTrue(request.ephemeral)
+                #if ATUM_MATRIX_SDK_COMBINED_OAUTH
                 let authorization = try await request.makeAuthorization(on: sdk, metadata: sdkMetadata)
-                let (url, state) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
+                let (url, state, nonce) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
                     deviceID: request.deviceID, endpoint: sdkMetadata.authorizationEndpoint)
                 await sdk.abortOauthAuth(authorizationData: authorization)
                 let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
@@ -133,9 +318,15 @@ final class MatrixSecurityTests: XCTestCase {
                 XCTAssertEqual(fields["scope"],
                     "openid urn:matrix:client:api:* urn:matrix:client:device:\(request.deviceID) urn:atum:account")
                 XCTAssertEqual(fields["code_challenge_method"], "S256")
+                XCTAssertTrue(challenges.insert(try XCTUnwrap(fields["code_challenge"])).inserted)
+                #else
+                let flow = try OIDCFlows().begin(.domain, clients: productionClients, metadata: metadata)
+                let state = flow.state, nonce = flow.nonce
+                XCTAssertTrue(challenges.insert(OIDCFlows.challenge(flow.verifier)).inserted)
+                #endif
                 XCTAssertTrue(states.insert(state).inserted)
                 XCTAssertTrue(devices.insert(request.deviceID).inserted)
-                XCTAssertTrue(challenges.insert(try XCTUnwrap(fields["code_challenge"])).inserted)
+                XCTAssertTrue(nonces.insert(nonce).inserted)
 
                 if cancelNextAuthorization {
                     cancelNextAuthorization = false
@@ -150,8 +341,11 @@ final class MatrixSecurityTests: XCTestCase {
                 try await custody.write(attemptId: pending.attemptId, exchange: pending)
                 try await custody.stage(attemptId: pending.attemptId, accessToken: access, refreshToken: refresh)
                 try await custody.write(attemptId: pending.attemptId, exchange: nil)
-                return MatrixSDKGrant(accessToken: access, refreshToken: refresh, userID: "@me:example.org",
+                let verified = try await script.verifyCombinedIdentity(nonce: nonce, code: pending.authorizationCode,
+                                                                      bearer: access, metadata: metadata)
+                let grant = MatrixSDKGrant(accessToken: access, refreshToken: refresh, userID: "@me:example.org",
                     deviceID: request.deviceID, homeserver: MatrixAuthenticatedDevice.homeserver, clientID: request.clientID)
+                return (grant, verified)
             }, sdkMatrixExchanges: exchanges)
         let reader = fixture.reader(productionClients, metadata)
         await model.bootstrap()
@@ -359,14 +553,14 @@ final class MatrixSecurityTests: XCTestCase {
         return (model, marker, script, metadata)
     }
 
-    private func exerciseSDKOAuthCallback(mismatchedEndpoint: Bool) async throws {
+    private func exerciseSDKOAuthCallback(mismatchedEndpoint: Bool, combined: Bool = false) async throws {
         let issuer = try XCTUnwrap(URL(string: "https://127.0.0.1/"))
         let server = try SecurityFixtureHomeserver(oauthIssuer: issuer)
         defer { server.stop() }
         let endpoint = try await server.start()
         let client = try await ClientBuilder().homeserverUrl(url: endpoint)
             .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh().build()
-        let (clients, _) = try custodyConfiguration()
+        let clients = try MASProduction.clients(combinedMatrixGrant: combined)
         let callback = MASPublicClients.callback
         let metadata = MASMetadata(issuer: issuer.absoluteString, authorizationEndpoint: issuer.appendingPathComponent("authorize"),
             tokenEndpoint: issuer.appendingPathComponent(mismatchedEndpoint ? "different-token" : "token"),
@@ -375,8 +569,20 @@ final class MatrixSecurityTests: XCTestCase {
         let config = OAuthConfiguration(clientName: "Atum", redirectUri: callback.absoluteString,
             clientUri: issuer.absoluteString, logoUri: nil, tosUri: nil, policyUri: nil,
             staticRegistrations: [issuer.absoluteString: clients.matrix])
-        let authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
-                                                         deviceId: "FIXTUREDEVICE", additionalScopes: ["openid"])
+        let device = "FIXTUREDEVICE"
+        let authorization: OAuthAuthorizationData
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        if combined {
+            authorization = try await CombinedSDKAuthorization(deviceID: device, clientID: clients.matrix)
+                .makeAuthorization(on: client, metadata: metadata)
+        } else {
+            authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
+                                                         deviceId: device, additionalScopes: ["openid"])
+        }
+        #else
+        authorization = try await client.urlForOauth(oauthConfiguration: config, prompt: nil, loginHint: nil,
+                                                     deviceId: device, additionalScopes: ["openid"])
+        #endif
         let authorizationURL = try XCTUnwrap(URLComponents(string: authorization.loginUrl()))
         let state = try XCTUnwrap(authorizationURL.queryItems?.first { $0.name == "state" }?.value)
         var response = try XCTUnwrap(URLComponents(url: callback, resolvingAgainstBaseURL: false))
@@ -385,12 +591,29 @@ final class MatrixSecurityTests: XCTestCase {
         let keychain = FixtureSignOutKeychain(failedAddService: mismatchedEndpoint ? nil : MatrixSDKExchangeStore.service)
         let custody = try makeSDKTokenCustody(keychain: keychain, configuration: (clients, metadata))
         let beforeCallback = server.requestCount
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        let script = combined ? try AuthStageTransport() : nil
+        script?.setOnline(true)
+        #endif
         do {
+            #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+            if let script {
+                let nonce = try XCTUnwrap(authorizationURL.queryItems?.first { $0.name == "nonce" }?.value)
+                _ = try await custody.exchangeCombined(client: client, callback: callbackURL, nonce: nonce,
+                                                        transport: script.transport)
+            } else {
+                try await custody.exchange(client: client, callback: callbackURL)
+            }
+            #else
             try await custody.exchange(client: client, callback: callbackURL)
+            #endif
             XCTFail("SDK accepted an exchange with a failed precondition")
         } catch let error as OAuthError {
             XCTAssertEqual(error, mismatchedEndpoint ? .EndpointMismatch : .CustodyFailed)
         }
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        if let script { XCTAssertEqual(script.callCount(metadata.jwksURI), 0) }
+        #endif
         XCTAssertEqual(server.requestCount - beforeCallback, 0)
         XCTAssertThrowsError(try client.session())
         XCTAssertTrue(keychain.isEmpty)
@@ -406,18 +629,71 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertEqual(stored[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
         XCTAssertEqual(stored[kSecAttrSynchronizable as String] as? Bool, false)
         let restarted = MatrixSDKExchangeStore(operations: keychain)
-        XCTAssertEqual(try restarted.pending()?.exchange, exchange)
+        XCTAssertEqual(try restarted.pending()?.exchangeForRecovery(), exchange)
         exchange.lastPreparedAtMs += 1
         try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
-        XCTAssertEqual(try restarted.pending()?.exchange, exchange)
+        XCTAssertEqual(try restarted.pending()?.exchangeForRecovery(), exchange)
         let data = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first?[kSecValueData as String] as? Data)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "cleanupOnly")
         object["futureMetadata"] = ["version": 2]
         let update = try JSONSerialization.data(withJSONObject: object)
         XCTAssertEqual(keychain.update(stored, attributes: [kSecValueData as String: update]), errSecSuccess)
-        XCTAssertEqual(try restarted.pending()?.exchange, exchange)
+        XCTAssertEqual(try restarted.pending()?.exchangeForRecovery(), exchange)
         try await custody.write(attemptId: exchange.attemptId, exchange: nil)
         XCTAssertNil(try restarted.pending())
+    }
+
+    func testSDKExchangeJournalKeepsOldCombinedRecordsCleanupOnly() async throws {
+        let keychain = FixtureSignOutKeychain()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = OIDCInstallationMarker(testDirectory: root)
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let exchanges = MatrixSDKExchangeStore(operations: keychain)
+        let pending = MatrixSDKExchangeStore.Pending(installation: installation, attemptID: UUID(),
+            authorizationCode: "fixture-code", pkceVerifier: String(repeating: "v", count: 43),
+            redirectURI: MASPublicClients.callback.absoluteString, clientID: MASProduction.combinedMatrixClientID,
+            tokenEndpoint: "https://auth.atumplatform.com/token", deviceID: "FIXTUREDEVICE",
+            authorizationStartedAtMs: 1, lastPreparedAtMs: 2, cleanupOnly: true)
+        try exchanges.save(pending, installation: installation)
+        let record = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first)
+        let data = try XCTUnwrap(record[kSecValueData as String] as? Data)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object.removeValue(forKey: "cleanupOnly") as? Bool, true)
+        let legacy = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertEqual(keychain.update(record, attributes: [kSecValueData as String: legacy]), errSecSuccess)
+        let recovered = try XCTUnwrap(MatrixSDKExchangeStore(operations: keychain).pending())
+        XCTAssertTrue(recovered.requiresCleanupOnly)
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        let replay = try recovered.exchangeForRecovery()
+        XCTAssertTrue(replay.cleanupOnly)
+        let script = try AuthStageTransport()
+        script.setOnline(true)
+        let clients = try MASProduction.clients(combinedMatrixGrant: true)
+        let metadata = try await MASProduction.metadata(using: script.transport)
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let endpoint = try await server.start()
+        let client = try await ClientBuilder().homeserverUrl(url: endpoint)
+            .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh().build()
+        let journal = OIDCRevocationJournal(operations: keychain)
+        let custody = MatrixSDKTokenCustody(journal: journal, exchanges: exchanges, installation: installation,
+            marker: marker, clients: clients, metadata: metadata, attemptID: pending.attemptID)
+        let beforeReplay = server.requestCount
+        let expired = try await client.recoverLostOauthExchange(exchange: replay,
+            tokenEndpoint: metadata.tokenEndpoint.absoluteString, clientId: clients.matrix,
+            redirectUri: MASPublicClients.callback.absoluteString, custody: custody, journal: custody)
+        XCTAssertEqual(expired, .unresolved)
+        XCTAssertEqual(server.requestCount, beforeReplay)
+        XCTAssertFalse(try journal.containsSDKAttempt(pending.attemptID))
+        XCTAssertThrowsError(try client.session())
+        #else
+        XCTAssertThrowsError(try recovered.exchangeForRecovery()) {
+            XCTAssertEqual($0 as? OAuthError, .CustodyFailed)
+        }
+        #endif
+        XCTAssertEqual(try exchanges.pending()?.attemptID, pending.attemptID)
     }
 
     func testSDKExchangeJournalFailsClosedOnReadbackAndStaleAttempt() async throws {
@@ -441,19 +717,36 @@ final class MatrixSecurityTests: XCTestCase {
                                  clientID: String? = nil) throws -> OAuthPendingExchange {
         let (clients, configuration) = try custodyConfiguration()
         let now = UInt64(Date().timeIntervalSince1970 * 1_000)
-        return OAuthPendingExchange(attemptId: attempt.uuidString, authorizationCode: "fixture-code",
+        let exchange = OAuthPendingExchange(attemptId: attempt.uuidString, authorizationCode: "fixture-code",
             pkceVerifier: String(repeating: "v", count: 43), redirectUri: MASPublicClients.callback.absoluteString,
             clientId: clientID ?? clients.matrix, tokenEndpoint: (metadata ?? configuration).tokenEndpoint.absoluteString,
             deviceId: "FIXTUREDEVICE", authorizationStartedAtMs: now - 1_000, lastPreparedAtMs: now)
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        var pending = exchange
+        pending.cleanupOnly = pending.clientId == MASProduction.combinedMatrixClientID
+        return pending
+        #else
+        return exchange
+        #endif
     }
 
     private enum SDKExchangeLaunchCase: CaseIterable {
-        case deferred, unresolved, ambiguousInvalidGrant, recoveredPair, replayServerError, alreadyStaged, corrupt
+        case deferred, unresolved, ambiguousInvalidGrant, recoveredPair, replayServerError, alreadyStaged, corrupt, combinedExchange
+        case combinedUnresolved, combinedArchiveInterrupted, combinedAlreadyStaged
+
+        var combined: Bool {
+            self == .combinedExchange || self == .combinedUnresolved || self == .combinedArchiveInterrupted
+                || self == .combinedAlreadyStaged
+        }
     }
 
     func testSDKExchangeLaunchRecoveryRetryAndSignOut() async throws {
         for scenario in SDKExchangeLaunchCase.allCases {
-            try await exerciseSDKExchangeLaunch(scenario)
+            do {
+                try await exerciseSDKExchangeLaunch(scenario)
+            } catch {
+                XCTFail("\(scenario): unexpected \(type(of: error)) during exchange recovery or sign-out")
+            }
         }
     }
 
@@ -470,17 +763,25 @@ final class MatrixSecurityTests: XCTestCase {
         let archive = StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock)
         let script = try AuthStageTransport()
         script.setOnline(true)
-        let clients = try MASProduction.clients()
+        let clients = try MASProduction.clients(combinedMatrixGrant: scenario.combined)
         let metadata = try await MASProduction.metadata(using: script.transport)
         let custody = MatrixSDKTokenCustody(journal: journal, exchanges: exchanges, installation: installation,
             marker: marker, clients: clients, metadata: metadata)
         let exchange = try pendingExchange(attempt: custody.attemptID, metadata: metadata, clientID: clients.matrix)
         try await custody.write(attemptId: exchange.attemptId, exchange: exchange)
-        if scenario == .alreadyStaged {
+        if scenario == .alreadyStaged || scenario == .combinedAlreadyStaged {
             try await custody.stage(attemptId: exchange.attemptId, accessToken: "fixture-access", refreshToken: "fixture-refresh")
         } else if scenario == .corrupt {
             let record = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first)
             XCTAssertEqual(keychain.update(record, attributes: [kSecValueData as String: Data([0])]), errSecSuccess)
+        } else if scenario == .combinedExchange || scenario == .combinedUnresolved {
+            let record = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.service).first)
+            let data = try XCTUnwrap(record[kSecValueData as String] as? Data)
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            // Older combined records lacked the flag or stored it as false.
+            object["cleanupOnly"] = scenario == .combinedUnresolved ? false : nil
+            let legacyData = try JSONSerialization.data(withJSONObject: object)
+            XCTAssertEqual(keychain.update(record, attributes: [kSecValueData as String: legacyData]), errSecSuccess)
         }
 
         var replayTimes: [UInt64] = []
@@ -504,7 +805,7 @@ final class MatrixSecurityTests: XCTestCase {
             sdkMatrixLoginFixture: scenario == .deferred ? nil : freshAttempt,
             sdkMatrixExchanges: MatrixSDKExchangeStore(operations: keychain),
             sdkMatrixRecoveryFixture: { pending, recoveryCustody in
-                var replay = pending.exchange
+                var replay = try pending.exchangeForRecovery()
                 XCTAssertEqual(replay.attemptId, exchange.attemptId)
                 XCTAssertTrue(pending.belongs(to: installation))
                 replayTimes.append(replay.lastPreparedAtMs)
@@ -518,13 +819,29 @@ final class MatrixSecurityTests: XCTestCase {
                     try await recoveryCustody.stage(attemptId: replay.attemptId, accessToken: "fixture-access", refreshToken: "fixture-refresh")
                     try await recoveryCustody.write(attemptId: replay.attemptId, exchange: nil)
                     return .signedIn
+                case .combinedExchange:
+                    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+                    XCTAssertTrue(replay.cleanupOnly)
+                    try await recoveryCustody.stage(attemptId: replay.attemptId, accessToken: "fixture-access", refreshToken: "fixture-refresh")
+                    try await recoveryCustody.write(attemptId: replay.attemptId, exchange: nil)
+                    return .stagedForCleanup
+                    #else
+                    XCTFail("RC2 cannot replay a cleanup-only exchange")
+                    throw OAuthError.CustodyFailed
+                    #endif
+                case .combinedUnresolved, .combinedArchiveInterrupted:
+                    do {
+                        try await recoveryCustody.write(attemptId: replay.attemptId, exchange: nil)
+                        XCTFail("A combined exchange must have a staged pair before clearing")
+                    } catch OAuthError.CustodyFailed {}
+                    return .unresolved
                 case .replayServerError:
                     // An HTTP 500 reaches Swift as this closed SDK error,
                     // after the replay has updated the durable timestamp.
                     replay.lastPreparedAtMs += 1
                     try await recoveryCustody.write(attemptId: replay.attemptId, exchange: replay)
                     throw OAuthError.CustodyTokenExchangeFailed
-                case .alreadyStaged, .corrupt:
+                case .alreadyStaged, .combinedAlreadyStaged, .corrupt:
                     XCTFail("Known or unreadable custody must not be replayed")
                     throw OAuthError.CustodyFailed
                 }
@@ -532,7 +849,7 @@ final class MatrixSecurityTests: XCTestCase {
         await model.bootstrap()
         XCTAssertEqual(freshAttempts, 0)
         switch scenario {
-        case .alreadyStaged:
+        case .alreadyStaged, .combinedAlreadyStaged:
             XCTAssertEqual(model.stage, .recoveryRequired)
             XCTAssertNil(try exchanges.pending())
             XCTAssertTrue(try journal.containsSDKAttempt(custody.attemptID))
@@ -545,6 +862,23 @@ final class MatrixSecurityTests: XCTestCase {
             XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs])
             await model.retryFromStatus()
             XCTAssertEqual(freshAttempts, 1)
+        case .combinedExchange, .combinedUnresolved, .combinedArchiveInterrupted:
+            XCTAssertEqual(model.stage, .unavailable)
+            #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+            if scenario == .combinedExchange {
+                XCTAssertNil(try exchanges.pending())
+                XCTAssertTrue(try journal.containsSDKAttempt(custody.attemptID))
+            } else {
+                XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
+                XCTAssertFalse(try journal.containsSDKAttempt(custody.attemptID))
+            }
+            XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs])
+            #else
+            XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
+            XCTAssertTrue(replayTimes.isEmpty)
+            XCTAssertFalse(try journal.containsSDKAttempt(custody.attemptID))
+            #endif
+            XCTAssertNoThrow(try fixture.reader(clients, metadata).requireAbsent())
         case .deferred, .unresolved, .replayServerError:
             XCTAssertEqual(model.stage, .unavailable)
             XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
@@ -553,12 +887,79 @@ final class MatrixSecurityTests: XCTestCase {
             XCTAssertEqual(replayTimes, [exchange.lastPreparedAtMs, rearmed])
             XCTAssertEqual(freshAttempts, 0)
         }
+        if scenario == .combinedArchiveInterrupted {
+            keychain.failArchiveService = MatrixSDKExchangeStore.service
+            guard case .failed = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
+                return XCTFail("Sign-out completed after the exchange archive update failed")
+            }
+            XCTAssertNil(try marker.load())
+            XCTAssertEqual(try exchanges.pending()?.attemptID, custody.attemptID)
+            XCTAssertTrue(try exchanges.archivedAttempts().isEmpty)
+            keychain.failArchiveService = nil
+            await model.retryBootstrap()
+            XCTAssertEqual(model.stage, .unavailable)
+        }
         guard case .signedOut = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
             return XCTFail("Sign out could not escape \(scenario)")
         }
         XCTAssertEqual(model.stage, .signedOut(nil))
         XCTAssertNil(try exchanges.pending())
         XCTAssertNil(try marker.load())
+        let restarted = MatrixSDKExchangeStore(operations: keychain)
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        let shouldArchive = scenario == .combinedUnresolved || scenario == .combinedArchiveInterrupted
+        #else
+        let shouldArchive = scenario.combined && scenario != .combinedAlreadyStaged
+        #endif
+        XCTAssertEqual(try restarted.archivedAttempts(), shouldArchive ? [custody.attemptID] : [])
+        guard shouldArchive else { return }
+        let archived = try XCTUnwrap(restarted.archived(custody.attemptID))
+        XCTAssertTrue(archived.belongs(to: installation))
+        XCTAssertTrue(archived.requiresCleanupOnly)
+        let archiveItem = try XCTUnwrap(keychain.values(service: MatrixSDKExchangeStore.archiveService).first)
+        XCTAssertEqual(archiveItem[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+
+        let replacement = try marker.createForExplicitSignIn(generation: UUID())
+        let replacementClients = try MASProduction.clients()
+        let next = MatrixSDKTokenCustody(journal: journal, exchanges: restarted, installation: replacement,
+                                         marker: marker, clients: replacementClients, metadata: metadata)
+        let nextExchange = try pendingExchange(attempt: next.attemptID, metadata: metadata,
+                                               clientID: replacementClients.matrix)
+        try await next.write(attemptId: nextExchange.attemptId, exchange: nextExchange)
+        let cleanup = MatrixSDKTokenCustody(journal: journal, exchanges: restarted, archived: archived,
+                                            clients: clients, metadata: metadata)
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        var replay = try archived.exchangeForRecovery()
+        XCTAssertTrue(replay.cleanupOnly)
+        replay.lastPreparedAtMs += 1
+        try await cleanup.write(attemptId: replay.attemptId, exchange: replay)
+        XCTAssertEqual(try restarted.archived(archived.attemptID)?.lastPreparedAtMs, replay.lastPreparedAtMs)
+        #endif
+        do {
+            try await cleanup.write(attemptId: exchange.attemptId, exchange: nil)
+            XCTFail("An ambiguous replay cleared the archived exchange")
+        } catch OAuthError.CustodyFailed {}
+        try await cleanup.stage(attemptId: exchange.attemptId, accessToken: "archived-access", refreshToken: "archived-refresh")
+        XCTAssertTrue(try journal.hasStagedSDKGrant(attempt: archived.attemptID,
+                                                    generation: installation.generation, clientID: clients.matrix))
+        try await next.stage(attemptId: nextExchange.attemptId, accessToken: "replacement-access", refreshToken: "replacement-refresh")
+        try model.reconcileSDKRevocations()
+        XCTAssertFalse(try journal.hasPendingRevocations())
+        // A restart between the pair write and the SDK's nil callback can
+        // complete the same handoff without spending the code again.
+        if scenario == .combinedArchiveInterrupted {
+            XCTAssertTrue(try MatrixSDKExchangeStore(operations: keychain).clearArchivedIfStaged(archived, journal: journal))
+        } else {
+            try await cleanup.write(attemptId: exchange.attemptId, exchange: nil)
+        }
+        try model.reconcileSDKRevocations()
+        XCTAssertTrue(try journal.hasStagedSDKGrant(attempt: next.attemptID, generation: replacement.generation,
+                                                   clientID: nextExchange.clientId))
+        XCTAssertTrue(try journal.hasPendingRevocations())
+        XCTAssertNil(try restarted.archived(custody.attemptID))
+        XCTAssertEqual(try restarted.pending()?.attemptID, next.attemptID)
+        XCTAssertEqual(try marker.load(), replacement)
+        XCTAssertNoThrow(try fixture.reader(clients, metadata).requireAbsent())
     }
 
     private func makeSDKTokenCustody(keychain: FixtureSignOutKeychain,
@@ -1946,6 +2347,34 @@ private final class AuthStageTransport {
         ])
     }
 
+    func verifyCombinedIdentity(nonce: String, code: String, bearer: String,
+                                metadata: MASMetadata) async throws -> VerifiedCombinedSDKIdentity {
+        let token = try combinedIDToken(nonce: nonce, code: code, bearer: bearer, metadata: metadata)
+        return try await transport.verifyCombinedSDKIdentity(token, expectedNonce: nonce,
+            authorizationCode: code, accessToken: bearer, metadata: metadata)
+    }
+
+    func combinedIDToken(nonce: String, code: String, bearer: String, metadata: MASMetadata) throws -> String {
+        func hash(_ value: String) -> String {
+            Data(SHA256.hash(data: Data(value.utf8))).prefix(16).base64URL
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        let header = try JSONSerialization.data(withJSONObject: ["alg": "ES256", "kid": "fixture"]).base64URL
+        let claims = try JSONSerialization.data(withJSONObject: [
+            "iss": issuer, "sub": "fixture", "aud": MASProduction.combinedMatrixClientID, "nonce": nonce,
+            "iat": now - 1, "exp": now + 300, "at_hash": hash(bearer), "c_hash": hash(code)
+        ]).base64URL
+        let input = header + "." + claims
+        let token = input + "." + (try key.signature(for: Data(input.utf8))).rawRepresentation.base64URL
+        let xy = key.publicKey.x963Representation
+        let keys = try JSONSerialization.data(withJSONObject: ["keys": [[
+            "kty": "EC", "kid": "fixture", "crv": "P-256",
+            "x": xy.subdata(in: 1..<33).base64URL, "y": xy.subdata(in: 33..<65).base64URL
+        ]]])
+        install([metadata.jwksURI: .init(body: keys)])
+        return token
+    }
+
     func resumeDomainRead() throws {
         let refresh = try JSONSerialization.data(withJSONObject: [
             "token_type": "Bearer", "expires_in": 120,
@@ -2142,8 +2571,14 @@ private final class NativeSAS: SessionVerificationControllerProtocol, @unchecked
 /// are ephemeral test keys generated by the selected simulator binary.
 private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private enum Failure: Error { case unreachable }
+    struct OAuthCode {
+        let challenge, clientID, deviceID, access, refresh, idToken: String
+        var interruptFirstPost: Bool
+    }
+
     private let listener: NWListener
     private let oauthIssuer: URL?
+    private let usesTLS: Bool
     private var requireSigningApproval: Bool
     private let queue = DispatchQueue(label: "MatrixSecurityTests.fixture")
     private var accountData: [String: [String: Any]] = [:]
@@ -2158,11 +2593,23 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private var initialAbsence = false
     private var deniesBackupChecks = false
     private var receivedRequests = 0
+    private var tokenPosts = 0
+    private var whoamiCalls = 0
+    private var oauthCodes: [String: OAuthCode] = [:]
+    private var oauthDevices: [String: String] = [:]
 
-    init(requireSigningApproval: Bool = false, oauthIssuer: URL? = nil) throws {
+    init(requireSigningApproval: Bool = false, oauthIssuer: URL? = nil, tlsIdentity: sec_identity_t? = nil) throws {
         self.requireSigningApproval = requireSigningApproval
         self.oauthIssuer = oauthIssuer
-        let config = NWParameters.tcp
+        usesTLS = tlsIdentity != nil
+        let config: NWParameters
+        if let tlsIdentity {
+            let tls = NWProtocolTLS.Options()
+            sec_protocol_options_set_local_identity(tls.securityProtocolOptions, tlsIdentity)
+            config = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        } else {
+            config = .tcp
+        }
         config.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: config)
     }
@@ -2177,6 +2624,12 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     var plainMessages: [String] { queue.sync { messages } }
     var backupChecksBeforeFirstWrite: Int { queue.sync { backupCheckCount } }
     var requestCount: Int { queue.sync { receivedRequests } }
+    var oauthTokenPosts: Int { queue.sync { tokenPosts } }
+    var oauthWhoamiCalls: Int { queue.sync { whoamiCalls } }
+
+    func registerOAuthCode(_ code: String, response: OAuthCode) {
+        queue.sync { oauthCodes[code] = response }
+    }
 
     func seedExistingBackup(absentFirst: Bool) {
         queue.sync {
@@ -2211,8 +2664,8 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
                 switch state {
                 case .ready:
                     listener.stateUpdateHandler = nil
-                    if let port = listener.port {
-                        continuation.resume(returning: "http://127.0.0.1:\(port.rawValue)")
+                    if let endpoint {
+                        continuation.resume(returning: endpoint)
                     } else {
                         continuation.resume(throwing: Failure.unreachable)
                     }
@@ -2228,6 +2681,10 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     }
 
     func stop() { listener.cancel() }
+
+    private var endpoint: String? {
+        listener.port.map { "\(usesTLS ? "https" : "http")://127.0.0.1:\($0.rawValue)" }
+    }
 
     private func receive(_ connection: NWConnection, buffer: Data = Data()) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, complete, error in
@@ -2252,14 +2709,53 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
         let body = message[separator.upperBound...]
         guard body.count >= length else { return false }
         let path = String(request[1]).split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
-        let payload = (try? JSONSerialization.jsonObject(with: Data(body.prefix(length)))) as? [String: Any] ?? [:]
+        let data = Data(body.prefix(length))
+        let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         receivedRequests += 1
-        let (status, response) = reply(method: String(request[0]), path: path, payload: payload)
+        let (status, response) = if usesTLS && request[0] == "POST" && path == "/token" {
+            oauthTokenReply(data)
+        } else if usesTLS && request[0] == "GET" && path.hasSuffix("/account/whoami") {
+            oauthWhoamiReply(header)
+        } else {
+            reply(method: String(request[0]), path: path, payload: payload)
+        }
         let responseData = (try? JSONSerialization.data(withJSONObject: response)) ?? Data("{}".utf8)
         let headers = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(responseData.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(headers.utf8) + responseData,
                         completion: .contentProcessed { _ in connection.cancel() })
         return true
+    }
+
+    private func oauthTokenReply(_ data: Data) -> (String, [String: Any]) {
+        tokenPosts += 1
+        let form = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "+", with: "%20")
+        let fields = URLComponents(string: "?" + form)?.queryItems ?? []
+        func field(_ name: String) -> String? { fields.first { $0.name == name }?.value }
+        guard field("grant_type") == "authorization_code", field("redirect_uri") == MASPublicClients.callback.absoluteString,
+              let code = field("code"), var grant = oauthCodes[code], field("client_id") == grant.clientID,
+              let verifier = field("code_verifier"),
+              Data(SHA256.hash(data: Data(verifier.utf8))).base64URL == grant.challenge else {
+            return ("400 Bad Request", ["error": "invalid_grant"])
+        }
+        if grant.interruptFirstPost {
+            grant.interruptFirstPost = false
+            oauthCodes[code] = grant
+            return ("503 Service Unavailable", [:])
+        }
+        oauthCodes.removeValue(forKey: code)
+        oauthDevices[grant.access] = grant.deviceID
+        return ("200 OK", ["token_type": "Bearer", "access_token": grant.access, "refresh_token": grant.refresh,
+                           "expires_in": 300, "id_token": grant.idToken])
+    }
+
+    private func oauthWhoamiReply(_ headers: String) -> (String, [String: Any]) {
+        whoamiCalls += 1
+        let prefix = "authorization: bearer "
+        guard let header = headers.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix(prefix) }),
+              let device = oauthDevices[String(header.dropFirst(prefix.count))] else {
+            return ("401 Unauthorized", ["errcode": "M_UNKNOWN_TOKEN", "error": "Expected the issued fixture bearer"])
+        }
+        return ("200 OK", ["user_id": "@me:example.org", "device_id": device])
     }
 
     private func reply(method: String, path: String, payload: [String: Any]) -> (String, [String: Any]) {
@@ -2271,9 +2767,10 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
             return (ok, ["versions": [oauthIssuer == nil ? "v1.17" : "v1.19"], "unstable_features": [:]])
         }
         if path.hasSuffix("/auth_metadata"), let oauthIssuer {
+            guard let authorizationOrigin = usesTLS ? endpoint.flatMap(URL.init(string:)) : oauthIssuer else { return notFound }
             return (ok, ["issuer": oauthIssuer.absoluteString,
-                "authorization_endpoint": oauthIssuer.appendingPathComponent("authorize").absoluteString,
-                "token_endpoint": oauthIssuer.appendingPathComponent("token").absoluteString,
+                "authorization_endpoint": authorizationOrigin.appendingPathComponent("authorize").absoluteString,
+                "token_endpoint": authorizationOrigin.appendingPathComponent("token").absoluteString,
                 "revocation_endpoint": oauthIssuer.appendingPathComponent("revoke").absoluteString,
                 "response_types_supported": ["code"], "response_modes_supported": ["query", "fragment"],
                 "grant_types_supported": ["authorization_code", "refresh_token"],

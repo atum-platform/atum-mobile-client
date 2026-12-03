@@ -1051,39 +1051,58 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertFalse(coveredRow.exists && coveredRow.isHittable,
                        "the covered roster row should be unreachable during search")
         try auditIgnoringScrollEdges(app) { issue in
-            self.verifyRosterMetadataContrast(issue, in: row, app: app)
+            self.verifyRosterSearchContrast(issue, in: row, app: app)
         }
     }
 
     /// Xcode 27 sometimes judges the search row's AX5 time and unread count
     /// as one vision node (hosted runs 46967397133 and 46921611504). The
     /// timestamp is on the row ground and the count is on the pill fill.
-    /// Xcode can label the node with the covered roster's preview, so match
-    /// the frame to the visible search row and measure both pairs there.
-    /// Unrecognized crops and either ratio below 4.5:1 leave the finding in place.
+    /// Xcode can label the node with the covered roster's preview and report
+    /// a text rectangle inset from the native row. Its top must land within
+    /// the visible row's lower half. Measure both pairs in the reported crop.
     @MainActor
-    private func verifyRosterMetadataContrast(
+    private func verifyRosterSearchContrast(
         _ issue: XCUIAccessibilityAuditIssue, in row: XCUIElement, app: XCUIApplication
     ) -> Bool {
         guard issue.compactDescription.contains("SwiftUI.AccessibilityNode")
                 || issue.detailedDescription.contains("SwiftUI.AccessibilityNode"),
-              let frame = issue.element?.frame, row.exists else { return false }
+              let target = issue.element, row.exists else { return false }
+        let frame = target.frame
         let rowFrame = row.frame
+        let isRowMetadata = frame.minY >= rowFrame.midY && frame.minY < rowFrame.maxY
+            && frame.midX >= rowFrame.minX && frame.midX <= rowFrame.maxX
+        // The contrast-only retry can also label the Assistants tab's text
+        // with Luna's unread count. Check the text that is actually drawn there.
+        let assistants = element(app, "home.search.tab.assistants")
+        let isCoveredBadge = target.label == "2" && assistants.exists
+            && assistants.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
         let appFrame = app.frame
-        guard !frame.isEmpty,
-              frame.minY >= rowFrame.maxY - rowFrame.height / 3, frame.minY < rowFrame.maxY,
-              abs(frame.minX - rowFrame.minX) <= 2, appFrame.contains(frame),
+        guard isRowMetadata || isCoveredBadge, !frame.isEmpty, appFrame.contains(frame),
               let image = app.screenshot().image.cgImage else { return false }
         let scale = CGFloat(image.width) / appFrame.width
         let box = CGRect(x: (frame.minX - appFrame.minX) * scale,
                          y: (frame.minY - appFrame.minY) * scale,
                          width: frame.width * scale, height: frame.height * scale).integral
-        guard let crop = image.cropping(to: box),
-              let ratios = Self.rosterMetadataContrast(in: crop, scale: scale),
+        guard let crop = image.cropping(to: box) else { return false }
+        if isCoveredBadge {
+            guard let contrast = Self.searchTabTextContrast(in: crop), contrast >= 4.5 else { return false }
+            record("audit.contrast.homeSearchAssistantsTab", String(format: "%.2f:1", contrast))
+            return true
+        }
+        guard let ratios = Self.rosterMetadataContrast(in: crop, scale: scale),
               ratios.time >= 4.5, ratios.badge >= 4.5 else { return false }
         record("audit.contrast.homeSearchRosterMetadata",
                String(format: "time %.2f:1, unread count %.2f:1", ratios.time, ratios.badge))
         return true
+    }
+
+    private static func searchTabTextContrast(in crop: CGImage) -> Double? {
+        var counts: [UInt32: Int] = [:]
+        for pixel in sRGBPixels(in: crop) { counts[pixel, default: 0] += 1 }
+        let colors = counts.sorted { $0.value > $1.value }
+        guard colors.count >= 2, colors[1].value >= 3 else { return nil }
+        return contrastRatio(relativeLuminance(colors[0].key), relativeLuminance(colors[1].key))
     }
 
     /// A horizontal slice through this fixture has time glyphs, a gap, a

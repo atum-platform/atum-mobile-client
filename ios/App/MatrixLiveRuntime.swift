@@ -19,26 +19,46 @@ struct CombinedSDKAuthorization {
     let clientID: String
     let ephemeral = true
 
+    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
     func makeAuthorization(on client: Client, metadata: MASMetadata) async throws -> OAuthAuthorizationData {
         let homeserver = client.homeserver()
         let config = OAuthConfiguration(clientName: "Atum", redirectUri: MASPublicClients.callback.absoluteString,
             clientUri: homeserver, logoUri: nil, tosUri: nil, policyUri: nil,
             staticRegistrations: [homeserver: clientID, metadata.issuer: clientID])
-        // rc2 supplies the Matrix API and device scopes. It does not add openid.
-        return try await client.urlForOauth(oauthConfiguration: config,
-            prompt: .unknown(value: MASProduction.combinedAccountPrompt), loginHint: nil,
-            deviceId: deviceID, additionalScopes: ["openid", MASProduction.combinedAccountScope])
+        return try await client.urlForCombinedOauth(oauthConfiguration: config, deviceId: deviceID)
+    }
+    #endif
+}
+
+extension MatrixSDKExchangeStore.Pending {
+    func exchangeForRecovery() throws -> OAuthPendingExchange {
+        let exchange = OAuthPendingExchange(attemptId: attemptID.uuidString, authorizationCode: authorizationCode,
+            pkceVerifier: pkceVerifier, redirectUri: redirectURI, clientId: clientID,
+            tokenEndpoint: tokenEndpoint, deviceId: deviceID, authorizationStartedAtMs: authorizationStartedAtMs,
+            lastPreparedAtMs: lastPreparedAtMs)
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+        var recovered = exchange
+        recovered.cleanupOnly = requiresCleanupOnly
+        return recovered
+        #else
+        guard !requiresCleanupOnly else { throw OAuthError.CustodyFailed }
+        return exchange
+        #endif
     }
 }
 
 /// UniFFI may call from any executor. Serialize the durable write and
 /// installation check with the app's other Keychain custody operations.
 @MainActor final class MatrixSDKTokenCustody: OAuthIssuedTokenCustody, OAuthExchangeJournal {
+    private enum Owner {
+        case active(OIDCInstallation, OIDCInstallationMarker)
+        case archived(MatrixSDKExchangeStore.Pending)
+    }
+
     let attemptID: UUID
     private let journal: OIDCRevocationJournal
     private let exchanges: MatrixSDKExchangeStore
-    private let installation: OIDCInstallation
-    private let marker: OIDCInstallationMarker
+    private let owner: Owner
     private let clients: MASPublicClients
     private let metadata: MASMetadata
     private var issuedPair: (access: String, refresh: String?)?
@@ -48,8 +68,17 @@ struct CombinedSDKAuthorization {
         self.attemptID = attemptID
         self.journal = journal
         self.exchanges = exchanges
-        self.installation = installation
-        self.marker = marker
+        owner = .active(installation, marker)
+        self.clients = clients
+        self.metadata = metadata
+    }
+
+    init(journal: OIDCRevocationJournal, exchanges: MatrixSDKExchangeStore, archived: MatrixSDKExchangeStore.Pending,
+         clients: MASPublicClients, metadata: MASMetadata) {
+        attemptID = archived.attemptID
+        self.journal = journal
+        self.exchanges = exchanges
+        owner = .archived(archived)
         self.clients = clients
         self.metadata = metadata
     }
@@ -57,35 +86,79 @@ struct CombinedSDKAuthorization {
     func stage(attemptId: String, accessToken: String, refreshToken: String?) async throws {
         do {
             try requireCurrent(attemptId)
-            try journal.stageSDKGrant(attempt: attemptID, installation: installation, accessToken: accessToken,
-                                      refreshToken: refreshToken, clients: clients, metadata: metadata)
-            try requireCurrent(attemptId)
+            switch owner {
+            case let .active(installation, _):
+                try journal.stageSDKGrant(attempt: attemptID, installation: installation, accessToken: accessToken,
+                                          refreshToken: refreshToken, clients: clients, metadata: metadata)
+                issuedPair = (accessToken, refreshToken)
+            case let .archived(record):
+                try journal.stageSDKGrant(attempt: attemptID, generation: record.generation, accessToken: accessToken,
+                                          refreshToken: refreshToken, clients: clients, metadata: metadata)
+            }
         } catch {
             throw OAuthError.CustodyFailed
         }
-        issuedPair = (accessToken, refreshToken)
     }
 
     func write(attemptId: String, exchange: OAuthPendingExchange?) async throws {
         do {
             try requireCurrent(attemptId)
+            guard case let .active(installation, _) = owner else {
+                try writeArchived(exchange)
+                return
+            }
             if let exchange {
                 guard exchange.attemptId == attemptId, exchange.clientId == clients.matrix else {
                     throw OAuthError.CustodyFailed
                 }
-                try exchanges.save(exchange, attemptID: attemptID, installation: installation)
+                let combined = clients.matrix == MASProduction.combinedMatrixClientID
+                #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+                guard !combined || exchange.cleanupOnly else { throw OAuthError.CustodyFailed }
+                let cleanupOnly = exchange.cleanupOnly
+                #else
+                let cleanupOnly = combined
+                #endif
+                let pending = MatrixSDKExchangeStore.Pending(installation: installation, attemptID: attemptID,
+                    authorizationCode: exchange.authorizationCode, pkceVerifier: exchange.pkceVerifier,
+                    redirectURI: exchange.redirectUri, clientID: exchange.clientId, tokenEndpoint: exchange.tokenEndpoint,
+                    deviceID: exchange.deviceId, authorizationStartedAtMs: exchange.authorizationStartedAtMs,
+                    lastPreparedAtMs: exchange.lastPreparedAtMs, cleanupOnly: cleanupOnly)
+                try exchanges.save(pending, installation: installation)
             } else {
+                if clients.matrix == MASProduction.combinedMatrixClientID {
+                    guard try journal.hasStagedSDKGrant(attempt: attemptID, generation: installation.generation,
+                                                        clientID: clients.matrix) else { throw OAuthError.CustodyFailed }
+                }
                 try exchanges.clear(attemptID: attemptID, installation: installation)
             }
-            try requireCurrent(attemptId)
         } catch {
             throw OAuthError.CustodyFailed
         }
     }
 
+    private func writeArchived(_ exchange: OAuthPendingExchange?) throws {
+        guard let record = try exchanges.archived(attemptID) else { throw OAuthError.CustodyFailed }
+        if let exchange {
+            var expected = try record.exchangeForRecovery()
+            expected.lastPreparedAtMs = exchange.lastPreparedAtMs
+            guard expected == exchange else { throw OAuthError.CustodyFailed }
+            try exchanges.rearmArchived(record, lastPreparedAtMs: exchange.lastPreparedAtMs)
+        } else {
+            guard try exchanges.clearArchivedIfStaged(record, journal: journal) else { throw OAuthError.CustodyFailed }
+        }
+    }
+
     private func requireCurrent(_ attemptId: String) throws {
-        guard attemptId == attemptID.uuidString, try marker.load() == installation else {
-            throw OAuthError.CustodyFailed
+        guard attemptId == attemptID.uuidString else { throw OAuthError.CustodyFailed }
+        switch owner {
+        case let .active(installation, marker):
+            guard try marker.load() == installation else { throw OAuthError.CustodyFailed }
+        case let .archived(original):
+            guard clients.matrix == MASProduction.combinedMatrixClientID,
+                  let current = try exchanges.archived(attemptID),
+                  current.installationID == original.installationID, current.generation == original.generation else {
+                throw OAuthError.CustodyFailed
+            }
         }
     }
 
@@ -94,16 +167,38 @@ struct CombinedSDKAuthorization {
         return issuedPair.access == session.accessToken && issuedPair.refresh == session.refreshToken
     }
 
-    func exchange(client: Client, callback: URL) async throws {
-        let endpoints = OAuthValidatedEndpoints(issuer: metadata.issuer,
+    private var endpoints: OAuthValidatedEndpoints {
+        OAuthValidatedEndpoints(issuer: metadata.issuer,
             authorizationEndpoint: metadata.authorizationEndpoint.absoluteString,
             tokenEndpoint: metadata.tokenEndpoint.absoluteString,
             revocationEndpoint: metadata.revocationEndpoint.absoluteString)
+    }
+
+    func exchange(client: Client, callback: URL) async throws {
+        guard case .active = owner, clients.matrix != MASProduction.combinedMatrixClientID else { throw OAuthError.CustodyFailed }
         try await client.loginWithOauthCallbackWithJournal(callbackUrl: callback.absoluteString, endpoints: endpoints,
                                                           attemptId: attemptID.uuidString, custody: self, journal: self)
     }
 
-    func recover(_ pending: OAuthPendingExchange) async throws -> OAuthExchangeRecovery {
+    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+    func exchangeCombined(client: Client, callback: URL, nonce: String, transport: MASHTTP) async throws
+        -> VerifiedCombinedSDKIdentity {
+        guard case .active = owner, clients.matrix == MASProduction.combinedMatrixClientID else { throw OAuthError.CustodyFailed }
+        let verifier = MatrixSDKCombinedVerifier(custody: self, nonce: nonce, metadata: metadata, transport: transport)
+        try await client.loginWithCombinedOauthCallback(callbackUrl: callback.absoluteString, endpoints: endpoints,
+            attemptId: attemptID.uuidString, custody: self, journal: self, verifier: verifier)
+        guard let verified = verifier.identity else { throw OAuthError.IdTokenVerificationFailed }
+        return verified
+    }
+
+    fileprivate func requireStagedBearer(_ accessToken: String) throws {
+        try requireCurrent(attemptID.uuidString)
+        guard issuedPair?.access == accessToken else { throw OAuthError.CustodyFailed }
+    }
+    #endif
+
+    func recover(_ record: MatrixSDKExchangeStore.Pending) async throws -> OAuthExchangeRecovery {
+        let pending = try record.exchangeForRecovery()
         try requireCurrent(pending.attemptId)
         let client = try await ClientBuilder().homeserverUrl(url: MatrixAuthenticatedDevice.homeserver)
             .disableWellKnownLookup(disableWellKnownLookup: true)
@@ -116,10 +211,43 @@ struct CombinedSDKAuthorization {
         let result = try await client.recoverLostOauthExchange(exchange: pending,
             tokenEndpoint: metadata.tokenEndpoint.absoluteString, clientId: clients.matrix,
             redirectUri: MASPublicClients.callback.absoluteString, custody: self, journal: self)
-        if result == .signedIn { try? await client.pause() }
+        if result == .signedIn {
+            try? await client.pause()
+            guard !record.requiresCleanupOnly else { throw OAuthError.CustodyFailed }
+        }
         return result
     }
 }
+
+#if ATUM_MATRIX_SDK_COMBINED_OAUTH
+@MainActor private final class MatrixSDKCombinedVerifier: OAuthCombinedIdTokenVerifier {
+    private let custody: MatrixSDKTokenCustody
+    private let nonce: String
+    private let metadata: MASMetadata
+    private let transport: MASHTTP
+    private(set) var identity: VerifiedCombinedSDKIdentity?
+
+    init(custody: MatrixSDKTokenCustody, nonce: String, metadata: MASMetadata, transport: MASHTTP) {
+        self.custody = custody
+        self.nonce = nonce
+        self.metadata = metadata
+        self.transport = transport
+    }
+
+    func verify(idToken: String, expectedNonce: String, authorizationCode: String, accessToken: String) async throws {
+        do {
+            guard expectedNonce == nonce else { throw OAuthError.IdTokenVerificationFailed }
+            try custody.requireStagedBearer(accessToken)
+            let verified = try await transport.verifyCombinedSDKIdentity(idToken, expectedNonce: nonce,
+                authorizationCode: authorizationCode, accessToken: accessToken, metadata: metadata)
+            try custody.requireStagedBearer(accessToken)
+            identity = verified
+        } catch {
+            throw OAuthError.IdTokenVerificationFailed
+        }
+    }
+}
+#endif
 
 enum MatrixLiveRecoveryStatus: Equatable, Sendable {
     case unknown
@@ -245,11 +373,12 @@ final class MatrixLiveRuntime {
         }
     }
 
-    typealias CombinedGrantPreparation = @MainActor (MatrixSDKGrant, String) async throws
+    typealias CombinedGrantPreparation = @MainActor (MatrixSDKGrant, VerifiedCombinedSDKIdentity, String) async throws
         -> (ticket: MatrixCustodyTicket, account: OIDCRestoredAccount, betaFeatures: Bool)
 
+    #if ATUM_MATRIX_SDK_COMBINED_OAUTH
     static func createFromSDK(request: CombinedSDKAuthorization, clients: MASPublicClients,
-                              metadata: MASMetadata, presenter: MASWebAuthPresenter,
+                              metadata: MASMetadata, transport: MASHTTP, presenter: MASWebAuthPresenter,
                               installation: OIDCInstallation, store: MatrixSessionKeychain,
                               marker: OIDCInstallationMarker, recoveryStore: MatrixRecoveryKeychain,
                               directories: MatrixStoreDirectory, reader: MatrixSessionReader,
@@ -277,14 +406,16 @@ final class MatrixLiveRuntime {
         var committing: MatrixCustodyTicket?
         var custodyOwnsGrant = false
         do {
-            let (url, state) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
+            let (url, state, nonce) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
                 deviceID: request.deviceID, endpoint: metadata.authorizationEndpoint)
             let callback = try await presenter.authorizeSDK(url, state: state, issuer: metadata.issuer,
                                                            ephemeral: request.ephemeral)
             try Task.checkCancellation()
             guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
+            let verified: VerifiedCombinedSDKIdentity
             do {
-                try await custody.exchange(client: client, callback: callback)
+                verified = try await custody.exchangeCombined(client: client, callback: callback, nonce: nonce,
+                                                              transport: transport)
             } catch { throw sdkLoginError(error, as: .exchange) }
             let session = try sdkLoginSession(client)
             guard let refresh = session.refreshToken, let oauthData = session.oauthData,
@@ -295,7 +426,7 @@ final class MatrixLiveRuntime {
             }
             let grant = MatrixSDKGrant(accessToken: session.accessToken, refreshToken: refresh, userID: session.userId,
                                        deviceID: session.deviceId, homeserver: session.homeserverUrl, clientID: clients.matrix)
-            let (proven, account, betaFeatures) = try await prepareGrant(grant, passphrase)
+            let (proven, account, betaFeatures) = try await prepareGrant(grant, verified, passphrase)
             try Task.checkCancellation()
             guard try sdkLoginSession(client) == session,
                   let curve = await client.encryption().curve25519Key(),
@@ -347,6 +478,7 @@ final class MatrixLiveRuntime {
         let clientID: String
         enum CodingKeys: String, CodingKey { case clientID = "client_id" }
     }
+    #endif
 
     static func resume(ticket: MatrixCustodyTicket,
                        store: MatrixSessionKeychain,

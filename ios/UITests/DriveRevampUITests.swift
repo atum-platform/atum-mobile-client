@@ -361,11 +361,18 @@ final class DriveRevampUITests: AtumUITestCase {
         Thread.sleep(forTimeInterval: 1)
         keepScreenshot(prefix + "-1-icons-recents", of: app)
 
-        element(app, "drive.viewOptions").tap()
-        XCTAssertTrue(menuItem(app, words.list).waitForExistence(timeout: 3))
+        let list = menuItem(app, words.list)
+        openViewOptions(app)
+        // A hosted simulator can drop the first tap after a relaunch.
+        if !list.wait(for: \.isHittable, toEqual: true, timeout: 5), !list.exists {
+            openViewOptions(app)
+        }
+        guard list.wait(for: \.isHittable, toEqual: true, timeout: 10) else {
+            return XCTFail("\(prefix): the List option did not open")
+        }
         Thread.sleep(forTimeInterval: 0.6)
         keepScreenshot(prefix + "-2-view-menu", of: app)
-        menuItem(app, words.list).tap()
+        list.tap()
 
         element(app, "drive.destination").buttons[words.driveName].tap()
         chooseGroup(app, words.kind, words: words)

@@ -57,7 +57,8 @@ class IOSProjectSourcesTests(unittest.TestCase):
         config_id = re.search(r"buildConfigurationList = ([0-9A-F]{24})", target)[1]
         release_id = re.search(r"([0-9A-F]{24}) /\* Release \*/", objects[config_id])[1]
         release = objects[release_id]
-        self.assertIn('SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";', release)
+        self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS = ATUM_MATRIX_SDK_COMBINED_OAUTH;", release)
+        self.assertNotIn("ATUM_IOS_COMBINED_SIGN_IN =", PROJECT.read_text())
         excluded = re.search(r"EXCLUDED_SOURCE_FILE_NAMES = \((.*?)\);", release, re.S)[1]
         patterns = [line.strip().rstrip(',').strip('"') for line in excluded.splitlines()]
         for path in [*APP.joinpath("Debug").glob("*.swift"),
