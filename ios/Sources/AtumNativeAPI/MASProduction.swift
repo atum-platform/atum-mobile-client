@@ -20,14 +20,17 @@ public enum MASProduction {
         "openid urn:matrix:client:api:* urn:matrix:client:device:\(deviceID) " + combinedAccountScope
     }
 
-    /// Check rc2's authorization URL and present the validated scope set in
-    /// contract order, preserving the SDK's state, PKCE and other parameters.
+    /// Check the SDK's combined authorization URL before opening the browser.
+    /// Preserve the SDK's state, nonce and PKCE challenge.
     public static func checkedCombinedAuthorizationURL(_ raw: String, deviceID: String,
-                                                       endpoint: URL) throws -> (URL, String) {
+                                                       endpoint: URL) throws -> (url: URL, state: String, nonce: String) {
+        let parameterNames: Set<String> = ["client_id", "redirect_uri", "response_type", "code_challenge_method",
+                                           "code_challenge", "state", "nonce", "prompt", "scope"]
         guard deviceID.range(of: "\\A[A-Za-z0-9._-]{10,255}\\z", options: .regularExpression) != nil,
               var parts = URLComponents(string: raw),
-              let items = parts.queryItems, Set(items.map(\.name)).count == items.count,
+              let items = parts.queryItems, items.count == parameterNames.count,
               var encoded = parts.percentEncodedQueryItems,
+              Set(encoded.map(\.name)) == parameterNames,
               let scopeIndex = encoded.firstIndex(where: { $0.name == "scope" }) else {
             throw OIDCFailure.invalidConfiguration
         }
@@ -41,8 +44,11 @@ public enum MASProduction {
               fields["client_id"] == combinedMatrixClientID,
               fields["redirect_uri"] == MASPublicClients.callback.absoluteString,
               fields["response_type"] == "code", fields["code_challenge_method"] == "S256",
-              fields["code_challenge"]?.isEmpty == false, let state = fields["state"], !state.isEmpty,
-              fields["prompt"] == combinedAccountPrompt, fields["login_hint"] == nil,
+              let challenge = fields["code_challenge"], Data(base64URL: challenge)?.count == 32,
+              let state = fields["state"], isCombinedAuthorizationSecret(state),
+              let nonce = fields["nonce"], isCombinedAuthorizationSecret(nonce),
+              Set([state, nonce, challenge]).count == 3,
+              fields["prompt"] == combinedAccountPrompt,
               scopes.count == expectedScopes.count, Set(scopes) == Set(expectedScopes) else {
             throw OIDCFailure.invalidConfiguration
         }
@@ -52,7 +58,12 @@ public enum MASProduction {
         encoded[scopeIndex] = scope
         parts.percentEncodedQueryItems = encoded
         guard let checked = parts.url else { throw OIDCFailure.invalidConfiguration }
-        return (checked, state)
+        return (checked, state, nonce)
+    }
+
+    static func isCombinedAuthorizationSecret(_ value: String) -> Bool {
+        guard (22...86).contains(value.utf8.count), let bytes = Data(base64URL: value) else { return false }
+        return (16...64).contains(bytes.count)
     }
 
     public static func metadata(using transport: MASHTTP = MASHTTP()) async throws -> MASMetadata {

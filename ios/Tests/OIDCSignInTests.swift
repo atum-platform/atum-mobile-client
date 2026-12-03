@@ -185,6 +185,24 @@ final class OIDCSignInTests: XCTestCase {
                 "notBefore": now - 1, "scopeFamily": "matrix"]
             return try JSONSerialization.data(withJSONObject: fields.merging(overrides) { _, incoming in incoming })
         }
+        func combinedIdentityToken(nonce: String, code: String, bearer: String,
+                                   overrides: [String: Any] = [:]) throws -> (String, Data) {
+            func hash(_ value: String) -> String {
+                Data(SHA256.hash(data: Data(value.utf8))).prefix(16).base64URL
+            }
+            let now = Int64(Date().timeIntervalSince1970)
+            let claims: [String: Any] = ["iss": metadata.issuer, "aud": MASProduction.combinedMatrixClientID,
+                "sub": matrixSubject, "nonce": nonce, "iat": now - 1, "exp": now + 300,
+                "at_hash": hash(bearer), "c_hash": hash(code)]
+            let header = try JSONSerialization.data(withJSONObject: ["alg": "ES256", "kid": "fixture"]).base64URL
+            let payload = try JSONSerialization.data(withJSONObject: claims.merging(overrides) { _, new in new }).base64URL
+            let input = header + "." + payload
+            let signature = try key.signature(for: Data(input.utf8)).rawRepresentation.base64URL
+            let xy = key.publicKey.x963Representation
+            let keys = try JSONSerialization.data(withJSONObject: ["keys": [["kty": "EC", "kid": "fixture",
+                "crv": "P-256", "x": xy.subdata(in: 1..<33).base64URL, "y": xy.subdata(in: 33..<65).base64URL]]])
+            return (input + "." + signature, keys)
+        }
         func custodyTicket(phase: MatrixCustodyRecord.Phase, installationID: UUID? = nil,
                            generation: UUID? = nil, issuer: String? = nil,
                            clientID: String? = nil, subject: String = "synthetic-subject") -> MatrixCustodyTicket {
@@ -542,26 +560,82 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(MASProduction.combinedScopes(deviceID: "FIXTUREDEVICE"),
                        "openid urn:matrix:client:api:* urn:matrix:client:device:FIXTUREDEVICE urn:atum:account")
         let endpoint = try XCTUnwrap(URL(string: "https://auth.example/authorize"))
+        let challenge = Data(repeating: 3, count: 32).base64URL
+        let sdkState = Data(repeating: 1, count: 16).base64URL
+        let sdkNonce = Data(repeating: 2, count: 16).base64URL
         let raw = endpoint.absoluteString + "?client_id=" + combined.matrix
             + "&redirect_uri=https%3A%2F%2Fapi.atumplatform.com%2Foauth%2Fios%2Fcallback"
-            + "&response_type=code&code_challenge_method=S256&code_challenge=fixture-challenge"
-            + "&state=fixture-state&prompt=select_account"
+            + "&response_type=code&code_challenge_method=S256&code_challenge=" + challenge
+            + "&state=" + sdkState + "&nonce=" + sdkNonce + "&prompt=select_account"
             + "&scope=urn%3Amatrix%3Aclient%3Aapi%3A%2A+urn%3Amatrix%3Aclient%3Adevice%3AFIXTUREDEVICE+openid+urn%3Aatum%3Aaccount"
-        let (url, state) = try MASProduction.checkedCombinedAuthorizationURL(raw, deviceID: "FIXTUREDEVICE", endpoint: endpoint)
-        XCTAssertEqual(state, "fixture-state")
+        let (url, state, nonce) = try MASProduction.checkedCombinedAuthorizationURL(raw, deviceID: "FIXTUREDEVICE", endpoint: endpoint)
+        XCTAssertEqual(state, sdkState)
+        XCTAssertEqual(nonce, sdkNonce)
         let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         XCTAssertEqual(items.first { $0.name == "scope" }?.value, MASProduction.combinedScopes(deviceID: "FIXTUREDEVICE"))
-        XCTAssertEqual(items.first { $0.name == "code_challenge" }?.value, "fixture-challenge")
+        XCTAssertEqual(items.first { $0.name == "code_challenge" }?.value, challenge)
+        XCTAssertEqual(items.first { $0.name == "nonce" }?.value, sdkNonce)
         for invalid in [
             raw + "&login_hint=",
             raw + "+urn%3Aatum%3Aextra",
             raw + "+openid",
+            raw + "&nonce=" + sdkNonce,
+            raw + "&request_uri=https%3A%2F%2Fauth.example%2Foverride",
+            raw.replacingOccurrences(of: "&nonce=" + sdkNonce, with: ""),
+            raw.replacingOccurrences(of: sdkNonce, with: sdkState),
+            raw.replacingOccurrences(of: sdkNonce, with: "%00"),
+            raw.replacingOccurrences(of: challenge, with: "short"),
+            raw.replacingOccurrences(of: "S256", with: "plain"),
             raw.replacingOccurrences(of: "select_account", with: "consent"),
             raw.replacingOccurrences(of: combined.matrix, with: legacy.matrix)
         ] {
             XCTAssertThrowsError(try MASProduction.checkedCombinedAuthorizationURL(invalid, deviceID: "FIXTUREDEVICE",
                                                                                      endpoint: endpoint))
         }
+    }
+
+    @MainActor func testCombinedIDTokenRejectsWrongIssuerAudienceSignatureNonceAndHashes() async throws {
+        let fixture = try Fixture(directory: directory(), issuer: MASProduction.issuer)
+        let nonce = Data(repeating: 2, count: 16).base64URL
+        let code = "fixture-code", access = "fixture-bearer"
+        let (token, keys) = try fixture.combinedIdentityToken(nonce: nonce, code: code, bearer: access)
+        let metadata = fixture.metadata
+        MASProtocol.state.handler = { request in
+            XCTAssertEqual(request.url, metadata.jwksURI)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            return .json(keys)
+        }
+        let verified = try await fixture.transport.verifyCombinedSDKIdentity(token, expectedNonce: nonce,
+            authorizationCode: code, accessToken: access, metadata: metadata)
+        XCTAssertEqual(verified.identity.subject, fixture.matrixSubject)
+        XCTAssertTrue(verified.matches(accessToken: access))
+        XCTAssertFalse(verified.matches(accessToken: "other"))
+        let foreign = MASMetadata(issuer: metadata.issuer, authorizationEndpoint: metadata.authorizationEndpoint,
+            tokenEndpoint: metadata.tokenEndpoint, jwksURI: URL(string: "https://foreign.test/keys")!,
+            revocationEndpoint: metadata.revocationEndpoint, signingAlgorithms: metadata.signingAlgorithms)
+        do {
+            _ = try await fixture.transport.verifyCombinedSDKIdentity(token, expectedNonce: nonce,
+                authorizationCode: code, accessToken: access, metadata: foreign)
+            XCTFail("An unrelated JWKS origin was accepted")
+        } catch { XCTAssertEqual(error as? OIDCFailure, .invalidConfiguration) }
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [metadata.jwksURI])
+        let now = Date()
+        for overrides: [String: Any] in [
+            ["iss": "https://foreign.test/"], ["aud": fixture.clients.matrix], ["exp": 1],
+            ["nonce": Data(repeating: 1, count: 16).base64URL], ["nonce": NSNull()]
+        ] {
+            let (misbound, _) = try fixture.combinedIdentityToken(nonce: nonce, code: code, bearer: access, overrides: overrides)
+            XCTAssertThrowsError(try OIDCVerifier.verifyCombined(misbound, jwks: keys, expectedNonce: nonce,
+                authorizationCode: code, accessToken: access, metadata: metadata, now: now))
+        }
+        let wrongKey = try Fixture(directory: directory(), issuer: MASProduction.issuer)
+        let (forged, _) = try wrongKey.combinedIdentityToken(nonce: nonce, code: code, bearer: access)
+        XCTAssertThrowsError(try OIDCVerifier.verifyCombined(forged, jwks: keys, expectedNonce: nonce,
+            authorizationCode: code, accessToken: access, metadata: metadata, now: now))
+        XCTAssertThrowsError(try OIDCVerifier.verifyCombined(token, jwks: keys, expectedNonce: nonce,
+            authorizationCode: "other-code", accessToken: access, metadata: metadata, now: now))
+        XCTAssertThrowsError(try OIDCVerifier.verifyCombined(token, jwks: keys, expectedNonce: nonce,
+            authorizationCode: code, accessToken: "other-access", metadata: metadata, now: now))
     }
 
     @MainActor private func readyCombinedFixture() throws -> (
@@ -727,6 +801,56 @@ final class OIDCSignInTests: XCTestCase {
         let proof = try fixture.sdkBinding(overrides: ["clientId": clients.matrix, "deviceId": device, "expiresAt": now + 300])
         let whoami = try JSONSerialization.data(withJSONObject: ["device_id": device, "user_id": fixture.matrixUser])
         let bindingURL = try XCTUnwrap(URL(string: "https://api.atumplatform.com/api/matrix/v1/auth/matrix-binding"))
+        let nonce = Data(repeating: 2, count: 16).base64URL, code = "fixture-code"
+        let (idToken, keys) = try fixture.combinedIdentityToken(nonce: nonce, code: code, bearer: grant.accessToken)
+        let verified = try OIDCVerifier.verifyCombined(idToken, jwks: keys, expectedNonce: nonce,
+            authorizationCode: code, accessToken: grant.accessToken, metadata: fixture.metadata, now: Date())
+        let passphrase = try store.reserveSDKStore(marker: fixture.marker)
+        let (otherIdentity, _) = try fixture.combinedIdentityToken(nonce: nonce, code: code, bearer: grant.accessToken,
+                                                                 overrides: ["sub": "different-subject"])
+        let other = try OIDCVerifier.verifyCombined(otherIdentity, jwks: keys, expectedNonce: nonce,
+            authorizationCode: code, accessToken: grant.accessToken, metadata: fixture.metadata, now: Date())
+        MASProtocol.state.handler = { request in
+            XCTAssertEqual(request.url, MASHTTP.domainMeURL)
+            return .json(me)
+        }
+        do {
+            _ = try await store.prepareCombinedSDKGrant(grant, verified: other, deviceID: device,
+                passphrase: passphrase, marker: fixture.marker, using: fixture.transport)
+            XCTFail("Shell's subject must agree with the verified ID token")
+        } catch { XCTAssertEqual(error as? MatrixSDKBindingFailure, .mismatch) }
+        XCTAssertNoThrow(try reader.requireAbsent())
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [MASHTTP.domainMeURL])
+        MASProtocol.state.reset()
+        let swapped = MatrixSDKGrant(accessToken: "other-access", refreshToken: grant.refreshToken, userID: grant.userID,
+            deviceID: grant.deviceID, homeserver: grant.homeserver, clientID: grant.clientID)
+        do {
+            _ = try await store.prepareCombinedSDKGrant(swapped, verified: verified, deviceID: device,
+                passphrase: passphrase, marker: fixture.marker, using: fixture.transport)
+            XCTFail("A verified identity authorized a different bearer")
+        } catch { XCTAssertEqual(error as? MatrixSDKBindingFailure, .mismatch) }
+        XCTAssertNoThrow(try reader.requireAbsent())
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        let refusedStore = MatrixSessionKeychain(generation: fixture.installation.generation, clients: clients,
+            metadata: fixture.metadata, operations: FixtureSignOutKeychain())
+        let refusedBinding = try fixture.sdkBinding(overrides: [
+            "subject": "different-subject", "clientId": clients.matrix, "deviceId": device
+        ])
+        MASProtocol.state.handler = { request in
+            if request.url == MASHTTP.domainMeURL { return .json(me) }
+            XCTAssertEqual(request.url, bindingURL)
+            return .json(refusedBinding)
+        }
+        do {
+            _ = try await refusedStore.prepareCombinedSDKGrant(grant, verified: verified, deviceID: device,
+                passphrase: passphrase, marker: fixture.marker, using: fixture.transport)
+            XCTFail("Matrix binding must agree with the verified ID token")
+        } catch { XCTAssertEqual(error as? MatrixSDKBindingFailure, .mismatch) }
+        XCTAssertThrowsError(try refusedStore.resume(marker: fixture.marker)) {
+            XCTAssertEqual($0 as? MatrixCustodyFailure, .interruptedPreparation)
+        }
+        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [MASHTTP.domainMeURL, bindingURL])
+        MASProtocol.state.reset()
         MASProtocol.state.handler = { request in
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + grant.accessToken)
             XCTAssertNil(request.value(forHTTPHeaderField: "X-Atum-Matrix-Authorization"))
@@ -738,8 +862,8 @@ final class OIDCSignInTests: XCTestCase {
             XCTAssertNil(request.httpBodyStream)
             return .json(proof)
         }
-        let prepared = try await store.prepareCombinedSDKGrant(grant, deviceID: device,
-            passphrase: store.reserveSDKStore(marker: fixture.marker), marker: fixture.marker, using: fixture.transport)
+        let prepared = try await store.prepareCombinedSDKGrant(grant, verified: verified, deviceID: device,
+            passphrase: passphrase, marker: fixture.marker, using: fixture.transport)
         XCTAssertEqual(prepared.account.principal.rawValue, fixture.principal)
         XCTAssertTrue(prepared.betaFeatures)
         XCTAssertEqual(MASProtocol.state.requests.map(\.url),

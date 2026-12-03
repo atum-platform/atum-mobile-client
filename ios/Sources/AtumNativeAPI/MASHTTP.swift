@@ -47,6 +47,21 @@ public final class MASHTTP: Sendable {
     public func jwks(for metadata: MASMetadata) async throws -> Data {
         try await observed(.jwks) { try await json(get(metadata.jwksURI)) }
     }
+
+    /// The caller has reconciled MAS discovery with Matrix auth metadata.
+    /// Fetch the key set from that pinned MAS origin, independently of the JWT.
+    public func verifyCombinedSDKIdentity(_ token: String, expectedNonce: String, authorizationCode: String,
+                                          accessToken: String, metadata: MASMetadata) async throws -> VerifiedCombinedSDKIdentity {
+        guard metadata.issuer == MASProduction.issuer,
+              MASMetadata.isHTTPS(metadata.jwksURI), metadata.jwksURI.host == MASProduction.discoveryURL.host,
+              metadata.jwksURI.port == nil, metadata.jwksURI.query == nil else {
+            throw OIDCFailure.invalidConfiguration
+        }
+        let keys = try await jwks(for: metadata)
+        try Task.checkCancellation()
+        return try OIDCVerifier.verifyCombined(token, jwks: keys, expectedNonce: expectedNonce,
+            authorizationCode: authorizationCode, accessToken: accessToken, metadata: metadata, now: Date())
+    }
     @MainActor public func exchange(_ callback: OIDCAcceptedCallback, metadata: MASMetadata) async throws -> MASCodeDelivery {
         try await exchange(callback, metadata: metadata, onIssued: nil)
     }

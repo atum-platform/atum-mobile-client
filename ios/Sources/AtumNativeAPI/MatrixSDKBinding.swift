@@ -80,7 +80,7 @@ struct MatrixSDKBinding: Decodable {
 
     func expiry(issuer: String, subject: String, clientID: String, deviceID: String, now: Date) throws -> Date {
         let epoch = now.timeIntervalSince1970
-        guard self.issuer == issuer, self.subject == subject, self.clientID == clientID,
+        guard self.issuer == issuer, self.subject.utf8.elementsEqual(subject.utf8), self.clientID == clientID,
               self.deviceID == deviceID, Double(expiresAt) > epoch, Double(notBefore) <= epoch + 5 else {
             throw MatrixSDKBindingFailure.mismatch
         }

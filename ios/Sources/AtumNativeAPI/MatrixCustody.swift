@@ -154,13 +154,16 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         }
     }
 
-    /// The SDK's issued-pair journal owns cleanup until the ready write. Shell
-    /// establishes the subject of this bearer, then self-binding and Matrix
-    /// whoami prove that the exact grant belongs to the SDK's requested device.
-    public func prepareCombinedSDKGrant(_ grant: MatrixSDKGrant, deviceID: String, passphrase: String,
+    /// The issued-pair journal owns cleanup until the ready write. Match the
+    /// verified ID token to Shell's account and binding for this SDK device.
+    public func prepareCombinedSDKGrant(_ grant: MatrixSDKGrant, verified: VerifiedCombinedSDKIdentity,
+                                        deviceID: String, passphrase: String,
                                         marker: OIDCInstallationMarker, using transport: MASHTTP) async throws
         -> (ticket: MatrixCustodyTicket, account: OIDCRestoredAccount, betaFeatures: Bool) {
-        guard grant.clientID == MASProduction.combinedMatrixClientID, metadata.issuer == MASProduction.issuer else {
+        let identity = verified.identity
+        guard grant.clientID == MASProduction.combinedMatrixClientID,
+              identity.audience == grant.clientID, identity.issuer == metadata.issuer,
+              verified.matches(accessToken: grant.accessToken) else {
             throw MatrixSDKBindingFailure.mismatch
         }
         try requireSDKGrant(grant, deviceID: deviceID)
@@ -170,9 +173,11 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         }
         let me = try await transport.domainMe(accessToken: grant.accessToken)
         try Task.checkCancellation()
-        guard me.issuer == metadata.issuer else { throw MatrixSDKBindingFailure.mismatch }
+        guard me.issuer == identity.issuer, me.subject.utf8.elementsEqual(identity.subject.utf8) else {
+            throw MatrixSDKBindingFailure.mismatch
+        }
         guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
-        let pending = try stageSDKGrant(grant, subject: me.subject, deviceID: deviceID, passphrase: passphrase, marker: marker)
+        let pending = try stageSDKGrant(grant, subject: identity.subject, deviceID: deviceID, passphrase: passphrase, marker: marker)
         let proven = try await proveSDKGrant(pending, domainAccessToken: grant.accessToken,
                                             marker: marker, using: transport)
         return (proven, Self.account(from: me), me.betaFeatures)

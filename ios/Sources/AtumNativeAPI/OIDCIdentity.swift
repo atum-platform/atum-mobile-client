@@ -13,6 +13,23 @@ public struct VerifiedOIDCIdentity: Sendable, Equatable {
     }
 }
 
+/// A verified combined identity bound to the bearer from the same SDK reply.
+public struct VerifiedCombinedSDKIdentity: Sendable, CustomDebugStringConvertible {
+    let identity: VerifiedOIDCIdentity
+    private let bearerDigest: SHA256.Digest
+
+    fileprivate init(identity: VerifiedOIDCIdentity, accessToken: String) {
+        self.identity = identity
+        bearerDigest = SHA256.hash(data: Data(accessToken.utf8))
+    }
+
+    func matches(accessToken: String) -> Bool {
+        SHA256.hash(data: Data(accessToken.utf8)) == bearerDigest
+    }
+
+    public var debugDescription: String { "VerifiedCombinedSDKIdentity(<identity redacted>)" }
+}
+
 /// Pairs an actual token response with the signature-verified identity from
 /// that response. Callers cannot mix another response into an initial install.
 public struct OIDCVerifiedGrant: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
@@ -40,6 +57,17 @@ public enum OIDCVerifier {
                               now: Date, accessToken: String? = nil, authorizationCode: String? = nil) throws -> VerifiedOIDCIdentity {
         try verify(token, jwks: jwks, issuer: flow.issuer, audience: flow.clientID, nonce: flow.nonce,
                    subject: nil, metadata: metadata, now: now, accessToken: accessToken, authorizationCode: authorizationCode)
+    }
+
+    static func verifyCombined(_ token: String, jwks: Data, expectedNonce: String, authorizationCode: String,
+                               accessToken: String, metadata: MASMetadata, now: Date) throws -> VerifiedCombinedSDKIdentity {
+        guard MASProduction.isCombinedAuthorizationSecret(expectedNonce),
+              !authorizationCode.isEmpty, !accessToken.isEmpty else { throw OIDCFailure.invalidClaims }
+        let identity = try verify(token, jwks: jwks, issuer: MASProduction.issuer,
+                                  audience: MASProduction.combinedMatrixClientID, nonce: expectedNonce,
+                                  subject: nil, metadata: metadata, now: now, accessToken: accessToken,
+                                  authorizationCode: authorizationCode)
+        return VerifiedCombinedSDKIdentity(identity: identity, accessToken: accessToken)
     }
     /// Refresh never establishes an initial account binding. A nonce-bearing
     /// refresh ID token is refused: flow nonces are never persisted on disk.

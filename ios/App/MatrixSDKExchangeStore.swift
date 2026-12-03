@@ -1,6 +1,5 @@
 import AtumNativeAPI
 import Foundation
-import MatrixRustSDK
 import Security
 
 /// The main app is the sole OAuth exchange owner. The extensions continue to
@@ -12,28 +11,30 @@ import Security
         let installationID: UUID
         let generation: UUID
         let attemptID: UUID
-        private let authorizationCode, pkceVerifier, redirectURI, clientID, tokenEndpoint, deviceID: String
-        private let authorizationStartedAtMs, lastPreparedAtMs: UInt64
+        let authorizationCode, pkceVerifier, redirectURI, clientID, tokenEndpoint, deviceID: String
+        let authorizationStartedAtMs, lastPreparedAtMs: UInt64
+        private let cleanupOnly: Bool?
 
-        init(_ exchange: OAuthPendingExchange, installation: OIDCInstallation, attemptID: UUID) {
+        init(installation: OIDCInstallation, attemptID: UUID, authorizationCode: String, pkceVerifier: String,
+             redirectURI: String, clientID: String, tokenEndpoint: String, deviceID: String,
+             authorizationStartedAtMs: UInt64, lastPreparedAtMs: UInt64, cleanupOnly: Bool) {
             installationID = installation.id
             generation = installation.generation
             self.attemptID = attemptID
-            authorizationCode = exchange.authorizationCode
-            pkceVerifier = exchange.pkceVerifier
-            redirectURI = exchange.redirectUri
-            clientID = exchange.clientId
-            tokenEndpoint = exchange.tokenEndpoint
-            deviceID = exchange.deviceId
-            authorizationStartedAtMs = exchange.authorizationStartedAtMs
-            lastPreparedAtMs = exchange.lastPreparedAtMs
+            self.authorizationCode = authorizationCode
+            self.pkceVerifier = pkceVerifier
+            self.redirectURI = redirectURI
+            self.clientID = clientID
+            self.tokenEndpoint = tokenEndpoint
+            self.deviceID = deviceID
+            self.authorizationStartedAtMs = authorizationStartedAtMs
+            self.lastPreparedAtMs = lastPreparedAtMs
+            self.cleanupOnly = cleanupOnly
         }
 
-        var exchange: OAuthPendingExchange {
-            OAuthPendingExchange(attemptId: attemptID.uuidString, authorizationCode: authorizationCode,
-                pkceVerifier: pkceVerifier, redirectUri: redirectURI, clientId: clientID,
-                tokenEndpoint: tokenEndpoint, deviceId: deviceID, authorizationStartedAtMs: authorizationStartedAtMs,
-                lastPreparedAtMs: lastPreparedAtMs)
+        /// Older combined records contain no nonce and can only recover cleanup custody.
+        var requiresCleanupOnly: Bool {
+            cleanupOnly == true || clientID == MASProduction.combinedMatrixClientID
         }
 
         func belongs(to installation: OIDCInstallation) -> Bool {
@@ -45,7 +46,11 @@ import Security
 
     private let operations: any OIDCKeychainOperations
 
-    init(operations: any OIDCKeychainOperations = SystemOIDCKeychain()) {
+    convenience init() {
+        self.init(operations: SystemOIDCKeychain())
+    }
+
+    init(operations: any OIDCKeychainOperations) {
         self.operations = operations
     }
 
@@ -58,20 +63,23 @@ import Security
     func pending() throws -> Pending? {
         guard let data = try read() else { return nil }
         guard data.count <= 65_536, let pending = try? JSONDecoder().decode(Pending.self, from: data) else {
-            throw OAuthError.CustodyFailed
+            throw MatrixCustodyFailure.storageUnavailable
         }
         return pending
     }
 
-    func save(_ exchange: OAuthPendingExchange, attemptID: UUID, installation: OIDCInstallation) throws {
+    func save(_ exchange: Pending, installation: OIDCInstallation) throws {
+        guard exchange.belongs(to: installation) else { throw MatrixCustodyFailure.storageUnavailable }
         let current = try pending()
         if let current {
-            guard current.attemptID == attemptID, current.belongs(to: installation) else {
-                throw OAuthError.CustodyFailed
+            guard current.attemptID == exchange.attemptID, current.belongs(to: installation),
+                  current.clientID == exchange.clientID,
+                  !current.requiresCleanupOnly || exchange.requiresCleanupOnly else {
+                throw MatrixCustodyFailure.storageUnavailable
             }
         }
-        let data = try JSONEncoder().encode(Pending(exchange, installation: installation, attemptID: attemptID))
-        guard data.count <= 65_536 else { throw OAuthError.CustodyFailed }
+        let data = try JSONEncoder().encode(exchange)
+        guard data.count <= 65_536 else { throw MatrixCustodyFailure.storageUnavailable }
         let value = [kSecValueData as String: data]
         let status: OSStatus
         if current == nil {
@@ -81,13 +89,13 @@ import Security
         } else {
             status = operations.update(query, attributes: value)
         }
-        guard status == errSecSuccess, try read() == data else { throw OAuthError.CustodyFailed }
+        guard status == errSecSuccess, try read() == data else { throw MatrixCustodyFailure.storageUnavailable }
     }
 
     func clear(attemptID: UUID, installation: OIDCInstallation) throws {
         guard let pending = try pending() else { return }
         guard pending.attemptID == attemptID, pending.belongs(to: installation) else {
-            throw OAuthError.CustodyFailed
+            throw MatrixCustodyFailure.storageUnavailable
         }
         try discard()
     }
@@ -96,7 +104,7 @@ import Security
     func discard() throws {
         let status = operations.delete(query)
         guard status == errSecSuccess || status == errSecItemNotFound, try read() == nil else {
-            throw OAuthError.CustodyFailed
+            throw MatrixCustodyFailure.storageUnavailable
         }
     }
 
@@ -106,7 +114,7 @@ import Security
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         let (status, value) = operations.copy(request)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = value as? Data else { throw OAuthError.CustodyFailed }
+        guard status == errSecSuccess, let data = value as? Data else { throw MatrixCustodyFailure.storageUnavailable }
         return data
     }
 }

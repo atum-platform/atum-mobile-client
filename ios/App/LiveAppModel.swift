@@ -372,11 +372,15 @@ final class LiveAppModel {
         phoneApprovalCleanup = PhoneApprovalLive.signOut
         oidcRevocations = OIDCRevocationJournal()
         sdkMatrixExchanges = MatrixSDKExchangeStore()
+        #if ATUM_MATRIX_SDK_COMBINED_OAUTH
         let combinedSignIn = Bundle.main.object(forInfoDictionaryKey: "AtumCombinedSignIn") as? String == "YES"
         #if DEBUG
         sdkMatrixLoginEnabled = combinedSignIn || AtumDebugLaunch.sdkMatrixLoginPilot
         #else
         sdkMatrixLoginEnabled = combinedSignIn
+        #endif
+        #else
+        sdkMatrixLoginEnabled = false
         #endif
         self.domainClient = domainClient
     }
@@ -396,7 +400,8 @@ final class LiveAppModel {
     @ObservationIgnored private var statusFixtureRetry: (() -> LiveAppStage)?
     typealias SDKMatrixLoginFixture = @MainActor (_ onCustodyOwnsGrant: () -> Void) async throws -> Never
     @ObservationIgnored private var sdkMatrixLoginFixture: SDKMatrixLoginFixture?
-    typealias CombinedSDKGrantFixture = @MainActor (CombinedSDKAuthorization, MatrixSDKTokenCustody) async throws -> MatrixSDKGrant
+    typealias CombinedSDKGrantFixture = @MainActor (CombinedSDKAuthorization, MatrixSDKTokenCustody) async throws
+        -> (MatrixSDKGrant, VerifiedCombinedSDKIdentity)
     @ObservationIgnored private var combinedSDKGrantFixture: CombinedSDKGrantFixture?
     typealias SDKMatrixRecoveryFixture = @MainActor (MatrixSDKExchangeStore.Pending, MatrixSDKTokenCustody) async throws -> OAuthExchangeRecovery
     @ObservationIgnored private var sdkMatrixRecoveryFixture: SDKMatrixRecoveryFixture?
@@ -6171,18 +6176,22 @@ final class LiveAppModel {
                                                           clients: clients, metadata: metadata)
             let request = CombinedSDKAuthorization(deviceID: Self.newDeviceID(), clientID: clients.matrix)
             phase = "sdk_matrix_authorization"
-            let prepareGrant: MatrixLiveRuntime.CombinedGrantPreparation = { grant, passphrase in
+            let prepareGrant: MatrixLiveRuntime.CombinedGrantPreparation = { grant, verified, passphrase in
                 phase = "sdk_matrix_account_binding"
                 self.stage = .preparingDevice
-                return try await sessionStore.prepareCombinedSDKGrant(grant, deviceID: request.deviceID,
+                return try await sessionStore.prepareCombinedSDKGrant(grant, verified: verified, deviceID: request.deviceID,
                     passphrase: passphrase, marker: self.marker, using: self.transport)
             }
             func createRuntime() async throws -> (MatrixLiveRuntime, OIDCRestoredAccount, Bool) {
+                #if ATUM_MATRIX_SDK_COMBINED_OAUTH
                 try await MatrixLiveRuntime.createFromSDK(request: request, clients: clients, metadata: metadata,
-                    presenter: makeMASPresenter(), installation: installation, store: sessionStore, marker: marker,
+                    transport: transport, presenter: makeMASPresenter(), installation: installation, store: sessionStore, marker: marker,
                     recoveryStore: recovery, directories: MatrixStoreDirectory(), reader: reader,
                     revocations: oidcRevocations, exchanges: sdkMatrixExchanges,
                     onCustodyOwnsGrant: { custodyOwnsGrant = true }, prepareGrant: prepareGrant)
+                #else
+                throw MatrixSDKLoginFailure.authorization
+                #endif
             }
             let (runtime, account, betaFeatures): (MatrixLiveRuntime, OIDCRestoredAccount, Bool)
             #if DEBUG
@@ -6190,8 +6199,8 @@ final class LiveAppModel {
                 let passphrase = try sessionStore.reserveSDKStore(marker: marker)
                 let custody = MatrixSDKTokenCustody(journal: oidcRevocations, exchanges: sdkMatrixExchanges,
                     installation: installation, marker: marker, clients: clients, metadata: metadata)
-                let grant = try await combinedSDKGrantFixture(request, custody)
-                let prepared = try await prepareGrant(grant, passphrase)
+                let (grant, verified) = try await combinedSDKGrantFixture(request, custody)
+                let prepared = try await prepareGrant(grant, verified, passphrase)
                 runtime = try await prepareMatrixRuntime(prepared.ticket, store: sessionStore, reader: reader) {
                     custodyOwnsGrant = true
                 }
@@ -6564,8 +6573,11 @@ final class LiveAppModel {
                 try sdkMatrixExchanges.clear(attemptID: pending.attemptID, installation: installation)
                 return false
             }
+            #if !ATUM_MATRIX_SDK_COMBINED_OAUTH
+            guard !pending.requiresCleanupOnly else { throw MatrixCustodyFailure.recoveryRequired }
+            #endif
             let (legacyClients, metadata) = try await authenticationConfiguration()
-            let clients = pending.exchange.clientId == MASProduction.combinedMatrixClientID
+            let clients = pending.clientID == MASProduction.combinedMatrixClientID
                 ? try MASProduction.clients(combinedMatrixGrant: true) : legacyClients
             let custody = MatrixSDKTokenCustody(journal: oidcRevocations, exchanges: sdkMatrixExchanges,
                 installation: installation, marker: marker, clients: clients, metadata: metadata, attemptID: pending.attemptID)
@@ -6590,6 +6602,11 @@ final class LiveAppModel {
             case .signedIn:
                 sdkMatrixRetryRequiresSignIn = true
                 LiveFlowLog.session(.continuity, outcome: "sdk_oauth_recovered_for_revocation")
+            #if ATUM_MATRIX_SDK_COMBINED_OAUTH
+            case .stagedForCleanup:
+                sdkMatrixRetryRequiresSignIn = true
+                LiveFlowLog.session(.continuity, outcome: "sdk_oauth_staged_for_cleanup")
+            #endif
             }
         } catch {
             LiveAuthDiagnostics.record(phase: "sdk_matrix_exchange_recovery", error: error)
@@ -6602,7 +6619,7 @@ final class LiveAppModel {
     private func recoverSDKExchange(_ pending: MatrixSDKExchangeStore.Pending, custody: MatrixSDKTokenCustody,
                                     metadata: MASMetadata) async throws -> OAuthExchangeRecovery {
         try await transport.requireMatrixOAuthMetadata(metadata)
-        do { return try await custody.recover(pending.exchange) }
+        do { return try await custody.recover(pending) }
         catch { throw MatrixSDKLoginFailure.exchange }
     }
 
