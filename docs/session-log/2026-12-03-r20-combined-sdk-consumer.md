@@ -237,3 +237,9 @@ hosted simulator with the normal unconfigured reporting settings.
 ```bash
 scripts/test-rc3-combined-oauth.sh "$XCTESTRUN" "$SIMULATOR_UDID" "$RUNNER_TEMP/rc3-combined-oauth.xcresult"
 ```
+
+The public client AppTests job now runs this focused check on its disposable
+iPhone after the existing Debug build. It passes the generated test specification
+and selected simulator to the runner. The earlier hosted run on `e62e4bd4`
+passed its Debug build, focused Swift package tests and MatrixSecurityTests.
+That run predates the dedicated TLS fixture.

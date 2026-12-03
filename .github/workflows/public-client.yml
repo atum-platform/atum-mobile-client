@@ -110,6 +110,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build-for-testing
+      - name: Verify RC3 sign-in and interrupted cleanup on iPhone
+        run: |
+          set -euo pipefail
+          runs=("$RUNNER_TEMP"/atum-mobile-derived-data/Build/Products/*.xctestrun)
+          if [[ ${#runs[@]} -ne 1 || ! -f "${runs[0]}" ]]; then
+            echo "Expected one Debug test specification from build-for-testing" >&2
+            exit 1
+          fi
+          scripts/test-rc3-combined-oauth.sh "${runs[0]}" "${IOS_DESTINATION##*id=}" "$RUNNER_TEMP/rc3-combined-oauth.xcresult"
       - name: Run AppTests
         env:
           DERIVED_DATA: ${{ runner.temp }}/atum-mobile-derived-data
