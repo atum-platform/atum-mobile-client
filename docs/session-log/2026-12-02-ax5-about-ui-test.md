@@ -26,3 +26,19 @@ still filled the viewport. The same recording shows the hint immediately
 above Personality when opening via that row. The test now closes the editor
 after verifying Edit opens on Purpose, then reopens it on Personality to
 verify the full hint and its Vietnamese text after the rebased save.
+
+## Home roster audit contrast
+
+Hosted runs 46967397133 (PR 137, UI shard 1) and 46921611504 flagged
+the Search control's AX5 timestamp and unread count as one SwiftUI
+contrast node. The exported element and app screenshots show the text on
+two backgrounds. The action log places the node at (16, 361, 337, 59) pt
+and gives it the covered roster's message preview as its label. The test
+matches the frame to the lower line of Lan's visible search result and
+records the exception only when the time against the row and the count
+against the pill each reach 4.5:1.
+
+The Swift measurement returned 5.45:1 and 16.86:1 on the exported
+screenshots. Edited copies with either text run below AA or the count
+invisible were rejected. Xcode 27 built the arm64 simulator UI-test
+bundle with `build-for-testing`. The change is confined to UI tests.

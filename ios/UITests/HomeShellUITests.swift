@@ -1045,7 +1045,87 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(15) { self.peopleSearches().contains("peopleSearch lan") })
         XCTAssertTrue(waitFor(15) { !self.element(app, "home.people.searching").exists })
         XCTAssertFalse(element(app, "home.section.people").exists)
-        try auditIgnoringScrollEdges(app)
+        let row = element(app, "home.search.row.!lan:atum.test")
+        XCTAssertTrue(row.exists, "the search lost Lan's chat row")
+        try auditIgnoringScrollEdges(app) { issue in
+            self.verifyRosterMetadataContrast(issue, in: row, app: app)
+        }
+    }
+
+    /// Xcode 27 sometimes judges the search row's AX5 time and unread count
+    /// as one vision node (hosted runs 46967397133 and 46921611504). The
+    /// timestamp is on the row ground and the count is on the pill fill.
+    /// Xcode can label the node with the covered roster's preview, so match
+    /// the frame to the visible search row and measure both pairs there.
+    /// Unrecognized crops and either ratio below 4.5:1 leave the finding in place.
+    @MainActor
+    private func verifyRosterMetadataContrast(
+        _ issue: XCUIAccessibilityAuditIssue, in row: XCUIElement, app: XCUIApplication
+    ) -> Bool {
+        guard issue.compactDescription.contains("SwiftUI.AccessibilityNode")
+                || issue.detailedDescription.contains("SwiftUI.AccessibilityNode"),
+              let frame = issue.element?.frame, row.exists else { return false }
+        let rowFrame = row.frame
+        let appFrame = app.frame
+        guard !frame.isEmpty,
+              frame.minY >= rowFrame.maxY - rowFrame.height / 3, frame.minY < rowFrame.maxY,
+              abs(frame.minX - rowFrame.minX) <= 2, appFrame.contains(frame),
+              let image = app.screenshot().image.cgImage else { return false }
+        let scale = CGFloat(image.width) / appFrame.width
+        let box = CGRect(x: (frame.minX - appFrame.minX) * scale,
+                         y: (frame.minY - appFrame.minY) * scale,
+                         width: frame.width * scale, height: frame.height * scale).integral
+        guard let crop = image.cropping(to: box),
+              let ratios = Self.rosterMetadataContrast(in: crop, scale: scale),
+              ratios.time >= 4.5, ratios.badge >= 4.5 else { return false }
+        record("audit.contrast.homeSearchRosterMetadata",
+               String(format: "time %.2f:1, unread count %.2f:1", ratios.time, ratios.badge))
+        return true
+    }
+
+    /// A horizontal slice through this fixture has time glyphs, a gap, a
+    /// filled pill and blank ground to its right. Use the widest pill slice
+    /// to stay inside its rounded ends. Sample the count in the middle half
+    /// of the pill, where every pixel is either fill or glyph ink.
+    private static func rosterMetadataContrast(
+        in crop: CGImage, scale: CGFloat
+    ) -> (time: Double, badge: Double)? {
+        let pixels = sRGBPixels(in: crop)
+        var widestPill: Range<Int> = 0..<0
+        var sample: ArraySlice<UInt32> = []
+        let minimumPillWidth = Int((24 * scale).rounded(.up))
+        let minimumGap = Int((4 * scale).rounded(.up))
+        for start in stride(from: 0, to: pixels.count, by: crop.width) {
+            let line = pixels[start..<(start + crop.width)]
+            guard let ground = line.last,
+                  let last = line.lastIndex(where: { $0 != ground }),
+                  line.endIndex - last > minimumPillWidth,
+                  let gapEnd = line[..<last].lastIndex(of: ground) else { continue }
+            let pill = (gapEnd + 1)..<(last + 1)
+            guard pill.count >= minimumPillWidth, pill.count > widestPill.count,
+                  pill.lowerBound - start >= 2 * pill.count,
+                  let timeEnd = line[..<gapEnd].lastIndex(where: { $0 != ground }),
+                  pill.lowerBound - timeEnd > minimumGap else { continue }
+            widestPill = pill
+            sample = line
+        }
+        guard let ground = sample.last else { return nil }
+        let inset = widestPill.count / 8
+        let fill = sample[widestPill.lowerBound + inset]
+        guard fill == sample[widestPill.upperBound - inset - 1] else { return nil }
+
+        func ink(in region: ArraySlice<UInt32>, on ground: UInt32) -> UInt32? {
+            var counts: [UInt32: Int] = [:]
+            for pixel in region where pixel != ground { counts[pixel, default: 0] += 1 }
+            guard let mode = counts.max(by: { $0.value < $1.value }), mode.value >= 3 else { return nil }
+            return mode.key
+        }
+        let time = sample[..<widestPill.lowerBound]
+        let count = sample[(widestPill.lowerBound + 2 * inset)..<(widestPill.upperBound - 2 * inset)]
+        guard let timeInk = ink(in: time, on: ground),
+              let countInk = ink(in: count, on: fill) else { return nil }
+        return (contrastRatio(relativeLuminance(timeInk), relativeLuminance(ground)),
+                contrastRatio(relativeLuminance(countInk), relativeLuminance(fill)))
     }
 
     @MainActor
