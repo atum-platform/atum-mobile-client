@@ -30,6 +30,8 @@ targets:
       path: App/Info.plist
       properties:
         AtumBuildLane: live-private-candidate
+        # Opt in at archive time after the combined MAS, Shell and Drive contract is verified.
+        AtumCombinedSignIn: $(ATUM_IOS_COMBINED_SIGN_IN)
         # Reporting build configuration. The values are supplied at build time
         # in App/AtumTelemetry.xcconfig (or a git-ignored local override); the
         # committed file is empty, and an empty value disables that channel.

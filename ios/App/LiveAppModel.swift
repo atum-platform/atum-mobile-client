@@ -118,9 +118,7 @@ final class LiveAppModel {
         }
     }()
     private(set) var stage: LiveAppStage = .booting
-    #if DEBUG
-    @ObservationIgnored private var sdkMatrixLoginEnabled = AtumDebugLaunch.sdkMatrixLoginPilot
-    #endif
+    @ObservationIgnored private var sdkMatrixLoginEnabled: Bool
     @ObservationIgnored private var sdkMatrixRetryRequiresSignIn = false
     @ObservationIgnored private var rejectedCombinedBearer: (installation: OIDCInstallation, recovery: MatrixBearerRecovery)?
     @ObservationIgnored private var sdkMatrixAdmissionInProgress = false
@@ -374,6 +372,12 @@ final class LiveAppModel {
         phoneApprovalCleanup = PhoneApprovalLive.signOut
         oidcRevocations = OIDCRevocationJournal()
         sdkMatrixExchanges = MatrixSDKExchangeStore()
+        let combinedSignIn = Bundle.main.object(forInfoDictionaryKey: "AtumCombinedSignIn") as? String == "YES"
+        #if DEBUG
+        sdkMatrixLoginEnabled = combinedSignIn || AtumDebugLaunch.sdkMatrixLoginPilot
+        #else
+        sdkMatrixLoginEnabled = combinedSignIn
+        #endif
         self.domainClient = domainClient
     }
 
@@ -6020,12 +6024,10 @@ final class LiveAppModel {
     func signIn() async {
         guard case .signedOut = stage, !signOutInProgress, bootstrapTask == nil,
               signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
-        #if DEBUG
         if sdkMatrixLoginEnabled {
             await signInWithSDK()
             return
         }
-        #endif
         stage = .authorizingMatrix
         LiveAuthDiagnostics.clear()
         var failurePhase: StaticString = "matrix_preflight"
@@ -6133,31 +6135,38 @@ final class LiveAppModel {
         }
     }
 
-    #if DEBUG
     private func signInWithSDK() async {
         stage = .authorizingMatrix
         LiveAuthDiagnostics.clear()
         sdkMatrixRetryRequiresSignIn = false
         var phase: StaticString = "sdk_matrix_preflight"
         var custodyOwnsGrant = false
+        var unadmittedInstallation: (installation: OIDCInstallation, reader: MatrixSessionReader)?
         sdkMatrixAdmissionInProgress = true
         defer {
             sdkMatrixAdmissionInProgress = false
             replayPendingOIDCRevocations()
         }
         do {
+            #if DEBUG
             if let sdkMatrixLoginFixture {
                 try await sdkMatrixLoginFixture { custodyOwnsGrant = true }
             }
+            #endif
             _ = try localSignOut?.resumePending()
             try requireCleanSignInNamespace()
             let (_, metadata) = try await authenticationConfiguration()
-            let clients = try MASProduction.clients(combinedMatrixGrant: sdkMatrixLoginEnabled)
+            phase = "sdk_matrix_metadata"
+            try await transport.requireMatrixOAuthMetadata(metadata)
+            try Task.checkCancellation()
+            phase = "sdk_matrix_preflight"
+            let clients = try MASProduction.clients(combinedMatrixGrant: true)
             try requireCleanSignInNamespace()
             let reader = signInReader(clients: clients, metadata: metadata)
             try reader.requireAbsent()
             guard let oidcRevocations, let sdkMatrixExchanges else { throw MatrixCustodyFailure.storageUnavailable }
             let installation = try marker.createForExplicitSignIn(generation: UUID())
+            unadmittedInstallation = (installation, reader)
             let (sessionStore, domainStore) = signInStores(generation: installation.generation,
                                                           clients: clients, metadata: metadata)
             let request = CombinedSDKAuthorization(deviceID: Self.newDeviceID(), clientID: clients.matrix)
@@ -6168,7 +6177,15 @@ final class LiveAppModel {
                 return try await sessionStore.prepareCombinedSDKGrant(grant, deviceID: request.deviceID,
                     passphrase: passphrase, marker: self.marker, using: self.transport)
             }
+            func createRuntime() async throws -> (MatrixLiveRuntime, OIDCRestoredAccount, Bool) {
+                try await MatrixLiveRuntime.createFromSDK(request: request, clients: clients, metadata: metadata,
+                    presenter: makeMASPresenter(), installation: installation, store: sessionStore, marker: marker,
+                    recoveryStore: recovery, directories: MatrixStoreDirectory(), reader: reader,
+                    revocations: oidcRevocations, exchanges: sdkMatrixExchanges,
+                    onCustodyOwnsGrant: { custodyOwnsGrant = true }, prepareGrant: prepareGrant)
+            }
             let (runtime, account, betaFeatures): (MatrixLiveRuntime, OIDCRestoredAccount, Bool)
+            #if DEBUG
             if let combinedSDKGrantFixture {
                 let passphrase = try sessionStore.reserveSDKStore(marker: marker)
                 let custody = MatrixSDKTokenCustody(journal: oidcRevocations, exchanges: sdkMatrixExchanges,
@@ -6181,13 +6198,11 @@ final class LiveAppModel {
                 account = prepared.account
                 betaFeatures = prepared.betaFeatures
             } else {
-                (runtime, account, betaFeatures) = try await MatrixLiveRuntime.createFromSDK(request: request,
-                    clients: clients, metadata: metadata, presenter: makeMASPresenter(), transport: transport,
-                    installation: installation, store: sessionStore, marker: marker, recoveryStore: recovery,
-                    directories: MatrixStoreDirectory(), reader: reader, revocations: oidcRevocations,
-                    exchanges: sdkMatrixExchanges, onCustodyOwnsGrant: { custodyOwnsGrant = true },
-                    prepareGrant: prepareGrant)
+                (runtime, account, betaFeatures) = try await createRuntime()
             }
+            #else
+            (runtime, account, betaFeatures) = try await createRuntime()
+            #endif
             let signedIn = Context(installation: installation, sessionStore: sessionStore, domainStore: domainStore,
                                    runtime: runtime, domainRefresh: nil, combinedAccount: account)
             context = signedIn
@@ -6199,6 +6214,23 @@ final class LiveAppModel {
             let notice = rememberRetryWindow(Self.initialNotice(error) ?? .failed)
             if notice == .cancelled { LiveReporting.shared.signInCancelled() }
             else { LiveReporting.shared.signInFailed() }
+            // Browser cancellation happens before the SDK begins the exchange.
+            // Any uncertain journal or custody state still needs recovery.
+            if (error as? MASWebAuthFailure) == .cancelled, !custodyOwnsGrant, let unadmittedInstallation {
+                do {
+                    guard let sdkMatrixExchanges, try sdkMatrixExchanges.pending() == nil else {
+                        throw MatrixCustodyFailure.recoveryRequired
+                    }
+                    try unadmittedInstallation.reader.requireAbsent()
+                    try marker.remove(unadmittedInstallation.installation)
+                    try requireCleanSignInNamespace()
+                    launchFailureOutcome = nil
+                    stage = .signedOut(.cancelled)
+                    return
+                } catch {
+                    LiveAuthDiagnostics.record(phase: "sdk_matrix_cancel_cleanup", error: error)
+                }
+            }
             if !custodyOwnsGrant {
                 do { sdkMatrixRetryRequiresSignIn = try sdkMatrixExchanges?.pending() == nil }
                 catch { sdkMatrixRetryRequiresSignIn = false }
@@ -6207,7 +6239,6 @@ final class LiveAppModel {
             stage = .unavailable
         }
     }
-    #endif
 
     private func requireDomainInstallation(_ current: Context) throws {
         guard !signOutInProgress, context?.installation == current.installation,

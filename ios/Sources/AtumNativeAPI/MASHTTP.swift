@@ -138,7 +138,7 @@ public final class MASHTTP: Sendable {
         }
     }
 
-    static let matrixBindingURL = URL(string: "matrix-binding", relativeTo: domainMeURL)!.absoluteURL
+    static let matrixBindingURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/auth/matrix-binding")!
 
     func matrixBinding(domainAccessToken: String, matrixAccessToken: String? = nil) async throws -> MatrixSDKBinding {
         let domainBearer = "Bearer " + domainAccessToken

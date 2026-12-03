@@ -4,6 +4,8 @@
 <dict>
 	<key>AtumBuildLane</key>
 	<string>live-private-candidate</string>
+	<key>AtumCombinedSignIn</key>
+	<string>$(ATUM_IOS_COMBINED_SIGN_IN)</string>
 	<key>AtumPostHogHost</key>
 	<string>$(ATUM_POSTHOG_HOST)</string>
 	<key>AtumPostHogKey</key>

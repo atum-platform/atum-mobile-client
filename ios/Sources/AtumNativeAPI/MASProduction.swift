@@ -55,14 +55,6 @@ public enum MASProduction {
         return (checked, state)
     }
 
-    static var admitsExistingCombinedGrant: Bool {
-        #if DEBUG
-        true
-        #else
-        false
-        #endif
-    }
-
     public static func metadata(using transport: MASHTTP = MASHTTP()) async throws -> MASMetadata {
         try await transport.discovery(at: discoveryURL, expectedIssuer: issuer)
     }

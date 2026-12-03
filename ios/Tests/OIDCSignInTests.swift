@@ -425,7 +425,7 @@ final class OIDCSignInTests: XCTestCase {
         let key = Data(repeating: 42, count: 32).base64EncodedString().dropLast().description
         XCTAssertThrowsError(try store.commitPrepared(pending, marker: fixture.marker, curve25519: key, ed25519: key))
         let proof = try fixture.sdkBinding()
-        let bindingURL = URL(string: "matrix-binding", relativeTo: MASHTTP.domainMeURL)!.absoluteURL
+        let bindingURL = MASHTTP.matrixBindingURL
         let domainHandler = try XCTUnwrap(MASProtocol.state.handler)
         MASProtocol.state.handler = { request in request.url == bindingURL ? .json(proof) : domainHandler(request) }
         let proven = try await store.proveSDKGrant(pending, account: account, marker: fixture.marker, using: fixture.transport)
@@ -469,7 +469,7 @@ final class OIDCSignInTests: XCTestCase {
         let account = try await signIn.stageAccountForSDKBinding(installation: fixture.installation, store: fixture.store()) {}
         let pending = try store.stageSDKGrant(fixture.sdkGrant(), account: account, deviceID: "P2-DEVICE",
             passphrase: store.reserveSDKStore(marker: fixture.marker), marker: fixture.marker)
-        let bindingURL = URL(string: "matrix-binding", relativeTo: MASHTTP.domainMeURL)!.absoluteURL
+        let bindingURL = MASHTTP.matrixBindingURL
         let whoamiMismatch = try JSONSerialization.data(withJSONObject: ["user_id": fixture.matrixUser, "device_id": "WRONG"])
         let userMismatch = Data(#"{"user_id":"@other:example.org","device_id":"P2-DEVICE"}"#.utf8)
         let cases: [(Data, Int, Data, MatrixSDKBindingFailure)] = [
@@ -711,8 +711,10 @@ final class OIDCSignInTests: XCTestCase {
         let lock = root.appendingPathComponent("refresh.lock")
         let store = MatrixSessionKeychain(generation: fixture.installation.generation,
             clients: clients, metadata: fixture.metadata, operations: keychain, refreshLockURL: lock)
-        let reader = MatrixSessionReader(clients: try MASProduction.clients(), metadata: fixture.metadata,
-                                         operations: keychain)
+        let legacyClients = try MASProduction.clients()
+        let reader = MatrixSessionReader(clients: legacyClients, metadata: fixture.metadata, operations: keychain)
+        let continuityStore = MatrixSessionKeychain(generation: fixture.installation.generation,
+            clients: legacyClients, metadata: fixture.metadata, operations: keychain, refreshLockURL: lock)
         let device = "FIXTUREDEVICE"
         let grant = MatrixSDKGrant(accessToken: "fixture-combined-access", refreshToken: "fixture-combined-refresh",
             userID: fixture.matrixUser, deviceID: device, homeserver: MatrixAuthenticatedDevice.homeserver,
@@ -724,13 +726,16 @@ final class OIDCSignInTests: XCTestCase {
         ])
         let proof = try fixture.sdkBinding(overrides: ["clientId": clients.matrix, "deviceId": device, "expiresAt": now + 300])
         let whoami = try JSONSerialization.data(withJSONObject: ["device_id": device, "user_id": fixture.matrixUser])
+        let bindingURL = try XCTUnwrap(URL(string: "https://api.atumplatform.com/api/matrix/v1/auth/matrix-binding"))
         MASProtocol.state.handler = { request in
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + grant.accessToken)
             XCTAssertNil(request.value(forHTTPHeaderField: "X-Atum-Matrix-Authorization"))
             if request.url == MASHTTP.domainMeURL { return .json(me) }
             if request.url == MatrixAuthenticatedDevice.whoamiURL { return .json(whoami) }
-            XCTAssertEqual(request.url, MASHTTP.matrixBindingURL)
+            XCTAssertEqual(request.url, bindingURL)
             XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertNil(request.httpBody)
+            XCTAssertNil(request.httpBodyStream)
             return .json(proof)
         }
         let prepared = try await store.prepareCombinedSDKGrant(grant, deviceID: device,
@@ -738,11 +743,11 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(prepared.account.principal.rawValue, fixture.principal)
         XCTAssertTrue(prepared.betaFeatures)
         XCTAssertEqual(MASProtocol.state.requests.map(\.url),
-                       [MASHTTP.domainMeURL, MASHTTP.matrixBindingURL, MatrixAuthenticatedDevice.whoamiURL])
+                       [MASHTTP.domainMeURL, bindingURL, MatrixAuthenticatedDevice.whoamiURL])
         let key = String(Data(repeating: 42, count: 32).base64EncodedString().dropLast())
         _ = try store.commitPrepared(prepared.ticket, marker: fixture.marker, curve25519: key, ed25519: key)
-        let restored = try await store.restoreCombinedAccount(matrix: reader.loadCurrent(), marker: fixture.marker,
-                                                               using: fixture.transport)
+        let restored = try await continuityStore.restoreCombinedAccount(matrix: reader.loadCurrent(), marker: fixture.marker,
+                                                                         using: fixture.transport)
         XCTAssertEqual(restored.account, prepared.account)
         let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
             refreshRejectedBearer: { rejected in
@@ -753,7 +758,7 @@ final class OIDCSignInTests: XCTestCase {
 
         // The same client reads the Matrix writer's latest pair, including
         // rotations performed outside the app's account-service client.
-        let resume = try store.resumeGrantForRefresh(marker: fixture.marker)
+        let resume = try continuityStore.resumeGrantForRefresh(marker: fixture.marker)
         XCTAssertEqual(resume.expectedScope, MASProduction.combinedScopes(deviceID: device))
         let refresh = try OIDCGrantRefresh(resuming: resume)
         let rotated = "fixture-combined-rotated"

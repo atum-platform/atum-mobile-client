@@ -412,8 +412,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     }
 
     private func load() throws -> MatrixCustodyRecord.Envelope? {
-        let envelope = try MatrixCustodyRecord.load(issuer: metadata.issuer, clientID: clients.matrix,
-            acceptingCombined: MASProduction.admitsExistingCombinedGrant, copy: operations.copy)
+        let envelope = try MatrixCustodyRecord.load(issuer: metadata.issuer, clientID: clients.matrix, copy: operations.copy)
         guard envelope == nil || envelope?.generation == generation else { throw MatrixCustodyFailure.recoveryRequired }
         return envelope
     }
@@ -477,8 +476,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     }
     private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool,
                          onWrite: () -> Void = {}) throws {
-        try MatrixCustodyRecord.validate(envelope, issuer: metadata.issuer, clientID: clients.matrix,
-                                        acceptingCombined: MASProduction.admitsExistingCombinedGrant)
+        try MatrixCustodyRecord.validate(envelope, issuer: metadata.issuer, clientID: clients.matrix)
         guard envelope.generation == generation else { throw MatrixCustodyFailure.recoveryRequired }
         let data: Data
         do { data = try JSONEncoder().encode(envelope) } catch { throw MatrixCustodyFailure.storageUnavailable }

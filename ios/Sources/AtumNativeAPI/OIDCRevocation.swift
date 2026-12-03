@@ -73,8 +73,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         let result: Self
         if matrix {
             let envelope = try JSONDecoder().decode(MatrixCustodyRecord.Envelope.self, from: data)
-            try MatrixCustodyRecord.validate(envelope, issuer: MASProduction.issuer, clientID: clients.matrix,
-                                            acceptingCombined: true)
+            try MatrixCustodyRecord.validate(envelope, issuer: MASProduction.issuer, clientID: clients.matrix)
             guard generation == nil || generation == envelope.generation else { throw OIDCGrantFailure.invalidIdentity }
             result = Self(matrix: envelope)
         } else {
@@ -149,8 +148,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
             guard let generation = grant.sdkAdmissionGeneration else { continue }
             let combined = grant.issuer == MASProduction.issuer && grant.clientID == MASProduction.combinedMatrixClientID
             let envelope = try MatrixCustodyRecord.load(issuer: grant.issuer,
-                clientID: combined ? MASProduction.matrixClientID : grant.clientID,
-                acceptingCombined: true, copy: operations.copy)
+                clientID: combined ? MASProduction.matrixClientID : grant.clientID, copy: operations.copy)
             if let envelope, envelope.generation == generation, envelope.phase == .ready {
                 guard envelope.session.clientID == grant.clientID, envelope.sdkOAuth == true,
                       envelope.sdkRevocationEndpoint == grant.sdkRevocationEndpoint,
