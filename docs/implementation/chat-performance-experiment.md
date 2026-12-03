@@ -4,18 +4,18 @@ The experiment compares `c38ef94f` with changes on `t3/orient-repo-t3-playbook`.
 
 ## Results by user interaction
 
-With Swift optimization enabled, chat opening and tap to local echo were faster in both blocks, but process start to ready roster was slower in both. All 22 measured accessibility frames matched exactly and all 707 app tests passed. Several local component workloads exceeded 10×. A whole-app 10× improvement, physical-device frame pacing and production crash rates remain unverified.
+With Swift optimization enabled, chat opening took 21% less time and tap to local echo took 31% less time. Total roster startup varied across hosted comparisons. The dedicated repeat measured faster design loading and first roster preparation in all four blocks. All 22 measured accessibility frames matched exactly, and the latest hosted suite passed 708 app tests plus the separate queue-recovery probe. Several local component workloads exceeded 10×. A whole-app 10× improvement, physical-device frame pacing and production crash rates remain unverified.
 
 | Interaction or cost | Evidence on the experiment branch |
 | --- | --- |
-| Start the app to ready roster | Median time increased from 2,379.0 to 2,877.6 ms in the optimized comparison, with both blocks slower. The unoptimized result varied by block. [Optimized simulator results](#swift-optimized-simulator-comparison) |
+| Start the app to ready roster | The first optimized run was 499 ms slower. A dedicated four-block repeat was 276 ms faster at the pooled median, with three blocks faster and one slower. Total roster startup has no consistent direction across runs. [Initial run](#swift-optimized-simulator-comparison) · [Startup phases](#optimized-roster-startup-repeat) |
 | Open a chat | Median time from store creation to first published rows fell from 1,826.5 to 1,435 ms with optimization. Both blocks improved. [Optimized simulator results](#swift-optimized-simulator-comparison) |
 | Tap Send | Median tap to local-echo publication fell from 254 to 174 ms with optimization, with both blocks faster. The branch retains the original task scheduling. [Optimized simulator results](#swift-optimized-simulator-comparison) · [Scheduling trial](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
 | Prepare the live Home roster and Store room choices | Local processing at `1fa5a8f9` was 2.03× faster for 40 rooms and two bots, 6.07× for 4,000 rooms and 20 bots, and 21.13× at the 100-bot catalog limit. [Fixture sizes and scope](#live-home-roster-and-store-room-selection) |
 | Display long histories and photos | At `70ef4b3a`, projecting 10,000 messages was 3.43× faster than the original baseline and peak process footprint during replacement fell from 82.08 to 25.53 MiB. A separate simulator comparison measured photo memory at 147,260 and 143,581 kB. [Integrated timeline measurements](#integrated-timeline-measurements) · [Photo measurements](#recovered-hosted-measurements-from-the-timed-out-comparison) |
 | Keep the reading position while scrolling | In a stable 2,200-row transcript, locating the reading anchor across 120 nearby offsets took 14.44 ms on the parent and 0.13 ms on the branch. This isolates CPU spent finding the row. [Scroll-anchor workload](#finding-the-reading-position-while-scrolling) |
 | Package the app | The unsigned arm64 archive at `4def383e` measured 176.07 MiB with the optional Matrix symbol override versus 193.70 MiB for the standard baseline. The earlier standard experiment archive measured 195.46 MiB. [Archive settings and scope](#iphone-archive-size-and-matrix-symbols) |
-| Recover sends and drafts | All 707 hosted app tests passed at `8de15fc1`, including lost-acknowledgment retry, rapid-send order after Back and draft recovery. A separate simulator probe terminated the process that queued two messages. A fresh client delivered both in order from encrypted SQLite in exactly two send requests without opening the chat. [Verified recovery run](https://github.com/atum-platform/atum-mobile-client/actions/runs/46996090245) |
+| Recover sends and drafts | All 708 hosted app tests passed at `cc6c9c60`, including lost-acknowledgment retry, rapid-send order after Back, thread drafts, and caption recovery on a refused attachment. A fresh client delivered both queued messages after abrupt process exit, in order and in exactly two requests. [Verified recovery run](https://github.com/atum-platform/atum-mobile-client/actions/runs/47009301287) |
 
 ## Which layer owns the work?
 
@@ -485,9 +485,9 @@ All six [hosted companion UI tests](https://github.com/atum-platform/atum-mobile
 
 The paired benchmark accepts `compare_layout=true` with a `chat_baseline` and UI test products. After the timing blocks it installs each revision separately on the same simulator and runs the same Vietnamese, standard-text-size fixtures. It records 22 accessibility frames across Home, a folded chat and a chat with a draft and the keyboard visible. The comparison checks each element's x and y position, width and height in points. A difference greater than one point fails the check. The tolerance matches the existing folded-message placement test. These checks cover geometry at the sampled states. Colors, pixels and other screens require separate evidence.
 
-### Source footprint at the companion revision
+### Source footprint
 
-Between `c38ef94f` and `db5f9704`, Git reports 456 added and 498 removed lines of Swift under `ios/App` (42 fewer). Shared Swift sources under `ios/Sources` gained 303 lines and lost 155 (148 more), including compiled localization support and session reliability work. Together these two source directories grew by 106 lines. The component CPU, memory and archive measurements above quantify the runtime and packaging changes separately.
+Between `c38ef94f` and `cc6c9c60`, Git reports 461 added and 504 removed lines of Swift under `ios/App` (43 fewer). Shared Swift sources under `ios/Sources` gained 303 lines and lost 155 (148 more), including compiled localization support and session reliability work. Together these two source directories grew by 105 lines. The component CPU, memory and archive measurements above quantify the runtime and packaging changes separately.
 
 ### Integrated timeline measurements
 
@@ -559,3 +559,26 @@ An isolated Mac Catalyst check compiled each revision's production `LiveDesign` 
 Personal chats keep their attachment composer with the room during navigation. A late refusal restored the files there, but merged the caption into the closed conversation store after its draft had already been saved. The closed store now passes the caption to its existing account-scoped unsent-text callback. An open store still merges the caption into its current draft. The refusal path also removes pending attachment IDs once.
 
 An isolated replay of the production restoration method covered open and closed stores, active and retired callbacks, and nil, empty and nonempty captions. The parent missed both closed, nonempty-caption expectations. The branch matched all twelve cases. A simulator app regression sends a prepared file, immediately leaves, and types a new draft in a reopened store sharing the room's composer. It checks both the recovered file and the order of the new draft and original caption.
+
+The [hosted simulator run at `cc6c9c60`](https://github.com/atum-platform/atum-mobile-client/actions/runs/47009301287) executed the refused-attachment regression and passed all 708 app tests. The separate abrupt-exit queue probe passed again.
+
+### Optimized roster startup repeat
+
+The [dedicated roster run at `b44fa98c`](https://github.com/atum-platform/atum-mobile-client/actions/runs/47005095312) compared the same app sources as the earlier optimized run against the original `c38ef94f`. Both binaries verified `-O` and whole-module optimization for AtumMobile and AtumChat. Each revision contributed 12 measured launches across four counterbalanced blocks. Both builds carried identical startup probes, every launch initialized the Home host once, and each launch's six intervals summed to its process-to-ready total.
+
+| Median interval in ms | Baseline | Branch | Blocks faster on branch |
+| --- | ---: | ---: | ---: |
+| Process start to ready roster | 2,895.7 | 2,620.0 | 3 of 4 |
+| App initializer entry to ready roster | 1,700.0 | 1,431.4 | 4 of 4 |
+| Process start to app initializer entry | 1,196.6 | 1,158.9 | 1 of 4 |
+| App initializer body | 13.7 | 14.9 | 2 of 4 |
+| App initializer exit to first Home initializer | 255.5 | 281.7 | 1 of 4 |
+| First Home design load | 240.1 | 120.9 | 4 of 4 |
+| First roster preparation | 152.3 | 58.2 | 4 of 4 |
+| First roster prepared to ready marker | 1,016.9 | 972.9 | 2 of 4 |
+
+The total block medians were 3,315.0 → 2,894.1, 2,653.8 → 2,554.7, 2,893.4 → 2,421.8 and 2,628.6 → 2,685.3 ms. The branch used 9.5% less time at the pooled median. From app initializer entry to ready roster it used 15.8% less time. The mean total difference was 300.1 ms faster, of which design loading accounted for 125.9 ms and roster preparation for 98.6 ms. The phase means add to the total mean. The medians summarize each interval independently.
+
+The earlier 499 ms slowdown did not reproduce. This independent run identifies two consistently faster app phases. It cannot retrospectively identify which phase caused the earlier slowdown, since that run recorded only the total. The later caption fix changes attachment refusal after sending and has separate hosted coverage.
+
+The final source check at `cc6c9c60` passed 2,394 Swift package tests, 25 SDK selection and project-source tests, design-export verification and design lint. The tested app can be evaluated on the experiment branch without a merge or release.
