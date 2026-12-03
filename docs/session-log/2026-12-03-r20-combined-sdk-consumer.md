@@ -181,3 +181,59 @@ tests the Debug app on a simulator. Verify that the built Release
 Rust tests cover successful token exchange and cleanup-only replay. Consumer
 execution of a successful TLS token exchange and replay through the iOS SDK,
 plus the physical iPhone and server-side tests, remain acceptance checks.
+
+### Focused published RC3 loopback fixture
+
+The Debug AppTest `testPublishedCombinedOAuthAdmissionAndInterruptedCleanup`
+extends the existing loopback homeserver. Its authorization codes, bearer
+pairs, user, ID token signing key and TLS identity are synthetic. The SDK
+uses HTTPS on `127.0.0.1` for Matrix metadata, both token exchanges and its
+own `whoami`. The responder checks the client, redirect URI, code and S256
+proof. The real app verifier checks the signed nonce and token hashes.
+The app's `URLProtocol` fixture supplies JWKS, `/me`, Matrix binding, the
+app-side `whoami` and revocation responses. The test checks that the SDK
+session has the exact issued pair and device, prepared custody is unreadable
+as a current session, and the ready write makes the pair readable.
+
+The cleanup case returns HTTP 503 after the SDK arms the journal and before
+the responder issues tokens. It sets both saved timestamps 181 seconds in the
+past to model elapsed downtime, archives the original installation and
+exchange, and creates a replacement marker. Public SDK replay on a fresh
+client must return `.stagedForCleanup` with no SDK session and no second SDK
+`whoami`. The archive must clear and stage revocation against the original
+generation. An interrupted revocation drain leaves the pair queued across
+journal recreation, and a successful retry clears it while the replacement
+marker remains current and the session reader stays empty. The test expects
+three SDK token POSTs total, one SDK `whoami`, and two failed plus two
+acknowledged app-side revocation POSTs.
+
+Local verification reused the published arm64 simulator libraries. The
+XCFramework archive matched SHA-256
+`2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f`.
+The focused Swift 6 XCTest excerpt compiled and linked with the published
+RC3 SDK and app custody code. The full changed Swift file parsed for Debug
+simulator and Release device. The macOS transport probe used the same
+listener, imported the generated PKCS#12 in memory, and passed the TLS
+handshake, 503-to-200 PKCE exchange and authenticated `whoami` twice.
+The runner preflight also passed with both Xcode test specification formats
+using stand-ins for the simulator commands, Xcode and its result summary.
+`shellcheck` and `git diff --check` passed. The project, SDK provenance and
+native-auth projection unittest selection reported 15 passes and two skips
+for the absent full provider pack.
+
+The screenshot device was the only booted simulator and its Xcode job was
+active. The local checks used no simulator or Xcode build lease. The new
+AppTest still needs a passing iOS run with the disposable root trusted by the
+simulator. The coordinated hosted job at `e62e4bd4` predates this fixture.
+The test changes leave production TLS validation, the Release activation
+setting and the original SDK pin intact.
+
+After one standard hosted Debug `build-for-testing` of this commit, use its
+`.xctestrun` and the same disposable iPhone simulator. The runner generates a
+one-day root and a loopback-only leaf, installs trust only on that simulator,
+selects the single AppTest and requires one pass with no skips. Use a fresh
+hosted simulator with the normal unconfigured reporting settings.
+
+```bash
+scripts/test-rc3-combined-oauth.sh "$XCTESTRUN" "$SIMULATOR_UDID" "$RUNNER_TEMP/rc3-combined-oauth.xcresult"
+```
