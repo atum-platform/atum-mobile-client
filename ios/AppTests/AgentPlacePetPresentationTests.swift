@@ -77,6 +77,52 @@ import AtumChat
         }
     }
 
+    func testMenuCommandsPlayBeforeTheDismissedInputArrives() async throws {
+        let tuning = try XCTUnwrap(AgentPetArt.tuning)
+        let gestures: [(PetStageEngine.Action, PetStageEngine.Pose)] = [
+            (.wave, .wave), (.sit, .waiting), (.lounge, .lounging),
+        ]
+        for (action, pose) in gestures {
+            let driver = AgentPetStageDriver(restKey: #function, tuning: tuning)
+            defer { driver.stop() }
+            var input = AgentPetStageDriver.Input(
+                width: 400, petWidth: 64, rows: PetStageEngine.allRows, locomotion: .walk, loopMs: 1_100,
+                reducedMotion: false, actionsPresented: true, away: false, work: .idle)
+            driver.update(input)
+            XCTAssertEqual(driver.pose, .idle)
+            XCTAssertTrue(driver.paused)
+
+            // The button calls the driver before SwiftUI sends the new input.
+            driver.command(action)
+            XCTAssertEqual(driver.pose, pose)
+            XCTAssertFalse(driver.paused)
+
+            input.actionsPresented = false
+            driver.update(input)
+            XCTAssertEqual(driver.pose, pose)
+            XCTAssertFalse(driver.paused)
+        }
+    }
+
+    func testMenuCommandRespectsReduceMotionAwayAndWork() async throws {
+        let tuning = try XCTUnwrap(AgentPetArt.tuning)
+        let cases: [(reducedMotion: Bool, away: Bool, work: PetStageEngine.Work, pose: PetStageEngine.Pose)] = [
+            (true, false, .idle, .idle),
+            (false, true, .idle, .idle),
+            (false, false, .working, .run),
+        ]
+        for state in cases {
+            let driver = AgentPetStageDriver(restKey: #function, tuning: tuning)
+            defer { driver.stop() }
+            driver.update(.init(width: 400, petWidth: 64, rows: PetStageEngine.allRows,
+                                locomotion: .walk, loopMs: 1_100, reducedMotion: state.reducedMotion,
+                                actionsPresented: true, away: state.away, work: state.work))
+            driver.command(.wave)
+            XCTAssertEqual(driver.pose, state.pose)
+            XCTAssertEqual(driver.paused, state.work == .idle)
+        }
+    }
+
     /// Wave 4s: every bundled pet draws its pinned, digest-checked sheet at
     /// the phone's whole-pixel size (PET-SEAT: 69⅓ pt on 3x, 52 pt on 2x),
     /// feet on the line.
