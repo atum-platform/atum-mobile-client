@@ -223,6 +223,13 @@ final class LiveConversationStore: ConversationStore {
         guard agentUserIDs.count == 1 else { return nil }
         return ChatSubscriptionFallback.latestAnswer(snapshot.rows.lazy.map(\.item), agent: agentUserIDs.first)
     }
+    /// agent-turns/1.7: the newest `io.atum.served` receipt from the room's
+    /// assistant (desktop: the latest marker in the agent's DM decides the
+    /// place icon). Nil in a room without exactly one assistant.
+    var latestServed: ChatServedMarker? {
+        guard kind == .assistant, agentUserIDs.count == 1 else { return nil }
+        return ChatServedMarker.latest(snapshot.rows.lazy.map(\.item), agent: agentUserIDs.first)
+    }
     /// The owner's activity switch (§9.1); changes while the chat is open.
     private(set) var shareActivity: Bool
 

@@ -146,6 +146,11 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// notice: the notice's own event ID. Never drawn; `ReadPolicy` aims the
     /// read receipt at it, since the SDK counts the hidden notice as unread.
     public var foldedNoticeEventID: String? = nil
+    /// `atum.agent-turns/1.7` `io.atum.served` on the agent's answer, fallback
+    /// notice or progress notice in its owner's private chat: which Mac (or
+    /// the cloud) served that turn. Drives the assistant's place icon only;
+    /// never drawn on the row.
+    public var served: ChatServedMarker? = nil
     /// Eligible plain-room URL from a settled text event. Loading is owned
     /// by the open chat and rechecks the SDK room before asking the server.
     public var linkPreviewURL: URL? = nil

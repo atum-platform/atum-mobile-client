@@ -45,7 +45,11 @@ import XCTest
         await projections.loadPlace(for: assistant, client: client, accountID: "@owner:example.com", isCurrent: current)
 
         let requests = AssistantProjectionProtocol.requests
-        XCTAssertEqual(requests.map(\.operation), ["owner", "work_selection_read", "work_subscription_read"])
+        // Automatic with two awake Macs on the saved plan reads the ranked order
+        // once per place load (work-route/1.5, docs/implementation/mac-choice.md);
+        // the stub answers 404 like a Shell that predates 1.5, so no ranking is used.
+        XCTAssertEqual(requests.map(\.operation),
+                       ["owner", "work_selection_read", "work_subscription_read", "work_plan_eligibility_read"])
         XCTAssertTrue(requests.allSatisfy { $0.authorization == "Bearer fixture-owner" })
         XCTAssertEqual(requests.first(where: { $0.operation == "work_subscription_read" })?.provider, "codex")
         projections.retire()

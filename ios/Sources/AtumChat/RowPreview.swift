@@ -94,7 +94,7 @@ public enum RowPreview {
 
         /// Someone else's notice with an empty body: only the cached timeline's
         /// raw content can tell whether it is a fallback notice.
-        public var mayBeFallbackNotice: Bool { !isOwn && isNotice && content == .text("") }
+        public var mayBeFallbackNotice: Bool { !isOwn && isNotice && content.isBlankText }
 
         public let text: String?
         public let content: Content
@@ -219,5 +219,13 @@ public enum RowPreview {
         text = links.stringByReplacingMatches(in: text, range: range, withTemplate: "$1")
         text.removeAll { "*_~`#>".contains($0) }
         return text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+}
+
+extension RowPreview.Content {
+    /// agent-turns/1.7 notices may carry a whitespace-only body (the spec requires a non-empty one).
+    public var isBlankText: Bool {
+        if case let .text(value) = self { return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return false
     }
 }

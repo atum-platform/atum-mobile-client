@@ -592,6 +592,7 @@ struct AppRoot: View {
                     loadSavedRows: { await model.companySavedRows($0) },
                     invites: companyInviteActions,
                     clearBoardLink: { model.companyWorkspace.clearBoardLink($0) },
+                    boardClient: model.companyWorkspace.boardProvider(),
                     threads: CompanyThreadsActions(
                         load: { await model.companyThreadRows(companyID: $0) },
                         follow: { thread, followed in

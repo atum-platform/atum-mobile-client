@@ -95,6 +95,15 @@ enum PhonePickerCopyKey: String, CaseIterable {
     case fallbackWhyLimit = "src.matrix.model-picker-copy.COPY.fallbackWhy.limit"
     case fallbackWhySlow = "src.matrix.model-picker-copy.COPY.fallbackWhy.slow"
     case fallbackWhyOther = "src.matrix.model-picker-copy.COPY.fallbackWhy.other"
+
+    // Mac choice (work-route/1.5, design mac-choice-1203 §1.3): the "Runs on"
+    // section. Phone-first with the desktop picker's row in the same wave;
+    // the pending table carries every shipped locale until the export does.
+    case runsOn = "src.matrix.model-picker-copy.COPY.runsOn"
+    case runsOnAutomatic = "src.matrix.model-picker-copy.COPY.runsOnAutomatic"
+    case runsOnNow = "src.matrix.model-picker-copy.COPY.runsOnNow"
+    case runsOnAsleep = "src.matrix.model-picker-copy.COPY.runsOnAsleep"
+    case runsOnFallback = "src.matrix.model-picker-copy.COPY.runsOnFallback"
 }
 
 enum PhoneModelPickerStateCopyKey: String, CaseIterable {
@@ -239,6 +248,7 @@ enum PhoneModelPickerPendingCopy {
         .options, .provider, .allProviders, .unavailable, .modelLoading,
         .modelCountOne, .modelCountOther,
         .relayGreyedUnavailable, .relayChipGreyedUnavailable, .relayFallbackWhyMacSlow,
+        .runsOn, .runsOnAutomatic, .runsOnNow, .runsOnAsleep, .runsOnFallback,
     ]
 
     private static let tables: [String: [PhonePickerCopyKey: String]] = [
@@ -261,6 +271,11 @@ enum PhoneModelPickerPendingCopy {
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
             .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
+            .runsOn: "Runs on",
+            .runsOnAutomatic: "Automatic",
+            .runsOnNow: "Now: %1$@",
+            .runsOnAsleep: "Asleep",
+            .runsOnFallback: "If the Mac you choose is asleep, the agent answers from the cloud and tells you.",
         ],
         "vi": [
             .badgeDefault: "Mặc định",
@@ -281,6 +296,11 @@ enum PhoneModelPickerPendingCopy {
             .relayGreyedUnavailable: "Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ chưa khả dụng",
             .relayFallbackWhyMacSlow: "máy Mac của bạn chưa trả lời kịp",
+            .runsOn: "Chạy trên",
+            .runsOnAutomatic: "Tự động",
+            .runsOnNow: "Hiện tại: %1$@",
+            .runsOnAsleep: "Đang ngủ",
+            .runsOnFallback: "Nếu máy Mac bạn chọn đang ngủ, trợ lý sẽ trả lời từ đám mây và cho bạn biết.",
         ],
         "ja": [
             .badgeDefault: "デフォルト",
@@ -301,6 +321,11 @@ enum PhoneModelPickerPendingCopy {
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
             .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
+            .runsOn: "実行場所",
+            .runsOnAutomatic: "自動",
+            .runsOnNow: "現在: %1$@",
+            .runsOnAsleep: "スリープ中",
+            .runsOnFallback: "選んだ Mac がスリープ中のときは、アシスタントがクラウドから回答してお知らせします。",
         ],
         "zh": [
             .badgeDefault: "默认",
@@ -321,6 +346,11 @@ enum PhoneModelPickerPendingCopy {
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
             .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
+            .runsOn: "运行于",
+            .runsOnAutomatic: "自动",
+            .runsOnNow: "当前：%1$@",
+            .runsOnAsleep: "已休眠",
+            .runsOnFallback: "如果你选择的 Mac 已休眠，助手会从云端回答并告诉你。",
         ],
         "zh-Hant": [
             .badgeDefault: "預設",
@@ -341,6 +371,11 @@ enum PhoneModelPickerPendingCopy {
             .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
             .relayChipGreyedUnavailable: "%1$@ unavailable",
             .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
+            .runsOn: "執行於",
+            .runsOnAutomatic: "自動",
+            .runsOnNow: "目前：%1$@",
+            .runsOnAsleep: "已休眠",
+            .runsOnFallback: "如果你選擇的 Mac 已休眠，助理會從雲端回答並告訴你。",
         ],
     ]
 

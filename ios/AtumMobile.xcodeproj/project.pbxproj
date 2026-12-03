@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		4524D8067FD149F238480188 /* CompanyBoardPendingCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 799AFF4DF7E8A7A2B3450E24 /* CompanyBoardPendingCopy.swift */; };
+		B38F50FDC9B7133E1201AC84 /* ScriptedCompanyBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86F8F3DBAE8DF034124E0CDB /* ScriptedCompanyBoard.swift */; };
+		BDD1A94C5D6695E8A6B8B990 /* CompanyBoardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 104CA3EB3A17AEA81AFA96D6 /* CompanyBoardViews.swift */; };
+		C6F0EF8B155C5AAD19B2AF97 /* CompanyBoardCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 791F663D5D6323B16DBBA249 /* CompanyBoardCopy.swift */; };
 		C6C74F7C7085F98F5066FDBE /* AppStoreCaptureUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDD998A751DE15F60B742024 /* AppStoreCaptureUITests.swift */; };
 		E67F4F242309499F97E81DE1 /* FixtureSignOutKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */; };
 		91C647C6211E2EEDE0438DC8 /* VoiceNoteUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */; };
@@ -81,6 +85,7 @@
 		2C670B3ACCE503BCC1FF55AC /* AgentScreenDriving.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FE89DDBCD91C72698B2868 /* AgentScreenDriving.swift */; };
 		2D557A723E6DCEBA197D5944 /* AccountDevicesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E9729D8BA12C9642980EDCB /* AccountDevicesTests.swift */; };
 		2DB9A8F7189DC2537CFFC71B /* AgentDeskPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9470CFB7F7B6AB54CBD31E1 /* AgentDeskPage.swift */; };
+		EA15340F62D519B5D3B92806 /* TeamSpaceBoardUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C3654B7939DBA16FAB72A8D /* TeamSpaceBoardUITests.swift */; };
 		F18E5BE7A246DD6E1A6519D8 /* AgentPetStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC16F2479020BC59781682BB /* AgentPetStage.swift */; };
 		E19B068044BE8F5FC75F9164 /* AgentPlaceGlyph.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60FBA45BACB1523372BA7911 /* AgentPlaceGlyph.swift */; };
 		2EA8CF5CF7C6C781F05BFD33 /* Hermes-Agent-MIT.txt in Resources */ = {isa = PBXBuildFile; fileRef = 6118FC17F0E26712603AC6DF /* Hermes-Agent-MIT.txt */; };
@@ -508,6 +513,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		104CA3EB3A17AEA81AFA96D6 /* CompanyBoardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyBoardViews.swift; sourceTree = "<group>"; };
+		791F663D5D6323B16DBBA249 /* CompanyBoardCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyBoardCopy.swift; sourceTree = "<group>"; };
+		799AFF4DF7E8A7A2B3450E24 /* CompanyBoardPendingCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyBoardPendingCopy.swift; sourceTree = "<group>"; };
+		7C3654B7939DBA16FAB72A8D /* TeamSpaceBoardUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeamSpaceBoardUITests.swift; sourceTree = "<group>"; };
+		86F8F3DBAE8DF034124E0CDB /* ScriptedCompanyBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptedCompanyBoard.swift; sourceTree = "<group>"; };
 		FDD998A751DE15F60B742024 /* AppStoreCaptureUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreCaptureUITests.swift; sourceTree = "<group>"; };
 		E67F4F242309499F97E81DE2 /* FixtureSignOutKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../Tests/Support/FixtureSignOutKeychain.swift; sourceTree = "<group>"; };
 		3C3AFA610C9C5626722D466F /* VoiceNoteUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceNoteUITests.swift; sourceTree = "<group>"; };
@@ -1438,6 +1448,7 @@
 				D26C608FD170FBBE592D8437 /* SettingsUITestSupport.swift */,
 				B9BCC89E163B580641A28AFD /* SharedCollectionsUITests.swift */,
 				5CFFC0417081A9085D996D97 /* StoreCommerceUITests.swift */,
+				7C3654B7939DBA16FAB72A8D /* TeamSpaceBoardUITests.swift */,
 				27BE008882050F4882F2CB36 /* TeamSpaceDailyUITests.swift */,
 				07144AC2790D4E9D81AC6041 /* TeamSpaceInviteUITests.swift */,
 				D2EB46030896B302B6EA7076 /* TeamSpaceRevampUITests.swift */,
@@ -1470,6 +1481,7 @@
 				B612D470C95F91C160EDD307 /* ScriptedAgentScreen.swift */,
 				5D84C18CD819B265BC8315B4 /* ScriptedAppPanel.swift */,
 				A4A2C0DE10F0000000000A04 /* ScriptedLook.swift */,
+				86F8F3DBAE8DF034124E0CDB /* ScriptedCompanyBoard.swift */,
 				5640912990D18E892929E394 /* ScriptedDriveHost.swift */,
 				878AB17BC9B607538F2836E1 /* ScriptedHomeHost.swift */,
 				035FA77E13156782F1C8641D /* ScriptedLaunch.swift */,
@@ -1511,6 +1523,9 @@
 		BB2E81865AC473182271AD5A /* Company */ = {
 			isa = PBXGroup;
 			children = (
+				791F663D5D6323B16DBBA249 /* CompanyBoardCopy.swift */,
+				799AFF4DF7E8A7A2B3450E24 /* CompanyBoardPendingCopy.swift */,
+				104CA3EB3A17AEA81AFA96D6 /* CompanyBoardViews.swift */,
 				9E8BC84840B65719FFE7829C /* CompanyChannelChrome.swift */,
 				7C6AEE72C05F3CC887DECDA5 /* CompanyConversationStore.swift */,
 				2272F6429351CE1353BD78BA /* CompanyCopy.swift */,
@@ -2182,6 +2197,7 @@
 				697CD2D4DF9FDFDA78F15B96 /* SettingsUITestSupport.swift in Sources */,
 				91A65384B3D9089D63D913F7 /* SharedCollectionsUITests.swift in Sources */,
 				FF4A7FB1D7B91C6B385B3586 /* StoreCommerceUITests.swift in Sources */,
+				EA15340F62D519B5D3B92806 /* TeamSpaceBoardUITests.swift in Sources */,
 				F4E87FE2DDB5853BE9A5B8AD /* TeamSpaceDailyUITests.swift in Sources */,
 				EF66348FE4783EE2716C498C /* TeamSpaceInviteUITests.swift in Sources */,
 				C624A555C15919EC6D743448 /* TeamSpaceRevampUITests.swift in Sources */,
@@ -2276,6 +2292,9 @@
 				FEA457A450ECE11AA66217E2 /* ChatSearchBar.swift in Sources */,
 				A9349096C3467818875735DE /* ChatThreadChrome.swift in Sources */,
 				998A24EB5365252948BF3964 /* CommunicationNotification.swift in Sources */,
+				C6F0EF8B155C5AAD19B2AF97 /* CompanyBoardCopy.swift in Sources */,
+				4524D8067FD149F238480188 /* CompanyBoardPendingCopy.swift in Sources */,
+				BDD1A94C5D6695E8A6B8B990 /* CompanyBoardViews.swift in Sources */,
 				03511538884AC9E9CE9DCED0 /* CompanyChannelChrome.swift in Sources */,
 				9BCB093524687915C6D18414 /* CompanyConversationStore.swift in Sources */,
 				5368026CA959E65E2AD1F1D5 /* CompanyCopy.swift in Sources */,
@@ -2411,6 +2430,7 @@
 				6FC05DB4029D594BE8B4035E /* ScriptedAppPanel.swift in Sources */,
 				A4A2C0DE10F0000000000A03 /* ScriptedLook.swift in Sources */,
 				BCE33E58B6EBDD9D073E3D4B /* ScriptedChatHost.swift in Sources */,
+				B38F50FDC9B7133E1201AC84 /* ScriptedCompanyBoard.swift in Sources */,
 				88E901AFCCED1F2946CF73AE /* ScriptedDriveHost.swift in Sources */,
 				10744397176B22AA4D83BA28 /* ScriptedHomeHost.swift in Sources */,
 				36A82DEFB639B976FA9D29A8 /* ScriptedLaunch.swift in Sources */,

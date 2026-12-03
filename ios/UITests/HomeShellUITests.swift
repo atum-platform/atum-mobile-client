@@ -1317,7 +1317,9 @@ final class HomeShellUITests: TranscriptUITestCase {
         let button = element(app, "home.search.tab.\(tab)")
         XCTAssertTrue(button.waitForExistence(timeout: 5), boundedHierarchy(app))
         button.tap()
-        XCTAssertTrue(waitFor(5) { button.isSelected }, "the \(tab) tab did not select")
+        // On a loaded hosted simulator the tap alone can take ~12 s (CI run
+        // 46856069870, shard 3: the Messages tab selected too late for a 5 s wait).
+        XCTAssertTrue(waitFor(20) { button.isSelected }, "the \(tab) tab did not select")
     }
 
     // MARK: Verified @handles (desktop `PersonHandleLine`, `chatRowHandle`)

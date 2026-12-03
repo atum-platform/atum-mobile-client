@@ -43,6 +43,10 @@ struct PhoneModelPickerList: View {
         /// Once it has settled, why each plan that cannot be picked is greyed
         /// (desktop `workRelayPickerView`, `workRelayGreyed`).
         var relayGreyed: [AccountPlan: PhoneModelPickerProjection.WorkRelayGreyed] = [:]
+        /// work-route/1.5: "Runs on" for the saved plan, nil when hidden
+        /// (fewer than two Macs, or a Shell without the Mac choice).
+        var runsOn: PhoneModelPickerProjection.WorkRunsOn? = nil
+        var chooseMac: (WorkMacChoice) -> Void = { _ in }
     }
 
     let design: LiveDesign
@@ -202,6 +206,9 @@ struct PhoneModelPickerList: View {
             }
             if !browsing {
                 ForEach(drawnHandoffs) { handoffSection($0) }
+            }
+            if let runsOn = work?.runsOn, !browsing {
+                runsOnSection(runsOn)
             }
             if let options = displayedThinking {
                 optionsSection(options)
@@ -633,6 +640,94 @@ struct PhoneModelPickerList: View {
                 .textCase(nil)
                 .accessibilityAddTraits(.isHeader)
         }
+    }
+
+    // MARK: Runs on (work-route/1.5, design mac-choice-1203 §1.3)
+
+    /// "Runs on": Automatic (ticked by default, "Now: {Mac}" under it), then
+    /// each Mac in the platform's order; an asleep Mac says "Asleep" and stays
+    /// selectable. A tap writes at once through the same fenced Work write, as
+    /// the saved model's reasoning level does.
+    private func runsOnSection(_ runsOn: PhoneModelPickerProjection.WorkRunsOn) -> some View {
+        let locked = committing || busy
+        return Section {
+            runsOnRow(id: "phone.model.runsOn.automatic", glyph: .sparkles, title: copy.text(.runsOnAutomatic),
+                      subtitle: runsOn.now.map { copy.text(.runsOnNow, [.text(macName($0))]) },
+                      trailing: nil, chosen: runsOn.chosen == .automatic, locked: locked) {
+                work?.chooseMac(.automatic)
+            }
+            ForEach(runsOn.macs) { mac in
+                runsOnRow(id: "phone.model.runsOn.mac." + mac.id.rawValue,
+                          glyph: mac.machine == .laptop ? .laptop : .monitor, title: macName(mac), subtitle: nil,
+                          trailing: mac.asleep ? copy.text(.runsOnAsleep) : nil,
+                          chosen: runsOn.isChosen(mac), locked: locked) {
+                    work?.chooseMac(.mac(mac.id))
+                }
+            }
+        } header: {
+            Text(verbatim: copy.text(.runsOn))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .textCase(nil)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("phone.model.runsOn")
+        } footer: {
+            Text(verbatim: copy.text(.runsOnFallback))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.soft, scheme: scheme))
+        }
+    }
+
+    private func macName(_ mac: PhoneModelPickerProjection.WorkRunsOn.Mac) -> String {
+        mac.name ?? design.text(AgentPlaceProjection.LabelKey.aMac.rawValue)
+    }
+
+    private func runsOnRow(id: String, glyph: AtumGlyph, title: String, subtitle: String?, trailing: String?,
+                           chosen: Bool, locked: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            pressCount += 1
+            if !chosen { action() }
+        } label: {
+            HStack(spacing: design.kit.space(.s3)) {
+                Image(atum.symbol(glyph))
+                    .font(.body)
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .lineLimit(1)
+                    if let subtitle {
+                        Text(verbatim: subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(atum.color(.muted, scheme: scheme))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: design.kit.space(.s2))
+                if let trailing {
+                    Text(verbatim: trailing)
+                        .font(.subheadline)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                }
+                if chosen {
+                    Image(atum.symbol(.check))
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: design.kit.phoneControlHeight(.regular))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(locked)
+        .listRowBackground(atum.color(.cell, scheme: scheme))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([title, subtitle, trailing].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier(id)
     }
 
     /// The choice page (`ThreadSettingsChoiceContent`, `ThreadSettingsRows.shared.tsx:167-191`):

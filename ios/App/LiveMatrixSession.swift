@@ -2282,7 +2282,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                     isOwn: event.isOwn, isNotice: isNotice(event.content), timestamp: UInt64(event.timestamp)),
                 redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil,
                 // agent-turns/1.7: the strict descriptor on someone else's empty notice.
-                fallbackNotice: !event.isOwn && isNotice(event.content) && content == .text("")
+                fallbackNotice: !event.isOwn && isNotice(event.content) && content.isBlankText
                     && ChatSubscriptionFallback.parse(json: event.lazyProvider.latestJson()) != nil
             )
         }

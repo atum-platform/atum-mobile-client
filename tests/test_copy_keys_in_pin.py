@@ -127,6 +127,45 @@ PENDING = {
     # Drive folder search
     "src.matrix.mobile-copy.mobilePhoneCopy.drive.searchFolderOnly",
 
+    # Company board (first iPhone slice): desktop's words, generated verbatim
+    "shared.matrix-company-board-copy.copy.accept",
+    "shared.matrix-company-board-copy.copy.activity",
+    "shared.matrix-company-board-copy.copy.activityAdded",
+    "shared.matrix-company-board-copy.copy.activityEmpty",
+    "shared.matrix-company-board-copy.copy.activityLoading",
+    "shared.matrix-company-board-copy.copy.activityUpdated",
+    "shared.matrix-company-board-copy.copy.attachments",
+    "shared.matrix-company-board-copy.copy.blocked",
+    "shared.matrix-company-board-copy.copy.boardChanged",
+    "shared.matrix-company-board-copy.copy.boardStale",
+    "shared.matrix-company-board-copy.copy.changedByChief",
+    "shared.matrix-company-board-copy.copy.changedByMember",
+    "shared.matrix-company-board-copy.copy.checking",
+    "shared.matrix-company-board-copy.copy.checklist",
+    "shared.matrix-company-board-copy.copy.close",
+    "shared.matrix-company-board-copy.copy.description",
+    "shared.matrix-company-board-copy.copy.discussion",
+    "shared.matrix-company-board-copy.copy.done",
+    "shared.matrix-company-board-copy.copy.dueDate",
+    "shared.matrix-company-board-copy.copy.emptyBoard",
+    "shared.matrix-company-board-copy.copy.emptyMyTasks",
+    "shared.matrix-company-board-copy.copy.inProgress",
+    "shared.matrix-company-board-copy.copy.moveTask",
+    "shared.matrix-company-board-copy.copy.openDiscussion",
+    "shared.matrix-company-board-copy.copy.overdue",
+    "shared.matrix-company-board-copy.copy.owner",
+    "shared.matrix-company-board-copy.copy.priority",
+    "shared.matrix-company-board-copy.copy.priorityHigh",
+    "shared.matrix-company-board-copy.copy.priorityLow",
+    "shared.matrix-company-board-copy.copy.priorityNormal",
+    "shared.matrix-company-board-copy.copy.priorityUrgent",
+    "shared.matrix-company-board-copy.copy.retry",
+    "shared.matrix-company-board-copy.copy.status",
+    "shared.matrix-company-board-copy.copy.suggested",
+    "shared.matrix-company-board-copy.copy.taskDetails",
+    "shared.matrix-company-board-copy.copy.toDo",
+    "shared.matrix-company-board-copy.copy.unassigned",
+
     # Relay honesty: desktop `workRelayCopy` unavailable states, not in the export yet
     "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable",
     "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable",
@@ -189,6 +228,18 @@ PENDING = {
     "shared.matrix-team-space-copy.copy.visibilityPrivateHint",
     "shared.matrix-team-space-copy.copy.visibilityPublic",
     "shared.matrix-team-space-copy.copy.visibilityPublicHint",
+
+    # Mac choice (work-route/1.5, agent-turns/1.7): the model sheet's "Runs on"
+    # section and the place icon's Automatic / asleep-fallback words, read
+    # behind `design.copy.contains` with the phone's pending tables until the
+    # desktop export carries them
+    "src.matrix.model-picker-copy.COPY.runsOn",
+    "src.matrix.model-picker-copy.COPY.runsOnAutomatic",
+    "src.matrix.model-picker-copy.COPY.runsOnNow",
+    "src.matrix.model-picker-copy.COPY.runsOnAsleep",
+    "src.matrix.model-picker-copy.COPY.runsOnFallback",
+    "src.matrix.agent-place-copy.COPY.macAutomatic",
+    "src.matrix.agent-place-copy.COPY.cloudMacAsleep",
 }
 
 # These fallback tables declare their keys separately from their guarded readers.
@@ -196,6 +247,7 @@ PENDING_TABLE_READERS = {
     ROOT / "ios/App/Company/TeamSpacePendingCopy.swift": ROOT / "ios/App/Company/TeamSpaceCopy.swift",
     ROOT / "ios/App/Company/TeamSpaceThreadsPendingCopy.swift": ROOT / "ios/App/Company/CompanyThreadsCopy.swift",
     ROOT / "ios/App/Company/TeamSpaceWave1PendingCopy.swift": ROOT / "ios/App/Company/TeamSpaceCopy.swift",
+    ROOT / "ios/App/Company/CompanyBoardPendingCopy.swift": ROOT / "ios/App/Company/CompanyBoardCopy.swift",
 }
 
 

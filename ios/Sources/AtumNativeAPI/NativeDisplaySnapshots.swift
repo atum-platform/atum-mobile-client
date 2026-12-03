@@ -94,7 +94,7 @@ public enum NativeDisplayPlace: String, Codable, Equatable, Sendable {
 
     public init(_ place: AgentPlaceProjection) {
         switch place {
-        case .cloud: self = .cloud
+        case .cloud, .cloudInstead: self = .cloud
         case .mac: self = .mac
         case .macs: self = .macs
         }

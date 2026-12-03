@@ -158,7 +158,8 @@ final class TeamSpaceRevampUITests: TranscriptUITestCase {
         keepScreenshot("p6-view-menu-chat-\(tag)", of: app)
         boardPage.tap()
         XCTAssertTrue(waitFor(3) { value() == expected.board }, "Board not chosen: \(value())")
-        // The board's own unavailable state (the phone has no board read).
+        // The board's own unavailable state (this scripted run has no board client;
+        // `TeamSpaceBoardUITests` runs the board with `-AtumScriptedBoard`).
         XCTAssertTrue(app.staticTexts[expected.boardUnavailable].waitForExistence(timeout: 3), boundedHierarchy(app))
 
         let list = companyViewMenuItem(app, id: "company.board.view.list", name: expected.list)

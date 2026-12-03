@@ -1448,7 +1448,8 @@ public struct AgentsRead: Sendable {
         agentPrincipal: NativeID, isCurrent: NativeDispatchGate = { true }
     ) async throws -> WorkModelSelectionSnapshot {
         let request = try JSONEncoder().encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
-        let answer = try await phoneDeviceServices(request: request, workSelectionEffort: true, isCurrent: isCurrent)
+        let answer = try await phoneDeviceServices(request: request, workSelectionEffort: true,
+                                                   workSelectionDevice: true, isCurrent: isCurrent)
         return try decode(WorkModelSelectionSnapshot.self, data: answer)
     }
 
@@ -1456,7 +1457,8 @@ public struct AgentsRead: Sendable {
         agentPrincipal: NativeID, isCurrent: NativeDispatchGate = { true }
     ) async throws -> WorkPlanEligibilitySnapshot {
         let request = try JSONEncoder().encode(WorkPlanEligibilityReadRequest(agentPrincipal: agentPrincipal))
-        let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+        // work-route/1.5: the same read carries each plan's ranked `machines`.
+        let answer = try await phoneDeviceServices(request: request, workSelectionDevice: true, isCurrent: isCurrent)
         return try decode(WorkPlanEligibilitySnapshot.self, data: answer)
     }
 
@@ -1503,21 +1505,28 @@ public struct AgentsRead: Sendable {
 
     /// A single compare-and-swap. The picker owns the eligibility and retry
     /// decision and can withdraw it even while authorization is pending.
+    ///
+    /// `mac` (work-route/1.5): nil keeps the stored Mac, so a model or effort
+    /// pick never moves the assistant; `.automatic` clears it; `.mac` names
+    /// one. Every write sends the device header so the reply reports the Mac
+    /// the server kept; a Shell that predates the Mac choice ignores it.
     public func setWorkSelection(
-        agentPrincipal: NativeID, selection: WorkModelSelection, expectedRevision: Int64,
-        isCurrent: NativeDispatchGate
+        agentPrincipal: NativeID, selection: WorkModelSelection, mac: WorkMacChoice? = nil,
+        expectedRevision: Int64, isCurrent: NativeDispatchGate
     ) async throws -> WorkModelSelectionWriteResult {
         guard (0...NativeAPI.maximumInteger).contains(expectedRevision) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        let request = try JSONEncoder().encode(WorkModelSelectionWriteRequest(
-            agentPrincipal: agentPrincipal, expectedRevision: expectedRevision, selection: selection
-        ))
+        let write = WorkModelSelectionWriteRequest(
+            agentPrincipal: agentPrincipal, expectedRevision: expectedRevision, selection: selection, mac: mac
+        )
+        let request = try JSONEncoder().encode(write)
         do {
-            let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
+            let answer = try await phoneDeviceServices(request: request, workSelectionDevice: true,
+                                                       isCurrent: isCurrent)
             let reply = try decode(WorkModelSelectionWriteReply.self, data: answer)
             // Writing the already-saved choice can return the same revision.
-            guard reply.snapshot.revision >= expectedRevision, reply.snapshot.selection == selection else {
+            guard reply.answers(write) else {
                 throw NativeDomainClientFailure.invalidResponse
             }
             return .saved(reply.snapshot)
@@ -1790,7 +1799,8 @@ public struct AgentsRead: Sendable {
                            acceptedStatuses: acceptedStatuses).body
     }
 
-    private func response(url: URL, method: String, body: Data?,
+    /// Internal (not private) so the board client module in its own file uses the same transport.
+    func response(url: URL, method: String, body: Data?,
                           acceptsAssistantNameRefusal: Bool = false, companyWire: CompanyWire? = nil,
                           maximumRequestBodyBytes: Int,
                           maximumResponseBodyBytes: Int,
@@ -1934,11 +1944,12 @@ public struct AgentsRead: Sendable {
     func phoneDeviceServices(request: Data? = nil, revoking id: UUID? = nil,
                              listVersion: String = PhoneRegistryContract.listVersion,
                              controllerKeys: Bool = false, rotation: Bool = true,
-                             workSelectionEffort: Bool = false,
+                             workSelectionEffort: Bool = false, workSelectionDevice: Bool = false,
                              isCurrent: NativeDispatchGate = { true }) async throws -> Data {
         let result = try await phoneDeviceServicesResponse(request: request, revoking: id, listVersion: listVersion,
                                                            controllerKeys: controllerKeys, rotation: rotation,
                                                            workSelectionEffort: workSelectionEffort,
+                                                           workSelectionDevice: workSelectionDevice,
                                                            isCurrent: isCurrent)
         guard result.status == 200 || (result.status == 201 && id == nil && request != nil) else {
             // A proxy's non-JSON 5xx page is an outage, not a refusal.
@@ -1956,6 +1967,7 @@ public struct AgentsRead: Sendable {
                                              listVersion: String = PhoneRegistryContract.listVersion,
                                              controllerKeys: Bool = false, rotation: Bool,
                                              workSelectionEffort: Bool = false,
+                                             workSelectionDevice: Bool = false,
                                              isCurrent: NativeDispatchGate = { true }) async throws
         -> NativeDomainHTTPResponse {
         let root = Self.baseURL.appendingPathComponent("device-services")
@@ -1964,6 +1976,7 @@ public struct AgentsRead: Sendable {
         let method = id != nil ? "DELETE" : (request == nil ? "GET" : "POST")
         var headers = method == "GET" && !controllerKeys ? [PhoneRegistryContract.versionHeader: listVersion] : [:]
         if workSelectionEffort { headers[WorkModelSelectionSnapshot.effortHeader] = "1" }
+        if workSelectionDevice { headers[WorkModelSelectionSnapshot.deviceHeader] = "1" }
         let token: String
         if rotation {
             token = try await authorize(isCurrent: isCurrent)
@@ -2011,6 +2024,12 @@ public struct AgentsRead: Sendable {
                       return (name == "Origin" && value == Self.scheduleStopOrigin)
                           || (name == CloudScheduleStop.bridgeHeader && value == CloudScheduleStop.bridgeVersion)
                   }
+                  // The company board's contract negotiation, on its own routes only.
+                  if name == CompanyBoardProfile.headerName {
+                      return value == CompanyBoardProfile.v1_1.rawValue
+                          && CompanyBoardRoute.admits(path: url.path, query: url.query,
+                                                      companiesPath: Self.companiesURL.path)
+                  }
                   if name == Self.walletProjectionHeader {
                       return method == "GET" && url == Self.walletURL && value == Self.walletProjectionVersion
                   }
@@ -2025,7 +2044,8 @@ public struct AgentsRead: Sendable {
                       return method == "GET" && url.path == Self.baseURL.path + "/device-services"
                           && [PhoneRegistryContract.listVersion, PhoneRegistryContract.probeVersion].contains(value)
                   }
-                  if name == WorkModelSelectionSnapshot.effortHeader {
+                  if name == WorkModelSelectionSnapshot.effortHeader
+                      || name == WorkModelSelectionSnapshot.deviceHeader {
                       return method == "POST" && url.path == Self.baseURL.path + "/device-services" && value == "1"
                   }
                   if name == OwnerTimeZoneContract.requestHeader {
@@ -2174,6 +2194,10 @@ public struct AgentsRead: Sendable {
         let phoneTail = String(url.path.dropFirst((phoneRoot + "/").count))
         if url.path == phoneRoot || (url.path.hasPrefix(phoneRoot + "/") && UUID(uuidString: phoneTail) != nil) { return url.query == nil }
         if url.path == Self.baseURL.path + "/cloud/controller-keys" { return url.query == nil }
+        // The company board's routes, each with only the query its read takes (`CompanyBoardRoute`).
+        if CompanyBoardRoute.admits(path: url.path, query: url.query, companiesPath: Self.companiesURL.path) {
+            return true
+        }
         let allowedPaths = [MASHTTP.domainMeURL.path, Self.agentsURL.path, Self.agentLifecycleURL.path,
                             Self.appsURL.path, Self.lookGalleryURL.path, Self.officialAccountsURL.path,
                             Self.storeCatalogURL.path,
@@ -2328,7 +2352,7 @@ public struct AgentsRead: Sendable {
     }
 }
 
-private struct NativeDomainHTTPResponse: Sendable {
+struct NativeDomainHTTPResponse: Sendable {
     let status: Int
     let headers: [String: String]
     let body: Data

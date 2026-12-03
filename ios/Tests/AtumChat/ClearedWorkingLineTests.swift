@@ -65,7 +65,7 @@ final class ClearedWorkingLineTests: XCTestCase {
         let agent = "@assistant:atum.test"
         let answer = RowPreview.LatestEvent(text: "Here is the plan", content: .text("Here is the plan"),
                                             senderID: agent, senderName: "Atum", timestamp: 1)
-        let notice = RowPreview.LatestEvent(text: "", content: .text(""), senderID: agent, isNotice: true,
+        let notice = RowPreview.LatestEvent(text: " \n", content: .text(" \n"), senderID: agent, isNotice: true,
                                             timestamp: 2)
         XCTAssertTrue(notice.mayBeFallbackNotice)
         let previousAnswer = RowPreview.LatestEvent.Candidate(preview: answer, redactedJSON: nil)
@@ -75,8 +75,8 @@ final class ClearedWorkingLineTests: XCTestCase {
         let restored = notice.replacingClearedWorkingLine(in: [previousAnswer, fallback])
         XCTAssertEqual(restored.content, answer.content)
         XCTAssertEqual(restored.timestamp, answer.timestamp)
-        XCTAssertEqual(notice.replacingClearedWorkingLine(in: [previousAnswer, plain]).content, .text(""),
-                       "an empty notice without the descriptor is not hidden")
+        XCTAssertEqual(notice.replacingClearedWorkingLine(in: [previousAnswer, plain]).content, .text(" \n"),
+                       "a blank notice without the descriptor is not hidden")
         XCTAssertEqual(notice.replacingClearedWorkingLine(in: [fallback]).content, .none)
         let own = RowPreview.LatestEvent(text: "", content: .text(""), senderID: agent, isOwn: true,
                                          isNotice: true, timestamp: 2)

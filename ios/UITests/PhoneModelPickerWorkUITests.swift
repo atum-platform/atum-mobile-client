@@ -104,6 +104,58 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
         keepScreenshot("card-picker-\(tag)", of: app)
     }
 
+    /// Mac choice (work-route/1.5, design mac-choice-1203 §1.3): with two
+    /// ranked Macs the sheet shows "Runs on" with Automatic checked and "Now:
+    /// Mac mini" under it, the asleep MacBook Pro marked but selectable; a tap
+    /// writes that Mac at once, reopening shows it checked, Automatic writes
+    /// null. With one Mac there is no section.
+    @MainActor
+    func testRunsOnShowsWithTwoMacsAndRoundTripsTheChoice() {
+        let app = launchPicker(macs: "two")
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        let automatic = reveal(app, "phone.model.runsOn.automatic")
+        XCTAssertTrue(automatic.isSelected, "Automatic is the default")
+        XCTAssertTrue(automatic.label.contains("Mac mini"), "Now: names the awake Mac: \(automatic.label)")
+        let laptop = reveal(app, "phone.model.runsOn.mac.00000000-0000-4000-8000-0000000000d2")
+        XCTAssertTrue(laptop.isEnabled, "an asleep Mac stays selectable")
+        XCTAssertFalse(laptop.isSelected)
+        XCTAssertTrue(element(app, "phone.model.runsOn.mac.00000000-0000-4000-8000-0000000000d1").exists)
+        XCTAssertTrue(writes().isEmpty, "opening the sheet wrote: \(writes())")
+        keepScreenshot("runs-on-\(tag)", of: app)
+
+        laptop.tap()
+        XCTAssertTrue(waitFor(10) { self.writes().last == "mac 00000000-0000-4000-8000-0000000000d2 5" },
+                      "the Mac choice did not reach the scripted write: \(writes())")
+        XCTAssertTrue(waitFor(5) { laptop.isSelected }, "the chosen Mac is checked")
+        XCTAssertFalse(automatic.isSelected)
+        keepScreenshot("runs-on-chosen-\(tag)", of: app)
+
+        // Reopen: the saved choice comes back from the read.
+        element(app, "phone.model.confirm").tap() // Done: nothing staged, so it closes
+        XCTAssertTrue(waitFor(10) { !laptop.exists }, "the sheet stayed open")
+        chip.tap()
+        XCTAssertTrue(waitFor(10) {
+            self.reveal(app, "phone.model.runsOn.mac.00000000-0000-4000-8000-0000000000d2").isSelected
+        }, "the chosen Mac must be checked after reopening")
+
+        reveal(app, "phone.model.runsOn.automatic").tap()
+        XCTAssertTrue(waitFor(10) { self.writes().last == "mac automatic 6" }, "Automatic: \(writes())")
+    }
+
+    @MainActor
+    func testRunsOnIsHiddenWithOneMac() {
+        let app = launchPicker(macs: "one")
+        let chip = element(app, AccessibilityID.composerModel)
+        XCTAssertTrue(chip.waitForExistence(timeout: 15))
+        chip.tap()
+        XCTAssertTrue(reveal(app, opus).exists)
+        XCTAssertFalse(element(app, "phone.model.runsOn.automatic").waitForExistence(timeout: 3),
+                       "one Mac is no choice, so no section")
+        keepScreenshot("runs-on-one-mac-\(tag)", of: app)
+    }
+
     /// W4-UI-A plan cues (desktop `bf9d4732`): each Work row names its Macs
     /// for VoiceOver, and a model whose Macs are all off says "Your Macs are
     /// off" and cannot be staged. Synthetic Macs (`macs-mixed`): the MacBook
@@ -133,7 +185,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
     /// this helper defaults, so three tests ran the live app (r19 hosted).
     @MainActor
     private func launchPicker(language: String = "vi", saved: String = "claude:claude-opus-5-5",
-                              pickerReads: String? = nil) -> XCUIApplication {
+                              pickerReads: String? = nil, macs: String? = nil) -> XCUIApplication {
         let size = ProcessInfo.processInfo.environment["ATUM_PICKER_AX"] == "1"
             ? "UICTContentSizeCategoryAccessibilityXL" : "UICTContentSizeCategoryL"
         let app = XCUIApplication()
@@ -143,6 +195,7 @@ final class PhoneModelPickerWorkUITests: TranscriptUITestCase {
             + ["-AtumScriptedSubscriptions", "ready", "-AtumScriptedConnections", "work",
                "-AtumScriptedWork", saved]
             + (pickerReads.map { ["-AtumScriptedPickerReads", $0] } ?? [])
+            + (macs.map { ["-AtumScriptedMacs", $0] } ?? [])
             + probeArguments
         app.launch()
         return app

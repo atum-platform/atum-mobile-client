@@ -111,18 +111,23 @@ public struct WorkSelectionCalls {
         -> WorkPlanEligibilitySnapshot
     public typealias Write = @MainActor (NativeID, WorkModelSelection, Int64, NativeDispatchGate) async throws
         -> WorkModelSelectionWriteResult
+    /// work-route/1.5: the same write naming the Mac (`.automatic` clears it).
+    public typealias WriteMac = @MainActor (NativeID, WorkModelSelection, WorkMacChoice, Int64, NativeDispatchGate)
+        async throws -> WorkModelSelectionWriteResult
     public typealias ReadMachines = @MainActor (AccountPlan, NativeDispatchGate) async throws -> [WorkPlanMachine]
 
     let read: Read
     let readEligibility: ReadEligibility
     let write: Write
+    let writeMac: WriteMac?
     let readMachines: ReadMachines?
 
     public init(read: @escaping Read, readEligibility: @escaping ReadEligibility, write: @escaping Write,
-                readMachines: ReadMachines? = nil) {
+                writeMac: WriteMac? = nil, readMachines: ReadMachines? = nil) {
         self.read = read
         self.readEligibility = readEligibility
         self.write = write
+        self.writeMac = writeMac
         self.readMachines = readMachines
     }
 
@@ -136,6 +141,12 @@ public struct WorkSelectionCalls {
         }
         write = { agent, selection, revision, isCurrent in
             let result = try await client.setWorkSelection(agentPrincipal: agent, selection: selection,
+                                                          expectedRevision: revision, isCurrent: isCurrent)
+            if case .saved = result { didSave() }
+            return result
+        }
+        writeMac = { agent, selection, mac, revision, isCurrent in
+            let result = try await client.setWorkSelection(agentPrincipal: agent, selection: selection, mac: mac,
                                                           expectedRevision: revision, isCurrent: isCurrent)
             if case .saved = result { didSave() }
             return result
@@ -156,14 +167,21 @@ public final class PhoneModelPickerWorkSelection {
     public typealias ReadEligibility = @MainActor (NativeDispatchGate) async throws -> WorkPlanEligibilitySnapshot
     public typealias WriteSelection = @MainActor (WorkModelSelection, Int64, NativeDispatchGate) async throws
         -> WorkModelSelectionWriteResult
+    public typealias WriteMac = @MainActor (WorkModelSelection, WorkMacChoice, Int64, NativeDispatchGate)
+        async throws -> WorkModelSelectionWriteResult
 
     public let agentPrincipal: NativeID
     public var value: PhoneModelPickerWorkSelectionState? { scopeIsCurrent ? state : nil }
     public var rows: [PhoneModelPickerProjection.WorkRow] { PhoneModelPickerProjection.workRows(state: value) }
+    /// The "Runs on" section, or nil when it is hidden.
+    public var runsOn: PhoneModelPickerProjection.WorkRunsOn? {
+        writeMac == nil ? nil : PhoneModelPickerProjection.workRunsOn(state: value)
+    }
 
     private let readSelection: ReadSelection
     private let readEligibility: ReadEligibility
     private let writeSelection: WriteSelection
+    private let writeMac: WriteMac?
     private let readMachines: WorkSelectionCalls.ReadMachines?
     private let isCurrent: NativeDispatchGate
     private var state = PhoneModelPickerWorkSelectionState()
@@ -186,18 +204,24 @@ public final class PhoneModelPickerWorkSelection {
                   writeSelection: { selection, revision, current in
                       try await calls.write(agentPrincipal, selection, revision, current)
                   },
+                  writeMac: calls.writeMac.map { write in
+                      { selection, mac, revision, current in
+                          try await write(agentPrincipal, selection, mac, revision, current)
+                      }
+                  },
                   readMachines: calls.readMachines,
                   isCurrent: isCurrent)
     }
 
     public init(agentPrincipal: NativeID, readSelection: @escaping ReadSelection,
                 readEligibility: @escaping ReadEligibility, writeSelection: @escaping WriteSelection,
-                readMachines: WorkSelectionCalls.ReadMachines? = nil,
+                writeMac: WriteMac? = nil, readMachines: WorkSelectionCalls.ReadMachines? = nil,
                 isCurrent: @escaping NativeDispatchGate) {
         self.agentPrincipal = agentPrincipal
         self.readSelection = readSelection
         self.readEligibility = readEligibility
         self.writeSelection = writeSelection
+        self.writeMac = writeMac
         self.readMachines = readMachines
         self.isCurrent = isCurrent
     }
@@ -266,7 +290,17 @@ public final class PhoneModelPickerWorkSelection {
         await save(choice, replacing: saved)
     }
 
-    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?) async {
+    /// work-route/1.5: names the Mac that serves the saved plan, or returns
+    /// it to Automatic. The model and its level stay as saved; a Mac the
+    /// ranked list does not carry is never written (an asleep Mac is listed).
+    public func chooseMac(_ mac: WorkMacChoice) async {
+        guard let runsOn, runsOn.chosen != mac, let saved = state.readySnapshot?.selection else { return }
+        if case let .mac(id) = mac, !runsOn.macs.contains(where: { $0.id == id }) { return }
+        await save(saved, replacing: saved, mac: mac)
+    }
+
+    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?,
+                      mac: WorkMacChoice? = nil) async {
         guard scopeIsCurrent, !Task.isCancelled, state.eligibility.allows(choice) else { return }
         generation &+= 1
         let mine = generation
@@ -283,12 +317,12 @@ public final class PhoneModelPickerWorkSelection {
             defer {
                 if self.owns(mine), !isLatest() { self.state.readState = .unavailable }
             }
-            await self.performSave(choice, replacing: previous, while: current)
+            await self.performSave(choice, replacing: previous, mac: mac, while: current)
         }
     }
 
     private func performSave(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?,
-                             while current: @escaping NativeDispatchGate) async {
+                             mac: WorkMacChoice? = nil, while current: @escaping NativeDispatchGate) async {
         var base: WorkModelSelectionSnapshot
         if let ready = state.readySnapshot {
             base = ready
@@ -323,9 +357,11 @@ public final class PhoneModelPickerWorkSelection {
                 let cancelled = OSAllocatedUnfairLock(initialState: false)
                 result = try await withTaskCancellationHandler {
                     try await Task { @MainActor in
-                        try await self.writeSelection(choice, revision) {
-                            canWrite() && !cancelled.withLock { $0 }
+                        let gate: NativeDispatchGate = { canWrite() && !cancelled.withLock { $0 } }
+                        if let mac, let writeMac = self.writeMac {
+                            return try await writeMac(choice, mac, revision, gate)
                         }
+                        return try await self.writeSelection(choice, revision, gate)
                     }.value
                 } onCancel: {
                     cancelled.withLock { $0 = true }
@@ -342,7 +378,8 @@ public final class PhoneModelPickerWorkSelection {
                 return
             }
             if case let .saved(saved) = result {
-                state.snapshot = .init(revision: saved.revision, selection: saved.selection, efforts: base.efforts)
+                state.snapshot = .init(revision: saved.revision, selection: saved.selection, efforts: base.efforts,
+                                       deviceServiceID: saved.deviceServiceID)
                 state.readState = .ready
                 return
             }
@@ -354,7 +391,7 @@ public final class PhoneModelPickerWorkSelection {
             }
             let latest = await refreshSelection(within: .init(), isCurrent: current)
             guard current(), !Task.isCancelled else { return }
-            if latest?.selection == choice { return }
+            if latest?.selection == choice, mac.map({ latest?.mac == $0 }) ?? true { return }
             guard let latest, latest.revision > base.revision, canWrite() else {
                 state.saveState = .failed(.conflict)
                 return
