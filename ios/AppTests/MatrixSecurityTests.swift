@@ -155,7 +155,7 @@ final class MatrixSecurityTests: XCTestCase {
             }, sdkMatrixExchanges: exchanges)
         let reader = fixture.reader(productionClients, metadata)
         await model.bootstrap()
-        AuthStageProtocol.install([AuthStageProtocol.matrixMetadataURL: .init(status: 404)])
+        script.install([AuthStageProtocol.matrixMetadataURL: .init(status: 404)])
         await model.signIn()
         XCTAssertEqual(model.stage, .unavailable)
         XCTAssertTrue(states.isEmpty)
@@ -164,7 +164,7 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertNoThrow(try reader.requireAbsent())
         XCTAssertTrue(keychain.values(service: OIDCRevocationJournal.service).isEmpty)
 
-        AuthStageProtocol.restoreMatrixMetadata()
+        script.restoreMatrixMetadata()
         let cancelledNeedsConfirmation = await model.retryFromStatus()
         XCTAssertFalse(cancelledNeedsConfirmation)
         XCTAssertEqual(model.stage, .signedOut(.cancelled))
@@ -177,7 +177,7 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertEqual(model.stage, .unavailable)
         XCTAssertNoThrow(try reader.requireAbsent())
         XCTAssertNotNil(try marker.load())
-        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.matrixBindingURL), 0)
+        XCTAssertEqual(script.callCount(MASHTTP.matrixBindingURL), 0)
         let needsConfirmation = await model.retryFromStatus()
         XCTAssertFalse(needsConfirmation)
         for attempt in 2...3 {
@@ -194,7 +194,7 @@ final class MatrixSecurityTests: XCTestCase {
             if attempt == 2 { await model.signIn() }
         }
         XCTAssertEqual(model.stage, .signedOut(nil))
-        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.matrixBindingURL), 2)
+        XCTAssertEqual(script.callCount(MASHTTP.matrixBindingURL), 2)
     }
 
     func testCombinedStatusRetryRefreshRefusalStartsFreshSignIn() async throws {
@@ -207,7 +207,7 @@ final class MatrixSecurityTests: XCTestCase {
                 freshAttempts += 1
                 throw MASWebAuthFailure.cancelled
             })
-        AuthStageProtocol.install([
+        fixture.script.install([
             fixture.metadata.tokenEndpoint: .init(status: 400, body: Data(#"{"error":"invalid_grant"}"#.utf8))
         ])
 
@@ -218,7 +218,7 @@ final class MatrixSecurityTests: XCTestCase {
 
         XCTAssertFalse(needsConfirmation)
         XCTAssertEqual(fixture.script.tokenCalls, 1)
-        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.domainMeURL), 1)
+        XCTAssertEqual(fixture.script.callCount(MASHTTP.domainMeURL), 1)
         XCTAssertEqual(freshAttempts, 1)
         XCTAssertNil(try fixture.marker.load())
     }
@@ -234,19 +234,19 @@ final class MatrixSecurityTests: XCTestCase {
                 throw MASWebAuthFailure.cancelled
             })
         let reply = Data(#"{"token_type":"Bearer","access_token":"fixture-successor-access","refresh_token":"fixture-successor-refresh","expires_in":300}"#.utf8)
-        AuthStageProtocol.install([fixture.metadata.tokenEndpoint: .init(status: 200, body: reply)])
+        fixture.script.install([fixture.metadata.tokenEndpoint: .init(status: 200, body: reply)])
 
         await fixture.model.bootstrap()
         XCTAssertEqual(fixture.model.stage, .recoveryRequired)
         await fixture.model.retryFromStatus()
         XCTAssertEqual(fixture.model.stage, .recoveryRequired)
         XCTAssertEqual(fixture.script.tokenCalls, 1)
-        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.domainMeURL), 2)
+        XCTAssertEqual(fixture.script.callCount(MASHTTP.domainMeURL), 2)
 
         let needsConfirmation = await fixture.model.retryFromStatus()
         XCTAssertFalse(needsConfirmation)
         XCTAssertEqual(fixture.script.tokenCalls, 1)
-        XCTAssertEqual(AuthStageProtocol.callCount(MASHTTP.domainMeURL), 2)
+        XCTAssertEqual(fixture.script.callCount(MASHTTP.domainMeURL), 2)
         XCTAssertEqual(freshAttempts, 1)
         XCTAssertNil(try fixture.marker.load())
     }
@@ -586,6 +586,27 @@ final class MatrixSecurityTests: XCTestCase {
         try await exerciseSDKMatrixStatus([.readyWrite])
     }
 
+    func testSDKMatrixRevocationReplayStaysWithItsOriginalTransport() async throws {
+        let earlier = try AuthStageTransport()
+        earlier.setOnline(true)
+        let clients = try MASProduction.clients()
+        let metadata = try await MASProduction.metadata(using: earlier.transport)
+        try earlier.prepareSDKProof(clients: clients, device: "FIXTUREDEVICE", status: 503, mismatch: false)
+        let journal = OIDCRevocationJournal(operations: FixtureSignOutKeychain())
+        try journal.enqueue(OIDCRevocationGrant(sdkMatrixAccessToken: "fixture-earlier-access",
+            refreshToken: "fixture-earlier-refresh", clients: clients, metadata: metadata))
+
+        // Model a new scenario starting before the earlier scenario's drain sends its POSTs.
+        let later = try AuthStageTransport()
+        later.setOnline(true)
+        later.install([metadata.revocationEndpoint: .init(status: 200)])
+        await journal.drain(using: earlier.transport, metadata: metadata)
+
+        XCTAssertEqual(earlier.revocationCalls, 2)
+        XCTAssertEqual(later.revocationCalls, 0)
+        XCTAssertTrue(try journal.hasPendingRevocations())
+    }
+
     private func exerciseSDKMatrixStatus(_ scenarios: [SDKMatrixAttempt]) async throws {
         let device = "FIXTUREDEVICE"
         let access = "fixture-sdk-matrix-access", refresh = "fixture-sdk-matrix-refresh"
@@ -679,12 +700,13 @@ final class MatrixSecurityTests: XCTestCase {
             XCTAssertEqual(model.stage, .unavailable)
             let original = try marker.load()
             if case .readyWrite = scenario {
-                await model.retryFromStatus()
+                let needsConfirmation = await model.retryFromStatus()
+                XCTAssertFalse(needsConfirmation)
                 XCTAssertEqual(resumed?.generation, original?.generation)
                 XCTAssertEqual(resumed?.session.accessToken, access)
                 XCTAssertEqual(try marker.load(), original)
                 XCTAssertEqual(attempts, 1)
-                XCTAssertFalse(try journal.hasPendingRevocations())
+                XCTAssertTrue(keychain.values(service: OIDCRevocationJournal.service).isEmpty)
                 XCTAssertEqual(script.revocationCalls, 0)
                 continue
             }
@@ -1871,14 +1893,15 @@ private final class VerifiedRecoveryFixtureEncryption: Encryption, @unchecked Se
 
 @MainActor
 private final class AuthStageTransport {
-    let transport = MASHTTP(protocols: [AuthStageProtocol.self])
+    let transport: MASHTTP
+    private let script: AuthStageProtocol.Script
     private let issuer = MASProduction.issuer
     private let key = P256.Signing.PrivateKey()
     private var issueCount = 0
     private(set) var domainAuthorizationCalls = 0
-    var discoveryCalls: Int { AuthStageProtocol.discoveryCalls }
-    var revocationCalls: Int { AuthStageProtocol.callCount(URL(string: issuer + "revoke")!) }
-    var tokenCalls: Int { AuthStageProtocol.callCount(URL(string: issuer + "token")!) }
+    var discoveryCalls: Int { callCount(MASProduction.discoveryURL) }
+    var revocationCalls: Int { callCount(URL(string: issuer + "revoke")!) }
+    var tokenCalls: Int { callCount(URL(string: issuer + "token")!) }
 
     init() throws {
         let issuer = MASProduction.issuer
@@ -1888,10 +1911,15 @@ private final class AuthStageTransport {
             "revocation_endpoint": issuer + "revoke", "id_token_signing_alg_values_supported": ["ES256"],
             "code_challenge_methods_supported": ["S256"]
         ])
-        AuthStageProtocol.reset(discovery)
+        let script = AuthStageProtocol.Script(discovery: discovery)
+        self.script = script
+        transport = MASHTTP(protocols: [AuthStageProtocol.self], protocolContext: script)
     }
 
-    func setOnline(_ value: Bool) { AuthStageProtocol.setOnline(value) }
+    func setOnline(_ value: Bool) { script.setOnline(value) }
+    func restoreMatrixMetadata() { script.restoreMatrixMetadata() }
+    func install(_ routes: [URL: AuthStageProtocol.Reply]) { script.install(routes) }
+    func callCount(_ url: URL) -> Int { script.callCount(url) }
 
     func prepareSDKProof(clients: MASPublicClients, device: String, status: Int, mismatch: Bool) throws {
         let now = Int64(Date().timeIntervalSince1970)
@@ -1901,7 +1929,7 @@ private final class AuthStageTransport {
             "future": ["subject": "ignored"]
         ])
         let refusal = Data(#"{"error":"matrix_\#(status)"}"#.utf8)
-        AuthStageProtocol.install([
+        install([
             MASHTTP.matrixBindingURL: .init(status: status, body: status == 200 ? proof : refusal),
             MatrixAuthenticatedDevice.whoamiURL: .init(body: try JSONSerialization.data(
                 withJSONObject: ["user_id": mismatch ? "@different:example.org" : "@me:example.org",
@@ -1912,7 +1940,7 @@ private final class AuthStageTransport {
 
     func prepareCombinedProof(clients: MASPublicClients, device: String, meStatus: Int) throws {
         try prepareSDKProof(clients: clients, device: device, status: 200, mismatch: false)
-        AuthStageProtocol.install([
+        install([
             MASHTTP.domainMeURL: .init(status: meStatus, body: try domainIdentity()),
             URL(string: issuer + "revoke")!: .init(status: 200)
         ])
@@ -1923,7 +1951,7 @@ private final class AuthStageTransport {
             "token_type": "Bearer", "expires_in": 120,
             "access_token": "fixture-matrix-refresh-access", "refresh_token": "fixture-matrix-refresh-successor"
         ])
-        AuthStageProtocol.install([
+        install([
             MASHTTP.domainMeURL: .init(body: try domainIdentity()),
             URL(string: issuer + "token")!: .init(body: refresh)
         ])
@@ -1970,7 +1998,7 @@ private final class AuthStageTransport {
             domainAuthorizationCalls += 1
             routes[MASHTTP.domainMeURL] = .init(status: failDomainRead ? 503 : 200, body: try domainIdentity())
         }
-        AuthStageProtocol.install(routes)
+        install(routes)
         var callback = try XCTUnwrap(URLComponents(url: MASPublicClients.callback, resolvingAgainstBaseURL: false))
         callback.queryItems = [.init(name: "state", value: flow.state), .init(name: "code", value: "fixture-code")]
         return try flows.consume(XCTUnwrap(callback.url), expectedState: flow.state)
@@ -1983,38 +2011,47 @@ private final class AuthStageProtocol: URLProtocol, @unchecked Sendable {
         var body = Data()
     }
 
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var routes: [URL: Reply] = [:]
-    private nonisolated(unsafe) static var online = false
-    private nonisolated(unsafe) static var calls: [URL: Int] = [:]
-
-    static var discoveryCalls: Int { callCount(MASProduction.discoveryURL) }
     static let matrixMetadataURL = URL(string: MatrixAuthenticatedDevice.homeserver + "_matrix/client/v1/auth_metadata")!
-    static func callCount(_ url: URL) -> Int { lock.withLock { calls[url, default: 0] } }
-    static func reset(_ discovery: Data) {
-        lock.withLock {
+
+    // Revocation tasks can outlive the scenario that created them.
+    final class Script: NSObject, @unchecked Sendable {
+        private let lock = NSLock()
+        private var routes: [URL: Reply]
+        private var online = false
+        private var calls: [URL: Int] = [:]
+
+        init(discovery: Data) {
             let reply = Reply(body: discovery)
             routes = [MASProduction.discoveryURL: reply, matrixMetadataURL: reply]
-            calls = [:]
         }
-    }
-    static func restoreMatrixMetadata() {
-        lock.withLock { routes[matrixMetadataURL] = routes[MASProduction.discoveryURL] }
-    }
-    static func setOnline(_ value: Bool) { lock.withLock { online = value } }
-    static func install(_ updates: [URL: Reply]) {
-        lock.withLock { routes.merge(updates) { _, new in new } }
+
+        func callCount(_ url: URL) -> Int { lock.withLock { calls[url, default: 0] } }
+        func restoreMatrixMetadata() {
+            lock.withLock { routes[matrixMetadataURL] = routes[MASProduction.discoveryURL] }
+        }
+        func setOnline(_ value: Bool) { lock.withLock { online = value } }
+        func install(_ updates: [URL: Reply]) {
+            lock.withLock { routes.merge(updates) { _, new in new } }
+        }
+
+        func reply(to url: URL) -> Reply? {
+            lock.withLock {
+                calls[url, default: 0] += 1
+                return online ? routes[url] ?? Reply(status: 404) : nil
+            }
+        }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        guard let url = request.url else { return }
-        let reply = Self.lock.withLock {
-            Self.calls[url, default: 0] += 1
-            return Self.online ? Self.routes[url] ?? Reply(status: 404) : nil
+        guard let url = request.url,
+              let script = URLProtocol.property(forKey: MASHTTP.protocolContextKey, in: request) as? Script else {
+            XCTFail("An auth fixture request lost its script")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
         }
-        guard let reply else {
+        guard let reply = script.reply(to: url) else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
