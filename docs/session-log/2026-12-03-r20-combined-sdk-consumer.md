@@ -297,3 +297,31 @@ typed name.
 
 The focused Debug XCTest passed on the build Mac's disposable iPhone
 simulator on iOS 27.0, with one test executed and no skips or failures.
+
+## Hosted Chats search accessibility audit
+
+Eight checks passed on `171c7a2e`. Shard 1 ran 103 tests with one skip and
+one failure, the AX5 roster-only search contrast control. Shard 2 failed the
+create-company dismissal assertion above. [Hosted UI run](https://github.com/atum-platform/atum-mobile-client/actions/runs/47151264965)
+
+The retained XCResult shows that the contrast finding carried Luna's covered
+roster preview as its label. Its frame actually contains Lan's timestamp
+and unread badge in the visible search result. Running the existing Swift
+pixel measurement against both the reported rectangle in the app capture
+and the attached element capture gave 5.45:1 for the time and 16.86:1
+for the badge count. The audit now admits an inset rectangle whose top
+falls within the visible row's lower half. It still measures both pairs in
+that rectangle and requires at least 4.5:1 for each.
+
+The local contrast-only retry returned the covered roster's unread count as
+the label for the visible Assistants tab's text. Its attached crop contains
+the start of “Assistants”. The same crop measured 5.65:1 for tab text against
+glass. The control verifies that case only when the reported center lies
+inside the identified tab and its two dominant colors pass 4.5:1. The
+Team Space dismissal test passed again on the same simulator.
+
+The final AX5 control compiled and passed on the iOS 27.0 iPhone 16e
+simulator, with one test and no skips. That run returned an untargeted
+finding, so the saved captures provide the evidence for the two measured
+paths. Swift parsing and the whitespace check passed. Both repairs are
+confined to UI tests and go through one fresh hosted run on the release PR.
