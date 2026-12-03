@@ -91,6 +91,7 @@ final class MatrixSecurityTests: XCTestCase {
         var challenges = Set<String>()
         var devices = Set<String>()
         var attempts = 0
+        var cancelNextAuthorization = true
         let fixture = LiveAppModel.AuthFixture(transport: script.transport,
             reader: { MatrixSessionReader(clients: $0, metadata: $1, operations: keychain) },
             stores: { generation, clients, metadata in
@@ -119,7 +120,6 @@ final class MatrixSecurityTests: XCTestCase {
         let model = LiveAppModel(marker: marker, recovery: MatrixRecoveryKeychain(operations: keychain),
             localSignOut: signOut, strandedArchive: archive, authFixture: fixture, oidcRevocations: revocations,
             sdkMatrixLoginPilot: true, combinedSDKGrantFixture: { request, custody in
-                attempts += 1
                 XCTAssertEqual(request.clientID, productionClients.matrix)
                 XCTAssertTrue(request.ephemeral)
                 let authorization = try await request.makeAuthorization(on: sdk, metadata: sdkMetadata)
@@ -137,6 +137,11 @@ final class MatrixSecurityTests: XCTestCase {
                 XCTAssertTrue(devices.insert(request.deviceID).inserted)
                 XCTAssertTrue(challenges.insert(try XCTUnwrap(fields["code_challenge"])).inserted)
 
+                if cancelNextAuthorization {
+                    cancelNextAuthorization = false
+                    throw MASWebAuthFailure.cancelled
+                }
+                attempts += 1
                 try script.prepareCombinedProof(clients: productionClients, device: request.deviceID,
                                                 meStatus: attempts == 1 ? 401 : 200)
                 let access = "fixture-combined-access-\(attempts)"
@@ -150,6 +155,24 @@ final class MatrixSecurityTests: XCTestCase {
             }, sdkMatrixExchanges: exchanges)
         let reader = fixture.reader(productionClients, metadata)
         await model.bootstrap()
+        AuthStageProtocol.install([AuthStageProtocol.matrixMetadataURL: .init(status: 404)])
+        await model.signIn()
+        XCTAssertEqual(model.stage, .unavailable)
+        XCTAssertTrue(states.isEmpty)
+        XCTAssertNil(try marker.load())
+        XCTAssertNil(try exchanges.pending())
+        XCTAssertNoThrow(try reader.requireAbsent())
+        XCTAssertTrue(keychain.values(service: OIDCRevocationJournal.service).isEmpty)
+
+        AuthStageProtocol.restoreMatrixMetadata()
+        let cancelledNeedsConfirmation = await model.retryFromStatus()
+        XCTAssertFalse(cancelledNeedsConfirmation)
+        XCTAssertEqual(model.stage, .signedOut(.cancelled))
+        XCTAssertEqual(states.count, 1)
+        XCTAssertNil(try marker.load())
+        XCTAssertNil(try exchanges.pending())
+        XCTAssertNoThrow(try reader.requireAbsent())
+
         await model.signIn()
         XCTAssertEqual(model.stage, .unavailable)
         XCTAssertNoThrow(try reader.requireAbsent())
@@ -1966,12 +1989,17 @@ private final class AuthStageProtocol: URLProtocol, @unchecked Sendable {
     private nonisolated(unsafe) static var calls: [URL: Int] = [:]
 
     static var discoveryCalls: Int { callCount(MASProduction.discoveryURL) }
+    static let matrixMetadataURL = URL(string: MatrixAuthenticatedDevice.homeserver + "_matrix/client/v1/auth_metadata")!
     static func callCount(_ url: URL) -> Int { lock.withLock { calls[url, default: 0] } }
     static func reset(_ discovery: Data) {
         lock.withLock {
-            routes = [MASProduction.discoveryURL: Reply(body: discovery)]
+            let reply = Reply(body: discovery)
+            routes = [MASProduction.discoveryURL: reply, matrixMetadataURL: reply]
             calls = [:]
         }
+    }
+    static func restoreMatrixMetadata() {
+        lock.withLock { routes[matrixMetadataURL] = routes[MASProduction.discoveryURL] }
     }
     static func setOnline(_ value: Bool) { lock.withLock { online = value } }
     static func install(_ updates: [URL: Reply]) {

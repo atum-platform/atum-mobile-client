@@ -58,7 +58,6 @@ enum MASWebAuthFailure: Error, Equatable {
         }
     }
 
-    #if DEBUG
     func authorizeSDK(_ url: URL, state: String, issuer: String, ephemeral: Bool) async throws -> URL {
         try await present(url, ephemeral: ephemeral) { callback in
             guard var parts = URLComponents(url: callback, resolvingAgainstBaseURL: false),
@@ -90,7 +89,6 @@ enum MASWebAuthFailure: Error, Equatable {
             return checked
         }
     }
-    #endif
 
     private func present<T: Sendable>(_ url: URL, ephemeral: Bool = false,
                                       accept: @escaping (URL) throws -> T) async throws -> T {

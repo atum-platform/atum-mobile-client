@@ -14,7 +14,6 @@ enum MatrixSDKLoginFailure: Error, Equatable {
     case clientBuild, authorization, exchange, session
 }
 
-#if DEBUG
 struct CombinedSDKAuthorization {
     let deviceID: String
     let clientID: String
@@ -31,7 +30,6 @@ struct CombinedSDKAuthorization {
             deviceId: deviceID, additionalScopes: ["openid", MASProduction.combinedAccountScope])
     }
 }
-#endif
 
 /// UniFFI may call from any executor. Serialize the durable write and
 /// installation check with the app's other Keychain custody operations.
@@ -247,13 +245,11 @@ final class MatrixLiveRuntime {
         }
     }
 
-    #if DEBUG
     typealias CombinedGrantPreparation = @MainActor (MatrixSDKGrant, String) async throws
         -> (ticket: MatrixCustodyTicket, account: OIDCRestoredAccount, betaFeatures: Bool)
 
     static func createFromSDK(request: CombinedSDKAuthorization, clients: MASPublicClients,
                               metadata: MASMetadata, presenter: MASWebAuthPresenter,
-                              transport: MASHTTP,
                               installation: OIDCInstallation, store: MatrixSessionKeychain,
                               marker: OIDCInstallationMarker, recoveryStore: MatrixRecoveryKeychain,
                               directories: MatrixStoreDirectory, reader: MatrixSessionReader,
@@ -261,7 +257,6 @@ final class MatrixLiveRuntime {
                               onCustodyOwnsGrant: () -> Void,
                               prepareGrant: CombinedGrantPreparation
     ) async throws -> (MatrixLiveRuntime, OIDCRestoredAccount, Bool) {
-        try await transport.requireMatrixOAuthMetadata(metadata)
         try Task.checkCancellation()
         let homeserver = MatrixAuthenticatedDevice.homeserver
         let passphrase = try store.reserveSDKStore(marker: marker)
@@ -352,8 +347,6 @@ final class MatrixLiveRuntime {
         let clientID: String
         enum CodingKeys: String, CodingKey { case clientID = "client_id" }
     }
-
-    #endif
 
     static func resume(ticket: MatrixCustodyTicket,
                        store: MatrixSessionKeychain,
@@ -1209,7 +1202,6 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
 
     init(session: Session?) { self.session = session }
 
-    #if DEBUG
     func confirmInitialSession(_ session: Session) throws {
         try lock.withLock {
             guard self.session == nil, !unexpectedMutation else {
@@ -1226,7 +1218,6 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
             unexpectedMutation = true
         }
     }
-    #endif
 
     func activate(reader: MatrixSessionReader, ticket: MatrixCustodyTicket) throws {
         try reader.recheck(ticket)
