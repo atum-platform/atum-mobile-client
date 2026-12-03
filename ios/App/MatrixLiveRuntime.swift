@@ -1202,7 +1202,6 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
 
     init(session: Session?) { self.session = session }
 
-    #if DEBUG
     func confirmInitialSession(_ session: Session) throws {
         try lock.withLock {
             guard self.session == nil, !unexpectedMutation else {
@@ -1219,7 +1218,6 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
             unexpectedMutation = true
         }
     }
-    #endif
 
     func activate(reader: MatrixSessionReader, ticket: MatrixCustodyTicket) throws {
         try reader.recheck(ticket)
