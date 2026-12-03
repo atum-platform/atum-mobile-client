@@ -686,7 +686,7 @@ struct ScriptedChatHost: View {
             members: scriptedMembers,
             isPrimaryAssistant: script.context.kind == .assistant && !Self.isOtherAssistant,
             botHandle: script.context.kind == .assistant && !Self.isOtherAssistant ? "atum" : nil,
-            topic: script.context.kind == .group ? "Lên kế hoạch cuối tuần" : nil,
+            topic: script.context.kind == .group ? (script.topic ?? "Lên kế hoạch cuối tuần") : nil,
             isLowPriority: infoLowPriority,
             offersLowPriority: !infoPinned
                 && (script.context.kind == .person || script.context.kind == .group)

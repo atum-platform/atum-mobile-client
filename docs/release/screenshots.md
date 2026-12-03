@@ -38,8 +38,9 @@ Each locale produces six unscaled, full-screen 1320 × 2868 portrait PNGs under
 The tests use the standard scripted hosts with beta features disabled, and the
 app's launch arguments set its language and region. The roster and transcripts
 use fictional localized copy. Drive retains the existing sample filenames.
-The group frame shows an already populated room. The phone's group creation
-flow does not offer adding an assistant.
+The group frame shows an already populated room. Its topic reuses the localized
+trail-plan heading from the assistant fixture. The phone's group creation flow
+does not offer adding an assistant.
 
 The runner exports the six named XCTest attachments only after validating the
 complete locale set and its dimensions. Visually inspect each frame before

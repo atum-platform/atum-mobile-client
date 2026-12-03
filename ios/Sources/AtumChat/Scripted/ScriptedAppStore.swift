@@ -20,20 +20,24 @@ enum ScriptedAppStore {
         }
 
         let title: String
+        let topic: String?
         let context: RoomContext
         let messages: [(sender: String, body: String)]
         switch name {
         case ScriptedScenario.chatBubbles.rawValue:
             title = "Atum"
+            topic = nil
             context = ScriptedChats.assistant
             messages = [(Cast.me, copy.assistantQuestion), (Cast.atum, copy.assistantAnswer)]
         case ScriptedScenario.chatBubblesGroup.rawValue:
             title = copy.groupTitle
+            topic = copy.trailPlanTitle
             context = RoomContext(kind: .group, ownUserID: Cast.me, agentUserIDs: [Cast.atum])
             messages = [(Cast.me, copy.groupQuestion), (Cast.huy, copy.groupTime),
                         (Cast.hoa, copy.groupSupplies), (Cast.atum, copy.groupAnswer)]
         case ScriptedScenario.botMoonChat.rawValue:
             title = "Moon"
+            topic = nil
             context = RoomContext(kind: .appBot, ownUserID: Cast.me, agentUserIDs: [Cast.moon])
             messages = [(Cast.me, copy.moonQuestion), (Cast.moon, copy.moonAnswer)]
         default:
@@ -46,7 +50,7 @@ enum ScriptedAppStore {
                        body: message.body)
         }
         let script = ScriptedScript(name: name, title: title, context: context,
-                                    initial: writer.items, names: Cast.names)
+                                    initial: writer.items, names: Cast.names, topic: topic)
         return ScriptedSelection(name: name, chat: script, roster: nil)
     }
 
@@ -86,6 +90,7 @@ enum ScriptedAppStore {
     private struct Copy {
         let assistantQuestion: String
         let assistantAnswer: String
+        let trailPlanTitle: String
         let groupTitle: String
         let groupQuestion: String
         let groupTime: String
@@ -100,8 +105,9 @@ enum ScriptedAppStore {
             switch language {
             case .en:
                 assistantQuestion = "Help me plan a relaxed Saturday hike with friends."
+                trailPlanTitle = "Saturday trail plan"
                 assistantAnswer = """
-                    ## Saturday trail plan
+                    ## \(trailPlanTitle)
 
                     **Start at 9:00** at the trailhead. Take the shaded loop and leave time for photos.
 
@@ -128,8 +134,9 @@ enum ScriptedAppStore {
                     """
             case .vi:
                 assistantQuestion = "Lên giúp mình lịch đi bộ thư thả với bạn bè vào thứ Bảy nhé."
+                trailPlanTitle = "Lịch đi bộ thứ Bảy"
                 assistantAnswer = """
-                    ## Lịch đi bộ thứ Bảy
+                    ## \(trailPlanTitle)
 
                     **9:00 xuất phát** ở đầu đường mòn. Chọn vòng đường có bóng cây và dành thời gian chụp ảnh.
 
@@ -156,8 +163,9 @@ enum ScriptedAppStore {
                     """
             case .ja:
                 assistantQuestion = "友達と土曜日にのんびり歩けるハイキングの計画を立てて。"
+                trailPlanTitle = "土曜日のハイキング"
                 assistantAnswer = """
-                    ## 土曜日のハイキング
+                    ## \(trailPlanTitle)
 
                     **9:00に登山口を出発。** 木陰の周回コースを選び、写真を撮る時間も取りましょう。
 
@@ -184,8 +192,9 @@ enum ScriptedAppStore {
                     """
             case .simplified:
                 assistantQuestion = "帮我安排周六和朋友一起轻松徒步的行程。"
+                trailPlanTitle = "周六徒步计划"
                 assistantAnswer = """
-                    ## 周六徒步计划
+                    ## \(trailPlanTitle)
 
                     **9:00 从步道入口出发。** 走有树荫的环线，留点时间拍照。
 
@@ -212,8 +221,9 @@ enum ScriptedAppStore {
                     """
             case .traditional:
                 assistantQuestion = "幫我規劃週六和朋友一起輕鬆健行的行程。"
+                trailPlanTitle = "週六健行計畫"
                 assistantAnswer = """
-                    ## 週六健行計畫
+                    ## \(trailPlanTitle)
 
                     **9:00 從步道入口出發。** 走有樹蔭的環線，留點時間拍照。
 

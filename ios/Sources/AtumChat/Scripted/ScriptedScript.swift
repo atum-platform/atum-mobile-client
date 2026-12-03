@@ -14,6 +14,8 @@ public struct ScriptedScript: Sendable {
     public var name: String
     /// The title capsule's name.
     public var title: String
+    /// A group topic supplied by the fixture.
+    public var topic: String?
     public var context: RoomContext
     /// The SDK's cached items at open: the first batch, as a `reset`.
     public var initial: [ChatItem]
@@ -38,9 +40,10 @@ public struct ScriptedScript: Sendable {
     public init(name: String, title: String, context: RoomContext, initial: [ChatItem],
                 olderPages: [[ChatItem]] = [], startsAfterOlderPages: Bool = true,
                 steps: [ScriptedStep] = [], sends: ScriptedSendOutcome = .succeeds(after: 0.3),
-                replies: ScriptedReplies? = nil, names: [String: String] = [:]) {
+                replies: ScriptedReplies? = nil, names: [String: String] = [:], topic: String? = nil) {
         self.name = name
         self.title = title
+        self.topic = topic
         self.context = context
         self.initial = initial
         self.olderPages = olderPages
