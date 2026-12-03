@@ -46,11 +46,8 @@ struct CompanyOverviewSheet: View {
     let logoURI: String?
     let viewerRole: String?
     let menu: CompanyMenuAllowed
-    /// Company settings asked for the sheet (it opens on Workspace, else the first section there).
-    var fromSettings = false
-    /// Settings › Team Space asked for this tab (desktop `requestTeamSpaceSettings`);
-    /// a tab this member does not have falls back as any choice does.
-    var initialSection: CompanySettingsSection? = nil
+    /// The section requested when opening the sheet. An unavailable section falls back to the first one.
+    let initialSection: CompanySettingsSection
     /// The Marketplace page is there; until then AI says hiring is being prepared.
     var marketplaceAvailable = false
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
@@ -76,9 +73,7 @@ struct CompanyOverviewSheet: View {
 
     /// The chosen section while the viewer still has it, else the first one there.
     private var section: CompanySettingsSection {
-        CompanySettingsSections.current(chosenSection ?? initialSection
-                                            ?? CompanySettingsSections.initial(fromSettings: fromSettings),
-                                        in: sections)
+        CompanySettingsSections.current(chosenSection ?? initialSection, in: sections)
     }
 
     private var sectionSelection: Binding<CompanySettingsSection> {
