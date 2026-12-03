@@ -325,3 +325,23 @@ simulator, with one test and no skips. That run returned an untargeted
 finding, so the saved captures provide the evidence for the two measured
 paths. Swift parsing and the whitespace check passed. Both repairs are
 confined to UI tests and go through one fresh hosted run on the release PR.
+
+## Hosted Drive and reaction test recovery
+
+On `fd044651`, nine checks passed, including the repaired Team Space
+dismissal and Chats search shards. Shard 0 ran 50 tests and reported two
+failures. The English dark Drive capture timed out looking for List after
+opening View Options. The reaction test verified that the palette added
+my 😂, but XCTest still saw the chip three seconds after tapping it.
+[Hosted UI run](https://github.com/atum-platform/atum-mobile-client/actions/runs/47174156588)
+
+The Drive capture uses the existing hittable toolbar helper, waits for the
+localized List option and only reopens the toolbar when the option is absent.
+The reaction test waits for both the menu items and the palette to leave
+before tapping the chip. It keeps the selected/count checks, asserts
+removal after one tap and checks that the message itself still exists.
+
+Both focused tests passed on the iOS 27.0 iPhone 16e simulator. The Drive
+walkthrough captured all four language and appearance combinations and
+the reaction test removed both my 😂 and my 👍. Swift parsing and the
+whitespace check passed.

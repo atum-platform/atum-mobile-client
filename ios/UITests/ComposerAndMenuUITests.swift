@@ -779,20 +779,29 @@ final class MessageMenuUITests: WS3UITestCase {
         let laugh = paletteButton(app, "😂")
         XCTAssertTrue(laugh.waitForExistence(timeout: Self.waitSeconds))
         laugh.tap()
-        waitForAbsence(menuButton(app, "Trả lời"))  // a reaction closes the menu
+        // The reply item can leave the accessibility tree while the reaction
+        // palette still covers the transcript during sheet dismissal.
+        waitForAbsence(element(app, "menu.items"), timeout: Self.waitSeconds)
+        waitForAbsence(element(app, "menu.reactions"), timeout: Self.waitSeconds)
         let chip = later.descendants(matching: .any)["reaction.😂"].firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: Self.waitSeconds))
         XCTAssertTrue(chip.label.hasPrefix("😂") && chip.label.hasSuffix("1"), "the emoji and its count: \(chip.label)")
         XCTAssertTrue(chip.isSelected, "mine")
-        XCTAssertTrue(eventually { chip.isHittable }, "the chip is on screen, not behind the menu")
+        XCTAssertTrue(chip.wait(for: \.isHittable, toEqual: true, timeout: Self.waitSeconds),
+                      "the reaction chip is tappable after the menu closes")
         keepScreenshot("actions-8-reaction-added", of: app)
         chip.tap()
-        waitForAbsence(chip)
+        waitForAbsence(chip, timeout: Self.waitSeconds)
+        XCTAssertTrue(later.exists, "the message remains after removing my 😂")
 
-        let thumbs = element(app, answer).descendants(matching: .any)["reaction.👍"].firstMatch
+        let earlier = element(app, answer)
+        let thumbs = earlier.descendants(matching: .any)["reaction.👍"].firstMatch
         XCTAssertTrue(thumbs.exists && thumbs.isSelected, "my earlier 👍")
+        XCTAssertTrue(thumbs.wait(for: \.isHittable, toEqual: true, timeout: Self.waitSeconds),
+                      "the earlier reaction chip is tappable")
         thumbs.tap()
-        waitForAbsence(thumbs)
+        waitForAbsence(thumbs, timeout: Self.waitSeconds)
+        XCTAssertTrue(earlier.exists, "the message remains after removing my 👍")
         keepScreenshot("actions-9-reactions-toggled", of: app)
     }
 
