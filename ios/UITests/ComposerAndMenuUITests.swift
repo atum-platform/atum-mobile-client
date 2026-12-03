@@ -696,21 +696,25 @@ final class MessageMenuUITests: WS3UITestCase {
         let chip = element(app, "composer.reply")
         let transcript = element(app, AccessibilityID.transcript)
         let menu = element(app, "menu.items")
-        var didReply = false
-        // On hosted run 46808601965 the synthesized drag briefly moved the
-        // entire chat, then settled without a reply. Retry once in that state.
-        for _ in 0..<2 {
-            let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
-            XCTAssertGreaterThan(start.screenPoint.x, 40, "clear of the back swipe's strip")
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
-                        withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
-            didReply = chip.waitForExistence(timeout: Self.waitSeconds)
-            XCTAssertTrue(transcript.exists, "the swipe did not go back")
-            XCTAssertFalse(menu.exists, "the swipe opened no menu")
-            if didReply { break }
-        }
+        XCTAssertTrue(target.isHittable, "the replyable message is visible")
+        let point = target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).screenPoint
+        let window = app.windows.firstMatch
+        let bounds = window.frame
+        XCTAssertTrue(transcript.frame.contains(point), "the swipe starts in the visible transcript")
+        XCTAssertGreaterThan(point.x - bounds.minX, 40, "clear of the back swipe's strip")
+        XCTAssertTrue(bounds.contains(CGPoint(x: point.x + 240, y: point.y)), "the drag ends on screen")
+        // Anchor both ends to the window so XCTest uses one horizontal path
+        // even if a later accessibility snapshot puts the bubble elsewhere.
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x - bounds.minX, dy: point.y - bounds.minY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
+                    withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+        let didReply = chip.waitForExistence(timeout: Self.waitSeconds)
+        XCTAssertTrue(transcript.exists, "the swipe did not go back")
+        XCTAssertFalse(menu.exists, "the swipe opened no menu")
         XCTAssertTrue(didReply, "the swipe set the reply")
         XCTAssertTrue(chip.label.hasPrefix("Đang trả lời Atum"), chip.label)
+        XCTAssertTrue(chip.label.contains("Dự án Góc Phố"), "the chip quotes the swiped message")
         keepEvidence("touch2-swipe-reply-chip", of: app)
     }
 
