@@ -696,21 +696,25 @@ final class MessageMenuUITests: WS3UITestCase {
         let chip = element(app, "composer.reply")
         let transcript = element(app, AccessibilityID.transcript)
         let menu = element(app, "menu.items")
-        var didReply = false
-        // On hosted run 46808601965 the synthesized drag briefly moved the
-        // entire chat, then settled without a reply. Retry once in that state.
-        for _ in 0..<2 {
-            let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
-            XCTAssertGreaterThan(start.screenPoint.x, 40, "clear of the back swipe's strip")
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
-                        withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
-            didReply = chip.waitForExistence(timeout: Self.waitSeconds)
-            XCTAssertTrue(transcript.exists, "the swipe did not go back")
-            XCTAssertFalse(menu.exists, "the swipe opened no menu")
-            if didReply { break }
-        }
+        XCTAssertTrue(target.isHittable, "the replyable message is visible")
+        let point = target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).screenPoint
+        let window = app.windows.firstMatch
+        let bounds = window.frame
+        XCTAssertTrue(transcript.frame.contains(point), "the swipe starts in the visible transcript")
+        XCTAssertGreaterThan(point.x - bounds.minX, 40, "clear of the back swipe's strip")
+        XCTAssertTrue(bounds.contains(CGPoint(x: point.x + 240, y: point.y)), "the drag ends on screen")
+        // Anchor both ends to the window so XCTest uses one horizontal path
+        // even if a later accessibility snapshot puts the bubble elsewhere.
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x - bounds.minX, dy: point.y - bounds.minY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 240, dy: 0)),
+                    withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+        let didReply = chip.waitForExistence(timeout: Self.waitSeconds)
+        XCTAssertTrue(transcript.exists, "the swipe did not go back")
+        XCTAssertFalse(menu.exists, "the swipe opened no menu")
         XCTAssertTrue(didReply, "the swipe set the reply")
         XCTAssertTrue(chip.label.hasPrefix("Đang trả lời Atum"), chip.label)
+        XCTAssertTrue(chip.label.contains("Dự án Góc Phố"), "the chip quotes the swiped message")
         keepEvidence("touch2-swipe-reply-chip", of: app)
     }
 
@@ -1156,19 +1160,24 @@ final class TurnStopUITests: WS3UITestCase {
     func testAFailedStopComesBackAndTheRetryResendsTheSameRequest() {
         let app = launch(answer: "failed-then-stopped")
         ask(app)
-        let stop = element(app, "composer.stop")
-        XCTAssertTrue(stop.waitForExistence(timeout: 8))
+        // The disabled Stopping… capsule shares the glyph's identifier.
+        // Keep the label in the query so tap() also resolves the glyph.
+        let stop = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                    "composer.stop", "Dừng")).firstMatch
+        XCTAssertTrue(eventually(8) { stop.exists && stop.isEnabled && stop.isHittable },
+                      "Stop is tappable while the assistant works")
         stop.tap()
-        XCTAssertTrue(eventually(5) { stop.exists && stop.isEnabled && stop.label == "Dừng"
-                          && self.stopRequests().count == 1 },
-                      "Stop comes back after the failure")
         let band = element(app, "composer.turn")
-        XCTAssertTrue(band.waitForExistence(timeout: 3), "the refused band")
-        XCTAssertEqual(band.label, refused)
+        XCTAssertTrue(eventually(8) { band.exists && band.label == self.refused
+                          && self.stopRequests().count == 1 },
+                      "The first request is recorded and the refusal is visible")
         keepEvidence("stop-6-refused", of: app)
+        XCTAssertTrue(eventually(5) { stop.exists && stop.isEnabled && stop.isHittable },
+                      "Stop is tappable again after the refusal")
         stop.tap()
-        XCTAssertTrue(eventually(5) { !self.element(app, "composer.turn").exists
-                          && stop.label == "Dừng" && !stop.isEnabled },
+        XCTAssertTrue(eventually(5) { self.stopRequests().count >= 2 },
+                      "The retry tap must dispatch a second Stop request")
+        XCTAssertTrue(eventually(5) { !band.exists && stop.exists && !stop.isEnabled },
                       "the retry is confirmed; the band goes")
         let requests = stopRequests()
         XCTAssertEqual(requests.count, 2)

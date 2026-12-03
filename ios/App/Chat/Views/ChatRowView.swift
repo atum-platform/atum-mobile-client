@@ -291,7 +291,7 @@ private struct MessageSwipeRecognizer: UIGestureRecognizerRepresentable {
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let recognizer = UIPanGestureRecognizer()
+        let recognizer = ReplyPan()
         recognizer.maximumNumberOfTouches = 1
         recognizer.delegate = context.coordinator
         return recognizer
@@ -318,28 +318,31 @@ private struct MessageSwipeRecognizer: UIGestureRecognizerRepresentable {
             return SwipeToReply.shouldBegin(velocityX: velocity.x, velocityY: velocity.y,
                                             translationX: translation.x, translationY: translation.y)
         }
+    }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
-            other is UIScreenEdgePanGestureRecognizer
+    /// Keep failure ordering on the UIKit recognizer itself so UIKit can
+    /// resolve it across the SwiftUI and navigation controller view hierarchies.
+    private final class ReplyPan: UIPanGestureRecognizer {
+        override func shouldRequireFailure(of other: UIGestureRecognizer) -> Bool {
+            Self.navigationController(for: other)?.interactivePopGestureRecognizer === other
+                || super.shouldRequireFailure(of: other)
         }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            Self.isContentBackSwipe(other)
+        override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool {
+            Self.navigationController(for: other)?.interactiveContentPopGestureRecognizer === other
+                || super.shouldBeRequiredToFail(by: other)
         }
 
-        /// Whether `recognizer` is a navigation controller's iOS 26
-        /// full-width back swipe.
-        @MainActor private static func isContentBackSwipe(_ recognizer: UIGestureRecognizer) -> Bool {
+        /// UIKit installs the navigation pans on the controller's view.
+        private static func navigationController(for recognizer: UIGestureRecognizer) -> UINavigationController? {
             var responder: UIResponder? = recognizer.view
             while let current = responder {
                 if let navigation = current as? UINavigationController {
-                    return recognizer === navigation.interactiveContentPopGestureRecognizer
+                    return navigation
                 }
                 responder = current.next
             }
-            return false
+            return nil
         }
     }
 }

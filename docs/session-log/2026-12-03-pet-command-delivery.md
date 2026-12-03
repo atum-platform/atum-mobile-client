@@ -25,3 +25,10 @@ ran 30 passing tests covering command delivery, engine, sprites, and seat.
 Swift source parsing, design lint, and `git diff --check` passed. The iOS
 app build and on-device popover playback remain to be verified during
 integration.
+
+After #139 merged, the pet fix was integrated with main at d1516955.
+The production driver and its tests are identical to the reviewed 6917de2e
+revision. The coordinator reran the 30 focused host tests with no failures,
+parsed the changed Swift sources and passed design lint. The earlier hosted
+iOS build and tests passed on the pet branch. The integrated head must pass
+PR checks before merge. Playback on an installed iPhone remains outstanding.
