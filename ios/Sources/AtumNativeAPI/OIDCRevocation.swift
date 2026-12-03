@@ -163,11 +163,11 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         return true
     }
 
-    /// Run only outside admission. Unreadable custody keeps its cleanup
-    /// record fenced. A ready envelope must hold the exact pair to retire it.
-    public func reconcileSDKGrants(excluding archivedAttempts: Set<UUID> = []) throws {
-        for (id, grant) in try entries() where !archivedAttempts.contains(id) {
-            guard let generation = grant.sdkAdmissionGeneration else { continue }
+    /// Keep unresolved exchanges and the installation currently admitting a
+    /// session fenced. A ready envelope must hold the exact pair to retire it.
+    public func reconcileSDKGrants(excluding unresolvedAttempts: Set<UUID> = [], admittingGeneration: UUID? = nil) throws {
+        for (id, grant) in try entries() where !unresolvedAttempts.contains(id) {
+            guard let generation = grant.sdkAdmissionGeneration, generation != admittingGeneration else { continue }
             let combined = grant.issuer == MASProduction.issuer && grant.clientID == MASProduction.combinedMatrixClientID
             let envelope = try MatrixCustodyRecord.load(issuer: grant.issuer,
                 clientID: combined ? MASProduction.matrixClientID : grant.clientID, copy: operations.copy)

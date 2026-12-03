@@ -69,12 +69,16 @@ final class OIDCRevocationTests: XCTestCase {
 
     override func tearDown() { MASProtocol.state.reset(); super.tearDown() }
 
-    @MainActor func testSDKCleanupSurvivesRelaunchAndRefusesChangedRevocationEndpoint() async throws {
+    private func sdkMetadata() throws -> MASMetadata {
         let issuer = try XCTUnwrap(URL(string: MASProduction.issuer))
         let endpoint = issuer.appendingPathComponent("fixture-revoke")
-        let metadata = MASMetadata(issuer: issuer.absoluteString, authorizationEndpoint: issuer.appendingPathComponent("authorize"),
+        return MASMetadata(issuer: issuer.absoluteString, authorizationEndpoint: issuer.appendingPathComponent("authorize"),
             tokenEndpoint: issuer.appendingPathComponent("token"), jwksURI: issuer.appendingPathComponent("keys"),
             revocationEndpoint: endpoint, signingAlgorithms: ["ES256"])
+    }
+
+    @MainActor func testSDKCleanupSurvivesRelaunchAndRefusesChangedRevocationEndpoint() async throws {
+        let metadata = try sdkMetadata(), endpoint = metadata.revocationEndpoint
         let clients = try MASProduction.clients()
         let storage = Keychain()
         let original = OIDCRevocationJournal(operations: storage)
@@ -94,6 +98,21 @@ final class OIDCRevocationTests: XCTestCase {
         await reopened.drain(using: transport, metadata: metadata)
         XCTAssertEqual(MASProtocol.state.requests.map(\.url), [endpoint, endpoint])
         XCTAssertFalse(try reopened.hasPendingRevocations())
+    }
+
+    @MainActor func testOldGrantCanDrainWhileReplacementAdmissionAndPendingExchangeStayFenced() throws {
+        let journal = OIDCRevocationJournal(operations: Keychain())
+        let clients = try MASProduction.clients(), metadata = try sdkMetadata()
+        let replacement = UUID(), unresolved = UUID()
+        let old = UUID(), active = UUID(), otherGeneration = UUID()
+        for (attempt, generation) in [(old, UUID()), (active, replacement), (unresolved, otherGeneration)] {
+            try journal.stageSDKGrant(attempt: attempt, generation: generation, accessToken: "fixture-access",
+                                      refreshToken: "fixture-refresh", clients: clients, metadata: metadata)
+        }
+        try journal.reconcileSDKGrants(excluding: [unresolved], admittingGeneration: replacement)
+        XCTAssertTrue(try journal.hasPendingRevocations())
+        XCTAssertTrue(try journal.hasStagedSDKGrant(attempt: active, generation: replacement, clientID: clients.matrix))
+        XCTAssertTrue(try journal.hasStagedSDKGrant(attempt: unresolved, generation: otherGeneration, clientID: clients.matrix))
     }
 
     @MainActor func testOnlineRevokesBothGrantsAndClearsJournal() async throws {

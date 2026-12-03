@@ -73,6 +73,26 @@ previously admitted custody keep their existing paths.
   execution and iOS source parsing. iOS AppTests execution, linkage against
   the matched RC3 binary, and real SDK replay remain integration checks.
 
+### Replacement sign-in and archived revocation
+
+The targeted review confirmed that status sign-out preserves the original exchange.
+It also found that one pending replacement exchange prevented the app from releasing
+any completed archived handoff to the revocation queue. Reconciliation now excludes
+the unresolved active and archived attempts and protects the installation generation
+currently admitting a session. A completed handoff for an older installation can
+proceed even while the replacement exchange is pending. The replacement-installation
+AppTest calls the same reconciliation method as the app and verifies that the new
+pair is still staged when the old pair becomes eligible for revocation.
+All 100 focused macOS XCTest cases passed, including the replacement-generation
+and unresolved-attempt regression. Changed Swift sources parsed for simulator
+Debug and device Release with the RC3 condition enabled and disabled.
+
+The SDK PR build at `7ef9af2` passed Rust tests and the simulator link. The coordinator
+verified the candidate archive checksum, both arm64 slices, all nine generated Swift
+source hashes and both patch hashes against the receipt. The generated verifier,
+combined URL and callback signatures match the staged consumer. The release pin
+still requires the separately published assets from the merged SDK build.
+
 ## SDK integration gate
 
 The SDK repository's tags and published releases still end at RC2. The

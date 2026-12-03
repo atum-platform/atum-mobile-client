@@ -6742,19 +6742,26 @@ final class LiveAppModel {
         }
     }
 
+    /// Keep the active admission and unresolved exchanges fenced while older
+    /// installations release their completed cleanup handoffs to the drain.
+    func reconcileSDKRevocations() throws {
+        guard let oidcRevocations else { return }
+        var unresolved = try sdkMatrixExchanges?.archivedAttempts() ?? []
+        if let pending = try sdkMatrixExchanges?.pending() {
+            unresolved.insert(pending.attemptID)
+        }
+        let admittingGeneration = sdkMatrixAdmissionInProgress ? try marker.load()?.generation : nil
+        if sdkMatrixAdmissionInProgress && admittingGeneration == nil { return }
+        try oidcRevocations.reconcileSDKGrants(excluding: unresolved, admittingGeneration: admittingGeneration)
+    }
+
     private func replayPendingOIDCRevocations() {
         if let metadata, let clients {
             replayDomainQuarantine(clients: clients, metadata: metadata)
         }
         guard let oidcRevocations else { return }
-        if !sdkMatrixAdmissionInProgress {
-            do {
-                if try sdkMatrixExchanges?.pending() == nil {
-                    try oidcRevocations.reconcileSDKGrants(excluding: sdkMatrixExchanges?.archivedAttempts() ?? [])
-                }
-            }
-            catch { LiveAuthDiagnostics.record(phase: "sdk_matrix_cleanup_reconcile", error: error) }
-        }
+        do { try reconcileSDKRevocations() }
+        catch { LiveAuthDiagnostics.record(phase: "sdk_matrix_cleanup_reconcile", error: error) }
         do { try strandedArchive.collectRevocations(using: oidcRevocations) }
         catch { LiveAuthDiagnostics.record(phase: "revocation_archive_replay", error: error) }
         guard revocationReplayTask == nil else {

@@ -701,7 +701,8 @@ final class MatrixSecurityTests: XCTestCase {
         try await cleanup.stage(attemptId: exchange.attemptId, accessToken: "archived-access", refreshToken: "archived-refresh")
         XCTAssertTrue(try journal.hasStagedSDKGrant(attempt: archived.attemptID,
                                                     generation: installation.generation, clientID: clients.matrix))
-        try journal.reconcileSDKGrants(excluding: restarted.archivedAttempts())
+        try await next.stage(attemptId: nextExchange.attemptId, accessToken: "replacement-access", refreshToken: "replacement-refresh")
+        try model.reconcileSDKRevocations()
         XCTAssertFalse(try journal.hasPendingRevocations())
         // A restart between the pair write and the SDK's nil callback can
         // complete the same handoff without spending the code again.
@@ -710,7 +711,9 @@ final class MatrixSecurityTests: XCTestCase {
         } else {
             try await cleanup.write(attemptId: exchange.attemptId, exchange: nil)
         }
-        try journal.reconcileSDKGrants(excluding: restarted.archivedAttempts())
+        try model.reconcileSDKRevocations()
+        XCTAssertTrue(try journal.hasStagedSDKGrant(attempt: next.attemptID, generation: replacement.generation,
+                                                   clientID: nextExchange.clientId))
         XCTAssertTrue(try journal.hasPendingRevocations())
         XCTAssertNil(try restarted.archived(custody.attemptID))
         XCTAssertEqual(try restarted.pending()?.attemptID, next.attemptID)
