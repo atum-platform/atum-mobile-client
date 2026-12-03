@@ -259,3 +259,8 @@ tests passed. Two tests require the separate provider source pack and skipped.
 Swift parsing, shellcheck, design lint and the staged diff check passed.
 The combined candidate still needs exact-head PR checks after the pet PR
 lands, followed by signed archive verification and installed acceptance.
+
+The pet PR merged at 8647364c after all ten checks passed on 7ff6670f.
+Merging that main revision into the RC3 candidate produced the same file
+tree as d86e7d03 before this log update. The signed archive, installed
+acceptance and production activation remain pending.
