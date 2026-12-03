@@ -243,3 +243,19 @@ iPhone after the existing Debug build. It passes the generated test specificatio
 and selected simulator to the runner. The earlier hosted run on `e62e4bd4`
 passed its Debug build, focused Swift package tests and MatrixSecurityTests.
 That run predates the dedicated TLS fixture.
+
+### Integration with the pet and swipe fixes
+
+The release integration combines the RC3 consumer at 9bcaa806 with the pet
+PR head at 7ff6670f. The sole merge conflict was in the retry-fixture log.
+The longer log includes both the original verification and the later pet PR
+evidence. The combined Matrix runtime, native auth sources, security tests
+and RC3 workflow match 9bcaa806. The pet and swipe sources and regression
+tests match 7ff6670f.
+
+The hosted run for 9bcaa806 passed the dedicated iPhone fixture and the
+full AppTests step. On the combined tree, 25 project, SDK and projection
+tests passed. Two tests require the separate provider source pack and skipped.
+Swift parsing, shellcheck, design lint and the staged diff check passed.
+The combined candidate still needs exact-head PR checks after the pet PR
+lands, followed by signed archive verification and installed acceptance.
