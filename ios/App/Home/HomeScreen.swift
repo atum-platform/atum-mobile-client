@@ -582,7 +582,10 @@ struct HomeScreen: View {
                 // The bar's content is hosted apart from the roster too.
                 .accessibilityHidden(searchPresented)
             }
-            // The roster keeps its scroll place under the search, unread.
+            // Keep the list mounted for its scroll position. Hide the covered layer
+            // so the system audit cannot compare its text against the search screen.
+            .opacity(searchPresented ? 0 : 1)
+            .allowsHitTesting(!searchPresented)
             .accessibilityHidden(searchPresented)
             if searchPresented {
                 searchScreen
@@ -1096,6 +1099,7 @@ struct HomeScreen: View {
         // Not drawn: the search layer's row and the roster's row under it
         // share a label, so UI tests address each by its layer.
         .accessibilityIdentifier((fromSearch ? "home.search.row." : "home.roster.row.") + row.roomID), row: row)
+        .accessibilityHidden(searchPresented && !fromSearch)
     }
 
     private func rowView(_ row: HomeRow, now: Date, searching: Bool) -> some View {
