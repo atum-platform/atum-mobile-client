@@ -307,9 +307,12 @@ final class AgentPetStageDriver {
         var rows: [String]
         var locomotion: PetStageTuning.Locomotion?
         var loopMs: Double
-        var still: Bool
+        var reducedMotion: Bool
+        var actionsPresented: Bool
         var away: Bool
         var work: PetStageEngine.Work
+
+        var still: Bool { reducedMotion || actionsPresented }
     }
 
     /// Her leading edge in the lane; nil until the first beat places her.
@@ -359,8 +362,10 @@ final class AgentPetStageDriver {
         beat()
     }
 
-    /// A menu gesture (desktop `actions.ts:83`): the person was here.
+    /// The action dismisses the menu and submits the command in the same beat
+    /// (desktop `actions.ts:85`). SwiftUI sends the updated input after the tap.
     func command(_ action: PetStageEngine.Action) {
+        input?.actionsPresented = false
         commandID += 1
         lastActive = now
         beat(commands: .init(id: commandID, actions: [action]))
@@ -527,7 +532,7 @@ private struct AgentPetLane: View {
                 width: proxy.size.width, petWidth: layout.width, rows: art.stateRows,
                 locomotion: art.locomotion, loopMs: art.loopMs,
                 // Desktop holds her still while her menu or picker is open (`stage.tsx:412`).
-                still: reduceMotion || actionsPresented,
+                reducedMotion: reduceMotion, actionsPresented: actionsPresented,
                 away: away || scenePhase != .active,
                 work: working ? .working : .idle)
             let resting = PetSeat.cellTop(laneHeight: Double(proxy.size.height), floorDrop: Double(floorDrop),
