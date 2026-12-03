@@ -495,11 +495,19 @@ class TranscriptUITestCase: AtumUITestCase {
     ///   measures the colour glyph against the text's line box;
     ///   `testU9ReactionChipsStayWholeAtTheLargestText` checks the chips
     ///   themselves at AX XXL.
+    /// A caller can also verify a contrast finding with its own measurement.
     /// Every other issue fails the test.
     @MainActor
-    func auditIgnoringScrollEdges(_ app: XCUIApplication) throws {
+    func auditIgnoringScrollEdges(
+        _ app: XCUIApplication,
+        measuredContrast: @escaping (XCUIAccessibilityAuditIssue) -> Bool = { _ in false }
+    ) throws {
+        func handle(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
+            if issue.auditType == .contrast, measuredContrast(issue) { return true }
+            return handleAuditIssue(issue, app)
+        }
         do {
-            try app.performAccessibilityAudit(for: .all) { issue in self.handleAuditIssue(issue, app) }
+            try app.performAccessibilityAudit(for: .all, handle)
         } catch let error as NSError where Self.isAuditTimeout(error) {
             // "Audit failed to complete in time": the same audit, one type at
             // a time (each gets its own time), so every type still runs, and
@@ -510,7 +518,7 @@ class TranscriptUITestCase: AtumUITestCase {
             for (name, type) in Self.auditTypes {
                 let started = Date()
                 do {
-                    try app.performAccessibilityAudit(for: type) { issue in self.handleAuditIssue(issue, app) }
+                    try app.performAccessibilityAudit(for: type, handle)
                     print("MEASURE audit.type \(name) finished in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
                 } catch let error as NSError where Self.isAuditTimeout(error) {
                     print("MEASURE audit.type \(name) TIMEOUT after \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
@@ -526,6 +534,35 @@ class TranscriptUITestCase: AtumUITestCase {
             let blocking = unfinished.filter { $0 != "contrast" }
             XCTAssertTrue(blocking.isEmpty, "the audit did not finish for: \(blocking.joined(separator: ", "))")
         }
+    }
+
+    static func sRGBPixels(in image: CGImage) -> [UInt32] {
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return [] }
+        return stride(from: 0, to: pixels.count, by: 4).map { i in
+            UInt32(pixels[i]) << 16 | UInt32(pixels[i + 1]) << 8 | UInt32(pixels[i + 2])
+        }
+    }
+
+    static func relativeLuminance(_ rgb: UInt32) -> Double {
+        func linear(_ value: UInt32) -> Double {
+            let c = Double(value & 0xFF) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+    }
+
+    static func contrastRatio(_ first: Double, _ second: Double) -> Double {
+        (max(first, second) + 0.05) / (min(first, second) + 0.05)
     }
 
     /// The height above the tab button's top that the system tab bar's soft

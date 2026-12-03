@@ -171,29 +171,17 @@ final class ChatKindsUITests: TranscriptUITestCase {
         let box = CGRect(x: rect.minX * scale, y: rect.minY * scale,
                          width: rect.width * scale, height: rect.height * scale).integral
         guard let crop = cg.cropping(to: box) else { return 0 }
-        let width = crop.width, height = crop.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return 0 }
-        context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
-        func linear(_ value: UInt8) -> Double {
-            let c = Double(value) / 255
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
         var counts: [UInt32: Int] = [:]
         var luminance: [UInt32: Double] = [:]
-        for index in stride(from: 0, to: pixels.count, by: 4) {
-            let key = UInt32(pixels[index]) << 16 | UInt32(pixels[index + 1]) << 8 | UInt32(pixels[index + 2])
+        for key in sRGBPixels(in: crop) {
             counts[key, default: 0] += 1
             if luminance[key] == nil {
-                luminance[key] = 0.2126 * linear(pixels[index]) + 0.7152 * linear(pixels[index + 1])
-                    + 0.0722 * linear(pixels[index + 2])
+                luminance[key] = relativeLuminance(key)
             }
         }
         guard let ground = counts.max(by: { $0.value < $1.value })?.key, let groundL = luminance[ground] else { return 0 }
         let inkL = luminance.values.max { abs($0 - groundL) < abs($1 - groundL) } ?? groundL
-        return (max(inkL, groundL) + 0.05) / (min(inkL, groundL) + 0.05)
+        return contrastRatio(inkL, groundL)
     }
 
     @MainActor
