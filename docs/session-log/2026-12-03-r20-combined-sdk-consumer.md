@@ -264,3 +264,21 @@ The pet PR merged at 8647364c after all ten checks passed on 7ff6670f.
 Merging that main revision into the RC3 candidate produced the same file
 tree as d86e7d03 before this log update. The signed archive, installed
 acceptance and production activation remain pending.
+
+## Hosted Agent Desk test recovery
+
+On r20 integration head `0547e7cf`, hosted UI shard 2 failed in the
+Vietnamese light-mode Agent Desk pass. The sheet and Files section were
+present, but XCTest's three-second wait for the lazy Reports row expired.
+The five Stop tests passed in the same run. [Hosted UI shard 2](https://github.com/atum-platform/atum-mobile-client/actions/runs/47129446582)
+
+Adopted the test-only hunk from `602ab412` for the same assertion failure.
+It gives the row ten seconds to materialize, then uses the existing
+scroll-to-visible helper. The folder open, file check and Back assertions
+still execute. The test file matches the one exercised on `409c3267`,
+whose hosted failures were in Home and Phone Approvals. [Prior hosted run](https://github.com/atum-platform/atum-mobile-client/actions/runs/47042148802)
+
+Swift parsing and the whitespace check passed. The signed build Mac still
+has the executable-launch fault, so hosted UI is the remaining runtime
+check for this revision. Batch the repair with any findings from the
+remaining old-head shards before the next release PR push.
