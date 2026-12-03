@@ -278,7 +278,22 @@ scroll-to-visible helper. The folder open, file check and Back assertions
 still execute. The test file matches the one exercised on `409c3267`,
 whose hosted failures were in Home and Phone Approvals. [Prior hosted run](https://github.com/atum-platform/atum-mobile-client/actions/runs/47042148802)
 
-Swift parsing and the whitespace check passed. The signed build Mac still
-has the executable-launch fault, so hosted UI is the remaining runtime
-check for this revision. Batch the repair with any findings from the
-remaining old-head shards before the next release PR push.
+Swift parsing and the whitespace check passed. After the build Mac
+restarted, signed archive and local export passed for this revision.
+Hosted UI verification ran on the repair at `171c7a2e`.
+
+## Hosted create-company test recovery
+
+On `171c7a2e`, the Agent Desk test passed in all four locale and appearance
+combinations. Shard 2 failed at the final dismissal assertion in the
+Team Space create-company test. The Studio channel list appeared after
+submitting the name, but the test queried the create form once while the
+sheet was still dismissing. [Hosted UI run](https://github.com/atum-platform/atum-mobile-client/actions/runs/47151264965)
+
+The harness now waits up to five seconds for the form to disappear, using
+the XCTest wait already used by the other sheet tests. The test still
+requires the Studio channel list and exactly one create request carrying the
+typed name.
+
+The focused Debug XCTest passed on the build Mac's disposable iPhone
+simulator on iOS 27.0, with one test executed and no skips or failures.

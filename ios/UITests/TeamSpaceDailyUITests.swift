@@ -234,7 +234,8 @@ final class TeamSpaceDailyUITests: TranscriptUITestCase {
         submit.tap()
         XCTAssertTrue(waitFor(5) { self.element(app, "company.channel.studio-general").exists },
                       "the new company's list is the Workplace root")
-        XCTAssertFalse(element(app, "company.create").exists, "the form closes with the sheet")
+        XCTAssertTrue(element(app, "company.create").waitForNonExistence(timeout: 5),
+                      "the form closes with the sheet")
         XCTAssertEqual(probeLines("team-actions.txt").map(\.text), ["create Studio"])
     }
 
