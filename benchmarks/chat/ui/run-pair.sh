@@ -26,7 +26,9 @@ for variant in baseline candidate; do
   checkout="$root/$variant"
   mkdir -p "$checkout"
   git archive "$revision" | tar -x -C "$checkout"
-  if [[ "${ROSTER_TIMING_ONLY:-false}" != true ]]; then
+  if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then
+    python3 benchmarks/chat/ui/instrument-roster.py "$checkout"
+  else
     cat benchmarks/chat/ui/ChatInteractionBench.swift >> "$checkout/ios/UITests/ChatFirstPaintUITests.swift"
   fi
   args=(-project "$checkout/ios/AtumMobile.xcodeproj" -scheme AtumMobile -configuration Debug
@@ -55,9 +57,11 @@ done
 
 swiftc -O -parse-as-library benchmarks/chat/ui/roster-ready.swift -o "$root/roster-ready"
 
-# Both products are ready before timing starts. Each build runs once early and once late.
-for round in 1 2; do
-  if [[ "$round" == 1 ]]; then order=(baseline candidate); else order=(candidate baseline); fi
+# The dedicated roster diagnostic repeats the pair in reverse block order.
+rounds=(1 2)
+if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then rounds+=(3 4); fi
+for round in "${rounds[@]}"; do
+  if [[ "$round" == 1 || "$round" == 4 ]]; then order=(baseline candidate); else order=(candidate baseline); fi
   for variant in "${order[@]}"; do
     products="$root/dd-$variant/Build/Products"
     xcrun simctl uninstall "$udid" com.atum.mobile 2>/dev/null || true
@@ -66,10 +70,15 @@ for round in 1 2; do
     for sample in 0 1 2 3; do
       launch=$(xcrun simctl launch "$udid" com.atum.mobile -AtumScripted home.roster \
         -AppleLanguages '(vi)' -AppleLocale vi_VN -UIPreferredContentSizeCategoryName UICTContentSizeCategoryL)
-      ms=$("$root/roster-ready" "${launch##*: }" "$container/Library/Caches/atum-probe.jsonl")
+      probe_args=("${launch##*: }" "$container/Library/Caches/atum-probe.jsonl")
+      if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then probe_args+=("$root/stages.json"); fi
+      ms=$("$root/roster-ready" "${probe_args[@]}")
       xcrun simctl terminate "$udid" com.atum.mobile
       if (( sample > 0 )); then
         echo "$variant block $round sample $sample process-to-ready-roster $ms ms" | tee -a "$GITHUB_STEP_SUMMARY"
+        if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then
+          echo "$variant block $round sample $sample roster-stages $(cat "$root/stages.json")" | tee -a "$GITHUB_STEP_SUMMARY"
+        fi
       fi
     done
     if [[ "${ROSTER_TIMING_ONLY:-false}" == true ]]; then continue; fi

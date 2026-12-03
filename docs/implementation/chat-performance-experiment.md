@@ -4,12 +4,13 @@ The experiment compares `c38ef94f` with changes on `t3/orient-repo-t3-playbook`.
 
 ## Results by user interaction
 
-The integrated simulator comparison at `70ef4b3a` measured faster chat opening and tap to local echo in both blocks. The roster result varied by block. All 22 measured accessibility frames matched exactly and all 707 app tests passed. Several local component workloads exceeded 10×. A whole-app 10× improvement, scroll frame pacing on a physical phone and production crash rates remain unverified.
+With Swift optimization enabled, chat opening and tap to local echo were faster in both blocks, but process start to ready roster was slower in both. All 22 measured accessibility frames matched exactly and all 707 app tests passed. Several local component workloads exceeded 10×. A whole-app 10× improvement, physical-device frame pacing and production crash rates remain unverified.
 
 | Interaction or cost | Evidence on the experiment branch |
 | --- | --- |
-| Open a chat | Median time from store creation to first published rows fell from 2,005.5 to 1,509.5 ms at `70ef4b3a`. Both blocks improved. [Integrated simulator results](#integrated-simulator-run-with-layout-verification) |
-| Tap Send | Median tap to local-echo publication fell from 297.5 to 144.5 ms against the original baseline at `70ef4b3a`, with both blocks faster. The branch retains the original task scheduling. [Integrated simulator results](#integrated-simulator-run-with-layout-verification) · [Scheduling trial](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
+| Start the app to ready roster | Median time increased from 2,379.0 to 2,877.6 ms in the optimized comparison, with both blocks slower. The unoptimized result varied by block. [Optimized simulator results](#swift-optimized-simulator-comparison) |
+| Open a chat | Median time from store creation to first published rows fell from 1,826.5 to 1,435 ms with optimization. Both blocks improved. [Optimized simulator results](#swift-optimized-simulator-comparison) |
+| Tap Send | Median tap to local-echo publication fell from 254 to 174 ms with optimization, with both blocks faster. The branch retains the original task scheduling. [Optimized simulator results](#swift-optimized-simulator-comparison) · [Scheduling trial](https://github.com/atum-platform/atum-mobile-client/actions/runs/46968999532) |
 | Prepare the live Home roster and Store room choices | Local processing at `1fa5a8f9` was 2.03× faster for 40 rooms and two bots, 6.07× for 4,000 rooms and 20 bots, and 21.13× at the 100-bot catalog limit. [Fixture sizes and scope](#live-home-roster-and-store-room-selection) |
 | Display long histories and photos | At `70ef4b3a`, projecting 10,000 messages was 3.43× faster than the original baseline and peak process footprint during replacement fell from 82.08 to 25.53 MiB. A separate simulator comparison measured photo memory at 147,260 and 143,581 kB. [Integrated timeline measurements](#integrated-timeline-measurements) · [Photo measurements](#recovered-hosted-measurements-from-the-timed-out-comparison) |
 | Keep the reading position while scrolling | In a stable 2,200-row transcript, locating the reading anchor across 120 nearby offsets took 14.44 ms on the parent and 0.13 ms on the branch. This isolates CPU spent finding the row. [Scroll-anchor workload](#finding-the-reading-position-while-scrolling) |
@@ -536,3 +537,17 @@ The paired runner also accepts `optimize_swift=true` to measure both builds with
 The full hosted app-test lane now runs `benchmarks/ios/check-queue-restart.sh` after XCTest. Its simulator executable links the same Matrix framework as the app and shares the chat-action tests' loopback server and client builder. One client disables delivery, queues two messages in passphrase-protected SQLite, and calls `_exit` while the client, room and timeline are still live. Once that process exits, a fresh client opens the store and wakes the queues without opening a room. The server stays alive across both clients and checks the message bodies, order, fixture credential, exact number of PUT attempts and distinct transaction IDs.
 
 The probe linked locally for arm64 iOS Simulator. In a separate Mac check using synthetic HTTP requests, the fixture accepted two ordered sends from the restored client and rejected duplicated attempts, a writer delivery and reversed order. The [hosted simulator run at `8de15fc1`](https://github.com/atum-platform/atum-mobile-client/actions/runs/46996090245) passed all 707 app tests and the separate process-exit probe. Its loopback server recorded both bodies in order from the restored client and exactly two PUT attempts with two distinct transaction IDs. This exercises the pinned SDK's on-disk queue and the foreground wake after abrupt process exit. Physical-device suspension and live homeserver behavior remain unmeasured.
+
+### Swift-optimized simulator comparison
+
+The [hosted comparison at `f98e2af6`](https://github.com/atum-platform/atum-mobile-client/actions/runs/46994697893) verified `-O`, whole-module optimization and the Debug fixture definition for both AtumMobile and AtumChat on both revisions. The baseline was `c38ef94f`. Each revision had six samples across two reversed-order blocks.
+
+| Median interval in ms | Baseline | Branch | First block, baseline → branch | Second block, baseline → branch |
+| --- | ---: | ---: | ---: | ---: |
+| Process start to ready roster | 2,379.0 | 2,877.6 | 2,263.3 → 2,455.0 | 2,412.1 → 2,897.5 |
+| Chat store creation to first published snapshot | 1,826.5 | 1,435.0 | 1,759 → 1,420 | 1,894 → 1,446 |
+| Tap to published local echo | 254 | 174 | 241 → 174 | 266 → 178 |
+
+The branch took 21.4% less time to open the chat and 31.5% less time to publish the echo. Process start to ready roster took 21.0% longer. This last interval begins at the host kernel's simulator process start timestamp and ends at the app's nonempty-ready-roster marker. It includes process and framework startup, app initialization, fixture construction and Home presentation. This run does not identify which part caused the increase. All 707 optimized app tests passed, all outgoing test messages appeared, and all 88 coordinates and sizes across the 22 layout elements matched exactly.
+
+The dedicated `roster_timing_only` diagnostic now timestamps entry and exit of the app initializer, entry to the first scripted Home initializer, completion of design loading, and completion of roster preparation. The existing ready marker closes the final interval. The extra marks exist only in disposable benchmark checkouts. It records the number of Home initializations so repeated initialization is visible. Four counterbalanced blocks provide twelve measured launches per revision, after one warm-up per installation. The reader checks stage order and local fixtures confirmed the six intervals reproduce the process-to-roster total.
