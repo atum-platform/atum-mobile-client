@@ -42,3 +42,7 @@ The Swift measurement returned 5.45:1 and 16.86:1 on the exported
 screenshots. Edited copies with either text run below AA or the count
 invisible were rejected. Xcode 27 built the arm64 simulator UI-test
 bundle with `build-for-testing`. The change is confined to UI tests.
+
+## 2026-12-03 05:3x UTC: merged main after #138
+
+#138 (120-min UI shard limit + covered-roster fix) merged first. `HomeShellUITests.testHomeSearchRosterMatchAccessibilityAuditControl` conflicted: main asserts the search row is hittable and the covered roster row is unreachable; this branch keeps the AX5 roster-metadata contrast handler on the audit. The resolution keeps both. Verified with `swiftc -parse`; hosted UI shards verify the rest.

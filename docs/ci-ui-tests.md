@@ -11,7 +11,8 @@ Pre-PR lane builds and focused tests run on hosted runners too: see
   `only` input naming UITest classes).
 - **How:** a planning job lists `ios/UITests/*UITests.swift` and splits the
   classes round-robin into up to 4 shards. Each shard builds for testing
-  (unsigned) and runs its classes on one hosted iPhone simulator. A failing
+  (unsigned) and runs its classes on one hosted iPhone simulator with a
+  120-minute job limit. A failing
   shard uploads its `.xcresult` for 7 days.
 - **Stays on the build Mac:** classes that drive the simulator through the private
   content-size runner (`scripts/sim-content-size-runner.sh` in the release repo):

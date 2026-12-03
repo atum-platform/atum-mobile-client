@@ -378,7 +378,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         let (shown, hidden) = tab == "people" ? (people, ai) : (ai, people)
         // 8 s: hosted runners took over 3 s to settle the sheet on its tab
         // (run 46769849777); the tab is asserted, not its speed.
-        XCTAssertTrue(shown.waitForExistence(timeout: 8), "the sheet did not open on \(tab)",
+        XCTAssertTrue(shown.waitForExistence(timeout: 8), "the sheet did not open on \(tab): \(boundedHierarchy(app))",
                       file: file, line: line)
         XCTAssertFalse(hidden.exists, "the sheet opened on another tab than \(tab)", file: file, line: line)
     }
@@ -1046,7 +1046,10 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertTrue(waitFor(15) { !self.element(app, "home.people.searching").exists })
         XCTAssertFalse(element(app, "home.section.people").exists)
         let row = element(app, "home.search.row.!lan:atum.test")
-        XCTAssertTrue(row.exists, "the search lost Lan's chat row")
+        XCTAssertTrue(row.isHittable, boundedHierarchy(app))
+        let coveredRow = element(app, "home.roster.row.!luna-plain:atum.test")
+        XCTAssertFalse(coveredRow.exists && coveredRow.isHittable,
+                       "the covered roster row should be unreachable during search")
         try auditIgnoringScrollEdges(app) { issue in
             self.verifyRosterMetadataContrast(issue, in: row, app: app)
         }
