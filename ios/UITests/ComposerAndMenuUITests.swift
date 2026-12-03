@@ -1156,19 +1156,24 @@ final class TurnStopUITests: WS3UITestCase {
     func testAFailedStopComesBackAndTheRetryResendsTheSameRequest() {
         let app = launch(answer: "failed-then-stopped")
         ask(app)
-        let stop = element(app, "composer.stop")
-        XCTAssertTrue(stop.waitForExistence(timeout: 8))
+        // The disabled Stopping… capsule shares the glyph's identifier.
+        // Keep the label in the query so tap() also resolves the glyph.
+        let stop = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                    "composer.stop", "Dừng")).firstMatch
+        XCTAssertTrue(eventually(8) { stop.exists && stop.isEnabled && stop.isHittable },
+                      "Stop is tappable while the assistant works")
         stop.tap()
-        XCTAssertTrue(eventually(5) { stop.exists && stop.isEnabled && stop.label == "Dừng"
-                          && self.stopRequests().count == 1 },
-                      "Stop comes back after the failure")
         let band = element(app, "composer.turn")
-        XCTAssertTrue(band.waitForExistence(timeout: 3), "the refused band")
-        XCTAssertEqual(band.label, refused)
+        XCTAssertTrue(eventually(8) { band.exists && band.label == self.refused
+                          && self.stopRequests().count == 1 },
+                      "The first request is recorded and the refusal is visible")
         keepEvidence("stop-6-refused", of: app)
+        XCTAssertTrue(eventually(5) { stop.exists && stop.isEnabled && stop.isHittable },
+                      "Stop is tappable again after the refusal")
         stop.tap()
-        XCTAssertTrue(eventually(5) { !self.element(app, "composer.turn").exists
-                          && stop.label == "Dừng" && !stop.isEnabled },
+        XCTAssertTrue(eventually(5) { self.stopRequests().count >= 2 },
+                      "The retry tap must dispatch a second Stop request")
+        XCTAssertTrue(eventually(5) { !band.exists && stop.exists && !stop.isEnabled },
                       "the retry is confirmed; the band goes")
         let requests = stopRequests()
         XCTAssertEqual(requests.count, 2)
