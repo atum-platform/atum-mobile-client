@@ -40,6 +40,8 @@ struct ScriptedHomeHost: View {
     @State private var scriptedLeftRooms = Set<String>()
     /// W4-E7: #design fails to open once, so the walk sees the failed line and Try again.
     @State private var scriptedChannelFailures: Set<String> = ["!design:atum.test"]
+    /// `-AtumScriptedBoard`: the phone board with synthetic cards (`ScriptedCompanyBoard`).
+    @State private var scriptedBoard = ScriptedCompanyBoard()
     /// `-AtumScriptedHire <free|paid|retry|short|capacity>`: the open Researcher
     /// listing on the New assistant sheet (desktop D9). Without it the sheet
     /// has no shelf, as for an account the platform offers none.
@@ -287,6 +289,7 @@ struct ScriptedHomeHost: View {
                                 ? try? AtumDesign.data(for: "app-icon/atum-app-icon-1024.png") : nil
                         },
                         invites: scriptedInvites,
+                        boardClient: ScriptedCompanyBoard.enabled ? scriptedBoard : nil,
                         messageSearch: scriptedMessageSearch,
                         openChannel: { roomID, _ in
                             UITestProbe.append("open-channel \(roomID)", to: "team-actions.txt")
@@ -500,11 +503,14 @@ struct ScriptedHomeHost: View {
                                title: "Labs", subtitle: nil),
             ],
             workspace: CompanyWorkspacePresentation(
-                id: scriptedCompany, title: scriptedCompany == "anka" ? "Anka" : "Studio",
+                // The scripted board answers for one company ID, which a board read must match.
+                id: ScriptedCompanyBoard.enabled ? ScriptedCompanyBoard.companyID : scriptedCompany,
+                title: scriptedCompany == "anka" ? "Anka" : "Studio",
                 channels: channels,
                 // The viewer's own member, so the Board page offers Mine (W4-E7).
-                members: [CompanyMemberRow(id: "member-me", name: Self.accountName, handle: "ban",
-                                           role: "owner", state: nil, isSelf: true, isAdmin: true)],
+                members: ScriptedCompanyBoard.enabled ? ScriptedCompanyBoard.members(meName: Self.accountName)
+                    : [CompanyMemberRow(id: "member-me", name: Self.accountName, handle: "ban",
+                                        role: "owner", state: nil, isSelf: true, isAdmin: true)],
                 channelsLoading: false, membersLoading: false,
                 leavePending: false, notice: nil, error: nil),
             switcher: entries,

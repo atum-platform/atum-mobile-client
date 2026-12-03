@@ -1790,7 +1790,8 @@ public struct AgentsRead: Sendable {
                            acceptedStatuses: acceptedStatuses).body
     }
 
-    private func response(url: URL, method: String, body: Data?,
+    /// Internal (not private) so the board client module in its own file uses the same transport.
+    func response(url: URL, method: String, body: Data?,
                           acceptsAssistantNameRefusal: Bool = false, companyWire: CompanyWire? = nil,
                           maximumRequestBodyBytes: Int,
                           maximumResponseBodyBytes: Int,
@@ -2011,6 +2012,12 @@ public struct AgentsRead: Sendable {
                       return (name == "Origin" && value == Self.scheduleStopOrigin)
                           || (name == CloudScheduleStop.bridgeHeader && value == CloudScheduleStop.bridgeVersion)
                   }
+                  // The company board's contract negotiation, on its own routes only.
+                  if name == CompanyBoardProfile.headerName {
+                      return value == CompanyBoardProfile.v1_1.rawValue
+                          && CompanyBoardRoute.admits(path: url.path, query: url.query,
+                                                      companiesPath: Self.companiesURL.path)
+                  }
                   if name == Self.walletProjectionHeader {
                       return method == "GET" && url == Self.walletURL && value == Self.walletProjectionVersion
                   }
@@ -2174,6 +2181,10 @@ public struct AgentsRead: Sendable {
         let phoneTail = String(url.path.dropFirst((phoneRoot + "/").count))
         if url.path == phoneRoot || (url.path.hasPrefix(phoneRoot + "/") && UUID(uuidString: phoneTail) != nil) { return url.query == nil }
         if url.path == Self.baseURL.path + "/cloud/controller-keys" { return url.query == nil }
+        // The company board's routes, each with only the query its read takes (`CompanyBoardRoute`).
+        if CompanyBoardRoute.admits(path: url.path, query: url.query, companiesPath: Self.companiesURL.path) {
+            return true
+        }
         let allowedPaths = [MASHTTP.domainMeURL.path, Self.agentsURL.path, Self.agentLifecycleURL.path,
                             Self.appsURL.path, Self.lookGalleryURL.path, Self.officialAccountsURL.path,
                             Self.storeCatalogURL.path,
@@ -2328,7 +2339,7 @@ public struct AgentsRead: Sendable {
     }
 }
 
-private struct NativeDomainHTTPResponse: Sendable {
+struct NativeDomainHTTPResponse: Sendable {
     let status: Int
     let headers: [String: String]
     let body: Data

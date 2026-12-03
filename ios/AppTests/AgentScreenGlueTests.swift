@@ -189,7 +189,11 @@ final class AgentScreenGlueTests: XCTestCase {
 
     private func until(_ description: String, _ condition: () -> Bool,
                        file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        // The first hosted window in a cold hosted simulator can take longer than
+        // 5 s to present (CI run 46856104380: the first window test timed out at
+        // 11 s, the next one passed in 2 s). The wait ends as soon as the
+        // condition holds, so a generous deadline costs nothing when it passes.
+        let deadline = ContinuousClock.now + .seconds(30)
         while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
         _ = try XCTUnwrap(condition() ? true : nil, "Timed out waiting for \(description)", file: file, line: line)
     }
