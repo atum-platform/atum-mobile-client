@@ -31,13 +31,20 @@ public final class MASHTTP: Sendable {
         case discovery, token, jwks, whoami, me, refresh, revoke, matrixBinding
     }
 
+    static let protocolContextKey = "AtumNativeAPI.MASHTTP.protocolContext"
     private let protocols: [URLProtocol.Type]?
+    private let protocolContext: (NSObject & Sendable)?
     private let observe: (@Sendable (Phase, (any Error)?) -> Void)?
     public init(observe: (@Sendable (Phase, (any Error)?) -> Void)? = nil) {
         protocols = nil
+        protocolContext = nil
         self.observe = observe
     }
-    init(protocols: [URLProtocol.Type]) { self.protocols = protocols; observe = nil }
+    init(protocols: [URLProtocol.Type], protocolContext: (NSObject & Sendable)? = nil) {
+        self.protocols = protocols
+        self.protocolContext = protocolContext
+        observe = nil
+    }
 
     public func discovery(at url: URL, expectedIssuer: String) async throws -> MASMetadata {
         try await observed(.discovery) {
@@ -282,7 +289,16 @@ public final class MASHTTP: Sendable {
             guard input.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded",
                   let body = input.httpBody, !body.isEmpty, body.count <= 65_536 else { throw MASHTTPFailure.invalidRequest }
         } else if input.httpBody != nil { throw MASHTTPFailure.invalidRequest }
-        let operation = MASJSONOperation(request: input, protocols: protocols,
+        let request: URLRequest
+        if let protocolContext {
+            // A URLProtocol fixture can own its script across concurrent sessions.
+            let fixtureRequest = (input as NSURLRequest).mutableCopy() as! NSMutableURLRequest
+            URLProtocol.setProperty(protocolContext, forKey: Self.protocolContextKey, in: fixtureRequest)
+            request = fixtureRequest as URLRequest
+        } else {
+            request = input
+        }
+        let operation = MASJSONOperation(request: request, protocols: protocols,
                                          acknowledgementOnly: acknowledgementOnly, kind: tokenRequest)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { operation.start($0) }

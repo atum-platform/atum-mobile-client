@@ -9,10 +9,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 URL = "https://github.com/atum-platform/atum-matrix-rust-components-swift.git"
 IDENTITY = "atum-matrix-rust-components-swift"
-TAG = "26.10.15-atum.2"
-REVISION = "66c18d378d44d9ad61946f08b926514cccb14fb5"
-CHECKSUM = "0367555a1b7a1f0e775037ba1db2b9d93320255eb4919bcf781b32d3a9ada9c2"
-ORIGIN_HASH = "302b1b7213daa6903d5744d40bd8d07b727059d6dc1905d3119b634cfd38dbac"
+TAG = "26.10.15-atum.3-rc3"
+REVISION = "b76612d8cda402f43b926b45c73304f5ec170c89"
+CHECKSUM = "2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f"
 STOCK_URL = "matrix-org/matrix-rust-components-swift"
 STOCK_REVISION = "55650a2320cc6e3264c1d5508a5094f8dd7e51a5"
 PROJECT = ROOT / "ios/AtumMobile.xcodeproj"

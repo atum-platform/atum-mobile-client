@@ -9,7 +9,7 @@ packages:
     path: .
   MatrixRustSDK:
     url: https://github.com/atum-platform/atum-matrix-rust-components-swift.git
-    revision: 60db161abd5fce4c768dcdec2881db1a16c87dce
+    revision: b76612d8cda402f43b926b45c73304f5ec170c89
   Textual:
     url: https://github.com/gonzalezreal/textual.git
     revision: 01b51875a5406eefc95f52a058cb059e7bc94dc4
@@ -112,10 +112,11 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: 'UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight'
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) ATUM_MATRIX_SDK_COMBINED_OAUTH
       configs:
         Release:
-          # No demo opt-in or scripted compilation flags in a shipping build.
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: ''
+          # Compile the SDK capability without inheriting demo or scripted flags.
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: ATUM_MATRIX_SDK_COMBINED_OAUTH
           EXCLUDED_SOURCE_FILE_NAMES:
             - $(inherited)
             - DebugLaunch.swift
@@ -286,6 +287,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/AtumMobile.app/AtumMobile
         BUNDLE_LOADER: $(TEST_HOST)
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) ATUM_MATRIX_SDK_COMBINED_OAUTH
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: '1'
 schemes:

@@ -33,7 +33,6 @@ class PhoneSDKSourceTests(unittest.TestCase):
         self.assertEqual(
             project.count(
                 "    url: https://github.com/atum-platform/atum-matrix-rust-components-swift.git\n"
-                "    revision: 66c18d378d44d9ad61946f08b926514cccb14fb5\n"
             ),
             1,
         )

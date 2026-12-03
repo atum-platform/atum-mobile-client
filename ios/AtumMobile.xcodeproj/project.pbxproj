@@ -2546,7 +2546,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile;
 				PROVISIONING_PROFILE_SPECIFIER = "Atum Mobile Development";
 				SDKROOT = iphoneos;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = ATUM_MATRIX_SDK_COMBINED_OAUTH;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
@@ -2600,6 +2600,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.tests;
 				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ATUM_MATRIX_SDK_COMBINED_OAUTH";
 				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AtumMobile.app/AtumMobile";
 			};
@@ -2643,6 +2644,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile;
 				PROVISIONING_PROFILE_SPECIFIER = "Atum Mobile Development";
 				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ATUM_MATRIX_SDK_COMBINED_OAUTH";
 				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
@@ -2694,6 +2696,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.tests;
 				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ATUM_MATRIX_SDK_COMBINED_OAUTH";
 				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AtumMobile.app/AtumMobile";
 			};
@@ -3005,7 +3008,7 @@
 			repositoryURL = "https://github.com/atum-platform/atum-matrix-rust-components-swift.git";
 			requirement = {
 				kind = revision;
-				revision = 60db161abd5fce4c768dcdec2881db1a16c87dce;
+				revision = b76612d8cda402f43b926b45c73304f5ec170c89;
 			};
 		};
 		ACABA9F6041B895BCF2F1221 /* XCRemoteSwiftPackageReference "textual" */ = {
