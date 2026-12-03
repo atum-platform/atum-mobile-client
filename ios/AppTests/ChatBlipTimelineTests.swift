@@ -35,6 +35,28 @@ final class ChatBlipTimelineTests: XCTestCase {
         XCTAssertNil(row(at: 490))
     }
 
+    func testRefusedAttachmentRestoresItsCaptionAfterBackAndReopen() async {
+        let room = info(RoomContext(kind: .person, ownUserID: own))
+        let media = ChatMediaComposerState()
+        let first = LiveConversationStore(info: room, mediaComposer: media)
+        let reopened = LiveConversationStore(info: room, mediaComposer: media)
+        first.onUnsentAfterClose = { reopened.restoreUnsent($0) }
+        let source = BlipTimelineSource(items: [])
+        await first.attach(source: source)
+        let file = OutgoingChatAttachment(id: "file", kind: .file, filePath: "fixture",
+                                          filename: "fixture.txt", mimetype: "text/plain", byteSize: 1)
+        media.restore([file])
+        first.draft = "Original caption"
+        first.send()
+        first.close() // Back before the source refuses the attachment.
+        reopened.draft = "New draft"
+
+        await eventually { await source.sendEvents.last == .stopped }
+        XCTAssertEqual(reopened.mediaComposer.takeReadyAttachments(), [file])
+        XCTAssertEqual(reopened.draft, "New draft\nOriginal caption")
+        reopened.close()
+    }
+
     func testThreadCloseSavesHeldRepliesAndCurrentComposerTextInOrder() {
         let drafts = ThreadDrafts()
         let root = "$root"

@@ -1241,8 +1241,6 @@ final class LiveConversationStore: ConversationStore {
                                               caption: index == 0 ? caption : nil,
                                               replyToEventID: index == 0 ? replyToEventID : nil)
                 } catch {
-                    let remainingIDs = Set(attachments[index...].map(\.id))
-                    localMediaDraft.removePending(ids: remainingIDs)
                     restoreAttachments(Array(attachments[index...]),
                                        caption: index == 0 ? caption : nil,
                                        replyToEventID: index == 0 ? replyToEventID : nil,
@@ -1266,10 +1264,11 @@ final class LiveConversationStore: ConversationStore {
         localMediaDraft.removePending(ids: Set(attachments.map(\.id)))
         mediaComposer.restore(attachments)
         if let caption, !caption.isEmpty {
-            let restored = MobileComposerDraftPolicy.draftAfterRefusedSend(
-                currentDraft: draftValue, sentBody: caption, sameRoomOpen: true
-            ).draft
-            restoreDraft(restored)
+            if isClosed, let onUnsentAfterClose {
+                onUnsentAfterClose(caption)
+            } else {
+                restoreUnsent(caption)
+            }
         }
         if replyTargetValue == nil, let replyToEventID { core.setReplyTarget(replyToEventID) }
         LiveFlowLog.send(outcome: outcome, roomKind: info.context.kind.rawValue,
