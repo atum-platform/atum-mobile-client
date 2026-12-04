@@ -39,8 +39,7 @@ struct CompanyThreadsActions {
     let open: (String, String) -> Void
 }
 
-/// The app's one thread panel and the thread composers' drafts (in memory,
-/// keyed by room and root, as the desktop keys `room#root`).
+/// The app's one company thread panel.
 @MainActor
 @Observable
 final class CompanyThreadsCoordinator {
@@ -48,9 +47,6 @@ final class CompanyThreadsCoordinator {
     var panel: CompanyThreadRoute?
     /// A thread the company list opened: shown once its room's chat is up.
     var pending: CompanyThreadRoute?
-    @ObservationIgnored var drafts = [String: String]()
-    /// F6: refused or held thread sends after Back, kept whole.
-    @ObservationIgnored let unsent = ThreadUnsentDrafts()
 
     func open(roomID: String, rootID: String?) {
         panel = CompanyThreadRoute(roomID: roomID, rootID: rootID)
@@ -69,7 +65,7 @@ struct CompanyThreadPanelHost: ViewModifier {
             .atumSheet(item: Binding(
                 get: { coordinator.panel?.roomID == roomID ? coordinator.panel : nil },
                 set: { coordinator.panel = $0 })) { route in
-                CompanyThreadPanel(model: model, design: design, coordinator: coordinator, route: route)
+                CompanyThreadPanel(model: model, design: design, route: route)
                     .atumDesign(design)
             }
             // The company list asked for this room's thread: once the pushed chat
@@ -92,7 +88,6 @@ struct CompanyThreadPanelHost: ViewModifier {
 struct CompanyThreadPanel: View {
     let model: LiveAppModel
     let design: LiveDesign
-    let coordinator: CompanyThreadsCoordinator
     let route: CompanyThreadRoute
 
     @Environment(\.dismiss) private var dismiss
@@ -132,7 +127,7 @@ struct CompanyThreadPanel: View {
     }
 
     private func detail(rootID: String, fromList: Bool) -> some View {
-        CompanyThreadDetail(model: model, design: design, coordinator: coordinator, roomID: route.roomID,
+        CompanyThreadDetail(model: model, design: design, roomID: route.roomID,
                             rootID: rootID, focusEventID: route.focusEventID,
                             initialFollowed: threads?.first(where: { $0.root.eventID == rootID })?.followed ?? false,
                             fromList: fromList)
@@ -227,7 +222,6 @@ struct CompanyThreadPanel: View {
 struct CompanyThreadDetail: View {
     let model: LiveAppModel
     let design: LiveDesign
-    let coordinator: CompanyThreadsCoordinator
     let roomID: String
     let rootID: String
     let focusEventID: String?
@@ -243,11 +237,10 @@ struct CompanyThreadDetail: View {
     /// Opened from its list the state is known; opened directly it's read first.
     @State private var followLoaded: Bool
 
-    init(model: LiveAppModel, design: LiveDesign, coordinator: CompanyThreadsCoordinator, roomID: String,
+    init(model: LiveAppModel, design: LiveDesign, roomID: String,
          rootID: String, focusEventID: String? = nil, initialFollowed: Bool, fromList: Bool) {
         self.model = model
         self.design = design
-        self.coordinator = coordinator
         self.roomID = roomID
         self.rootID = rootID
         self.focusEventID = focusEventID
@@ -257,7 +250,6 @@ struct CompanyThreadDetail: View {
     }
 
     private var copy: CompanyThreadsCopy { CompanyThreadsCopy(design: design) }
-    private var draftKey: String { roomID + "#" + rootID }
 
     private struct AttachmentKey: Equatable {
         let session: ObjectIdentifier?
@@ -293,7 +285,7 @@ struct CompanyThreadDetail: View {
                 unavailable
             } else if let store {
                 ChatScreen(store: store, design: design, teamSpaceChat: true,
-                           mediaAccess: mediaAccess,
+                           mediaAccess: .live { [model] in model },
                            loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
                            thread: chrome,
                            // REL-B2: the thread's own context carries its
@@ -347,26 +339,11 @@ struct CompanyThreadDetail: View {
         .accessibilityIdentifier("chat.thread.unavailable")
     }
 
-    private var mediaAccess: ChatMediaAccess {
-        ChatMediaAccess(
-            thumbnail: { media, width, height in
-                await model.mediaThumbnail(sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                                           pixelWidth: width, pixelHeight: height)
-            },
-            content: { media in await model.mediaContent(sourceHandle: media.sourceHandle) },
-            file: { media in
-                await model.mediaFile(sourceHandle: media.sourceHandle, filename: media.filename,
-                                      mimetype: media.mimetype ?? "application/octet-stream")
-            },
-            uploadLimit: { await model.maximumMediaUploadSize() })
-    }
-
     private func prepareStore() -> LiveConversationStore? {
-        if store == nil {
-            store = model.companyThreadStore(roomID: roomID, rootID: rootID,
-                                             draft: coordinator.drafts[draftKey] ?? "")
-            store?.searchTargetEventID = focusEventID
-            if let store { adoptUnsent(store) }
+        if store == nil, let opened = model.companyThreadStore(roomID: roomID, rootID: rootID) {
+            model.threadDrafts.present(opened, rootID: rootID)
+            opened.searchTargetEventID = focusEventID
+            store = opened
         }
         return store
     }
@@ -413,19 +390,10 @@ struct CompanyThreadDetail: View {
         }
     }
 
-    private func adoptUnsent(_ store: LiveConversationStore) {
-        let coordinator = coordinator
-        coordinator.unsent.adopt(store, key: draftKey,
-                                 drafts: { [weak coordinator] in coordinator?.drafts[$0] },
-                                 setDraft: { [weak coordinator, key = draftKey] in coordinator?.drafts[key] = $0 })
-    }
-
     private func close() {
         turnLease.reset()
         guard let store else { return }
-        // Closing first returns any held send to the draft (F6).
-        store.close()
-        coordinator.drafts[draftKey] = store.draft
+        model.threadDrafts.close(store, rootID: rootID)
         self.store = nil
     }
 

@@ -95,63 +95,30 @@ public enum Grouping {
         var result = [RowGrouping](repeating: .none, count: rows.count)
 
         // Runs: walk the bubbles; a visible divider or synthetic row breaks.
-        var runStart: Int?
         var previousBubble: Int?
-        func closeRun(endingAt last: Int?) {
-            guard let start = runStart, let last else { return }
-            if start == last {
-                result[start].position = .single
-            } else {
-                result[start].position = .first
-                result[last].position = .last
-                for index in rows.indices where index > start && index < last && result[index].position != nil {
-                    result[index].position = .middle
-                }
-            }
-        }
+        var day: DateInterval?
         for (index, row) in rows.enumerated() {
             let item = row.item
-            if isBubble(item.kind) {
-                if let previous = previousBubble, runStart != nil,
-                   continuesRun(rows[previous].item, item, calendar: calendar) {
-                    result[index].position = .middle // provisional, fixed in closeRun
-                } else {
-                    closeRun(endingAt: previousBubble)
-                    runStart = index
-                    result[index].position = .middle
-                }
-                previousBubble = index
-            } else if item.kind == .notice {
-                continue // neither in a run nor a break
+            guard isBubble(item.kind) else {
+                if item.kind != .notice { previousBubble = nil }
+                continue
+            }
+            if let previous = previousBubble,
+               continuesRun(rows[previous].item, item, calendar: calendar, day: &day) {
+                result[previous].position = result[previous].position == .single ? .first : .middle
+                result[index].position = .last
             } else {
-                // Day divider, read marker, start header, typing, loading.
-                closeRun(endingAt: previousBubble)
-                runStart = nil
-                previousBubble = nil
+                result[index].position = .single
             }
-        }
-        closeRun(endingAt: previousBubble)
-
-        // Sender lines: the start of a run, someone else's, in a room that
-        // shows them.
-        if context.kind.showsSenderLine {
-            for (index, row) in rows.enumerated() where !row.item.isOwn {
-                if result[index].position?.startsRun == true { result[index].showsSender = true }
-            }
+            previousBubble = index
         }
 
-        // Faces: the end of a run, someone else's, in a room that shows them.
-        if context.kind.showsSenderFace {
-            for (index, row) in rows.enumerated() where !row.item.isOwn {
-                if result[index].position?.endsRun == true { result[index].showsFace = true }
-            }
-        }
-
-        // Corner times (Polish P7) and edits (TL-5), on bubbles only. For the
-        // run-end rule instead, append `&& result[index].position?.endsRun == true`.
-        for (index, row) in rows.enumerated() {
-            guard result[index].position != nil else { continue }
-            let item = row.item
+        // Positions are final. Apply the room's sender, face, time and edit rules together.
+        for index in rows.indices {
+            guard let position = result[index].position else { continue }
+            let item = rows[index].item
+            result[index].showsSender = context.kind.showsSenderLine && !item.isOwn && position.startsRun
+            result[index].showsFace = context.kind.showsSenderFace && !item.isOwn && position.endsRun
             result[index].showsTime = showsTime(item)
             result[index].showsEdited = showsEdited(item, context: context)
         }
@@ -180,9 +147,21 @@ public enum Grouping {
     /// splits a run.
     public static func continuesRun(_ previous: ChatItem, _ next: ChatItem,
                                     calendar: Calendar = .current) -> Bool {
-        guard previous.sender == next.sender, !next.sender.isEmpty else { return false }
-        guard calendar.isDate(previous.timestamp, inSameDayAs: next.timestamp) else { return false }
-        return next.timestamp.timeIntervalSince(previous.timestamp) <= runGap
+        var day: DateInterval?
+        return continuesRun(previous, next, calendar: calendar, day: &day)
+    }
+
+    private static func continuesRun(_ previous: ChatItem, _ next: ChatItem,
+                                     calendar: Calendar, day: inout DateInterval?) -> Bool {
+        guard previous.sender == next.sender, !next.sender.isEmpty,
+              next.timestamp.timeIntervalSince(previous.timestamp) <= runGap else { return false }
+        // Calendar supplies the actual day boundaries, including short and long DST days.
+        // The next midnight belongs to the following day (DateInterval.contains includes it).
+        if let day, previous.timestamp >= day.start, previous.timestamp < day.end {
+            return next.timestamp >= day.start && next.timestamp < day.end
+        }
+        day = calendar.dateInterval(of: .day, for: previous.timestamp)
+        return calendar.isDate(previous.timestamp, inSameDayAs: next.timestamp)
     }
 
     /// Desktop `timeEligible`: settled (not sending, not failed, not

@@ -161,7 +161,7 @@ public struct ReadPolicy: Equatable, Sendable {
     /// count. A fallback notice folded after a row (`foldedNoticeEventID`,
     /// an agent's settled event) is newer than that row and everything
     /// unsettled after it, so it is the target.
-    public static func latestSettledEventID(in items: [ChatItem], mainOnly: Bool = false) -> String? {
+    public static func latestSettledEventID(in items: some BidirectionalCollection<ChatItem>, mainOnly: Bool = false) -> String? {
         for item in items.reversed() where item.kind.isEventContent && (!mainOnly || item.threadRoot == nil) {
             if let notice = item.foldedNoticeEventID { return notice }
             switch item.delivery {

@@ -139,9 +139,7 @@ final class LiveAppModel {
     /// True while the Matrix runtime is being replaced with a renewed token.
     /// The open chat keeps its transcript; the reconnect notice stays hidden.
     private(set) var isRenewingMatrixSession = false
-    private(set) var matrixRecoverySnapshot: MatrixLiveRecoverySnapshot? {
-        didSet { conversation?.accountOffersRecovery = offersHistoryRecovery }
-    }
+    private(set) var matrixRecoverySnapshot: MatrixLiveRecoverySnapshot?
     private(set) var recoveryInProgress = false
     /// The one-time "allow notifications?" card on the chat list.
     private(set) var notificationPromptVisible = false
@@ -179,6 +177,7 @@ final class LiveAppModel {
     /// (back, or the swipe once the system toolbar lands) closes the chat.
     /// Each room keeps its draft while the app runs (B25).
     @ObservationIgnored private var drafts = [String: String]()
+    @ObservationIgnored let threadDrafts = ThreadUnsentDrafts()
     @ObservationIgnored private var mediaDrafts = [String: ChatMediaComposerState]()
     @ObservationIgnored private var localMediaDrafts = [String: ConversationLocalMediaDraft]()
     private struct TurnStopScope: Hashable {
@@ -297,7 +296,7 @@ final class LiveAppModel {
     @ObservationIgnored private let sdkMatrixExchanges: MatrixSDKExchangeStore?
     @ObservationIgnored private weak var domainRefreshForClient: OIDCGrantRefresh?
     /// The vendored copy pack, read once for the roster's waiting line.
-    private let copyCatalog = try? AtumCopy()
+    private let copyCatalog: AtumCopy?
     private var clients: MASPublicClients?
     private var metadata: MASMetadata?
     private var context: Context? {
@@ -362,7 +361,8 @@ final class LiveAppModel {
         applyWalletRefresh(result, request: request, client: client)
     }
 
-    init(domainClient: NativeDomainClient? = nil) {
+    init(domainClient: NativeDomainClient? = nil, copyCatalog: AtumCopy? = try? AtumCopy()) {
+        self.copyCatalog = copyCatalog
         let marker = OIDCInstallationMarker()
         self.marker = marker
         recovery = MatrixRecoveryKeychain()
@@ -417,6 +417,7 @@ final class LiveAppModel {
              PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
                                         unresolvedAttempt: false, keysSuffice: true)
          }) {
+        copyCatalog = try? AtumCopy()
         self.marker = marker
         self.recovery = recovery
         self.strandedArchive = strandedArchive
@@ -696,7 +697,7 @@ final class LiveAppModel {
         return LiveProductPresentation(
             rooms: LiveProductRoomList(availability: roomAvailability(rows: rows),
                                        rooms: rows),
-            store: storePresentation,
+            store: storePresentation(rooms: rows),
             notificationPrompt: notificationPromptVisible
         )
     }
@@ -4647,12 +4648,12 @@ final class LiveAppModel {
         mediaDrafts[roomID] = mediaComposer
         let localMediaDraft = localMediaDrafts[roomID] ?? ConversationLocalMediaDraft()
         localMediaDrafts[roomID] = localMediaDraft
-        let store = LiveConversationStore(info: info, draft: drafts[roomID] ?? "", history: .onScroll,
+        let store = LiveConversationStore(info: info, draft: savedDraft(for: roomID), history: .onScroll,
                                           mediaComposer: mediaComposer,
                                           localMediaDraft: localMediaDraft,
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: Self.typingFactory(for: info))
-        store.onUnsentAfterClose = { [weak self] item in self?.keepUnsent(item, roomID: roomID) }
+        store.onUnsentAfterClose = unsentRestorer(for: roomID)
         registerAIConsentFence(store, roomID: roomID)
         if let reply = unsentReplies.removeValue(forKey: roomID) {
             store.restoreUnsent(.init(text: "", replyToEventID: reply))
@@ -4662,7 +4663,6 @@ final class LiveAppModel {
             LiveReporting.shared.messageSent()
             if let outgoingShareAccount { self?.shareIntake.sent(roomID: roomID, account: outgoingShareAccount) }
         }
-        store.accountOffersRecovery = offersHistoryRecovery
         store.openTrace = trace
         conversation = store
         conversationAvatar = row.avatar
@@ -4792,8 +4792,20 @@ final class LiveAppModel {
         return room
     }
 
-    /// A send refused after its chat was closed: its text joins the room's
-    /// draft (the open chat's composer if it was reopened meanwhile).
+    func savedDraft(for roomID: String) -> String { drafts[roomID] ?? "" }
+
+    /// A send can be refused after Back, even after its account has retired.
+    func unsentRestorer(for roomID: String) -> @MainActor (LiveConversationStore.UnsentSend) -> Void {
+        let generation = accountScopeGeneration
+        return { [weak self] item in
+            guard let self, self.accountScopeGeneration == generation else {
+                item.discardAttachments()
+                return
+            }
+            self.keepUnsent(item, roomID: roomID)
+        }
+    }
+
     /// F6: an item refused (or held) after its chat closed goes to the
     /// room's open composer, or waits whole for the next one: text in the
     /// room's draft, media in its media composer, the reply target for the
@@ -5003,6 +5015,8 @@ final class LiveAppModel {
 
     private func discardRoomDrafts(_ roomID: String) {
         drafts[roomID] = nil
+        unsentReplies[roomID] = nil
+        threadDrafts.discard(roomID: roomID)
         mediaDrafts.removeValue(forKey: roomID)?.discardAll()
         localMediaDrafts[roomID] = nil
     }
@@ -5321,6 +5335,8 @@ final class LiveAppModel {
         // belong to the account; another account's are dropped here.
         AtumAvatarArtMemo.shared.beginAccountScope(accountID)
         guard companyAccountID != accountID else { return }
+        threadDrafts.clear()
+        unsentReplies.removeAll()
         retireWorkModelPickers()
         companyWorkspace.beginAccountScope(accountID)
         companyAccountID = accountID
@@ -5330,6 +5346,8 @@ final class LiveAppModel {
     }
 
     private func clearCompanyAccountScope() {
+        threadDrafts.clear()
+        unsentReplies.removeAll()
         retireWorkModelPickers()
         // Retire both avatar caches together on every account-ending route.
         MatrixAvatarThumbnailCache.shared.endAccountScope()
@@ -6658,17 +6676,6 @@ final class LiveAppModel {
         }
     }
 
-    /// A recovery-key record from an earlier sign-in is kept untouched (it may
-    /// be the only copy) and never blocks signing in again.
-    private func logRecoveryJournalSurvivor() {
-        do {
-            try recovery.requireAbsentForExplicitSignIn()
-            LiveFlowLog.session(.recoveryJournal, outcome: "absent")
-        } catch {
-            LiveFlowLog.session(.recoveryJournal, outcome: "survivor_kept")
-        }
-    }
-
     /// The phone-only recovery journal is optional since 0.20: a missing or
     /// unmatched record means only that old history needs the person's key.
     private func resumeRecoveryJournal(session: MatrixCustodyTicket,
@@ -7116,6 +7123,7 @@ final class LiveAppModel {
         }
         closeConversation()
         drafts = [:]
+        unsentReplies.removeAll()
         for mediaDraft in mediaDrafts.values { mediaDraft.discardAll() }
         mediaDrafts = [:]
         localMediaDrafts = [:]
@@ -9162,7 +9170,7 @@ final class LiveAppModel {
     }
 
     /// The chat list's rows (`LiveRosterRows`, pure) from the live values.
-    private func productRooms() -> [LiveProductRoom] {
+    func productRooms() -> [LiveProductRoom] {
         let output = LiveRosterRows.rows(LiveRosterRows.Input(
             agents: agentsRead.value?.agents ?? [],
             privateCosBindings: companyWorkspace.privateCosBindings,
@@ -9188,24 +9196,18 @@ final class LiveAppModel {
         for (groupKey, count) in output.agentDuplicatePlainRoomCounts {
             logDuplicatePlainAgentRooms(groupKey: groupKey, count: count)
         }
-        return output.rows
-            .filter { !$0.isInvitation || !suppressedInvitationIDs.contains($0.id) }
-            .map { room in
-                room.withRosterState(
-                    unreadOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .unread)
-                    ]?.desired,
-                    pinnedOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .pinned)
-                    ]?.desired,
-                    mutedOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .muted)
-                    ]?.desired,
-                    lowPriorityOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .lowPriority)
-                    ]?.desired
-                )
-            }
+        let rows = suppressedInvitationIDs.isEmpty ? output.rows : output.rows.filter {
+            !$0.isInvitation || !suppressedInvitationIDs.contains($0.id)
+        }
+        guard !pendingRoomMutations.isEmpty else { return rows }
+        return rows.map { room in
+            room.withRosterState(
+                unreadOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .unread)]?.desired,
+                pinnedOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .pinned)]?.desired,
+                mutedOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .muted)]?.desired,
+                lowPriorityOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .lowPriority)]?.desired
+            )
+        }
     }
 
     private func reconcileRoomMutations(with rooms: [LiveMatrixRoomRow], revision: UInt64,
@@ -9336,8 +9338,8 @@ final class LiveAppModel {
             }
     }
 
-    private var storePresentation: LiveProductStoreRead {
-        let openableRooms = Set(productRooms().filter {
+    private func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
+        let openableRooms = Set(rooms.lazy.filter {
             $0.canOpen && !$0.isInvitation && !$0.id.hasPrefix("app:")
         }.map(\.id))
         let items = (storeCatalogRead.value?.items ?? [])
@@ -9375,11 +9377,13 @@ final class LiveAppModel {
         let catalogApps = appsRead.value?.apps ?? []
         let shortcutAppIDs = Set(MobileAppRosterPolicy.entries(from: catalogApps, shortcuts: appShortcuts)
             .map { $0.app.appID })
-        let apps = Self.storeListedApps(catalogApps)
+        let listedApps = Self.storeListedApps(catalogApps)
+        let choices = LiveRosterRows.botChatChoices(for: listedApps, rooms: liveMatrix?.rooms ?? [],
+                                                   invites: liveMatrix?.invites ?? [], pointers: appBotPointers,
+                                                   catalogBotUserIDs: LiveRosterRows.catalogBotUserIDs(catalogApps))
+        let apps = listedApps
             .map { app in
-                let choice = app.bot.flatMap {
-                    botChatChoice(forBot: $0.userID.rawValue, appID: app.appID.rawValue)
-                }
+                let choice = choices[app.appID]
                 let roomID = choice.flatMap {
                     $0.action == .open && openableRooms.contains($0.roomID) ? $0.roomID : nil
                 }
@@ -9434,10 +9438,6 @@ final class LiveAppModel {
             return LiveProductStoreRead(availability: .offline)
         }
         return LiveProductStoreRead(availability: .unavailable)
-    }
-
-    private func matrixAvailability(for error: LiveMatrixSessionError?) -> LiveProductAvailability {
-        error == .offline ? .offline : .unavailable
     }
 
     private func availability<Value>(for condition: NativeRead<Value>.Condition) -> LiveProductAvailability {
