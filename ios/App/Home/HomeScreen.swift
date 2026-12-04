@@ -504,7 +504,7 @@ struct HomeActions {
                 return true
             },
             // No inviter is known on this path, so the preview never offers it.
-            declineAndBlock: { _, _ in false }
+            declineAndBlock: { _, _, _ in false }
         )
     }
 }
@@ -551,7 +551,6 @@ struct HomeScreen: View {
     @State private var liveRowsSettled = false
     @State private var markedFirstHomeFrame = false
     @State private var scrollRequest = 0
-    @State private var joiningRoomID: String?
     /// Messaging slice 2: the open invite preview (a tapped request).
     @State private var invitePreview: HomeInvitePreviewModel?
     /// The Requests banner starts open so a new request is seen; the person
@@ -1020,14 +1019,8 @@ struct HomeScreen: View {
     /// Active chats only; invitations live in the Requests inbox above them
     /// (Element X's separate invites). `RosterProjection` keeps the live
     /// order apart too; this split also covers cached first-paint rows.
-    private var rosterSplit: (chats: [HomeRow], requests: [HomeRow]) {
-        RequestsInboxBanner.partition(filteredRows.filter { !$0.kind.isAssistant }, isRequest: \.isInvitation)
-    }
-    private var chatRows: [HomeRow] { rosterSplit.chats }
-    private var requestRows: [HomeRow] { rosterSplit.requests }
-    private var requestsBanner: RequestsInboxBanner {
-        RequestsInboxBanner(count: requestRows.count, isExpanded: requestsExpanded)
-    }
+    private var chatRows: [HomeRow] { filteredRows.filter { !$0.kind.isAssistant && !$0.isInvitation } }
+    private var requestRows: [HomeRow] { filteredRows.filter { !$0.kind.isAssistant && $0.isInvitation } }
 
     /// An active agent whose room has not arrived yet. Its row appears once,
     /// requests a roster/sync refresh, and asks again on every foreground
@@ -1054,13 +1047,13 @@ struct HomeScreen: View {
 
                     requestsSection(now: clock.date, isTop: !presentation.showsNotificationPrompt)
                     section(copy(.assistants), id: "assistants", rows: assistantRows, now: clock.date,
-                            isTop: !presentation.showsNotificationPrompt && !requestsBanner.isVisible)
+                            isTop: !presentation.showsNotificationPrompt && requestRows.isEmpty)
                     // Desktop parity: the roster labels its second block
                     // "Chats" too. Without it apps and people read as more
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
                     section(copy(.chats), id: "chats", rows: chatRows, now: clock.date,
                             isTop: !presentation.showsNotificationPrompt && assistantRows.isEmpty
-                                && !requestsBanner.isVisible)
+                                && requestRows.isEmpty)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -1128,9 +1121,9 @@ struct HomeScreen: View {
     /// preview (never a join).
     @ViewBuilder
     private func requestsSection(now: Date, isTop: Bool) -> some View {
-        let banner = requestsBanner
-        if banner.isVisible {
+        if !requestRows.isEmpty {
             let title = RequestsInboxCopy.text(.requests, design: design)
+            let countText = requestRows.count > 99 ? "99+" : String(requestRows.count)
             Button {
                 requestsExpanded.toggle()
             } label: {
@@ -1138,13 +1131,13 @@ struct HomeScreen: View {
                     Text(verbatim: title)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
-                    Text(verbatim: banner.countText)
+                    Text(verbatim: countText)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(atum.color(.onInk, scheme: scheme))
                         .padding(.horizontal, atum.kit.space(.s2))
                         .background(atum.color(.ink, scheme: scheme), in: Capsule())
                     Spacer(minLength: 0)
-                    Image(atum.symbol(banner.isExpanded ? .chevronDown : .chevronRight))
+                    Image(atum.symbol(requestsExpanded ? .chevronDown : .chevronRight))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
                 }
@@ -1154,8 +1147,8 @@ struct HomeScreen: View {
             .buttonStyle(.plain)
             .padding(.top, isTop ? atum.kit.space(.s1) : atum.kit.space(.s3))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(title), \(banner.countText)")
-            .accessibilityHint(RequestsInboxCopy.text(banner.isExpanded ? .requestsCollapse : .requestsExpand,
+            .accessibilityLabel("\(title), \(countText)")
+            .accessibilityHint(RequestsInboxCopy.text(requestsExpanded ? .requestsCollapse : .requestsExpand,
                                                       design: design))
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("home.section.requests")
@@ -1164,7 +1157,7 @@ struct HomeScreen: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .accessibilityHidden(searchPresented)
-            if banner.showsRows {
+            if requestsExpanded {
                 ForEach(requestRows) { row in
                     rowButton(row, now: now)
                 }
@@ -1176,24 +1169,11 @@ struct HomeScreen: View {
     /// Opens the safe invite preview for a request row. Accept joins and
     /// opens the chat only from the preview's own button.
     private func openInvitePreview(_ row: HomeRow) {
-        guard invitePreview == nil, joiningRoomID == nil,
-              let base = actions.invitePreviewActions(for: row) else { return }
-        var wrapped = base
-        // The row behind the sheet shows the join atom while Accept runs.
-        wrapped.accept = { roomID in
-            joiningRoomID = roomID
-            let joined = await base.accept(roomID)
-            joiningRoomID = nil
-            if !joined { actionFailure &+= 1 }
-            return joined
-        }
-        let model = HomeInvitePreviewModel(seed: HomeInvitePreviewSeed(row: row), actions: wrapped)
-        model.onFinished = { outcome, details in
-            if outcome == .declinedAndBlocked, let inviterID = details?.inviterID {
-                blockedUserIDs.insert(inviterID)
-            }
-            invitePreview = nil
-        }
+        guard invitePreview == nil, let previewActions = actions.invitePreviewActions(for: row) else { return }
+        let model = HomeInvitePreviewModel(row: row, actions: previewActions)
+        model.onDismiss = { invitePreview = nil }
+        model.onBlocked = { blockedUserIDs.insert($0) }
+        model.onActionFailed = { actionFailure &+= 1 }
         invitePreview = model
     }
 
@@ -1213,7 +1193,7 @@ struct HomeScreen: View {
         } label: {
             rowView(row, now: now, searching: fromSearch)
         }
-        .disabled(!row.canOpen || (row.isInvitation && joiningRoomID != nil))
+        .disabled(!row.canOpen || (row.isInvitation && invitePreview != nil))
         // Not drawn: the search layer's row and the roster's row under it
         // share a label, so UI tests address each by its layer.
         .accessibilityIdentifier((fromSearch ? "home.search.row." : "home.roster.row.") + row.roomID), row: row)
@@ -1223,7 +1203,7 @@ struct HomeScreen: View {
     private func rowView(_ row: HomeRow, now: Date, searching: Bool) -> some View {
         HomeRowView(design: design, row: row, now: now,
                     loadMatrixThumbnail: actions.loadMatrixThumbnail,
-                    isJoining: joiningRoomID == row.roomID,
+                    isJoining: invitePreview?.phase == .acting(.accept) && invitePreview?.roomID == row.roomID,
                     isSearching: searching && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .requestingHandles(row.partnerUserID.map { [$0] } ?? [], from: actions.handles)
     }

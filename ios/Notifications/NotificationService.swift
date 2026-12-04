@@ -111,6 +111,10 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     static func content(_ result: RichPushPresentation.Result, generic: UNNotificationContent) -> UNNotificationContent {
         switch result {
         case .generic: return generic
+        case .passiveGeneric:
+            guard let content = generic.mutableCopy() as? UNMutableNotificationContent else { return generic }
+            apply(.passive, to: content)
+            return content
         case .suppress:
             // Element X discards filtered/self/redacted events with an empty
             // alert, retaining the badge so unread state can still reconcile.

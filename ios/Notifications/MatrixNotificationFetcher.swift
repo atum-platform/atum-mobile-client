@@ -95,14 +95,22 @@ actor MatrixNotificationFetcher {
             }
             // The big image is best effort: any failure here keeps the rich text.
             // A cold invitation never downloads the inviter's (untrusted) avatar:
-            // only an app-drawn face or an already-cached thumbnail is used.
-            let allowsRemoteImage = Self.allowsRemoteFaceImage(status)
-            let face = await Self.face(status, result: result, roomID: roomID, ownUserID: session.userId,
-                                       store: try? NotificationSharedStore()) { uri, side in
-                guard allowsRemoteImage else { throw FetchFailure.unavailable }
-                let source = try MediaSource.fromUrl(url: uri)
-                return try await client.getMediaThumbnail(mediaSource: source, width: UInt64(side), height: UInt64(side))
+            // pass nil so no remote fetch or deadline sleep task is spawned.
+            let thumbnail: (@Sendable (String, Int) async throws -> Data)?
+            if Self.allowsRemoteFaceImage(status) {
+                thumbnail = { uri, side in
+                    let source = try MediaSource.fromUrl(url: uri)
+                    return try await client.getMediaThumbnail(
+                        mediaSource: source, width: UInt64(side), height: UInt64(side)
+                    )
+                }
+            } else {
+                thumbnail = nil
             }
+            let face = await Self.face(
+                status, result: result, roomID: roomID, ownUserID: session.userId,
+                store: try? NotificationSharedStore(), thumbnail: thumbnail
+            )
             try? await client.pause()
             try delegate.requireCurrent()
             try Task.checkCancellation()
@@ -243,7 +251,7 @@ actor MatrixNotificationFetcher {
     /// directory, never from the push.
     static func face(_ status: NotificationStatus, result: RichPushPresentation.Result, roomID: String,
                      ownUserID: String, store: NotificationSharedStore?,
-                     thumbnail: @escaping @Sendable (String, Int) async throws -> Data) async -> CommunicationFace? {
+                     thumbnail: (@Sendable (String, Int) async throws -> Data)? = nil) async -> CommunicationFace? {
         guard case let .content(content) = result, case let .event(item) = status else { return nil }
         let senderID: String
         switch item.event {

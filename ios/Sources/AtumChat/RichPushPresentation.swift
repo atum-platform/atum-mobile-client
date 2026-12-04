@@ -35,9 +35,6 @@ public enum RichPushPresentation {
     public enum Interruption: Equatable, Sendable {
         case active
         case passive
-
-        /// Whether the alert plays a sound.
-        public var playsSound: Bool { self == .active }
     }
 
     public struct Content: Equatable, Sendable {
@@ -55,14 +52,14 @@ public enum RichPushPresentation {
             self.senderName = senderName; self.roomName = roomName
             self.interruption = interruption
         }
-
-        /// A cold invitation: quiet delivery, and no remote image is fetched
-        /// for it (`MatrixNotificationFetcher.face`).
-        public var isInvite: Bool { interruption == .passive }
     }
     public enum Result: Equatable, Sendable {
-        case generic, suppress, content(Content)
+        case generic, passiveGeneric, suppress, content(Content)
     }
+
+    /// Maximum byte length accepted for `m.ignored_user_list` account data in
+    /// the memory-constrained notification extension (256 KiB).
+    public static let maxIgnoredUserListBytes = 256 * 1_024
 
     /// The interruption for an event kind: only an invitation is passive.
     public static func interruption(for kind: RichPushItem.Kind) -> Interruption {
@@ -77,11 +74,13 @@ public enum RichPushPresentation {
                            ignoredUserIDs: Set<String> = []) -> Result {
         guard item.senderID != ownUserID else { return .suppress }
         guard !ignoredUserIDs.contains(item.senderID) else { return .suppress }
+        let interruption = interruption(for: item.kind)
+        let genericFallback: Result = interruption == .passive ? .passiveGeneric : .generic
         switch item.kind {
         case .undecryptable, .unsupported: return .generic
         default: break
         }
-        guard let sender = displayName(item.senderName, userID: item.senderID) ?? copy.unnamed else { return .generic }
+        guard let sender = displayName(item.senderName, userID: item.senderID) ?? copy.unnamed else { return genericFallback }
         let body: String
         switch item.kind {
         case let .text(text), let .notice(text): body = text
@@ -100,13 +99,20 @@ public enum RichPushPresentation {
             body = copy.generic
         case .undecryptable, .unsupported: return .generic
         }
-        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .generic }
-        let interruption = interruption(for: item.kind)
+        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return genericFallback }
         if item.isDirect {
             return .content(Content(title: sender, subtitle: "", body: body, senderName: sender,
                                     interruption: interruption))
         }
-        guard let room = displayName(item.roomName, userID: item.senderID) else { return .generic }
+        guard let room = displayName(item.roomName, userID: item.senderID) else {
+            // An unnamed or sanitized-name group invite still delivers quietly
+            // using the safe sender layout, never falling back to a loud push.
+            if case .invite = item.kind {
+                return .content(Content(title: sender, subtitle: "", body: body, senderName: sender,
+                                        interruption: .passive))
+            }
+            return .generic
+        }
         // Element X's group layout: room title, sender subtitle, message body.
         return .content(Content(title: room, subtitle: sender, body: body, senderName: sender, roomName: room,
                                 interruption: interruption))
@@ -115,10 +121,11 @@ public enum RichPushPresentation {
     /// The user IDs in `m.ignored_user_list` account data. Accepts the event
     /// content (`{"ignored_users": {…}}`, what the SDK's `accountData` read
     /// returns) or a whole event (`{"type": …, "content": {…}}`). Anything
-    /// unreadable is an empty list: the server already withholds ignored
-    /// users' invitations, so this is a second, local line only.
+    /// unreadable or oversized is an empty list: the server already withholds
+    /// ignored users' invitations, so this is a second, local line only.
     public static func ignoredUserIDs(accountDataJSON json: String?) -> Set<String> {
-        guard let json, let data = json.data(using: .utf8),
+        guard let json, json.utf8.count <= maxIgnoredUserListBytes,
+              let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         let content = (object["content"] as? [String: Any]) ?? object
         guard let users = content["ignored_users"] as? [String: Any] else { return [] }

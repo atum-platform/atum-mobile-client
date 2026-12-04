@@ -781,21 +781,44 @@ final class LiveMatrixSession {
 
     /// Declines a human invitation by leaving its invited room. Agent and app
     /// invites are handled by the automatic acceptance policy and never call
-    /// this path.
+    /// this path. An invitation already left or removed from the local store
+    /// succeeds idempotently on retry, while a joined room is never left here.
     func declineInvite(roomID: String) async -> Bool {
         do {
             try runtime.requireCurrent()
             guard let room = try runtime.client.getRoom(roomId: roomID) else {
-                throw LiveMatrixAdapterFailure.unavailable
+                return true
             }
             let info = try await room.roomInfo()
-            guard info.membership == .invited else { return false }
             try runtime.requireCurrent()
-            try await room.leave()
-            try runtime.requireCurrent()
-            return true
+            switch info.membership {
+            case .invited:
+                try await room.leave()
+                try runtime.requireCurrent()
+                return true
+            case .left:
+                return true
+            default:
+                return false
+            }
         } catch {
             return false
+        }
+    }
+
+    /// Reads the room's actual inviter ID from SDK room info or the listed
+    /// invite row, for defense-in-depth verification before blocking.
+    func inviteInviterID(roomID: String) async -> String? {
+        do {
+            try runtime.requireCurrent()
+            let listed = invites.first { $0.roomID == roomID }?.inviterID
+            guard let room = try runtime.client.getRoom(roomId: roomID) else { return listed }
+            let info = try await room.roomInfo()
+            try runtime.requireCurrent()
+            guard info.membership == .invited else { return nil }
+            return info.inviter?.userId ?? listed
+        } catch {
+            return nil
         }
     }
 

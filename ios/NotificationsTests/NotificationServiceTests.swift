@@ -109,12 +109,31 @@ final class NotificationServiceTests: XCTestCase {
 
     // MARK: Messaging slice 2: passive cold invitations
 
-    private func inviteItem(sender: String = "@mai:example.test", direct: Bool = true) -> NotificationItem {
+    private func inviteItem(sender: String = "@mai:example.test", direct: Bool = true,
+                            roomName: String = "Book club") -> NotificationItem {
         NotificationItem(event: .invite(sender: sender), rawEvent: "not display input",
             senderInfo: .init(displayName: "Mai", avatarUrl: "mxc://example.test/untrusted", isNameAmbiguous: false),
-            roomInfo: .init(displayName: "Book club", avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
+            roomInfo: .init(displayName: roomName, avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
                 joinedMembersCount: 3, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: true,
                 isDirect: direct, isSpace: false, isDm: direct), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
+    }
+
+    func testUnnamedAndDomainLikeGroupInvitesDeliverPassivelyWithoutSound() throws {
+        let generic = NotificationService.genericContent(userInfo: payload, bundle: .init(for: Self.self))
+        let copy = NotificationService.copy(bundle: .init(for: Self.self))
+        for roomName in ["", "evil.com", "!room:evil.org"] {
+            let status = NotificationStatus.event(item: inviteItem(direct: false, roomName: roomName))
+            let result = try MatrixNotificationFetcher.presentation(status, eventID: "$event", ownUserID: "me", copy: copy)
+            let content = NotificationService.content(result, generic: generic)
+            XCTAssertEqual(content.interruptionLevel, .passive, roomName)
+            XCTAssertNil(content.sound, "unnamed/sanitized group invite must stay silent: \(roomName)")
+            XCTAssertEqual(content.title, "Mai", roomName)
+            XCTAssertEqual(content.body, copy.invite, roomName)
+        }
+        let passiveFallback = NotificationService.content(.passiveGeneric, generic: generic)
+        XCTAssertEqual(passiveFallback.interruptionLevel, .passive)
+        XCTAssertNil(passiveFallback.sound)
+        XCTAssertEqual(passiveFallback.badge, generic.badge)
     }
 
     func testInviteNotificationIsPassiveAndSilent() throws {

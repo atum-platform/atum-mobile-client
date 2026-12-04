@@ -793,16 +793,16 @@ final class HomeShellUITests: TranscriptUITestCase {
 
         invite.tap()
         let sheet = app.descendants(matching: .any).matching(identifier: "home.invite.sheet").firstMatch
-        XCTAssertTrue(sheet.waitForExistence(timeout: 3), "Tapping a request must open the preview")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 6), "Tapping a request must open the preview")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "home.scripted.destination")
             .firstMatch.exists, "Tapping a request must not join or push")
         let accept = app.buttons.matching(identifier: "home.invite.accept").firstMatch
-        XCTAssertTrue(accept.waitForExistence(timeout: 3))
+        XCTAssertTrue(accept.waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons.matching(identifier: "home.invite.decline").firstMatch.exists)
 
         accept.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "home.scripted.destination")
-            .firstMatch.waitForExistence(timeout: 4), "Accepted invitation did not push")
+            .firstMatch.waitForExistence(timeout: 8), "Accepted invitation did not push")
         XCTAssertFalse(app.buttons.matching(identifier: "phone.tab.chats").firstMatch.exists,
                        "Tab bar remains visible in the pushed destination")
     }

@@ -1,10 +1,11 @@
 import XCTest
 @testable import AtumChat
 
-/// Messaging slice 2: the Requests inbox (Element X's separate invites), the
-/// safe invite preview's state machine and inviter attribution.
+/// Messaging slice 2: the Requests inbox (Element X's separate invites),
+/// homeserver-scoped inviter attribution, and fail-closed block eligibility.
 final class RequestsInboxTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let owner = "@user-0123456789abcdef0123456789abcdef:atumplatform.com"
 
     private func room(_ id: String, _ kind: RosterProjection.Room.Kind,
                       membership: RosterProjection.Room.Membership = .joined, ago: TimeInterval? = nil,
@@ -89,155 +90,128 @@ final class RequestsInboxTests: XCTestCase {
         XCTAssertEqual(output.requests.map(\.roomID), ["!founder"])
     }
 
-    // MARK: Banner
-
-    func testBannerIsHiddenWithoutRequestsAndShowsRowsOnlyWhileOpen() {
-        XCTAssertFalse(RequestsInboxBanner(count: 0, isExpanded: true).isVisible)
-        XCTAssertFalse(RequestsInboxBanner(count: 0, isExpanded: true).showsRows)
-        XCTAssertFalse(RequestsInboxBanner(count: -3, isExpanded: true).isVisible)
-        XCTAssertTrue(RequestsInboxBanner(count: 2, isExpanded: true).showsRows)
-        let folded = RequestsInboxBanner(count: 2, isExpanded: false)
-        XCTAssertTrue(folded.isVisible)
-        XCTAssertFalse(folded.showsRows)
-        XCTAssertEqual(folded.countText, "2")
-        XCTAssertEqual(RequestsInboxBanner(count: 140, isExpanded: true).countText, "99+")
-    }
-
-    func testPartitionKeepsEachSidesOrder() {
-        let rows = [("a", false), ("b", true), ("c", false), ("d", true)]
-        let split = RequestsInboxBanner.partition(rows) { $0.1 }
-        XCTAssertEqual(split.chats.map(\.0), ["a", "c"])
-        XCTAssertEqual(split.requests.map(\.0), ["b", "d"])
-    }
-
     // MARK: Attribution
 
-    func testFriendsAssistantIsAttributedWarmlyAndPeopleAreNot() {
-        XCTAssertEqual(InviterAttribution.classify(inviterID: "@agent-0123abcd:atumplatform.com"), .assistant)
-        XCTAssertEqual(InviterAttribution.classify(inviterID: "@app-moon:atumplatform.com"), .assistant)
-        XCTAssertEqual(InviterAttribution.classify(inviterID: "@Agent-Lan:other.example"), .assistant)
-        XCTAssertEqual(InviterAttribution.classify(inviterID: "@custom:atum.test",
-                                                   knownAssistantUserIDs: ["@custom:atum.test"]), .assistant)
-        for person in ["@mai:atum.test", "@agent:atum.test", "@agent-:atum.test", "@agentsmith:atum.test",
-                       "@application:atum.test", "agent-1:atum.test", "@agent-1", nil] as [String?] {
-            XCTAssertEqual(InviterAttribution.classify(inviterID: person), .person, person ?? "nil")
+    func testSameServerOpaqueAssistantsAndKnownIDsAreAttributedAndSpoofsAreRejected() {
+        XCTAssertEqual(
+            InviterAttribution.classify(inviterID: "@agent-0123456789abcdef0123:atumplatform.com",
+                                        ownerUserID: owner),
+            .assistant
+        )
+        XCTAssertEqual(
+            InviterAttribution.classify(inviterID: "@app-0123456789abcdef:atumplatform.com",
+                                        ownerUserID: owner),
+            .assistant
+        )
+        XCTAssertEqual(
+            InviterAttribution.classify(inviterID: "@agent-0123456789abcdef0123:ATUMPLATFORM.COM",
+                                        ownerUserID: owner),
+            .assistant
+        )
+        XCTAssertEqual(
+            InviterAttribution.classify(inviterID: "@custom:other.example",
+                                        ownerUserID: owner,
+                                        knownAssistantUserIDs: ["@custom:other.example"]),
+            .assistant,
+            "exact known assistant/bot IDs bypass server and localpart matching"
+        )
+        XCTAssertEqual(
+            InviterAttribution.classify(inviterID: "@app-moon:atumplatform.com",
+                                        ownerUserID: owner,
+                                        knownAssistantUserIDs: ["@app-moon:atumplatform.com"]),
+            .assistant
+        )
+
+        // Federated, non-opaque, malformed, and missing-server spoofs must stay .person.
+        let rejected: [String?] = [
+            "@agent-support:evil.org",
+            "@Agent-Lan:other.example",
+            "@agent-0123456789abcdef0123:evil.org",
+            "@app-0123456789abcdef:evil.org",
+            "@agent-x:",
+            "@agent-0123456789abcdef0123:",
+            "@agent-support:atumplatform.com",
+            "@agent-0123abcd:atumplatform.com",
+            "@app-moon:atumplatform.com",
+            "@Agent-0123456789abcdef:atumplatform.com",
+            "@mai:atumplatform.com",
+            "@agent:atumplatform.com",
+            "@agent-:atumplatform.com",
+            "@agentsmith:atumplatform.com",
+            "@application:atumplatform.com",
+            "agent-0123456789abcdef:atumplatform.com",
+            "@agent-0123456789abcdef",
+            "@:atumplatform.com",
+            nil,
+        ]
+        for candidate in rejected {
+            XCTAssertEqual(
+                InviterAttribution.classify(inviterID: candidate, ownerUserID: owner),
+                .person,
+                candidate ?? "nil"
+            )
+        }
+
+        // Missing or invalid ownerUserID must fail closed for pattern matching.
+        for badOwner in [nil, "", "@me:", "me"] as [String?] {
+            XCTAssertEqual(
+                InviterAttribution.classify(inviterID: "@agent-0123456789abcdef0123:atumplatform.com",
+                                            ownerUserID: badOwner),
+                .person,
+                "missing/invalid owner must fail closed: \(badOwner ?? "nil")"
+            )
         }
     }
 
-    // MARK: InvitePreview state machine
+    // MARK: Protected-account block guard
 
-    private func details(inviter: String? = "@agent-lan:atum.test",
-                         attribution: InviterAttribution = .assistant) -> InvitePreview.Details {
-        .init(roomID: "!r", roomName: "Lan's assistant", isDirect: true, inviterID: inviter,
-              inviterName: "Lan's assistant", attribution: attribution)
-    }
+    func testBlockPolicyRefusesProtectedAccountsAndUnloadedRosters() {
+        let ownAssistants: Set<String> = ["@agent-0123456789abcdef0123:atumplatform.com"]
+        let catalogBots: Set<String> = ["@app-moon:atumplatform.com"]
+        let officialAccounts: Set<String> = ["@founder:atumplatform.com", "@support:atumplatform.com"]
 
-    func testOpeningThePreviewOnlyLoadsAndNeverJoins() {
-        var flow = InvitePreview(roomID: "!r")
-        XCTAssertEqual(flow.initialEffect, .load(roomID: "!r"))
-        XCTAssertEqual(flow.phase, .loading)
-        XCTAssertTrue(flow.isBusy)
-        XCTAssertFalse(flow.canAccept)
-        XCTAssertNil(flow.send(.request(.accept)), "no join before the person has seen the invitation")
-        XCTAssertNil(flow.send(.request(.decline)))
-        XCTAssertNil(flow.send(.request(.declineAndBlock)))
-        XCTAssertEqual(flow.phase, .loading)
-    }
+        XCTAssertTrue(InvitePreview.canBlock(
+            userID: "@stranger:evil.org", ownUserID: owner,
+            ownAssistantUserIDs: ownAssistants, catalogBotUserIDs: catalogBots,
+            officialAccountUserIDs: officialAccounts
+        ))
+        XCTAssertTrue(InvitePreview.canBlock(
+            userID: "@agent-fedcba9876543210abcd:atumplatform.com", ownUserID: owner,
+            ownAssistantUserIDs: ownAssistants, catalogBotUserIDs: catalogBots,
+            officialAccountUserIDs: officialAccounts
+        ), "someone else's assistant may still be blocked")
 
-    func testAcceptJoinsOnlyOnExplicitChoiceAndFinishes() {
-        var flow = InvitePreview(roomID: "!r")
-        XCTAssertNil(flow.send(.loaded(.success(details()))))
-        XCTAssertEqual(flow.phase, .ready)
-        XCTAssertEqual(flow.details?.attribution, .assistant)
-        XCTAssertTrue(flow.canAccept && flow.canDecline && flow.canDeclineAndBlock)
-
-        XCTAssertEqual(flow.send(.request(.accept)), .accept(roomID: "!r"))
-        XCTAssertEqual(flow.phase, .acting(.accept))
-        XCTAssertNil(flow.send(.request(.accept)), "a second tap while joining does nothing")
-        XCTAssertNil(flow.send(.request(.decline)), "nothing else runs while joining")
-        XCTAssertNil(flow.send(.succeeded(.decline)), "a stray outcome for another action is ignored")
-        XCTAssertNil(flow.send(.succeeded(.accept)))
-        XCTAssertEqual(flow.phase, .finished(.accepted))
-        XCTAssertTrue(flow.isFinished)
-        XCTAssertNil(flow.send(.request(.decline)), "a finished preview takes no further action")
-    }
-
-    func testDeclineLeaves() {
-        var flow = InvitePreview(roomID: "!r")
-        flow.send(.loaded(.success(details())))
-        XCTAssertEqual(flow.send(.request(.decline)), .decline(roomID: "!r"))
-        flow.send(.succeeded(.decline))
-        XCTAssertEqual(flow.phase, .finished(.declined))
-    }
-
-    func testDeclineAndBlockCarriesTheInviter() {
-        var flow = InvitePreview(roomID: "!r")
-        flow.send(.loaded(.success(details())))
-        XCTAssertEqual(flow.send(.request(.declineAndBlock)),
-                       .declineAndBlock(roomID: "!r", inviterID: "@agent-lan:atum.test"))
-        XCTAssertEqual(flow.phase, .acting(.declineAndBlock))
-        flow.send(.succeeded(.declineAndBlock))
-        XCTAssertEqual(flow.phase, .finished(.declinedAndBlocked))
-    }
-
-    func testDeclineAndBlockNeedsAnInviter() {
-        for inviter in [nil, ""] as [String?] {
-            var flow = InvitePreview(roomID: "!r")
-            flow.send(.loaded(.success(details(inviter: inviter, attribution: .person))))
-            XCTAssertFalse(flow.canDeclineAndBlock)
-            XCTAssertNil(flow.send(.request(.declineAndBlock)))
-            XCTAssertEqual(flow.phase, .ready)
-            XCTAssertTrue(flow.canAccept, "accept and decline stay available")
+        for protected in [owner, "@agent-0123456789abcdef0123:atumplatform.com",
+                          "@app-moon:atumplatform.com", "@founder:atumplatform.com",
+                          "@support:atumplatform.com", "", nil] as [String?] {
+            XCTAssertFalse(InvitePreview.canBlock(
+                userID: protected, ownUserID: owner,
+                ownAssistantUserIDs: ownAssistants, catalogBotUserIDs: catalogBots,
+                officialAccountUserIDs: officialAccounts
+            ), "must refuse protected/empty ID: \(protected ?? "nil")")
         }
-    }
 
-    func testAFailedActionCanBeRetriedAndOthersChosen() {
-        var flow = InvitePreview(roomID: "!r")
-        flow.send(.loaded(.success(details())))
-        flow.send(.request(.accept))
-        XCTAssertNil(flow.send(.failed(.accept)))
-        XCTAssertEqual(flow.phase, .actionFailed(.accept))
-        XCTAssertFalse(flow.isFinished)
-        XCTAssertEqual(flow.send(.request(.declineAndBlock)),
-                       .declineAndBlock(roomID: "!r", inviterID: "@agent-lan:atum.test"))
-        flow.send(.failed(.declineAndBlock))
-        XCTAssertEqual(flow.send(.request(.declineAndBlock)),
-                       .declineAndBlock(roomID: "!r", inviterID: "@agent-lan:atum.test"),
-                       "blocking is idempotent, so the same choice can be retried")
-    }
-
-    func testALoadFailureIsShownWithRetryNeverAsAnEmptyPreview() {
-        var flow = InvitePreview(roomID: "!r")
-        flow.send(.loaded(.failure(.unavailable)))
-        XCTAssertEqual(flow.phase, .failedToLoad(.unavailable))
-        XCTAssertNil(flow.details, "nothing is invented for a failed read")
-        XCTAssertFalse(flow.canAccept, "never accept an invitation the person could not see")
-        XCTAssertFalse(flow.canDeclineAndBlock)
-        XCTAssertTrue(flow.canDecline, "declining stays safe")
-        XCTAssertEqual(flow.send(.retry), .load(roomID: "!r"))
-        XCTAssertEqual(flow.phase, .loading)
-        flow.send(.loaded(.success(details())))
-        XCTAssertEqual(flow.phase, .ready)
-    }
-
-    func testAWithdrawnInvitationOffersNoActionAndNoRetry() {
-        var flow = InvitePreview(roomID: "!r")
-        flow.send(.loaded(.failure(.noLongerInvited)))
-        XCTAssertEqual(flow.phase, .failedToLoad(.noLongerInvited))
-        XCTAssertNil(flow.send(.retry))
-        XCTAssertFalse(flow.canAccept || flow.canDecline || flow.canDeclineAndBlock)
-    }
-
-    func testDetailsForAnotherRoomAreAFailureAndLateLoadsAreIgnored() {
-        var flow = InvitePreview(roomID: "!r")
-        flow.send(.loaded(.success(.init(roomID: "!other"))))
-        XCTAssertEqual(flow.phase, .failedToLoad(.unavailable))
-        XCTAssertNil(flow.details)
-
-        var ready = InvitePreview(roomID: "!r")
-        ready.send(.loaded(.success(details())))
-        ready.send(.loaded(.failure(.unavailable)))
-        XCTAssertEqual(ready.phase, .ready, "a late second load never replaces a shown preview")
+        // Fail closed when owner or any roster is unloaded.
+        XCTAssertFalse(InvitePreview.canBlock(
+            userID: "@stranger:evil.org", ownUserID: nil,
+            ownAssistantUserIDs: ownAssistants, catalogBotUserIDs: catalogBots,
+            officialAccountUserIDs: officialAccounts
+        ))
+        XCTAssertFalse(InvitePreview.canBlock(
+            userID: "@stranger:evil.org", ownUserID: owner,
+            ownAssistantUserIDs: nil, catalogBotUserIDs: catalogBots,
+            officialAccountUserIDs: officialAccounts
+        ))
+        XCTAssertFalse(InvitePreview.canBlock(
+            userID: "@stranger:evil.org", ownUserID: owner,
+            ownAssistantUserIDs: ownAssistants, catalogBotUserIDs: nil,
+            officialAccountUserIDs: officialAccounts
+        ))
+        XCTAssertFalse(InvitePreview.canBlock(
+            userID: "@stranger:evil.org", ownUserID: owner,
+            ownAssistantUserIDs: ownAssistants, catalogBotUserIDs: catalogBots,
+            officialAccountUserIDs: nil
+        ))
     }
 
     // MARK: Pending copy

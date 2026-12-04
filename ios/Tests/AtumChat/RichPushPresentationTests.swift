@@ -67,10 +67,25 @@ final class RichPushPresentationTests: XCTestCase {
         for direct in [true, false] {
             let value = try content(item(.invite, direct: direct))
             XCTAssertEqual(value.interruption, .passive, "direct: \(direct)")
-            XCTAssertFalse(value.interruption.playsSound)
-            XCTAssertTrue(value.isInvite)
             XCTAssertEqual(value.body, "Invited you to chat")
         }
+    }
+
+    func testUnnamedAndSanitizedGroupInvitesStayPassiveInsteadOfGeneric() throws {
+        for room in [nil, "", "evil.com", "!room:evil.org", "#room:evil.org", "@mai:example.test"] as [String?] {
+            let value = try content(item(.invite, direct: false, room: room))
+            XCTAssertEqual(value.interruption, .passive, room ?? "nil")
+            XCTAssertEqual(value.title, "Mai", room ?? "nil")
+            XCTAssertEqual(value.subtitle, "", room ?? "nil")
+            XCTAssertNil(value.roomName, room ?? "nil")
+            XCTAssertEqual(value.body, "Invited you to chat", room ?? "nil")
+        }
+        let noFallback = RichPushPresentation.Copy(generic: "New message")
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.invite, direct: false, name: nil, room: "evil.com"),
+                                     ownUserID: "@me:example.test", copy: noFallback),
+            .passiveGeneric
+        )
     }
 
     func testAcceptedChatMessagesStayActiveAndLoud() throws {
@@ -79,8 +94,6 @@ final class RichPushPresentationTests: XCTestCase {
             for direct in [true, false] {
                 let value = try content(item(kind, direct: direct))
                 XCTAssertEqual(value.interruption, .active, "\(kind) direct: \(direct)")
-                XCTAssertTrue(value.interruption.playsSound)
-                XCTAssertFalse(value.isInvite)
             }
         }
         XCTAssertEqual(RichPushPresentation.interruption(for: .invite), .passive)
@@ -109,5 +122,9 @@ final class RichPushPresentationTests: XCTestCase {
         }
         XCTAssertEqual(RichPushPresentation.ignoredUserIDs(
             accountDataJSON: #"{"ignored_users":{"not-a-user":{},"@ok:example.test":{}}}"#), ["@ok:example.test"])
+        let padding = String(repeating: " ", count: RichPushPresentation.maxIgnoredUserListBytes)
+        let oversized = #"{"ignored_users":{"@ok:example.test":{}}}"# + padding
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(accountDataJSON: oversized), [],
+                       "oversized ignored-user-list JSON must be rejected before parsing")
     }
 }

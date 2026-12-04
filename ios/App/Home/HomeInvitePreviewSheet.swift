@@ -7,93 +7,116 @@ import SwiftUI
 /// only path to a join, and it runs only from the sheet's Accept button.
 struct HomeInvitePreviewActions {
     var load: (String) async -> InvitePreview.LoadResult
-    /// Join and open the chat (the roster's existing open-and-route path).
+    /// Join, wait for the joined room, and route to the chat.
     var accept: (String) async -> Bool
     /// Matrix leave.
     var decline: (String) async -> Bool
-    /// Add the inviter to `m.ignored_user_list`, then leave.
-    var declineAndBlock: (_ roomID: String, _ inviterID: String) async -> Bool
+    /// Verify and add the inviter to `m.ignored_user_list`, notify `onBlocked`,
+    /// then leave.
+    var declineAndBlock: (_ roomID: String, _ inviterID: String,
+                          _ onBlocked: @escaping @MainActor (String) -> Void) async -> Bool
 }
 
-/// What the tapped row already showed, painted while the preview loads.
-struct HomeInvitePreviewSeed {
-    let roomID: String
-    let name: String
-    let avatarSource: AtumAvatarSource
-    let hasAvatarSource: Bool
-
-    @MainActor init(row: HomeRow) {
-        roomID = row.roomID
-        name = row.name
-        avatarSource = row.avatarSource
-        hasAvatarSource = row.hasAvatarSource
-    }
-
-    @MainActor init(roomID: String, name: String) {
-        self.roomID = roomID
-        self.name = name
-        avatarSource = AtumAvatarSource(matrixURI: nil, avatar: nil, sha256: nil, declared: [])
-        hasAvatarSource = false
-    }
-}
-
-/// Runs `InvitePreview`'s effects. The pure reducer decides; this only
-/// performs the effect it returns and reports the outcome back.
+/// Lean view model driving `HomeInvitePreviewSheet` with direct async methods.
+/// Loading and failure are distinct phases: opening the preview only loads,
+/// never joins, and a failed action keeps the sheet open with Retry.
 @MainActor
 @Observable
 final class HomeInvitePreviewModel: Identifiable {
-    let seed: HomeInvitePreviewSeed
-    private(set) var flow: InvitePreview
+    let row: HomeRow
+    private(set) var phase: InvitePreview.Phase = .loading
+    private(set) var details: InvitePreview.Details?
     @ObservationIgnored private let actions: HomeInvitePreviewActions
-    /// Called once, when Accept, Decline or Decline and block succeeds.
-    @ObservationIgnored var onFinished: (InvitePreview.Outcome, InvitePreview.Details?) -> Void = { _, _ in }
-    @ObservationIgnored private var started = false
+    @ObservationIgnored var onDismiss: () -> Void = {}
+    @ObservationIgnored var onBlocked: @MainActor (String) -> Void = { _ in }
+    @ObservationIgnored var onActionFailed: () -> Void = {}
+    @ObservationIgnored private var loadedOnce = false
 
-    /// The room ID: one preview per invitation.
-    let id: String
+    nonisolated let id: String
+    var roomID: String { id }
 
-    init(seed: HomeInvitePreviewSeed, actions: HomeInvitePreviewActions) {
-        self.seed = seed
+    init(row: HomeRow, actions: HomeInvitePreviewActions) {
+        self.row = row
         self.actions = actions
-        id = seed.roomID
-        flow = InvitePreview(roomID: seed.roomID)
+        id = row.roomID
     }
 
-    /// Reads the invitation. Opening the preview never joins.
-    func start() {
-        guard !started else { return }
-        started = true
-        run(flow.initialEffect)
+    var isActing: Bool {
+        if case .acting = phase { return true }
+        return false
     }
 
-    func retry() { send(.retry) }
-    func request(_ action: InvitePreview.Action) { send(.request(action)) }
+    /// Accept needs a loaded preview so the person sees who invited them first.
+    var canAccept: Bool { isActionable && details != nil }
+    /// Decline stays safe even after a failed read.
+    var canDecline: Bool {
+        if case .failedToLoad(.unavailable) = phase { return true }
+        return isActionable
+    }
+    var canDeclineAndBlock: Bool {
+        isActionable && details?.canBlockInviter == true && !(details?.inviterID ?? "").isEmpty
+    }
 
-    func send(_ event: InvitePreview.Event) {
-        let wasFinished = flow.isFinished
-        let effect = flow.send(event)
-        if !wasFinished, case let .finished(outcome) = flow.phase {
-            onFinished(outcome, flow.details)
+    private var isActionable: Bool {
+        switch phase {
+        case .ready, .actionFailed: true
+        case .loading, .failedToLoad, .acting, .finished: false
         }
-        if let effect { run(effect) }
     }
 
-    private func run(_ effect: InvitePreview.Effect) {
-        let actions = actions
-        Task { [weak self] in
-            let event: InvitePreview.Event
-            switch effect {
-            case let .load(roomID):
-                event = .loaded(await actions.load(roomID))
-            case let .accept(roomID):
-                event = await actions.accept(roomID) ? .succeeded(.accept) : .failed(.accept)
-            case let .decline(roomID):
-                event = await actions.decline(roomID) ? .succeeded(.decline) : .failed(.decline)
-            case let .declineAndBlock(roomID, inviterID):
-                event = await actions.declineAndBlock(roomID, inviterID)
-                    ? .succeeded(.declineAndBlock) : .failed(.declineAndBlock)
-            }
-            self?.send(event)
+    /// Reads the invitation once on sheet appear. Opening never joins.
+    func loadIfNeeded() async {
+        guard !loadedOnce else { return }
+        loadedOnce = true
+        await load()
+    }
+
+    /// Retries a failed load.
+    func retryLoad() async {
+        guard case .failedToLoad(.unavailable) = phase else { return }
+        phase = .loading
+        await load()
+    }
+
+    private func load() async {
+        let result = await actions.load(roomID)
+        guard phase == .loading else { return }
+        switch result {
+        case let .success(value) where value.roomID == roomID:
+            details = value
+            phase = .ready
+        case .success:
+            phase = .failedToLoad(.unavailable)
+        case let .failure(failure):
+            phase = .failedToLoad(failure)
+        }
+    }
+
+    func accept() async {
+        guard canAccept else { return }
+        await perform(.accept) { await actions.accept(roomID) }
+    }
+
+    func decline() async {
+        guard canDecline else { return }
+        await perform(.decline) { await actions.decline(roomID) }
+    }
+
+    func declineAndBlock() async {
+        guard canDeclineAndBlock, let inviterID = details?.inviterID else { return }
+        await perform(.declineAndBlock) { [onBlocked] in
+            await actions.declineAndBlock(roomID, inviterID, onBlocked)
+        }
+    }
+
+    private func perform(_ action: InvitePreview.Action, work: () async -> Bool) async {
+        phase = .acting(action)
+        if await work() {
+            phase = .finished
+            onDismiss()
+        } else {
+            phase = .actionFailed(action)
+            onActionFailed()
         }
     }
 }
@@ -111,8 +134,8 @@ struct HomeInvitePreviewSheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
-    private var flow: InvitePreview { model.flow }
-    private var details: InvitePreview.Details? { flow.details }
+    private var details: InvitePreview.Details? { model.details }
+    private var row: HomeRow { model.row }
 
     var body: some View {
         NavigationStack {
@@ -126,11 +149,14 @@ struct HomeInvitePreviewSheet: View {
                 .padding(.bottom, kit.space(.s8))
                 .frame(maxWidth: .infinity)
             }
+            // On the scroll view itself: an identifier after `safeAreaInset`
+            // would overwrite the action bar buttons' identifiers on hosted CI.
+            .accessibilityIdentifier("home.invite.sheet")
             .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(design.text(AppCardCopy.done), action: close)
-                        .disabled(flowIsActing)
+                        .disabled(model.isActing)
                         .accessibilityIdentifier("home.invite.close")
                 }
             }
@@ -138,23 +164,15 @@ struct HomeInvitePreviewSheet: View {
         .atumDesign(visual: atum)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .interactiveDismissDisabled(flowIsActing)
-        .task { model.start() }
-        .accessibilityIdentifier("home.invite.sheet")
-    }
-
-    private var flowIsActing: Bool {
-        if case .acting = flow.phase { return true }
-        return false
+        .interactiveDismissDisabled(model.isActing)
+        .task { await model.loadIfNeeded() }
     }
 
     // MARK: Header
 
     private var title: String {
-        details?.roomName ?? seed.name
+        details?.roomName ?? row.name
     }
-
-    private var seed: HomeInvitePreviewSeed { model.seed }
 
     private var header: some View {
         VStack(spacing: kit.space(.s2)) {
@@ -184,9 +202,9 @@ struct HomeInvitePreviewSheet: View {
                               pixelSide: AtumAvatar.thumbnailPixelSide(for: 88),
                               loadMatrixThumbnail: loadMatrixThumbnail)
         } else {
-            AtumSourcedAvatar(kind: isAssistant ? .assistant : .person, name: seed.name,
-                              placeholder: seed.hasAvatarSource ? .neutral : .monogram, size: 88,
-                              source: seed.avatarSource, identity: seed.roomID,
+            AtumSourcedAvatar(kind: isAssistant ? .assistant : .person, name: row.name,
+                              placeholder: row.hasAvatarSource ? .neutral : .monogram, size: 88,
+                              source: row.avatarSource, identity: row.roomID,
                               pixelSide: AtumAvatar.thumbnailPixelSide(for: 88),
                               loadMatrixThumbnail: loadMatrixThumbnail)
         }
@@ -229,19 +247,19 @@ struct HomeInvitePreviewSheet: View {
                 .padding(.horizontal, kit.space(.s3))
                 .padding(.vertical, kit.space(.s1))
                 .background(atum.kitColor(.fillQuiet, scheme: scheme), in: Capsule())
-                .accessibilityIdentifier("home.invite.assistantBadge")
             Text(verbatim: text(.assistantAttribution))
                 .font(.subheadline)
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
                 .multilineTextAlignment(.center)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("home.invite.assistantBadge")
     }
 
     // MARK: Loading, failure
 
     @ViewBuilder private var stateContent: some View {
-        switch flow.phase {
+        switch model.phase {
         case .loading:
             AtomWait()
                 .frame(width: 24, height: 24)
@@ -273,9 +291,11 @@ struct HomeInvitePreviewSheet: View {
                 .foregroundStyle(atum.color(.soft, scheme: scheme))
                 .multilineTextAlignment(.center)
             if failure == .unavailable {
-                Button(design.text("desktop.common.retry"), action: model.retry)
-                    .buttonStyle(.atumSecondary)
-                    .accessibilityIdentifier("home.invite.retry")
+                Button(design.text("desktop.common.retry")) {
+                    Task { await model.retryLoad() }
+                }
+                .buttonStyle(.atumSecondary)
+                .accessibilityIdentifier("home.invite.retry")
             }
         }
         .frame(maxWidth: .infinity)
@@ -291,12 +311,12 @@ struct HomeInvitePreviewSheet: View {
     private var actionBar: some View {
         VStack(spacing: kit.space(.s2)) {
             actionButton(.accept, label: design.text("desktop.atum.discover.accept"), style: .atumPrimary,
-                         enabled: flow.canAccept)
+                         enabled: model.canAccept) { await model.accept() }
             actionButton(.decline, label: design.text("desktop.atum.discover.decline"), style: .atumSecondary,
-                         enabled: flow.canDecline)
-            if details?.canBlockInviter == true {
+                         enabled: model.canDecline) { await model.decline() }
+            if details?.canBlockInviter == true && !(details?.inviterID ?? "").isEmpty {
                 actionButton(.declineAndBlock, label: text(.declineAndBlock), style: .atumDanger,
-                             enabled: flow.canDeclineAndBlock)
+                             enabled: model.canDeclineAndBlock) { await model.declineAndBlock() }
                 Text(design.text(ChatCopyKey.blockPersonBody.rawValue))
                     .font(.footnote)
                     .foregroundStyle(atum.color(.muted, scheme: scheme))
@@ -310,12 +330,13 @@ struct HomeInvitePreviewSheet: View {
     }
 
     private func actionButton(_ action: InvitePreview.Action, label: String,
-                              style: AtumKitButtonStyle, enabled: Bool) -> some View {
-        Button { model.request(action) } label: {
+                              style: AtumKitButtonStyle, enabled: Bool,
+                              perform: @escaping () async -> Void) -> some View {
+        Button { Task { await perform() } } label: {
             ZStack {
                 Text(verbatim: label)
-                    .opacity(flow.phase == .acting(action) ? 0 : 1)
-                if flow.phase == .acting(action) {
+                    .opacity(model.phase == .acting(action) ? 0 : 1)
+                if model.phase == .acting(action) {
                     ProgressView()
                         .controlSize(.small)
                 }

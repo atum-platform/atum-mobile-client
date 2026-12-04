@@ -1266,13 +1266,15 @@ struct AppRoot: View {
         actions.blockablePeer = { model.blockablePeer(roomID: $0) }
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
-        // Messaging slice 2: the safe invite preview. Accept is the roster's
-        // open-and-route path (join, wait for the joined room, push it).
+        // Messaging slice 2: the safe invite preview. Accept joins and waits
+        // for the joined room before routing/dismissing the sheet.
         actions.invitePreview = HomeInvitePreviewActions(
             load: { await model.invitePreview($0) },
-            accept: { await openRoomAndRoute($0) },
+            accept: { await acceptInviteAndRoute($0) },
             decline: { await model.declineInvitationAndWait($0) },
-            declineAndBlock: { await model.declineInvitationAndWait($0, blocking: $1) }
+            declineAndBlock: { roomID, inviterID, onBlocked in
+                await model.declineInvitationAndWait(roomID, blocking: inviterID, onBlocked: onBlocked)
+            }
         )
         // Home search's Channels, Messages and Files (desktop roster global search).
         if let matrix = model.liveMatrix {
@@ -1462,6 +1464,34 @@ struct AppRoot: View {
         case let .failed(failure):
             return failure
         }
+    }
+
+    /// Messaging slice 2: join the invitation and wait for the joined room
+    /// BEFORE calling `openRoomAndRoute` (`router.showHomeRoot()`), so a failed
+    /// join stays inline inside the preview sheet with Retry and never triggers
+    /// premature sheet dismissal.
+    private func acceptInviteAndRoute(_ roomID: String) async -> Bool {
+        await Self.acceptInviteAndRoute(
+            roomID: roomID,
+            router: router,
+            join: { id, stillCurrent in await model.acceptInvitationAndWait(id, stillCurrent: stillCurrent) },
+            route: { id in await openRoomAndRoute(id) }
+        )
+    }
+
+    static func acceptInviteAndRoute(
+        roomID: String,
+        router: Router,
+        join: @escaping @MainActor (_ roomID: String, _ stillCurrent: @escaping @MainActor () -> Bool) async -> Bool,
+        route: @escaping @MainActor (String) async -> Bool
+    ) async -> Bool {
+        let startGeneration = router.navigationGeneration
+        let startTab = router.selectedTab
+        let stillCurrent: @MainActor () -> Bool = {
+            !Task.isCancelled && router.navigationGeneration == startGeneration && router.selectedTab == startTab
+        }
+        guard await join(roomID, stillCurrent), stillCurrent() else { return false }
+        return await route(roomID)
     }
 
     private func openRoomAndRoute(_ roomID: String, stagedCold: Bool = false,

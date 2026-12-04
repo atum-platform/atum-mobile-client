@@ -219,12 +219,12 @@ public enum RosterProjection {
             switch room.kind {
             case .assistant: return false
             case .person, .group: return true
-            case let .app(appID): return catalogIDs.contains(appID) && !room.isLegacyEncrypted && room.membership == .joined
+            case let .app(appID): return catalogIDs.contains(appID) && !room.isLegacyEncrypted
             }
         }
 
         let founder = input.founderRoomID.flatMap { id in candidates.first { $0.id == id } }
-        let pinned = candidates.filter { $0.id != founder?.id && $0.isFavourite && $0.membership == .joined }
+        let pinned = candidates.filter { $0.id != founder?.id && $0.isFavourite }
             .sorted { pinOrder($0, $1, fallbackLeft: 0, fallbackRight: 0) }
         let pinnedIDs = Set(pinned.map(\.id))
 
@@ -255,14 +255,14 @@ public enum RosterProjection {
         }
         func row(_ room: Room) -> Row {
             switch room.kind {
-            case .person: return Row(id: room.id, roomID: room.id, kind: room.membership == .invited ? .invitation : .person)
-            case .group: return Row(id: room.id, roomID: room.id, kind: room.membership == .invited ? .invitation : .group)
+            case .person: return Row(id: room.id, roomID: room.id, kind: .person)
+            case .group: return Row(id: room.id, roomID: room.id, kind: .group)
             case let .app(appID): return Row(id: room.id, roomID: room.id, kind: .app(appID: appID, reopensHiddenRoom: false))
             case .assistant: preconditionFailure("assistant rooms do not reach chatRows")
             }
         }
         let ordinary = candidates.filter { room in
-            room.id != founder?.id && !(room.isFavourite && room.membership == .joined) && !isApp(room)
+            room.id != founder?.id && !room.isFavourite && !isApp(room)
         }.map { (room: $0, row: row($0)) }
         let conversations = (ordinary + appChats).sorted { ordinaryOrder($0.room, $1.room) }.map(\.row)
         return ([founder].compactMap { $0 } + pinned).map(row) + conversations + appsWithoutChat
