@@ -114,10 +114,18 @@ final class RelayHonestCopyTests: XCTestCase {
             XCTAssertEqual(PhoneModelPickerPendingCopy.text(.relayChipGreyedUnavailable, arguments: [.text("Claude")],
                                                             locale: locale), expected.chipUnavailable, locale)
         }
-        // Desktop's other locales read the English relay words.
-        for locale in ["ja", "zh", "zh-Hant"] where pin.locales.contains(locale) {
+        // APPSTORE-2 / OPT-3: ja, zh and zh-Hant carry localized pending relay copy
+        // rather than English fallback strings.
+        let localizedPendingRelay: [String: (unavailable: String, chipUnavailable: String)] = [
+            "ja": ("プランを利用できません。この Mac を Atum Work に接続してください。", "Claude は利用不可"),
+            "zh": ("方案不可用。请将此 Mac 连接到 Atum Work。", "Claude 不可用"),
+            "zh-Hant": ("方案無法使用。請將此 Mac 連接到 Atum Work。", "Claude 無法使用"),
+        ]
+        for (locale, expected) in localizedPendingRelay where pin.locales.contains(locale) {
             XCTAssertEqual(PhoneModelPickerPendingCopy.text(.relayGreyedUnavailable, locale: locale),
-                           Self.relay["en"]!.unavailable, locale)
+                           expected.unavailable, locale)
+            XCTAssertEqual(PhoneModelPickerPendingCopy.text(.relayChipGreyedUnavailable, arguments: [.text("Claude")],
+                                                            locale: locale), expected.chipUnavailable, locale)
         }
     }
 
@@ -151,12 +159,14 @@ final class RelayHonestCopyTests: XCTestCase {
 
     // MARK: Desktop #223: a slow Mac is not an off Mac
 
-    /// Desktop `relay-copy.ts` / `mobile-copy.ts` `relay.fallbackWhy.mac_slow`,
-    /// verbatim; ja, zh and zh-Hant read the English, as desktop exports them.
+    /// Pending `relay.fallbackWhy.mac_slow` across all 5 shipped locales
+    /// (localized for ja, zh and zh-Hant under APPSTORE-2 / OPT-3).
     private static let macSlow: [String: String] = [
-        "en": "your Mac didn’t answer in time", "vi": "máy Mac của bạn chưa trả lời kịp",
-        "ja": "your Mac didn’t answer in time", "zh": "your Mac didn’t answer in time",
-        "zh-Hant": "your Mac didn’t answer in time",
+        "en": "your Mac didn’t answer in time",
+        "vi": "máy Mac của bạn chưa trả lời kịp",
+        "ja": "お使いの Mac の応答が間に合いませんでした",
+        "zh": "你的 Mac 未能及时回答",
+        "zh-Hant": "你的 Mac 未能及時回答",
     ]
 
     func testASlowMacHasTheDesktopsWordsInEveryLocale() throws {

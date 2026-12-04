@@ -50,6 +50,7 @@ final class AgentDeskModel {
     @ObservationIgnored private var ownTask: Task<Void, Never>?
     @ObservationIgnored private var controlTask: Task<Void, Never>?
     @ObservationIgnored private var controlToken: UInt64 = 0
+    @ObservationIgnored private var aiConsentGeneration: UInt64 = 0
     @ObservationIgnored private var pendingControlRollback: (control: HostAgentDesk.Control, before: [HostAgentDesk.Job])?
     @ObservationIgnored private var waitingForControlRetry = false
     @ObservationIgnored private var scheduleTask: Task<Void, Never>?
@@ -82,10 +83,15 @@ final class AgentDeskModel {
         load(ownPath)
     }
 
-    /// Updates live AI provider consent; revoking while sleeping for a cooldown
-    /// retry aborts and rolls back synchronously so even an immediate re-allow
-    /// or timer/cancellation race cannot leave controls stuck or retry later.
+    /// Updates live AI provider consent; any revocation or transition bumps
+    /// `aiConsentGeneration` so an already in-flight attempt can never retry
+    /// on a later `.busy` reply even if consent is restored before the reply
+    /// arrives, and revoking while sleeping for a cooldown retry aborts and
+    /// rolls back synchronously.
     func setAIConsentAllowed(_ allowed: Bool) {
+        if allowed != aiConsentAllowed || !allowed {
+            aiConsentGeneration &+= 1
+        }
         aiConsentAllowed = allowed
         if !allowed, waitingForControlRetry {
             let task = controlTask
@@ -228,6 +234,7 @@ final class AgentDeskModel {
         controlPending = true
         controlToken &+= 1
         let token = controlToken
+        let consentGeneration = aiConsentGeneration
         pendingControlRollback = (control, before)
         jobs = HostAgentDesk.optimistic(control, before)
         controlTask = Task { [weak self] in
@@ -235,7 +242,7 @@ final class AgentDeskModel {
             while true {
                 if let model = self {
                     guard model.controlToken == token else { return }
-                    if Task.isCancelled || !model.aiConsentAllowed {
+                    if Task.isCancelled || !model.aiConsentAllowed || model.aiConsentGeneration != consentGeneration {
                         model.abortOwnedControl(token: token, control: control, before: before)
                         return
                     }
@@ -267,7 +274,7 @@ final class AgentDeskModel {
                         self.undo(control, before)
                     }
                 case .retryAfterCooldown:
-                    if !self.aiConsentAllowed || Task.isCancelled {
+                    if !self.aiConsentAllowed || self.aiConsentGeneration != consentGeneration || Task.isCancelled {
                         self.abortOwnedControl(token: token, control: control, before: before)
                         return
                     }
