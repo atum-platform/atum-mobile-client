@@ -81,8 +81,9 @@ final class ChatViewsOptimizationTests: XCTestCase {
         XCTAssertTrue(positions.hasAnchorPrefix)
 
         // Recording a newly measured row invalidates the prefix.
+        positions.updateMinY(0, for: "first")
         positions.order = ["first", "second", "fourth", "third"]
-        _ = positions.readingAnchor(geometry)
+        XCTAssertEqual(positions.readingAnchor(geometry)?.id, "second")
         XCTAssertTrue(positions.hasAnchorPrefix)
         positions.updateMinY(212, for: "fourth")
         XCTAssertFalse(positions.hasAnchorPrefix)
@@ -91,9 +92,10 @@ final class ChatViewsOptimizationTests: XCTestCase {
 
     func testMessageFoldMeasureUncacheableCallDoesNotPoisonSubsequentCachedResult() {
         let id = "b5-uncacheable-\(UUID().uuidString)"
-        let body = String(repeating: "Long line for fold threshold.\n", count: 25)
+        let body = (1...25).map { "Long paragraph \($0) for fold threshold." }.joined(separator: "\n\n")
         let shortBlocks = MarkdownBlocks.blocks(MessageMarkup.parse("Short"))
         let longBlocks = MarkdownBlocks.blocks(MessageMarkup.parse(body))
+        XCTAssertEqual(longBlocks.count, 25)
 
         // Transient uncacheable estimate (e.g. handover fallback) must not cache under `id`.
         XCTAssertFalse(MessageFoldMeasure.isLong(id: id, body: body, blocks: shortBlocks,
@@ -117,8 +119,8 @@ final class ChatViewsOptimizationTests: XCTestCase {
         let sender = "@private-cos:atum.example"
         let boardURL = "https://atumplatform.com/#atum-board/11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-222222222222"
         let title = "Open company board"
-        let lines = (1...25).map { "Line \($0)" }.joined(separator: "\n")
-        let body = "\(PrivateCosGreeting.agentLabel) welcome.\n\(lines)\n\n\(title): \(boardURL)"
+        let lines = (1...25).map { "Line \($0)" }.joined(separator: "\n\n")
+        let body = "\(PrivateCosGreeting.agentLabel) welcome.\n\n\(lines)\n\n\(title): \(boardURL)"
         let formatted = "<a href=\"https://matrix.to/#/\(sender)\">\(PrivateCosGreeting.agentLabel)</a> welcome.<br><br><a href=\"\(boardURL)\">\(title)</a>"
         let greeting = try XCTUnwrap(PrivateCosGreeting.parse(sender: sender, body: body,
                                                               format: "org.matrix.custom.html",
@@ -130,6 +132,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
         let shortParsed = MessageMarkup.parse("Short projected body")
         let shortBlocks = MarkdownBlocks.blocks(shortParsed)
         let longBlocks = MarkdownBlocks.blocks(MessageMarkup.parse(body))
+        XCTAssertGreaterThan(longBlocks.count, MessageFold.foldsAfterLines)
 
         // Pass 1 (handover, parsedBody == nil): measures raw `body` without caching or evaluating `blocks`.
         var blocksEvaluated = false
@@ -163,6 +166,63 @@ final class ChatViewsOptimizationTests: XCTestCase {
             gutter: 0, flat: false, size: .large
         )
         XCTAssertFalse(cached)
+        XCTAssertFalse(blocksEvaluated)
+    }
+
+    func testMessageFoldMeasurePrivateCosHandoverParsesAndCachesProjectedMarkdownBody() throws {
+        let sender = "@private-cos:atum.example"
+        let boardURL = "https://atumplatform.com/#atum-board/11111111-1111-1111-1111-111111111111/22222222-2222-2222-2222-222222222222"
+        let title = "Open company board"
+        let lines = (1...25).map { "Line \($0)" }.joined(separator: "\n\n")
+        let body = "\(PrivateCosGreeting.agentLabel) welcome.\n\n\(lines)\n\n\(title): \(boardURL)"
+        let formatted = "<a href=\"https://matrix.to/#/\(sender)\">\(PrivateCosGreeting.agentLabel)</a> welcome.<br><br><a href=\"\(boardURL)\">\(title)</a>"
+        let greeting = try XCTUnwrap(PrivateCosGreeting.parse(sender: sender, body: body,
+                                                              format: "org.matrix.custom.html",
+                                                              formattedBody: formatted))
+        let id = "b5-handover-projected-\(UUID().uuidString)"
+        let item = ChatItem(id: id, kind: .message, sender: sender, body: body, privateCosGreeting: greeting)
+        XCTAssertNotEqual(item.markdownBody, item.body)
+
+        let parsedProjected = MessageMarkup.parse(item.markdownBody)
+        let projectedBlocks = MarkdownBlocks.blocks(parsedProjected)
+        let shortBlocks = MarkdownBlocks.blocks(MessageMarkup.parse("Short"))
+        XCTAssertGreaterThan(projectedBlocks.count, MessageFold.foldsAfterLines)
+        XCTAssertFalse(projectedBlocks.contains { String($0.text.characters).contains(boardURL) })
+        XCTAssertTrue(projectedBlocks.contains { String($0.text.characters).contains(title) })
+
+        var blocksEvaluated = false
+        func load(_ blocks: [MarkdownBlocks.Block]) -> [MarkdownBlocks.Block] {
+            blocksEvaluated = true
+            return blocks
+        }
+
+        // Pass 1 (handover, parsedBody == nil): measures raw `body` without caching or evaluating `blocks`.
+        let beforeParsed = MessageFoldMeasure.isLong(
+            item: item, id: id, parsedBody: nil,
+            blocks: load(shortBlocks),
+            gutter: 0, flat: false, size: .large
+        )
+        XCTAssertTrue(beforeParsed)
+        XCTAssertFalse(blocksEvaluated)
+
+        // Pass 2 (parsedBody for `item.markdownBody` arrives): evaluates `projectedBlocks` and caches under `markdownBody`.
+        blocksEvaluated = false
+        let afterParsed = MessageFoldMeasure.isLong(
+            item: item, id: id, parsedBody: parsedProjected,
+            blocks: load(projectedBlocks),
+            gutter: 0, flat: false, size: .large
+        )
+        XCTAssertTrue(afterParsed)
+        XCTAssertTrue(blocksEvaluated)
+
+        // Pass 3 (subsequent render): hits the cache populated by Pass 2 without re-evaluating `blocks`.
+        blocksEvaluated = false
+        let cached = MessageFoldMeasure.isLong(
+            item: item, id: id, parsedBody: parsedProjected,
+            blocks: load(shortBlocks),
+            gutter: 0, flat: false, size: .large
+        )
+        XCTAssertTrue(cached)
         XCTAssertFalse(blocksEvaluated)
     }
 
