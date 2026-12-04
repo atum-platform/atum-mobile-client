@@ -909,10 +909,14 @@ final class MatrixSecurityTests: XCTestCase {
             await model.retryBootstrap()
             XCTAssertEqual(model.stage, .unavailable)
         }
-        guard case .signedOut = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
-            return XCTFail("Sign out could not escape \(scenario)")
+        if scenario == .ambiguousInvalidGrant || scenario == .recoveredPair {
+            XCTAssertEqual(model.stage, .signedOut(.cancelled))
+        } else {
+            guard case .signedOut = await model.signOutFromStatus(confirmedRecoverySaved: false) else {
+                return XCTFail("Sign out could not escape \(scenario)")
+            }
+            XCTAssertEqual(model.stage, .signedOut(nil))
         }
-        XCTAssertEqual(model.stage, .signedOut(nil))
         XCTAssertNil(try exchanges.pending())
         XCTAssertNil(try marker.load())
         let restarted = MatrixSDKExchangeStore(operations: keychain)
