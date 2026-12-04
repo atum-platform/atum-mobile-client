@@ -42,6 +42,7 @@ final class ProviderMarkTests: XCTestCase {
         XCTAssertEqual(ProviderMark.art(provider: "antigravity", label: "Antigravity"),
                        .image(asset: "provider.antigravity"))
         XCTAssertNotNil(UIImage(named: "provider.antigravity"))
+        XCTAssertNotNil(UIImage(named: "AtumEclipseMark"))
         XCTAssertEqual(ProviderMark.art(provider: "atum", label: "Atum"), .atum)
     }
 

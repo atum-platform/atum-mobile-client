@@ -16,7 +16,7 @@ struct S6BootWait: View {
             atum.color(.ground, scheme: scheme).ignoresSafeArea()
             if showsMark {
                 VStack(spacing: kit.space(.s6)) {
-                    LiveEclipseMark(design: design).frame(width: 76, height: 76)
+                    LiveEclipseMark().frame(width: 76, height: 76)
                     AtomWait()
                         .frame(width: 28, height: 28)
                         .foregroundStyle(atum.color(.muted, scheme: scheme))
@@ -66,7 +66,7 @@ struct S6WelcomeScreen: View {
             ScrollView {
                 VStack(spacing: 0) {
                     Spacer(minLength: 24)
-                    LiveEclipseMark(design: design)
+                    LiveEclipseMark()
                         .frame(width: 112, height: 112)
                         .accessibilityHidden(true)
                     Text(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeTitle"))
@@ -241,7 +241,7 @@ struct S6StatusScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
-            LiveEclipseMark(design: design).frame(width: 76, height: 76)
+            LiveEclipseMark().frame(width: 76, height: 76)
                 .accessibilityHidden(true)
             Text(message)
                 .font(.body)
@@ -414,7 +414,7 @@ struct AIProviderConsentSheet: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                LiveEclipseMark(design: design)
+                LiveEclipseMark()
                     .frame(width: 56, height: 56)
                     .accessibilityHidden(true)
                     .padding(.top, kit.space(.s6))

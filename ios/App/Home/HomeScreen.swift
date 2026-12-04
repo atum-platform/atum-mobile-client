@@ -1169,7 +1169,7 @@ struct HomeScreen: View {
             ScrollView {
                 ContentUnavailableView {
                     VStack(spacing: 0) {
-                        LiveEclipseMark(design: design)
+                        LiveEclipseMark()
                             .frame(width: 72, height: 72)
                         Text(copy(.emptyTitle))
                             .font(.title2.weight(.semibold))
