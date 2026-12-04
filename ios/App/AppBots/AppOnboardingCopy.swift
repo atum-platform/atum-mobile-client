@@ -40,8 +40,10 @@ struct AppOnboardingCopy: Equatable, Sendable {
     /// app's name, so they cover every catalog app; Moon and Andy additionally
     /// require their terms page, and any app that ships `<slug>TermsURL`
     /// gets a terms link with no code change.
-    init?(catalog: AtumCopy, locale: String, slug: String, appName: String) {
-        guard Self.hasCompleteExport(catalog, slug: slug, appName: appName) else { return nil }
+    init?(catalog: AtumCopy, locale: String, slug: String, appName: String, usesLegacyIntake: Bool = true) {
+        let includesBirthCopy = usesLegacyIntake && Self.hasBirthIntakeCopy(slug)
+        guard Self.hasCompleteExport(catalog, slug: slug, appName: appName,
+                                     includesBirthCopy: includesBirthCopy) else { return nil }
         let termsKey = Self.termsKey(slug)
         let termsURL: URL?
         if catalog.contains(termsKey) {
@@ -63,7 +65,7 @@ struct AppOnboardingCopy: Equatable, Sendable {
         self.connecting = connecting
         self.failure = failure
         self.termsURL = termsURL
-        if Self.hasBirthIntakeCopy(slug) {
+        if includesBirthCopy {
             guard let preferredName = try? catalog.text(Self.preferredNameKey, locale: locale),
                   let birthDate = try? catalog.text(Self.birthDateKey, locale: locale),
                   let birthTime = try? catalog.text(Self.birthTimeKey, locale: locale),
@@ -95,14 +97,14 @@ struct AppOnboardingCopy: Equatable, Sendable {
     }
 
     private static func hasCompleteExport(_ catalog: AtumCopy, slug: String,
-                                          appName: String) -> Bool {
+                                          appName: String, includesBirthCopy: Bool) -> Bool {
         var keys = [consentKey, connectingKey, failureKey]
         // Moon and Andy are contractually required to ship a terms page; any
         // other app's is optional but must be complete when present.
         if ["moon", "andy"].contains(slug) || catalog.contains(termsKey(slug)) {
             keys.append(termsKey(slug))
         }
-        if hasBirthIntakeCopy(slug) {
+        if includesBirthCopy {
             keys += [preferredNameKey, birthDateKey, birthTimeKey, birthTimeHelperKey,
                      birthCityKey, genderKey, genderMaleKey, genderFemaleKey, readingsKey]
         }

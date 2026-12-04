@@ -87,6 +87,9 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
     /// Older catalog providers may omit this; a supplied value is fully
     /// validated before an app can be represented as a chat identity.
     public let bot: AppBotDescriptor?
+    /// A registered native intake profile. Preserve unknown values so a
+    /// newer declaration cannot silently select the legacy submission path.
+    public let intakeProfile: String?
     /// Negotiated presentation from the catalog, independent of launch authority.
     public let hasLookProjection: Bool
     public let look: LookPack?
@@ -126,6 +129,8 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
         guard rosterOrder <= 2_147_483_647 else { throw ContractViolation.invalidValue }
         supportedModes = try c.value("supported_modes")
         hasSurface = try c.value("has_surface")
+        intakeProfile = try c.contains(Field("intake_profile"))
+            ? c.string("intake_profile", minimum: 1, maximum: 128) : nil
         link = try c.value("link")
         hasLookProjection = c.contains(Field("look"))
         look = c.lossyNullable("look")

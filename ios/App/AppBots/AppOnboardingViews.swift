@@ -9,6 +9,7 @@ struct AppOnboardingPresentation: Identifiable, Equatable {
         case authenticating
         case connecting
         case intake([AppIntakeStatus.FieldSpec])
+        case providerIntake(ProviderIntakeForm)
         case failed
     }
 
@@ -116,7 +117,20 @@ struct AppOnboardingSheet: View {
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("app.onboarding.connecting")
         case let .intake(fields):
-            intake(fields)
+            intake {
+                ForEach(fields) { field in
+                    intakeField(name: field.name, kind: field.kind, options: field.options,
+                                label: presentation.copy.fieldLabels[field.name] ?? AppOnboardingCopy.readableName(field.name),
+                                legacy: true)
+                }
+            }
+        case let .providerIntake(form):
+            intake {
+                ForEach(form.fields) { field in
+                    intakeField(name: field.name, kind: field.kind, options: field.options,
+                                label: field.label, legacy: false)
+                }
+            }
         case .failed:
             Text(verbatim: presentation.copy.failure)
                 .foregroundStyle(design.color("danger", scheme: scheme))
@@ -127,46 +141,14 @@ struct AppOnboardingSheet: View {
         }
     }
 
-    @ViewBuilder private func intake(_ fields: [AppIntakeStatus.FieldSpec]) -> some View {
+    private func intake(@ViewBuilder fields: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: kit.space(.s4)) {
             Text(copy("desktop.dm.intake.title", [.text(presentation.app.name)]))
                 .font(.headline)
             Text(copy("desktop.dm.intake.description"))
                 .font(.subheadline)
                 .foregroundStyle(design.color("soft", scheme: scheme))
-            ForEach(fields) { field in
-                VStack(alignment: .leading, spacing: kit.space(.s2)) {
-                    let label = presentation.copy.fieldLabels[field.name]
-                        ?? AppOnboardingCopy.readableName(field.name)
-                    Text(verbatim: label).font(.subheadline.weight(.medium))
-                    if field.kind == .select, let options = field.options {
-                        Picker(label, selection: valueBinding(field.name)) {
-                            Text(copy("desktop.dm.intake.choose")).tag("")
-                            ForEach(options, id: \.value) { option in
-                                Text(verbatim: presentation.copy.genderLabels[option.value]
-                                     ?? option.label).tag(option.value)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                    } else {
-                        TextField(label, text: valueBinding(field.name))
-                            .textFieldStyle(.roundedBorder)
-                            .keyboardType(field.kind == .date || field.kind == .time
-                                          ? .numbersAndPunctuation : .default)
-                    }
-                    if field.name == "birth_time", let helper = presentation.copy.birthTimeHelper {
-                        Text(verbatim: helper)
-                            .font(.caption)
-                            .foregroundStyle(design.color("soft", scheme: scheme))
-                    }
-                    if presentation.fieldErrors.contains(field.name) {
-                        Text(copy("desktop.dm.intake.required"))
-                            .font(.caption)
-                            .foregroundStyle(design.color("danger", scheme: scheme))
-                            .accessibilityIdentifier("app.onboarding.field-error.\(field.name)")
-                    }
-                }
-            }
+            fields()
             if presentation.formFailed {
                 Text(copy("desktop.dm.intake.submitFailed"))
                     .font(.footnote)
@@ -177,6 +159,41 @@ struct AppOnboardingSheet: View {
                     .buttonStyle(AppAccentButtonStyle(app: presentation.app, atum: atum,
                                                       scheme: scheme, size: .large))
                     .accessibilityIdentifier("app.onboarding.intake.submit")
+            }
+        }
+    }
+
+    private func intakeField(name: String, kind: AppIntakeStatus.FieldSpec.Kind,
+                             options: [AppIntakeStatus.FieldSpec.Option]?, label: String,
+                             legacy: Bool) -> some View {
+        VStack(alignment: .leading, spacing: kit.space(.s2)) {
+            Text(verbatim: label).font(.subheadline.weight(.medium))
+            if kind == .select, let options {
+                Picker(label, selection: valueBinding(name)) {
+                    Text(copy("desktop.dm.intake.choose")).tag("")
+                    ForEach(options, id: \.value) { option in
+                        Text(verbatim: (legacy ? presentation.copy.genderLabels[option.value] : nil)
+                             ?? option.label).tag(option.value)
+                    }
+                }
+                .pickerStyle(.menu)
+            } else {
+                let format = kind == .date ? "YYYY-MM-DD" : kind == .time ? "HH:mm" : nil
+                TextField(label, text: valueBinding(name), prompt: legacy ? nil : format.map(Text.init(verbatim:)))
+                    .textFieldStyle(.roundedBorder)
+                    .keyboardType(kind == .date || kind == .time ? .numbersAndPunctuation : .default)
+            }
+            if legacy, name == "birth_time", let helper = presentation.copy.birthTimeHelper {
+                Text(verbatim: helper)
+                    .font(.caption)
+                    .foregroundStyle(design.color("soft", scheme: scheme))
+            }
+            if presentation.fieldErrors.contains(name) {
+                let blank = (presentation.values[name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Text(copy(legacy || blank ? "desktop.dm.intake.required" : "desktop.dm.intake.submitFailed"))
+                    .font(.caption)
+                    .foregroundStyle(design.color("danger", scheme: scheme))
+                    .accessibilityIdentifier("app.onboarding.field-error.\(name)")
             }
         }
     }

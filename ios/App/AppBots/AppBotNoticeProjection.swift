@@ -23,7 +23,7 @@ enum AppBotNoticeProjection {
             guard case .notice = row.item.kind,
                   let raw = row.item.appBotMeta,
                   let app = input.catalog.appsByBotUserID[row.item.sender],
-                  app.transportMode == .legacyTurn else { continue }
+                  app.transportMode == .legacyTurn || app.hasProviderDirectIntake else { continue }
             let authorization = AppBotMessage.Authorization(
                 expectedCatalogAppID: app.appID,
                 expectedCatalogAppSlug: app.slug,
@@ -32,6 +32,10 @@ enum AppBotNoticeProjection {
                 roomIsEncrypted: input.roomIsEncrypted != false
             )
             guard let message = AppBotMessage.parse(latestJSON: raw, authorization: authorization) else { continue }
+            if app.transportMode == .botAPI {
+                guard case .openSetup? = message.action,
+                      message.code == .needsIntake || message.code == .needsSetup else { continue }
+            }
             parsedByID[row.id] = (app, message)
         }
 
@@ -52,7 +56,9 @@ enum AppBotNoticeProjection {
             guard let app = notices.first.flatMap({ parsedByID[$0.id]?.app }) else { continue }
             let context = AppBotNoticeButtons.Context(
                 currentRoomID: input.roomID,
-                botIsSetUp: app.setupComplete,
+                // Link state alone cannot establish completion of a
+                // provider-owned form reported by an authenticated bot.
+                botIsSetUp: app.setupComplete && !app.hasProviderDirectIntake,
                 purchaseRouteID: app.purchaseRouteID,
                 botRoomIDByApp: input.catalog.roomIDBySlug
             )
