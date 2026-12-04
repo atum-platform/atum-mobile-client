@@ -70,13 +70,14 @@ actor MatrixNotificationFetcher {
             try Task.checkCancellation()
             let roomType = await Self.roomType(client: client, notifications: notifications, roomID: roomID)
             // Shell revocation runs ahead of the Matrix ban: a Team Space room's name and
-            // text need current authority the app wrote, else the alert stays generic.
-            guard TeamSpacePushAuthority.allowsRichContent(
+            // text need current authority the app wrote, else the alert stays generic
+            // (and an already-decoded cold invite stays passive/silent generic).
+            let allowsRichContent = TeamSpacePushAuthority.allowsRichContent(
                 roomID: roomID, claimsTeamSpaceType: TeamNotificationPolicy.applies(toRoomType: roomType),
                 directory: (try? NotificationSharedStore())?.readDirectory(), ownUserID: session.userId, now: .now
-            ) else { throw NotificationFallbackReason.teamSpaceUnverified }
+            )
             let result: RichPushPresentation.Result
-            if await Self.suppressesTeamNotification(
+            if allowsRichContent, await Self.suppressesTeamNotification(
                 status, client: client, notifications: notifications, roomType: roomType,
                 roomID: roomID, eventID: eventID, ownUserID: session.userId
             ) {
@@ -91,7 +92,7 @@ actor MatrixNotificationFetcher {
                         accountDataJSON: try? await client.accountData(eventType: Self.ignoredUserListType))
                     : []
                 result = try Self.presentation(status, eventID: eventID, ownUserID: session.userId, copy: copy,
-                                               ignoredUserIDs: ignored)
+                                               ignoredUserIDs: ignored, allowsRichContent: allowsRichContent)
             }
             // The big image is best effort: any failure here keeps the rich text.
             // A cold invitation never downloads the inviter's (untrusted) avatar:
@@ -201,7 +202,20 @@ actor MatrixNotificationFetcher {
 
     static func presentation(_ status: NotificationStatus, eventID: String, ownUserID: String,
                              copy: RichPushPresentation.Copy,
-                             ignoredUserIDs: Set<String> = []) throws -> RichPushPresentation.Result {
+                             ignoredUserIDs: Set<String> = [],
+                             allowsRichContent: Bool = true) throws -> RichPushPresentation.Result {
+        if !allowsRichContent {
+            if case let .event(item) = status, case let .invite(sender) = item.event {
+                return RichPushPresentation.map(
+                    RichPushItem(senderID: sender, senderName: item.senderInfo.displayName,
+                                 roomName: item.roomInfo.displayName, isDirect: item.roomInfo.isDirect,
+                                 kind: .invite),
+                    ownUserID: ownUserID, copy: copy, ignoredUserIDs: ignoredUserIDs,
+                    allowsRichContent: false
+                )
+            }
+            throw NotificationFallbackReason.teamSpaceUnverified
+        }
         switch status {
         case .eventFilteredOut, .eventRedacted: return .suppress
         case .eventNotFound: throw NotificationFallbackReason.eventNotFound

@@ -32,13 +32,13 @@ final class HomeInvitePreviewModel: Identifiable {
     @ObservationIgnored var onActionFailed: () -> Void = {}
     @ObservationIgnored private var loadedOnce = false
 
-    nonisolated let id: String
-    var roomID: String { id }
+    nonisolated let id = UUID()
+    nonisolated let roomID: String
 
     init(row: HomeRow, actions: HomeInvitePreviewActions) {
         self.row = row
         self.actions = actions
-        id = row.roomID
+        roomID = row.roomID
     }
 
     var isActing: Bool {

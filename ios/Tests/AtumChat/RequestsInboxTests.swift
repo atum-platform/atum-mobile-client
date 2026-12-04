@@ -152,14 +152,28 @@ final class RequestsInboxTests: XCTestCase {
             )
         }
 
-        // Missing or invalid ownerUserID must fail closed for pattern matching.
-        for badOwner in [nil, "", "@me:", "me"] as [String?] {
+        // Missing or invalid ownerUserID must fail closed for both pattern matching
+        // and the exact-ID allowlist (`knownAssistantUserIDs`).
+        let allowlist: Set<String> = [
+            "@custom:other.example",
+            "@agent-0123456789abcdef0123:atumplatform.com",
+        ]
+        for badOwner in [nil, "", "@me:", "me", "@:atumplatform.com", "@me: "] as [String?] {
             XCTAssertEqual(
                 InviterAttribution.classify(inviterID: "@agent-0123456789abcdef0123:atumplatform.com",
                                             ownerUserID: badOwner),
                 .person,
                 "missing/invalid owner must fail closed: \(badOwner ?? "nil")"
             )
+            for candidate in allowlist {
+                XCTAssertEqual(
+                    InviterAttribution.classify(inviterID: candidate,
+                                                ownerUserID: badOwner,
+                                                knownAssistantUserIDs: allowlist),
+                    .person,
+                    "allowlist must not bypass ownerUserID validation for \(candidate) / \(badOwner ?? "nil")"
+                )
+            }
         }
     }
 

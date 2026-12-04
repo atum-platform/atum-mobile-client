@@ -12,18 +12,20 @@ public enum InviterAttribution: Equatable, Sendable {
     case person
     case assistant
 
+    /// Both `inviterID` and `ownerUserID` must be valid non-empty Matrix IDs
+    /// with a server; missing or malformed IDs always fail closed to `.person`.
     /// `knownAssistantUserIDs` are exact IDs the app already knows to be
     /// assistants or bots (its own, a company's, the catalog's) and are the
     /// only IDs that may bypass homeserver matching. Any other ID must share
     /// the owner's non-empty homeserver and match Atum's opaque allocated
     /// assistant/app localpart format (`@agent-<16+ hex>:server`,
-    /// `@app-<16+ hex>:server`); missing owner/server fails closed to `.person`.
+    /// `@app-<16+ hex>:server`).
     public static func classify(inviterID: String?, ownerUserID: String?,
                                 knownAssistantUserIDs: Set<String> = []) -> Self {
-        guard let inviter = parseMatrixID(inviterID) else { return .person }
+        guard let inviter = parseMatrixID(inviterID),
+              let owner = parseMatrixID(ownerUserID) else { return .person }
         if let inviterID, knownAssistantUserIDs.contains(inviterID) { return .assistant }
-        guard let owner = parseMatrixID(ownerUserID),
-              inviter.server.lowercased() == owner.server.lowercased() else { return .person }
+        guard inviter.server.lowercased() == owner.server.lowercased() else { return .person }
         let isOpaqueAssistant = inviter.localpart.range(
             of: #"^(agent|app)-[0-9a-f]{16,}$"#, options: .regularExpression
         ) != nil
@@ -31,7 +33,8 @@ public enum InviterAttribution: Equatable, Sendable {
     }
 
     private static func parseMatrixID(_ raw: String?) -> (localpart: String, server: String)? {
-        guard let raw, raw.hasPrefix("@"), let colon = raw.firstIndex(of: ":") else { return nil }
+        guard let raw, raw.hasPrefix("@"), !raw.contains(where: \.isWhitespace),
+              let colon = raw.firstIndex(of: ":") else { return nil }
         let localpart = raw[raw.index(after: raw.startIndex)..<colon]
         let server = raw[raw.index(after: colon)...]
         guard !localpart.isEmpty, !server.isEmpty else { return nil }

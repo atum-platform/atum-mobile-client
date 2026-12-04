@@ -42,11 +42,43 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         )
     }
 
-    private func waitUntil(timeout: Duration = .seconds(1), _ condition: @MainActor () -> Bool) async {
+    /// Single-shot async gate that cannot hang a test if resolved before the
+    /// waiter arrives or if a timeout aborts the test early.
+    @MainActor
+    private final class Gate<Value: Sendable> {
+        private var continuation: CheckedContinuation<Value, Never>?
+        private var pendingResult: Value?
+        private(set) var isWaiting = false
+
+        func wait() async -> Value {
+            if let value = pendingResult {
+                pendingResult = nil
+                return value
+            }
+            isWaiting = true
+            return await withCheckedContinuation { continuation in
+                self.continuation = continuation
+            }
+        }
+
+        func release(_ value: Value) {
+            if let continuation {
+                self.continuation = nil
+                isWaiting = false
+                continuation.resume(returning: value)
+            } else {
+                pendingResult = value
+            }
+        }
+    }
+
+    @discardableResult
+    private func waitUntil(timeout: Duration = .seconds(1), _ condition: @MainActor () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while !condition(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }
+        return condition()
     }
 
     // MARK: Invite preview lifecycle
@@ -66,28 +98,86 @@ final class HomeRequestsInboxStateTests: XCTestCase {
     func testAcceptRunsOnceWhileInFlightAndDismissesOnSuccess() async {
         let calls = Calls()
         var dismissed = 0
-        var releaseJoin: CheckedContinuation<Bool, Never>?
+        let joinGate = Gate<Bool>()
         var previewActions = actions(calls)
         previewActions.accept = { roomID in
             calls.accepts.append(roomID)
-            return await withCheckedContinuation { releaseJoin = $0 }
+            return await joinGate.wait()
         }
         let model = HomeInvitePreviewModel(row: row(), actions: previewActions)
         model.onDismiss = { dismissed += 1 }
         await model.loadIfNeeded()
 
         let first = Task { await model.accept() }
-        await waitUntil { model.phase == .acting(.accept) && releaseJoin != nil }
+        defer { joinGate.release(false) }
+        let reached = await waitUntil { model.phase == .acting(.accept) && joinGate.isWaiting }
+        guard reached else {
+            joinGate.release(false)
+            await first.value
+            return XCTFail("timed out waiting for in-flight accept")
+        }
         XCTAssertTrue(model.isActing)
         await model.accept()
         await model.decline()
         XCTAssertEqual(calls.accepts, ["!r"], "second tap while acting must be ignored")
         XCTAssertTrue(calls.declines.isEmpty)
 
-        releaseJoin?.resume(returning: true)
+        joinGate.release(true)
         await first.value
         XCTAssertEqual(model.phase, .finished)
         XCTAssertEqual(dismissed, 1)
+    }
+
+    func testLateDeclineCompletionForPreviewADoesNotDismissPreviewB() async {
+        let calls = Calls()
+        let declineGate = Gate<Bool>()
+        var actionsA = actions(calls)
+        actionsA.decline = { roomID in
+            calls.declines.append(roomID)
+            return await declineGate.wait()
+        }
+
+        var presented: HomeInvitePreviewModel?
+        let previewA = HomeInvitePreviewModel(row: row("!a", name: "Alice"), actions: actionsA)
+        previewA.onDismiss = { [weak previewA] in
+            guard let previewA else { return }
+            HomeScreen.dismissInvitePreview(previewA, from: &presented)
+        }
+        presented = previewA
+        await previewA.loadIfNeeded()
+
+        let declineA = Task { await previewA.decline() }
+        defer { declineGate.release(false) }
+        let reached = await waitUntil { previewA.phase == .acting(.decline) && declineGate.isWaiting }
+        guard reached else {
+            declineGate.release(false)
+            await declineA.value
+            return XCTFail("timed out waiting for in-flight decline")
+        }
+
+        // Navigation dismisses preview A and Home opens preview B while Decline A is still in flight.
+        presented = nil
+        let previewB = HomeInvitePreviewModel(row: row("!b", name: "Bao"), actions: actions(calls))
+        previewB.onDismiss = { [weak previewB] in
+            guard let previewB else { return }
+            HomeScreen.dismissInvitePreview(previewB, from: &presented)
+        }
+        presented = previewB
+
+        declineGate.release(true)
+        await declineA.value
+        XCTAssertEqual(previewA.phase, .finished)
+        XCTAssertTrue(presented === previewB, "late Decline completion for preview A must not dismiss preview B")
+
+        // Even a freshly reopened preview for the same room ID (!a) has a distinct preview instance ID.
+        let reopenedA = HomeInvitePreviewModel(row: row("!a", name: "Alice"), actions: actions(calls))
+        presented = reopenedA
+        HomeScreen.dismissInvitePreview(previewA, from: &presented)
+        XCTAssertTrue(presented === reopenedA, "stale preview instance must not dismiss a reopened preview for the same room")
+
+        // The currently presented preview still dismisses cleanly.
+        HomeScreen.dismissInvitePreview(reopenedA, from: &presented)
+        XCTAssertNil(presented)
     }
 
     func testDeclineAndBlockPassesInviterAndUpdatesBlockedEvenOnPartialFailure() async {
@@ -238,13 +328,19 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         var ignoredCalled = false
         var declinedCalled = false
 
-        // Protected account rejected before touching Matrix.
+        // Protected account rejected by guarded setIgnored before touching Matrix.
         let protectedResult = await model.performDeclineInvitation(
             roomID: "!r", blocking: "@founder:atum.test",
-            isCurrentSession: { true }, isJoined: { false }, isActiveInvite: { true },
-            canBlock: { _ in false },
-            actualInviter: { "@founder:atum.test" },
-            setIgnored: { _ in ignoredCalled = true; return true },
+            isCurrentSession: { true },
+            inviteState: { .invited(inviterID: "@founder:atum.test") },
+            setIgnored: { userID in
+                await model.performSetIgnored(
+                    userID: userID, ignored: true,
+                    isCurrentSession: { true },
+                    canBlock: { _ in false },
+                    write: { _, _ in ignoredCalled = true; return true }
+                )
+            },
             declineInvite: { declinedCalled = true; return true }
         )
         XCTAssertFalse(protectedResult)
@@ -254,9 +350,8 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         // Mismatched inviter rejected before calling setIgnored.
         let mismatchResult = await model.performDeclineInvitation(
             roomID: "!r", blocking: "@victim:atum.test",
-            isCurrentSession: { true }, isJoined: { false }, isActiveInvite: { true },
-            canBlock: { _ in true },
-            actualInviter: { "@real-inviter:atum.test" },
+            isCurrentSession: { true },
+            inviteState: { .invited(inviterID: "@real-inviter:atum.test") },
             setIgnored: { _ in ignoredCalled = true; return true },
             declineInvite: { declinedCalled = true; return true }
         )
@@ -265,16 +360,79 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         XCTAssertFalse(declinedCalled)
     }
 
+    func testProtectedRosterClearingOrUpdatingAcrossAwaitBlocksIgnoreWrite() async {
+        let model = LiveAppModel()
+        var officialAccounts: Set<String>? = ["@founder:atum.test"]
+        var writeCalls = 0
+        var declineCalls = 0
+
+        // Case 1: protected roster clears to nil during the await before setIgnored.
+        let clearedResult = await model.performDeclineInvitation(
+            roomID: "!r1", blocking: "@stranger:evil.org",
+            isCurrentSession: { true },
+            inviteState: {
+                await Task.yield()
+                officialAccounts = nil
+                return .invited(inviterID: "@stranger:evil.org")
+            },
+            setIgnored: { userID in
+                await model.performSetIgnored(
+                    userID: userID, ignored: true,
+                    isCurrentSession: { true },
+                    canBlock: {
+                        InvitePreview.canBlock(
+                            userID: $0, ownUserID: self.owner,
+                            ownAssistantUserIDs: [], catalogBotUserIDs: [],
+                            officialAccountUserIDs: officialAccounts
+                        )
+                    },
+                    write: { _, _ in writeCalls += 1; return true }
+                )
+            },
+            declineInvite: { declineCalls += 1; return true }
+        )
+        XCTAssertFalse(clearedResult, "roster clearing across await must fail closed before ignore write")
+        XCTAssertEqual(writeCalls, 0)
+        XCTAssertEqual(declineCalls, 0)
+
+        // Case 2: protected roster updates during the await to mark the inviter as official/protected.
+        officialAccounts = ["@founder:atum.test"]
+        let updatedResult = await model.performDeclineInvitation(
+            roomID: "!r2", blocking: "@support:atum.test",
+            isCurrentSession: { true },
+            inviteState: {
+                await Task.yield()
+                officialAccounts?.insert("@support:atum.test")
+                return .invited(inviterID: "@support:atum.test")
+            },
+            setIgnored: { userID in
+                await model.performSetIgnored(
+                    userID: userID, ignored: true,
+                    isCurrentSession: { true },
+                    canBlock: {
+                        InvitePreview.canBlock(
+                            userID: $0, ownUserID: self.owner,
+                            ownAssistantUserIDs: [], catalogBotUserIDs: [],
+                            officialAccountUserIDs: officialAccounts
+                        )
+                    },
+                    write: { _, _ in writeCalls += 1; return true }
+                )
+            },
+            declineInvite: { declineCalls += 1; return true }
+        )
+        XCTAssertFalse(updatedResult, "roster updating across await must block protected inviter before ignore write")
+        XCTAssertEqual(writeCalls, 0)
+        XCTAssertEqual(declineCalls, 0)
+    }
+
     func testSessionReplacementDuringDeclineReturnsFalseInsteadOfMaskingSuccess() async {
         let model = LiveAppModel()
         var sessionIsCurrent = true
         let result = await model.performDeclineInvitation(
             roomID: "!r",
             isCurrentSession: { sessionIsCurrent },
-            isJoined: { false },
-            isActiveInvite: { true },
-            canBlock: { _ in true },
-            actualInviter: { "@spam:evil.org" },
+            inviteState: { .invited(inviterID: "@spam:evil.org") },
             setIgnored: { _ in true },
             declineInvite: {
                 sessionIsCurrent = false
@@ -284,11 +442,13 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         XCTAssertFalse(result, "session replacement during declineInvite must never return true")
     }
 
-    func testPartialFailureRetrySucceedsIdempotentlyAfterSyncRemovesInviteAndRefusesJoinedRoom() async {
+    func testPartialFailureRetrySucceedsWhenSDKIsLeftEvenWhileHomeListsInviteAndRefusesJoined() async {
         let model = LiveAppModel()
-        var activeInvite = true
-        var joinedRoom = false
+        let homeStillListsInvite = true
+        var sdkState: LiveMatrixSession.InviteDeclineState = .invited(inviterID: "@spam:evil.org")
         var leaveSucceeds = false
+        var ignoreWrites = 0
+        var declineCalls = 0
         var blockedNotified: [String] = []
 
         // Attempt 1: setIgnored succeeds, declineInvite fails.
@@ -296,45 +456,67 @@ final class HomeRequestsInboxStateTests: XCTestCase {
             roomID: "!r", blocking: "@spam:evil.org",
             onBlocked: { blockedNotified.append($0) },
             isCurrentSession: { true },
-            isJoined: { joinedRoom },
-            isActiveInvite: { activeInvite },
-            canBlock: { _ in true },
-            actualInviter: { "@spam:evil.org" },
-            setIgnored: { _ in true },
-            declineInvite: { leaveSucceeds }
+            inviteState: { sdkState },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return leaveSucceeds }
         )
         XCTAssertFalse(first)
+        XCTAssertEqual(ignoreWrites, 1)
+        XCTAssertEqual(declineCalls, 1)
         XCTAssertEqual(blockedNotified, ["@spam:evil.org"])
 
-        // Sync already removed the invite row, and room was not joined.
-        activeInvite = false
+        // SDK already reports .left/absent while Home's lagging roster still lists the invite.
+        XCTAssertTrue(homeStillListsInvite)
+        sdkState = .leftOrAbsent
         leaveSucceeds = true
         let retry = await model.performDeclineInvitation(
             roomID: "!r", blocking: "@spam:evil.org",
             onBlocked: { blockedNotified.append($0) },
             isCurrentSession: { true },
-            isJoined: { joinedRoom },
-            isActiveInvite: { activeInvite },
-            canBlock: { _ in true },
-            actualInviter: { nil },
-            setIgnored: { _ in true },
-            declineInvite: { leaveSucceeds }
+            inviteState: { sdkState },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return leaveSucceeds }
         )
-        XCTAssertTrue(retry, "retry must succeed idempotently when sync already removed the invite")
+        XCTAssertTrue(retry, "retry must complete cleanly when SDK reports .left even while Home still lists invite")
+        XCTAssertEqual(ignoreWrites, 1, "idempotent .left retry must not issue a new ignore write without fresh inviter match")
 
-        // Never decline a room that became joined in the meantime.
-        joinedRoom = true
-        let joinedRetry = await model.performDeclineInvitation(
-            roomID: "!joined",
+        // A fresh Decline & Block (no prior pending retry) on a .left/absent room must refuse and never write ignore.
+        let freshLeft = await model.performDeclineInvitation(
+            roomID: "!never-retried", blocking: "@spam:evil.org",
             isCurrentSession: { true },
-            isJoined: { joinedRoom },
-            isActiveInvite: { false },
-            canBlock: { _ in true },
-            actualInviter: { nil },
-            setIgnored: { _ in true },
-            declineInvite: { true }
+            inviteState: { .leftOrAbsent },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return true }
         )
-        XCTAssertFalse(joinedRetry)
+        XCTAssertFalse(freshLeft, "fresh Decline & Block must require a fresh .invited inviter match")
+        XCTAssertEqual(ignoreWrites, 1)
+
+        // Lagged Home roster when SDK membership is .joined: must refuse both ignore write and leave,
+        // even when a prior pending retry existed for the room.
+        var joinedIgnoreWrites = 0
+        var joinedDeclineCalls = 0
+        let firstBeforeJoin = await model.performDeclineInvitation(
+            roomID: "!joined-lag", blocking: "@spam:evil.org",
+            isCurrentSession: { true },
+            inviteState: { .invited(inviterID: "@spam:evil.org") },
+            setIgnored: { _ in joinedIgnoreWrites += 1; return true },
+            declineInvite: { joinedDeclineCalls += 1; return false }
+        )
+        XCTAssertFalse(firstBeforeJoin)
+        XCTAssertEqual(joinedIgnoreWrites, 1)
+        XCTAssertEqual(joinedDeclineCalls, 1)
+
+        XCTAssertTrue(homeStillListsInvite, "Home roster lags and still lists !joined-lag as an invite")
+        let joinedRetry = await model.performDeclineInvitation(
+            roomID: "!joined-lag", blocking: "@spam:evil.org",
+            isCurrentSession: { true },
+            inviteState: { .joined },
+            setIgnored: { _ in joinedIgnoreWrites += 1; return true },
+            declineInvite: { joinedDeclineCalls += 1; return true }
+        )
+        XCTAssertFalse(joinedRetry, "must refuse Decline & Block when SDK reports .joined even if Home lags")
+        XCTAssertEqual(joinedIgnoreWrites, 1, "must never write ignore once SDK reports .joined")
+        XCTAssertEqual(joinedDeclineCalls, 1, "must never leave once SDK reports .joined")
     }
 
     // MARK: Requests inbox projection + attribution

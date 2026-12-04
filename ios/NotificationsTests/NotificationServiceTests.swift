@@ -136,6 +136,47 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(passiveFallback.badge, generic.badge)
     }
 
+    func testTeamSpaceAuthorityDenialOnDecodedInviteReturnsPassiveGenericWithNoSound() throws {
+        let generic = NotificationService.genericContent(userInfo: payload, bundle: .init(for: Self.self))
+        XCTAssertNotNil(generic.sound)
+        let copy = NotificationService.copy(bundle: .init(for: Self.self))
+        let allowsRich = TeamSpacePushAuthority.allowsRichContent(
+            roomID: "!room:example.test",
+            claimsTeamSpaceType: true,
+            directory: nil,
+            ownUserID: "me",
+            now: .now
+        )
+        XCTAssertFalse(allowsRich)
+
+        let inviteStatus = NotificationStatus.event(item: inviteItem(direct: false, roomName: "Secret Team"))
+        let inviteResult = try MatrixNotificationFetcher.presentation(
+            inviteStatus, eventID: "$event", ownUserID: "me", copy: copy, allowsRichContent: allowsRich
+        )
+        XCTAssertEqual(inviteResult, .passiveGeneric)
+
+        let inviteContent = NotificationService.content(inviteResult, generic: generic)
+        XCTAssertEqual(inviteContent.interruptionLevel, .passive)
+        XCTAssertNil(inviteContent.sound, "Team Space denial on decoded invite must not fall back to loud sound")
+        XCTAssertEqual(inviteContent.title, "")
+        XCTAssertEqual(inviteContent.body, generic.body)
+        XCTAssertEqual(inviteContent.badge, generic.badge)
+
+        let event = FakeTimelineEvent(.messageLike(content: .roomMessage(
+            messageType: .text(content: .init(body: "Secret", formatted: nil)), inReplyToEventId: nil)))
+        let timelineStatus = NotificationStatus.event(item: NotificationItem(
+            event: .timeline(event: event), rawEvent: "",
+            senderInfo: .init(displayName: "Mai", avatarUrl: nil, isNameAmbiguous: false),
+            roomInfo: inviteItem(direct: false).roomInfo,
+            isNoisy: true, hasMention: false, threadId: nil, actions: nil
+        ))
+        XCTAssertThrowsError(try MatrixNotificationFetcher.presentation(
+            timelineStatus, eventID: "$event", ownUserID: "me", copy: copy, allowsRichContent: allowsRich
+        )) {
+            XCTAssertEqual($0 as? NotificationFallbackReason, .teamSpaceUnverified)
+        }
+    }
+
     func testInviteNotificationIsPassiveAndSilent() throws {
         let generic = NotificationService.genericContent(userInfo: payload, bundle: .init(for: Self.self))
         XCTAssertNotNil(generic.sound, "the generic fallback keeps its sound")

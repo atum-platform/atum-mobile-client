@@ -806,19 +806,38 @@ final class LiveMatrixSession {
         }
     }
 
-    /// Reads the room's actual inviter ID from SDK room info or the listed
-    /// invite row, for defense-in-depth verification before blocking.
-    func inviteInviterID(roomID: String) async -> String? {
+    /// Authoritative SDK invite state for decline / Decline & Block, read
+    /// directly from the SDK room rather than Home's projected roster.
+    enum InviteDeclineState: Equatable, Sendable {
+        case invited(inviterID: String?)
+        case leftOrAbsent
+        case joined
+        case unavailable
+    }
+
+    /// Reads the room's current SDK membership and (when still `.invited`) its
+    /// inviter ID, for defense-in-depth verification before blocking or leaving.
+    func inviteDeclineState(roomID: String) async -> InviteDeclineState {
         do {
             try runtime.requireCurrent()
-            let listed = invites.first { $0.roomID == roomID }?.inviterID
-            guard let room = try runtime.client.getRoom(roomId: roomID) else { return listed }
+            guard let room = try runtime.client.getRoom(roomId: roomID) else {
+                return .leftOrAbsent
+            }
             let info = try await room.roomInfo()
             try runtime.requireCurrent()
-            guard info.membership == .invited else { return nil }
-            return info.inviter?.userId ?? listed
+            switch info.membership {
+            case .invited:
+                let listed = invites.first { $0.roomID == roomID }?.inviterID
+                return .invited(inviterID: info.inviter?.userId ?? listed)
+            case .left:
+                return .leftOrAbsent
+            case .joined:
+                return .joined
+            default:
+                return .unavailable
+            }
         } catch {
-            return nil
+            return .unavailable
         }
     }
 

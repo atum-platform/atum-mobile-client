@@ -88,6 +88,37 @@ final class RichPushPresentationTests: XCTestCase {
         )
     }
 
+    func testTeamSpaceAuthorityDenialOnDecodedInviteReturnsPassiveGeneric() {
+        let allowsRich = TeamSpacePushAuthority.allowsRichContent(
+            roomID: "!team:example.test",
+            claimsTeamSpaceType: true,
+            directory: nil,
+            ownUserID: "@me:example.test",
+            now: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        XCTAssertFalse(allowsRich)
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.invite, direct: false), ownUserID: "@me:example.test",
+                                     copy: copy, allowsRichContent: allowsRich),
+            .passiveGeneric,
+            "decoded invite denied rich content must stay passiveGeneric instead of loud generic"
+        )
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.invite, direct: false, sender: "@spam:example.test"),
+                                     ownUserID: "@me:example.test", copy: copy,
+                                     ignoredUserIDs: ["@spam:example.test"],
+                                     allowsRichContent: allowsRich),
+            .suppress,
+            "blocked inviter stays suppressed even when rich content is denied"
+        )
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.text("Hello"), direct: false), ownUserID: "@me:example.test",
+                                     copy: copy, allowsRichContent: allowsRich),
+            .generic,
+            "accepted room messages denied rich content keep normal generic fallback"
+        )
+    }
+
     func testAcceptedChatMessagesStayActiveAndLoud() throws {
         for kind in [RichPushItem.Kind.text("Hello"), .notice("Hi"), .emote("waves"), .image, .video,
                      .audio, .file, .sticker, .location] {

@@ -2224,10 +2224,12 @@ final class LiveAppModel {
     }
 
     /// Declines an invitation (Matrix leave) and reports the outcome, for the
-    /// invite preview, which shows its own failure. With `blocking`, the
-    /// inviter is verified against the room and protected-account guard, then
-    /// added to `m.ignored_user_list` first: blocking is idempotent, so a retry
-    /// after a failed leave succeeds even if sync already removed the invite.
+    /// invite preview, which shows its own failure. With `blocking`, SDK
+    /// membership (`.invited`, never `.joined`) and the room's inviter are
+    /// verified first, then the inviter is added via guarded `setIgnored`
+    /// before leaving: blocking is idempotent, so a retry after a failed leave
+    /// succeeds when the SDK already reports `.left` or absent, even if Home's
+    /// roster still lags.
     @discardableResult
     func declineInvitationAndWait(_ roomID: String, blocking inviterID: String? = nil,
                                   reportsFailure: Bool = false,
@@ -2242,14 +2244,15 @@ final class LiveAppModel {
                 guard let self, let liveMatrix else { return false }
                 return self.liveMatrix === liveMatrix
             },
-            isJoined: { [weak liveMatrix] in liveMatrix?.rooms.contains(where: { $0.roomID == roomID }) ?? false },
-            isActiveInvite: { [weak self] in
-                self?.productRooms().contains(where: { $0.id == roomID && $0.isInvitation }) ?? false
+            inviteState: { [weak liveMatrix] in
+                await liveMatrix?.inviteDeclineState(roomID: roomID) ?? .unavailable
             },
-            canBlock: { [weak self] in self?.canBlockUser($0) ?? false },
-            actualInviter: { [weak liveMatrix] in await liveMatrix?.inviteInviterID(roomID: roomID) },
-            setIgnored: { [weak liveMatrix] in await liveMatrix?.setIgnored(userID: $0, ignored: true) ?? false },
-            declineInvite: { [weak liveMatrix] in await liveMatrix?.declineInvite(roomID: roomID) ?? false }
+            setIgnored: { [weak self] in
+                await self?.setIgnored(userID: $0, ignored: true) ?? false
+            },
+            declineInvite: { [weak liveMatrix] in
+                await liveMatrix?.declineInvite(roomID: roomID) ?? false
+            }
         )
     }
 
@@ -2259,31 +2262,39 @@ final class LiveAppModel {
         reportsFailure: Bool = false,
         onBlocked: (@MainActor (String) -> Void)? = nil,
         isCurrentSession: @MainActor () -> Bool,
-        isJoined: @MainActor () -> Bool,
-        isActiveInvite: @MainActor () -> Bool,
-        canBlock: @MainActor (String) -> Bool,
-        actualInviter: @MainActor () async -> String?,
+        inviteState: @MainActor () async -> LiveMatrixSession.InviteDeclineState,
         setIgnored: @MainActor (String) async -> Bool,
         declineInvite: @MainActor () async -> Bool
     ) async -> Bool {
-        guard isCurrentSession(), !isJoined() else { return false }
-        let active = isActiveInvite()
-        let prior = inviteDeclineRetryInviters[roomID]
-        guard active || prior != nil else { return false }
+        guard isCurrentSession() else { return false }
+        let state = await inviteState()
+        guard isCurrentSession() else { return false }
 
-        if let inviterID {
-            guard canBlock(inviterID) else { return false }
-            if active {
-                let resolved = await actualInviter()
-                guard isCurrentSession(), resolved == inviterID else { return false }
-            } else {
-                guard prior == .some(inviterID) else { return false }
+        let prior = inviteDeclineRetryInviters[roomID]
+        switch state {
+        case .joined:
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+            return false
+        case .unavailable:
+            if reportsFailure { recordRoomActionFailure(roomID) }
+            return false
+        case .leftOrAbsent:
+            guard let prior else { return false }
+            if let inviterID {
+                guard prior == inviterID else { return false }
             }
-            guard await setIgnored(inviterID), isCurrentSession() else { return false }
-            inviteDeclineRetryInviters[roomID] = inviterID
-            onBlocked?(inviterID)
-        } else if prior == nil {
-            inviteDeclineRetryInviters.updateValue(nil, forKey: roomID)
+            suppressedInvitationIDs.insert(roomID)
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+            return true
+        case let .invited(resolvedInviterID):
+            if let inviterID {
+                guard resolvedInviterID == inviterID else { return false }
+                guard await setIgnored(inviterID), isCurrentSession() else { return false }
+                inviteDeclineRetryInviters[roomID] = inviterID
+                onBlocked?(inviterID)
+            } else if prior == nil {
+                inviteDeclineRetryInviters.updateValue(nil, forKey: roomID)
+            }
         }
 
         suppressedInvitationIDs.insert(roomID)
@@ -2341,10 +2352,32 @@ final class LiveAppModel {
 
     /// Ignore or unignore a person (Matrix `m.ignored_user_list`).
     func setIgnored(userID: String, ignored: Bool) async -> Bool {
-        if ignored, !canBlockUser(userID) { return false }
         guard let liveMatrix else { return false }
-        let succeeded = await liveMatrix.setIgnored(userID: userID, ignored: ignored)
-        return succeeded && self.liveMatrix === liveMatrix
+        return await performSetIgnored(
+            userID: userID,
+            ignored: ignored,
+            isCurrentSession: { [weak self, weak liveMatrix] in
+                guard let self, let liveMatrix else { return false }
+                return self.liveMatrix === liveMatrix
+            },
+            canBlock: { [weak self] in self?.canBlockUser($0) ?? false },
+            write: { [weak liveMatrix] uid, flag in
+                await liveMatrix?.setIgnored(userID: uid, ignored: flag) ?? false
+            }
+        )
+    }
+
+    func performSetIgnored(
+        userID: String,
+        ignored: Bool,
+        isCurrentSession: @MainActor () -> Bool,
+        canBlock: @MainActor (String) -> Bool,
+        write: @MainActor (String, Bool) async -> Bool
+    ) async -> Bool {
+        guard isCurrentSession() else { return false }
+        if ignored, !canBlock(userID) { return false }
+        let succeeded = await write(userID, ignored)
+        return succeeded && isCurrentSession()
     }
 
     func ignoredPeople() async -> [IgnoredPerson]? {

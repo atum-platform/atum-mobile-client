@@ -650,7 +650,11 @@ struct HomeScreen: View {
         .atumSheet(item: $invitePreview) { model in
             HomeInvitePreviewSheet(design: design, model: model,
                                    loadMatrixThumbnail: actions.loadMatrixThumbnail,
-                                   close: { invitePreview = nil })
+                                   close: {
+                                       if Self.shouldDismissInvitePreview(model, current: invitePreview) {
+                                           invitePreview = nil
+                                       }
+                                   })
         }
         .atumSheet(isPresented: $founderDraftPresented) {
             if let draft = actions.founderDraft {
@@ -1166,14 +1170,36 @@ struct HomeScreen: View {
         }
     }
 
+    /// Whether `candidate` still matches the currently presented invite preview,
+    /// so a late action completion from a dismissed preview cannot dismiss a
+    /// newer preview sheet.
+    static func shouldDismissInvitePreview(_ candidate: HomeInvitePreviewModel,
+                                           current: HomeInvitePreviewModel?) -> Bool {
+        guard let active = current else { return false }
+        return active.id == candidate.id && active.roomID == candidate.roomID
+    }
+
+    static func dismissInvitePreview(_ candidate: HomeInvitePreviewModel,
+                                     from current: inout HomeInvitePreviewModel?) {
+        if shouldDismissInvitePreview(candidate, current: current) {
+            current = nil
+        }
+    }
+
     /// Opens the safe invite preview for a request row. Accept joins and
     /// opens the chat only from the preview's own button.
     private func openInvitePreview(_ row: HomeRow) {
         guard invitePreview == nil, let previewActions = actions.invitePreviewActions(for: row) else { return }
         let model = HomeInvitePreviewModel(row: row, actions: previewActions)
-        model.onDismiss = { invitePreview = nil }
+        model.onDismiss = { [weak model] in
+            guard let model, Self.shouldDismissInvitePreview(model, current: invitePreview) else { return }
+            invitePreview = nil
+        }
         model.onBlocked = { blockedUserIDs.insert($0) }
-        model.onActionFailed = { actionFailure &+= 1 }
+        model.onActionFailed = { [weak model] in
+            guard let model, Self.shouldDismissInvitePreview(model, current: invitePreview) else { return }
+            actionFailure &+= 1
+        }
         invitePreview = model
     }
 

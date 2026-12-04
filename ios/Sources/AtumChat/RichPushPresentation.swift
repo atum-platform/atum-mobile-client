@@ -70,12 +70,17 @@ public enum RichPushPresentation {
     /// `ignoredUserIDs` is the account's `m.ignored_user_list` as the local
     /// store holds it. A blocked person's invitation (or any event from them
     /// that still reached the extension) is dropped like a filtered event.
+    /// When `allowsRichContent` is false (e.g. Team Space authority denial),
+    /// an invitation stays `.passiveGeneric` (`.passive`, no sound) rather
+    /// than falling back to a loud generic alert.
     public static func map(_ item: RichPushItem, ownUserID: String, copy: Copy,
-                           ignoredUserIDs: Set<String> = []) -> Result {
+                           ignoredUserIDs: Set<String> = [],
+                           allowsRichContent: Bool = true) -> Result {
         guard item.senderID != ownUserID else { return .suppress }
         guard !ignoredUserIDs.contains(item.senderID) else { return .suppress }
         let interruption = interruption(for: item.kind)
         let genericFallback: Result = interruption == .passive ? .passiveGeneric : .generic
+        guard allowsRichContent else { return genericFallback }
         switch item.kind {
         case .undecryptable, .unsupported: return .generic
         default: break
