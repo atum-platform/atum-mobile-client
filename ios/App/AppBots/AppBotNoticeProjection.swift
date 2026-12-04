@@ -18,6 +18,7 @@ enum AppBotNoticeProjection {
     /// Parse and project outside the main actor. Input rows are immutable
     /// values, so a later snapshot simply replaces this result by row ID.
     static func displays(_ input: AppBotNoticeProjectionInput) -> [String: AppBotNoticeDisplay] {
+        guard !input.catalog.appsByBotUserID.isEmpty else { return [:] }
         var parsedByID = [String: (app: AppBotPresentation, message: AppBotMessage)]()
         for row in input.rows {
             guard case .notice = row.item.kind,
@@ -35,8 +36,9 @@ enum AppBotNoticeProjection {
             parsedByID[row.id] = (app, message)
         }
 
+        guard !parsedByID.isEmpty else { return [:] }
         var visibleActions = [String: AppBotMessage.Action]()
-        let orderedRows = input.rows.sorted { left, right in
+        let orderedRows = input.rows.lazy.filter { parsedByID[$0.id] != nil }.sorted { left, right in
             if left.item.timestamp != right.item.timestamp {
                 return left.item.timestamp < right.item.timestamp
             }

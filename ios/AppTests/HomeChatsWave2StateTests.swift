@@ -31,6 +31,32 @@ final class HomeChatsWave2StateTests: XCTestCase {
         XCTAssertTrue(restored.allSatisfy { $0.memberCount == nil })
     }
 
+    func testAuthoritativeHomeKeepsLiveSendStateAndLowPriority() {
+        var failed = rows[1]
+        failed.preview = .init(prefix: .currentUser, value: .text("Hello"), sendState: .cannotBeSent)
+        failed.isLowPriority = true
+        let live = ChatListSnapshot.restoringDeliveryPreviews(in: [failed]) {
+            XCTFail("A live message preview does not need the disk snapshot")
+            return []
+        }
+        XCTAssertEqual(live, [failed])
+        let restored = HomeRow(snapshot: failed.snapshotRow)
+        XCTAssertEqual(restored.preview.sendState, .sent)
+        XCTAssertFalse(restored.isLowPriority)
+    }
+
+    func testSuppressedNoticeBorrowsOnlyItsPreview() {
+        var notice = rows[3]
+        notice.latestWasDeliveryNotice = true
+        notice.isLowPriority = true
+        var cached = notice.snapshotRow
+        cached.preview = .init(prefix: .sender("Bot"), value: .text("Previous answer"), sendState: .sent)
+        cached.name = "Old name"
+        var expected = notice
+        expected.preview = cached.preview
+        XCTAssertEqual(ChatListSnapshot.restoringDeliveryPreviews(in: [notice], cachedRows: { [cached] }), [expected])
+    }
+
     func testTheWorkingAtomClearsWhenTypingStops() {
         let working = HomeRow.applyingLive(rows, workingRoomIDs: ["!atum"], memberCounts: [:])
         let idle = HomeRow.applyingLive(working, workingRoomIDs: [], memberCounts: ["!team": 3])

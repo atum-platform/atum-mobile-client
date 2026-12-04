@@ -57,6 +57,21 @@ final class GroupingTests: XCTestCase {
         XCTAssertEqual(positions([late, early]), [.single, .single])
     }
 
+    func testCachedDayEndsAtLocalMidnightAcrossBothDSTChanges() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        for (month, day) in [(3, 9), (11, 2)] {
+            let midnight = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: month, day: day)))
+            // Warm the cached local day, hit midnight exactly, then receive an out-of-order echo.
+            let samples = [-120, -60, 0, -1].map { offset in
+                ChatRow(item: ChatItem(id: String(offset), kind: .message, sender: F.bot,
+                                       timestamp: midnight.addingTimeInterval(Double(offset))))
+            }
+            XCTAssertEqual(Grouping.layout(samples, context: F.botRoom(), calendar: calendar).map(\.position),
+                           [.first, .last, .single, .single])
+        }
+    }
+
     func testAVisibleDividerReadMarkerOrSyntheticRowBreaksTheRun() {
         let divider = ChatItem(id: "d", kind: .dayDivider(at(0)))
         XCTAssertEqual(positions([text("a", from: F.bot, minute: 0), divider, text("b", from: F.bot, minute: 1)]),
@@ -210,7 +225,9 @@ final class DayLabelTests: XCTestCase {
         XCTAssertEqual(label(5), "Thứ Hai")
         XCTAssertEqual(label(4), "Chủ Nhật", "six days ago is still the weekday")
         XCTAssertEqual(label(3), "3 tháng 10", "seven days ago is the date")
-        XCTAssertEqual(label(10, year: 2025), "ngày 10 tháng 10, 2025", "another year shows the year")
+        // Foundation varies the initial capitalization of a standalone date across OS releases.
+        XCTAssertTrue(["ngày 10 tháng 10, 2025", "Ngày 10 tháng 10, 2025"].contains(label(10, year: 2025)),
+                      "another year shows the full Vietnamese date")
     }
 
     func testTheAppLanguageNotTheDeviceLocalePicksTheWords() {

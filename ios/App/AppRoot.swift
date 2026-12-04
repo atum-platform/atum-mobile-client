@@ -109,15 +109,17 @@ struct AppRoot: View {
     @State private var appliedAccountScopeGeneration: UInt64?
     /// The account the applied scope belongs to; nil before the first one.
     @State private var appliedAccountScopeID: String?
-    /// TS-6b: the one thread panel and the thread drafts.
+    /// TS-6b: the one company thread panel.
     @State private var companyThreads = CompanyThreadsCoordinator()
     /// Chat parity S4/S5: pushed group threads and shared pins (`GroupThreadsHost`).
     @State private var groupThreads = GroupThreadsCoordinator()
-    private let design = try! LiveDesign()
+    private let design: LiveDesign
     @Environment(\.colorScheme) private var scheme
 
     init(model: LiveAppModel? = nil) {
-        _model = State(initialValue: model ?? LiveAppModel())
+        let design = try! LiveDesign()
+        self.design = design
+        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy))
     }
 
     var body: some View {
@@ -932,22 +934,22 @@ struct AppRoot: View {
             }
         let locale = Locale(identifier: design.locale)
         let liveRows = ordered.map { HomeRow(product: $0, locale: locale) }
-        let exits = model.exitedPersonalChatRoomIDs
-        let cached = model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
+        func eligibleCachedRows() -> [ChatListSnapshot.Room] {
+            let exits = model.exitedPersonalChatRoomIDs
+            return model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
+        }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
             // All three sources settled: the live projection is the truth,
             // including a genuinely empty list. The one exception is a
             // delivery-outcome notice at the head of a chat: its warning was
             // suppressed, so keep the last real message the cache holds.
-            rows = ChatListSnapshot.authoritative(cached: cached,
-                                                  live: liveRows.map(\.snapshotRow))
-                .map { HomeRow(snapshot: $0) }
+            rows = ChatListSnapshot.restoringDeliveryPreviews(in: liveRows, cachedRows: eligibleCachedRows)
         } else if model.hasCachedChatList {
             // Cold launch or a partial refresh: paint the last complete list
             // with its photos and real previews, and let live counts and
             // newer messages move in place.
-            rows = ChatListSnapshot.merged(cached: cached,
+            rows = ChatListSnapshot.merged(cached: eligibleCachedRows(),
                                            live: liveRows.map(\.snapshotRow),
                                            liveIsAuthoritative: false)
                 .map { HomeRow(snapshot: $0) }
@@ -1124,24 +1126,7 @@ struct AppRoot: View {
                 onOpenAppBotRoute: model.openAppRoute,
                 onOpenAppBotTerms: model.openAppTerms,
                 appOnboardingPresented: model.appOnboarding != nil,
-                mediaAccess: ChatMediaAccess(
-                    thumbnail: { media, width, height in
-                        await model.mediaThumbnail(
-                            sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                            pixelWidth: width,
-                            pixelHeight: height
-                        )
-                    },
-                    content: { media in
-                        await model.mediaContent(sourceHandle: media.sourceHandle)
-                    },
-                    file: { media in
-                        await model.mediaFile(sourceHandle: media.sourceHandle,
-                                              filename: media.filename,
-                                              mimetype: media.mimetype ?? "application/octet-stream")
-                    },
-                    uploadLimit: { await model.maximumMediaUploadSize() }
-                ),
+                mediaAccess: .live { [model] in model },
                 voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
                                            engine: { model.voiceNoteEngine(for: $0) }),
                 loadMatrixThumbnail: { uri, pixelSide in
@@ -1600,7 +1585,7 @@ struct AppRoot: View {
     }
 
     private func roomDestination(for roomID: String) -> RoomRootDestination? {
-        guard let room = model.presentation().rooms.rooms.first(where: { $0.id == roomID }) else {
+        guard let room = model.productRooms().first(where: { $0.id == roomID }) else {
             return nil
         }
         return RoomRootDestination.authoritative(
@@ -1726,7 +1711,7 @@ struct AppRoot: View {
     /// The signed-in room list's classification input; nil without an account.
     private var roomClassificationInput: RoomClassificationInput? {
         guard case .signedIn = model.stage else { return nil }
-        let rooms = model.presentation().rooms.rooms
+        let rooms = model.productRooms()
         return RoomClassificationInput(
             roomIDs: rooms.map(\.id).sorted(),
             typeClaims: rooms.filter(\.claimsConversationType).map(\.id).sorted(),

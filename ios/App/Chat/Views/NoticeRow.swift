@@ -73,9 +73,8 @@ struct NoticeRow: View {
                             languageCode: theme.design.locale
                         )
                     }
-                    NativeRichText(bodyText: line,
-                                   parsed: line == row.item.body ? parsedBody : nil,
-                                   font: .footnote)
+                    let parsed = (line == row.item.body ? parsedBody : nil) ?? MessageMarkup.parse(line)
+                    NativeRichText(blocks: MarkdownBlocks.blocks(parsed), font: .footnote)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(theme.quiet(scheme))
                         .frame(maxWidth: .infinity)

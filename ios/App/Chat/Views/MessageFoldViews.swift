@@ -44,29 +44,58 @@ enum MessageFoldMeasure {
         font(.body, size).lineHeight.rounded(.up)
     }
 
+    /// Measures a message row's fold state, handling the Private CoS handover
+    /// where a projected greeting (`markdownBody != body`) can briefly lack its
+    /// background `parsedBody`. While `parsedBody` is nil, measure raw `body`
+    /// without caching; once `parsedBody` arrives, measure and cache `markdownBody`.
+    static func isLong(item: ChatItem, id: String, parsedBody: AttributedString?,
+                       blocks: @autoclosure () -> [MarkdownBlocks.Block],
+                       gutter: CGFloat, flat: Bool, size: DynamicTypeSize) -> Bool {
+        let needsOriginal = !item.isOwn && parsedBody == nil && item.markdownBody != item.body
+        let measuredBody = (item.isOwn || needsOriginal) ? item.body : item.markdownBody
+        return isLong(
+            id: id,
+            body: measuredBody,
+            blocks: needsOriginal ? MarkdownBlocks.blocks(MessageMarkup.parse(item.body)) : blocks(),
+            isOwn: item.isOwn,
+            gutter: gutter,
+            flat: flat,
+            size: size,
+            cacheable: !needsOriginal
+        )
+    }
+
     /// Whether the body folds: longer than `MessageFold.foldsAfterLines`.
-    static func isLong(id: String, body: String, parsed: AttributedString?, isOwn: Bool,
-                       textWidth: CGFloat, size: DynamicTypeSize) -> Bool {
+    /// When `cacheable` is false (such as a handover's temporary fallback to the
+    /// raw body before `parsedBody` for `markdownBody` arrives), bypass cache reads
+    /// and writes so a transient estimate never shadows the projected markdown.
+    static func isLong(id: String, body: String, blocks: @autoclosure () -> [MarkdownBlocks.Block], isOwn: Bool,
+                       gutter: CGFloat, flat: Bool, size: DynamicTypeSize, cacheable: Bool = true) -> Bool {
         // Cheap first: a body this short never reaches 20 lines, even in a
         // narrow bubble with CJK text.
-        let breaks = body.reduce(0) { $1.isNewline ? $0 + 1 : $0 }
-        if body.utf16.count < 200, breaks < MessageFold.foldsAfterLines { return false }
-        let key = CacheKey(id: id, body: body.hashValue, width: Int(textWidth), size: size)
-        if let known = cache[key] { return known }
+        if body.utf16.prefix(200).count < 200,
+           body.reduce(0, { $1.isNewline ? $0 + 1 : $0 }) < MessageFold.foldsAfterLines {
+            return false
+        }
+        let width = textWidth(gutter: gutter, flat: flat)
+        let key = CacheKey(id: id, body: body.hashValue, isOwn: isOwn, width: Int(width), size: size)
+        if cacheable, let known = cache[key] { return known }
         let height = isOwn
-            ? textHeight(body, font: font(.body, size), width: textWidth)
-            : blocksHeight(MarkdownBlocks.blocks(parsed ?? MessageMarkup.parse(body)), width: textWidth, size: size)
+            ? textHeight(body, font: font(.body, size), width: width)
+            : blocksHeight(blocks(), width: width, size: size)
         let long = MessageFold.isLong(lines: MessageFold.lines(height: Double(height),
                                                                lineHeight: Double(lineHeight(size))))
-        if cache.count > 2_000 { cache.removeAll() }
-        cache[key] = long
+        if cacheable {
+            if cache.count > 2_000 { cache.removeAll() }
+            cache[key] = long
+        }
         return long
     }
 
     /// The text width of the widest bubble in this window, with a face gutter
     /// `gutter` points wide (`BubbleGeometry.maxWidth`), or of a flat run's
     /// text column.
-    static func textWidth(gutter: CGFloat, flat: Bool) -> CGFloat {
+    private static func textWidth(gutter: CGFloat, flat: Bool) -> CGFloat {
         let window = windowWidth()
         let row = window - 2 * ChatLayout.sideMargin
         if flat { return max(120, row - MessageBubbleRow.flatFace - MessageBubbleRow.flatGap) }
@@ -78,6 +107,7 @@ enum MessageFoldMeasure {
     private struct CacheKey: Hashable {
         var id: String
         var body: Int
+        var isOwn: Bool
         var width: Int
         var size: DynamicTypeSize
     }
@@ -147,8 +177,9 @@ extension View {
     /// A folded body: its first `MessageFold.foldedLines` lines, the last one
     /// fading out. The text keeps its full layout under the clip, so its
     /// width (and the bubble's) does not change when it folds.
-    @ViewBuilder func messageFold(_ folded: Bool, lineHeight: CGFloat) -> some View {
+    @ViewBuilder func messageFold(_ folded: Bool, size: DynamicTypeSize) -> some View {
         if folded {
+            let lineHeight = MessageFoldMeasure.lineHeight(size)
             self
                 .frame(height: lineHeight * CGFloat(MessageFold.foldedLines), alignment: .top)
                 .clipped()

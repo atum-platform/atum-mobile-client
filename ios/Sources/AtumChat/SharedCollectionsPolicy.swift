@@ -58,12 +58,19 @@ public enum SharedCollectionsPolicy {
     public static let thumbnailMaximumBytes = 8 * 1024 * 1024
     public static let fileMaximumBytes: UInt64 = 20 * 1024 * 1024
 
+    private static let fenceMarker = try! NSRegularExpression(pattern: #"^ {0,3}(`{3,}|~{3,})(.*)$"#)
+    private static let codeSpan = try! NSRegularExpression(pattern: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)"#)
+    private static let webLink = try! NSRegularExpression(pattern: #"(?<![a-z0-9_])https?://[^\s<>"'`]+"#,
+                                                         options: [.caseInsensitive])
+    private static let mxc = try! NSRegularExpression(pattern: #"\Amxc://[^/\s?#]+/[^/\s?#]+\z"#)
+
     public static func links(in body: String) -> [String] {
+        guard body.utf8.contains(0x3A) else { return [] } // Both URL schemes require a colon.
         // Strip only the leading Matrix reply fallback, like the desktop.
         let lines = body.components(separatedBy: "\n").drop(while: { $0.hasPrefix("> ") })
         var fence: (Character, Int)?
         let prose = lines.map { line -> String in
-            let marker = matches(#"^ {0,3}(`{3,}|~{3,})(.*)$"#, in: line).first
+            let marker = fenceMarker.firstMatch(in: line, range: NSRange(line.startIndex..., in: line))
             let run = marker.map { substring(line, $0.range(at: 1)) } ?? ""
             let tail = marker.map { substring(line, $0.range(at: 2)) } ?? ""
             if let open = fence {
@@ -77,11 +84,10 @@ public enum SharedCollectionsPolicy {
             }
             return line
         }.joined(separator: "\n")
-        let spans = try! NSRegularExpression(pattern: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)"#)
-        let text = spans.stringByReplacingMatches(in: prose, range: NSRange(prose.startIndex..., in: prose),
+        let text = codeSpan.stringByReplacingMatches(in: prose, range: NSRange(prose.startIndex..., in: prose),
                                                   withTemplate: " ")
         var found: [String] = []
-        for match in matches(#"(?<![a-z0-9_])https?://[^\s<>"'`]+"#, in: text, options: [.caseInsensitive]) {
+        for match in webLink.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             var value = trimPunctuation(substring(text, match.range))
             for (open, close) in [("(", ")"), ("[", "]"), ("{", "}")] {
                 while value.hasSuffix(close), value.components(separatedBy: open).count < value.components(separatedBy: close).count {
@@ -185,7 +191,7 @@ public enum SharedCollectionsPolicy {
 
     private static func validMXC(_ value: Any?) -> Bool {
         guard let value = value as? String else { return false }
-        return !matches(#"\Amxc://[^/\s?#]+/[^/\s?#]+\z"#, in: value).isEmpty
+        return mxc.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
     }
     private static func trimPunctuation(_ value: String) -> String {
         var value = value
@@ -194,10 +200,5 @@ public enum SharedCollectionsPolicy {
     }
     private static func substring(_ string: String, _ range: NSRange) -> String {
         Range(range, in: string).map { String(string[$0]) } ?? ""
-    }
-    private static func matches(_ pattern: String, in text: String,
-                                options: NSRegularExpression.Options = []) -> [NSTextCheckingResult] {
-        (try? NSRegularExpression(pattern: pattern, options: options))?
-            .matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
     }
 }

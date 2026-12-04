@@ -1,6 +1,7 @@
 @testable import AtumMobile
 import AtumChat
 import Foundation
+import UIKit
 import XCTest
 
 final class S4S5StateTests: XCTestCase {
@@ -139,14 +140,24 @@ final class S4S5StateTests: XCTestCase {
                                      media: media))
     }
 
-    func testMediaMemoryCacheEvictsByBytes() async {
-        let cache = ChatMediaMemoryCache(maximumEntries: 10, maximumBytes: 4)
-        await cache.insert(Data([1, 2, 3]), for: "first")
-        await cache.insert(Data([4, 5, 6]), for: "second")
-        let first = await cache.value(for: "first")
-        let second = await cache.value(for: "second")
-        XCTAssertNil(first)
-        XCTAssertEqual(second, Data([4, 5, 6]))
+    @MainActor
+    func testViewerKeepsImageIdentityUntilBytesOrMotionChange() throws {
+        let decoder = ViewerImageDecoder()
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
+        func photo(_ color: UIColor) -> Data {
+            renderer.pngData { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            }
+        }
+        let bytes = photo(.red)
+        let first = try XCTUnwrap(decoder.image(for: bytes, animated: false))
+        XCTAssertTrue(first === decoder.image(for: bytes, animated: false))
+        let animated = try XCTUnwrap(decoder.image(for: bytes, animated: true))
+        XCTAssertFalse(first === animated)
+        let next = try XCTUnwrap(decoder.image(for: photo(.blue), animated: true))
+        XCTAssertFalse(animated === next)
+        XCTAssertNil(decoder.image(for: Data(), animated: false))
     }
 
     @MainActor

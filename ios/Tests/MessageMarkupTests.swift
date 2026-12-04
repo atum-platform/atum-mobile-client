@@ -33,6 +33,19 @@ final class MessageMarkupTests: XCTestCase {
         XCTAssertTrue(String(value.characters).contains("https://in.code.test"))
     }
 
+    func testBareLinksStayOnTheirTextAcrossUnicodeAndParagraphBoundaries() {
+        let value = MessageMarkup.parse("""
+        👨‍👩‍👧 Á https://example.org/first
+
+        日本語 **text** 🇻🇳 https://example.org/second and `https://example.org/code`
+        """)
+        let linked = value.runs.filter { $0.link != nil }
+        XCTAssertEqual(linked.map { String(value[$0.range].characters) },
+                       ["https://example.org/first", "https://example.org/second"])
+        XCTAssertEqual(linked.compactMap { $0.link?.absoluteString },
+                       ["https://example.org/first", "https://example.org/second"])
+    }
+
     func testBotAPIHTMLRendersOnlyAfterItsDedicatedSafeParser() {
         let value = MessageMarkup.parseBotAPIHTML(
             "Choose <strong>one</strong>, <em>carefully</em>, then " +

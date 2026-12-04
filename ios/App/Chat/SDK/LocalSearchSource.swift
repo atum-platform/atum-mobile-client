@@ -56,9 +56,7 @@ final class LocalSearchSource {
                            onChange: @escaping @MainActor @Sendable () -> Void) {
         stopObservingRedactions()
         let event = messageLikeEventTypeFromString(s: "m.room.redaction")
-        let rooms = eligibleRooms()
-        for id in Set(hits.map(\.id.roomID)) {
-            guard let room = rooms[id] else { continue }
+        for room in eligibleRooms(for: hits).values {
             redactions.append(room.subscribeToMessageLikeEvents(
                 eventType: event, listener: SearchRedactionListener(onChange: onChange)))
         }
@@ -108,14 +106,16 @@ final class LocalSearchSource {
     }
 
     func retained(_ hits: [GlobalChatSearchHit]) -> [GlobalChatSearchHit] {
-        let eligible = eligibleRooms()
+        let eligible = eligibleRooms(for: hits)
         return hits.filter { eligible[$0.id.roomID] != nil }
     }
 
-    private func eligibleRooms() -> [String: Room] {
-        guard !session.runtime.oldHistoryUnavailable else { return [:] }
+    private func eligibleRooms(for hits: [GlobalChatSearchHit]? = nil) -> [String: Room] {
+        guard !session.runtime.oldHistoryUnavailable, hits?.isEmpty != true else { return [:] }
+        let visible = roomIDs()
+        let candidates = hits.map { visible.intersection($0.lazy.map(\.id.roomID)) } ?? visible
         var rooms = [String: Room]()
-        for id in roomIDs() {
+        for id in candidates {
             guard let room = session.joinedSearchRoom(id), room.encryptionState() == .encrypted else { continue }
             rooms[id] = room
         }

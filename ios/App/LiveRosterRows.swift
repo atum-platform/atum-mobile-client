@@ -26,7 +26,7 @@ enum HomeAddFriendPolicy {
         rooms
             .filter {
                 $0.isDirect && $0.memberCount <= 2 && $0.memberUserIDs.contains(matrixUserID)
-                    && !ConversationTypeGuard.excludedFromBotAndAgent(roomType: $0.roomType)
+                    && !TeamSpaceRoomType.isClaimed($0.roomType)
             }
             .sorted {
                 let left = $0.latestTimestamp ?? 0
@@ -164,7 +164,7 @@ enum HomeAssistantLifecyclePolicy {
               let roomID = snapshot.roomID,
               rooms.contains(where: {
                   $0.roomID == roomID && $0.memberUserIDs.contains(matrixUser)
-                      && !ConversationTypeGuard.excludedFromBotAndAgent(roomType: $0.roomType)
+                      && !TeamSpaceRoomType.isClaimed($0.roomType)
               }) else { return nil }
         return roomID
     }
@@ -357,10 +357,13 @@ enum LiveRosterRows {
                                              botHandle: value.slug)
             }
         }
+        let privateRoomIDs = input.privateCosBindings.roomIDs
+        let privateAgentUsers = input.privateCosBindings.agentUserIDs
+        let privatePrincipals = input.privateCosBindings.agentPrincipals
         let agents = input.agents.enumerated().compactMap { order, agent in
             agent.status == .active
-                && !input.privateCosBindings.agentPrincipals.contains(agent.principal.rawValue)
-                && !input.privateCosBindings.agentUserIDs.contains(agent.matrixUser?.rawValue ?? "")
+                && !privatePrincipals.contains(agent.principal.rawValue)
+                && !privateAgentUsers.contains(agent.matrixUser?.rawValue ?? "")
                 ? IndexedAgent(value: agent, order: order) : nil
         }
         // Every agent, not only an active one, is an agent sender for the
@@ -376,10 +379,10 @@ enum LiveRosterRows {
         // A room or invitation that claims the company conversation type is never a bot's or an
         // agent's: the choosers below see only these. The claim still rides on the plain row, so
         // Home leaves it out and only the directory can open it.
-        let botAndAgentRooms = rooms.filter { !input.privateCosBindings.roomIDs.contains($0.roomID)
-            && !ConversationTypeGuard.excludedFromBotAndAgent(roomType: $0.roomType) }
-        let botAndAgentInvites = invites.filter { !input.privateCosBindings.roomIDs.contains($0.roomID)
-            && !ConversationTypeGuard.excludedFromBotAndAgent(roomType: $0.roomType) }
+        let botAndAgentRooms = rooms.filter { !privateRoomIDs.contains($0.roomID)
+            && !TeamSpaceRoomType.isClaimed($0.roomType) }
+        let botAndAgentInvites = invites.filter { !privateRoomIDs.contains($0.roomID)
+            && !TeamSpaceRoomType.isClaimed($0.roomType) }
         let catalogApps = input.apps
             .sorted { left, right in
                 left.rosterOrder == right.rosterOrder
@@ -389,7 +392,6 @@ enum LiveRosterRows {
         // A presentation-only entry never contributes a bot identity, even if
         // a malformed producer supplied one. Only executable entries do.
         let availableApps = catalogApps.filter { $0.effectiveRosterState == .available }
-        let catalogBots = catalogBotUserIDs(availableApps)
         var agentByMatrixUser = [String: IndexedAgent]()
         for agent in agents {
             if let matrixUser = agent.value.matrixUser?.rawValue {
@@ -397,17 +399,13 @@ enum LiveRosterRows {
             }
         }
         var appByMatrixUser = [String: AppDescriptor]()
-        // Each bot's one chat, in desktop's order (§4.2 item 2).
-        var botChoices = [AppCatalogID: MobileAppBotChatChoice]()
         for app in availableApps {
             guard let bot = app.bot else { continue }
             appByMatrixUser[bot.userID.rawValue] = app
-            if let choice = botChatChoice(forBot: bot.userID.rawValue, appID: app.appID.rawValue,
-                                          rooms: botAndAgentRooms, invites: botAndAgentInvites,
-                                          pointers: input.pointers, catalogBotUserIDs: catalogBots) {
-                botChoices[app.appID] = choice
-            }
         }
+        let catalogBots = Set(appByMatrixUser.keys)
+        let botChoices = botChatChoices(for: availableApps, rooms: botAndAgentRooms, invites: botAndAgentInvites,
+                                        pointers: input.pointers, catalogBotUserIDs: catalogBots)
 
         var consumedAgentIDs = Set<NativeID>()
         var consumedAppIDs = Set<AppCatalogID>()
@@ -429,14 +427,14 @@ enum LiveRosterRows {
             // the same account-scoped ledger as other phone-hidden rooms. A
             // newer message reveals it again; trust is never inferred from
             // the hidden state.
-            if !input.privateCosBindings.roomIDs.contains(room.roomID),
+            if !privateRoomIDs.contains(room.roomID),
                input.hiddenRooms.isHidden(roomID: room.roomID,
                                           latestTimestamp: room.latestTimestamp) {
                 continue
             }
             // A conversation-type room stays a plain row (carrying its claim), whoever is in it.
-            if input.privateCosBindings.roomIDs.contains(room.roomID)
-                || ConversationTypeGuard.excludedFromBotAndAgent(roomType: room.roomType) {
+            if privateRoomIDs.contains(room.roomID)
+                || TeamSpaceRoomType.isClaimed(room.roomType) {
                 classified.append((room, nil))
                 continue
             }
@@ -578,9 +576,9 @@ enum LiveRosterRows {
         for invite in invites {
             // An agent's or bot's invitation to a conversation-type room is not theirs to hide:
             // it stays a plain, flagged row that Home leaves out.
-            if !input.privateCosBindings.roomIDs.contains(invite.roomID),
+            if !privateRoomIDs.contains(invite.roomID),
                let inviter = invite.inviterID,
-               !ConversationTypeGuard.excludedFromBotAndAgent(roomType: invite.roomType),
+               !TeamSpaceRoomType.isClaimed(invite.roomType),
                agentSenders.contains(inviter) || catalogBots.contains(inviter) {
                 continue
             }
@@ -702,11 +700,41 @@ enum LiveRosterRows {
     static func botChatChoice(forBot bot: String, appID: String, rooms: [LiveMatrixRoomRow],
                               invites: [LiveMatrixInvite], pointers: [String: String],
                               catalogBotUserIDs: Set<String>) -> MobileAppBotChatChoice? {
+        chooseMatchedChat(forBot: bot, appID: appID,
+                          rooms: rooms.lazy.filter { botUserID(for: $0, catalogBotUserIDs: catalogBotUserIDs) == bot },
+                          invites: invites.lazy.filter { $0.inviterID == bot }, pointers: pointers)
+    }
+
+    /// Classify each room once when an entire catalog needs its chat choices.
+    static func botChatChoices(for apps: [AppDescriptor], rooms: [LiveMatrixRoomRow],
+                               invites: [LiveMatrixInvite], pointers: [String: String],
+                               catalogBotUserIDs: Set<String>) -> [AppCatalogID: MobileAppBotChatChoice] {
+        guard apps.contains(where: { $0.bot != nil }) else { return [:] }
+        var roomsByBot = [String: [LiveMatrixRoomRow]]()
+        for room in rooms {
+            if let bot = botUserID(for: room, catalogBotUserIDs: catalogBotUserIDs) {
+                roomsByBot[bot, default: []].append(room)
+            }
+        }
+        let invitesBySender = Dictionary(grouping: invites, by: \.inviterID)
+        var choices = [AppCatalogID: MobileAppBotChatChoice]()
+        for app in apps {
+            guard let bot = app.bot?.userID.rawValue else { continue }
+            if let choice = chooseMatchedChat(forBot: bot, appID: app.appID.rawValue, rooms: roomsByBot[bot] ?? [],
+                                              invites: invitesBySender[bot] ?? [], pointers: pointers) {
+                choices[app.appID] = choice
+            }
+        }
+        return choices
+    }
+
+    private static func chooseMatchedChat(forBot bot: String, appID: String,
+                                          rooms: some Sequence<LiveMatrixRoomRow>, invites: some Sequence<LiveMatrixInvite>,
+                                          pointers: [String: String]) -> MobileAppBotChatChoice? {
         var candidates = [MobileAppBotChatCandidate]()
         // The one place every bot-chat caller goes through: a conversation-type room or invitation is
         // never a bot's chat, whoever invited you to it.
-        for room in rooms where botUserID(for: room, catalogBotUserIDs: catalogBotUserIDs) == bot
-            && !ConversationTypeGuard.excludedFromBotAndAgent(roomType: room.roomType) {
+        for room in rooms where !TeamSpaceRoomType.isClaimed(room.roomType) {
             // A chat the desktop retired ("moved") is never the bot's chat.
             if let move = room.legacyAppBotMove, move.botUserID == bot, move.appID == appID { continue }
             candidates.append(MobileAppBotChatCandidate(
@@ -714,8 +742,7 @@ enum LiveRosterRows {
                 encrypted: room.isEncrypted, lastMessageAt: lastMessageAt(room),
                 lastActiveAt: room.latestTimestamp ?? 0))
         }
-        for invite in invites where invite.inviterID == bot
-            && !ConversationTypeGuard.excludedFromBotAndAgent(roomType: invite.roomType) {
+        for invite in invites where !TeamSpaceRoomType.isClaimed(invite.roomType) {
             candidates.append(MobileAppBotChatCandidate(
                 roomID: invite.roomID, membership: .invited, isOneToOneWithBot: false, invitedByBot: true,
                 encrypted: invite.isEncrypted, lastMessageAt: 0, lastActiveAt: 0))
@@ -862,3 +889,5 @@ enum LiveRosterRows {
         }
     }
 }
+
+extension HomeRow: ChatListPreviewRow {}
