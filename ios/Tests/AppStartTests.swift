@@ -515,17 +515,17 @@ final class AppStartTests: XCTestCase {
         XCTAssertFalse(gate.startPressed(), "a second press does nothing")
     }
 
-    func testRetryAfterTheyPressedStartResumesAndTheNoticeEntryContinues() async throws {
+    func testRetryAfterExplicitAcceptanceResumesButOpeningANoticeDoesNotAccept() async throws {
         var gate = AppOnboardingGate(automaticallyContinue: false)
         XCTAssertFalse(gate.statusLoaded())
         XCTAssertTrue(gate.startPressed())
         gate.failed()
         XCTAssertTrue(gate.retried().consentStarted, "they already agreed: resume for them")
 
-        // The chat notice's own button is the press.
-        var notice = AppOnboardingGate(automaticallyContinue: true)
-        XCTAssertTrue(notice.statusLoaded())
-        XCTAssertEqual(notice.phase, .continuing)
+        var notice = AppOnboardingGate(automaticallyContinue: false)
+        XCTAssertFalse(notice.statusLoaded())
+        XCTAssertEqual(notice.phase, .consent)
+        XCTAssertFalse(notice.consentStarted)
         // A press that was never offered is refused.
         var loading = AppOnboardingGate(automaticallyContinue: false)
         XCTAssertFalse(loading.startPressed())

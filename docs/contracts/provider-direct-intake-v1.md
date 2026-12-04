@@ -1,18 +1,14 @@
 # Provider-direct native intake v1
 
-This iOS slice adds `atum.app-intake-direct/1` after the existing Connect
-consent, exact-account link and ready-state checks. The existing native sheet
-renders the provider's questions. The provider receives the answers, and
-Atum verifies completion and returns the canonical bot room.
+The native intake sheet renders an approved app's questions and sends answers
+to its provider. Atum verifies completion and returns the canonical bot room.
+The wire follows platform checkpoint `dea1ff574`,
+`spec/app-intake-direct/v1`. The iOS transport fixture uses a byte-for-byte
+copy of its [synthetic fixtures](../../scripts/fixtures/provider-direct-intake-v1.json).
 
-The reference platform checkout was `76e06d3754747eeaa2a77e5c73935e7e9dc81ce7`.
-Its current `app-intake.ts` projects fields from the specialist registration and
-forwards values to the specialist with a server credential. The approved active
-registration already binds `surface.web_origin` to the version digest. Signed
-app launch v1 verifies origin, audience, version and current link epoch before
-creating a provider session. Intake adopts those authority boundaries and uses
-its own grant and receipt. Existing launch v1, launch v2, chat, and guest
-contracts keep their existing routes.
+The approved active registration binds `surface.web_origin` to the version
+digest. Intake uses the signed app-launch origin, audience, version and link
+epoch boundaries, with its own grant and receipt.
 
 ## Catalog and registration
 
@@ -22,24 +18,45 @@ this capability. Omit the field for deployed legacy apps. The existing catalog
 reader accepts an additive member. A client that recognizes v1 uses the v1
 routes for that pinned version. An unknown, invalid or failed declaration
 ends the attempt. A rollback to the legacy submission path is a new registration
-decision, outside the current attempt.
+decision, outside the current attempt. The legacy platform route refuses a
+registration with a direct declaration before consuming the submitted answers.
 
 The v1 app must publish an HTTPS `web_origin` through its existing authenticated
 `/api/matrix/v1/apps/:slug/manifest` workspace response. The client freshly reads
-that manifest, checks the slug and the catalog's `app_version_id`, and matches
-its origin against the grant response. Origins use the signed-launch origin
+that manifest with `Atum-App-Intake-Profile: atum.app-intake-direct/1` and checks
+the catalog slug and version against the workspace as well as
+`manifest.intake_profile` against the catalog. It matches the workspace origin
+against the grant response. Origins use the signed-launch origin
 grammar, including rejection of credentials, paths beyond the root, query,
-fragment, default port and IP literals. The optional terminal slash normalizes
-away. The Atum account API host is excluded from provider destinations. Both
+fragment, default port and IP literals. V1 requires the origin without a
+trailing slash. The Atum account API host is excluded from provider destinations. Both
 provider requests use the fixed path `/api/atum/native-intake/v1`. Chat setup
-actions select the catalog app. In a Bot API room, a v1 registration admits
+actions select the catalog app. A catalog Start chat tap enters setup for a
+v1 app without a room. A v1 app's existing chat `+` menu offers Fill in details
+even when the thread has no native setup notice. In a Bot API room, a v1 registration admits
 only the existing authenticated `open_setup` notice action with `needs_intake`
 or `needs_setup`. The app ID, slug and Matrix bot sender must match the catalog.
 Schema data contains field copy and choices only.
 
 Moon has five existing legacy questions. Andy and Skinexa have no declared
 intake and stay on their existing paths, including Skinexa's guest entry.
-No production registration or provider behavior was changed in this slice.
+Production registration and provider activation are separate rollout work.
+
+## Read the current setup state
+
+Opening setup is navigation. When current disclosure consent is required or
+revoked, the sheet displays the disclosure and available terms and waits for
+Allow before it sends the consent POST. With already accepted consent, a
+direct attempt can proceed without rewriting that consent. The form uses
+provider copy and the notice uses a generic localized prompt.
+
+`GET /api/matrix/v1/apps/:slug/bot/intake/setup` is an authenticated Atum read.
+Every 200 response carries the profile and `app_version_id`. State `connect`
+starts the existing exact-account browser Connect and confirm flow. State
+`waiting` polls for provider acknowledgement. State `ready` carries
+`initiation_id` for the ready link. A prelinked account can receive the ID of
+its settled lifecycle event. Direct setup doesn't require a room at this step.
+Once the attempt pins an initiation, a different link requires a new attempt.
 
 ## Request authority after linking
 
@@ -67,7 +84,7 @@ A successful response has HTTP 200 and this shape.
     "session_id": "00000000-0000-4000-8000-000000000003"
   },
   "origin": "https://provider.example.invalid",
-  "token": "1111111111111111111111111111111111111111111",
+  "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   "issued_at": "2026-12-04T02:00:00.000Z",
   "expires_at": "2026-12-04T02:05:00.000Z"
 }
@@ -133,7 +150,8 @@ and ambient credentials. Localized labels and choices are plain text.
   Submitted values and choice IDs are up to 512 Unicode scalars. Labels and
   choice IDs exclude control characters. Dates and times use `YYYY-MM-DD`
   and `HH:mm`. Form values stay in the setup attempt in memory.
-- `schema_revision` is an opaque 1 to 128 character URL-safe identifier.
+- `schema_revision` is an opaque 1 to 128 character identifier using ASCII
+  letters, digits, dots, underscores and hyphens.
   A provider changes it when the locale's displayed schema or allowed
   values change. It can return only the fields it needs to collect.
 
@@ -174,18 +192,31 @@ in status for recovery and returns
 A provider with already complete intake can use that same response on GET
 after obtaining the authoritative receipt.
 
-The client presents `{profile,binding,receipt}` alone at
+The client presents `{profile,binding,receipt}` at
 `POST /api/matrix/v1/apps/moon/bot/intake/complete`, authenticated to Atum.
 The server resolves the receipt against the recorded provider completion,
 rechecks the current linked account, app version, initiation and consent, and
 returns `{profile,binding,room_id:"!intake:example.invalid"}` on HTTP 200.
-Identical retries return the same canonical room while the binding remains
-current. A receipt from another session or without provider completion cannot
-open a room. Atum refusals use the existing Matrix-domain error envelope,
-for example HTTP 403 with `{"error":"matrix_403"}`. An expired input grant
-does not invalidate a committed completion
-under a refreshed grant for the same binding. If the confirmation response is
-lost, the client reads provider status first and confirms the recovered receipt.
+If redemption returns HTTP 409 with exactly `{"error":"room_pending"}`, the
+client completes the existing `POST /bot/start` canonical-room arbitration
+using the setup initiation UUID as `requestId`. It then retries the identical
+receipt in the same session. The confirmed room must match the arbitration
+result. Other refusals stop the attempt. This includes HTTP 403
+`{"error":"intake_authority_invalid"}` for a stale or unverified receipt.
+Identical redemptions return the same room while the binding remains current.
+A receipt can be replayed for 30 minutes after attestation. If the response is
+lost, the client reads setup and provider status before retrying.
+
+Direct setup can be dismissed while reading status, submitting, or confirming.
+Account, catalog and attempt fences discard late results. After successful
+redemption the phone suppresses the initiating notice in the current account
+session. Its scope uses the exact room, row, app version and verified initiation.
+A catalog refresh revalidates the link through setup status. A new notice or
+relink can open a new attempt.
+
+Legacy drafts are discarded on a catalog version or profile switch. Each
+legacy intake send, including the bearer-refresh replay, checks the current
+account, app registration and attempt at dispatch.
 
 Platform, provider and desktop coordination remain required for a live release.
 Desktop can use the same wire through its privileged process and the approved
@@ -195,7 +226,8 @@ content and telemetry.
 
 ## Local verification
 
-The focused Swift package run passed 185 tests.
+The focused Swift package run passed 188 tests. The byte-for-byte platform
+fixture has SHA-256 `f45860f75f9038e59c17ae637777ebc346706f5253b51fd4e668322e8df69edc`.
 
 ```sh
 swift test --package-path ios --filter 'ProviderDirectIntakeTests|AppOnboardingTests|AppStartTests|NativeDomainClientTests|AppBotPolicyTests'

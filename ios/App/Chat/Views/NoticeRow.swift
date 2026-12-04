@@ -35,7 +35,7 @@ struct NoticeRow: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .frame(minHeight: dynamicTypeSize.isAccessibilitySize ? nil : 40)
                         .accessibilityIdentifier(row.accessibilityID)
-                    if display.message.code == .needsSetup,
+                    if !display.app.hasProviderDirectIntake, display.message.code == .needsSetup,
                        let termsURL = display.app.onboardingCopy?.termsURL {
                         Button(ChatCopy.text(theme.design,
                                              "src.matrix.sign-in-copy.copies.terms")) {
@@ -90,6 +90,10 @@ struct NoticeRow: View {
     }
 
     private func authenticatedLine(_ display: AppBotNoticeDisplay, theme: ChatTheme) -> String {
+        if display.app.hasProviderDirectIntake,
+           display.message.code == .needsSetup || display.message.code == .needsIntake {
+            return theme.design.text("desktop.dm.intake.title", arguments: [.text(display.app.name)])
+        }
         if display.message.code == .needsSetup, let onboarding = display.app.onboardingCopy {
             return onboarding.consent
         }
@@ -114,7 +118,7 @@ struct NoticeRow: View {
     private func perform(_ action: AppBotMessage.Action, display: AppBotNoticeDisplay) {
         switch action {
         case .openSetup:
-            if appBotPresenter?.beginSetup(display.app) != true {
+            if appBotPresenter?.beginSetup(display.app, display.setupNotice) != true {
                 appBotPresenter?.continueRequest = AppBotContinueRequest(app: display.app, kind: .setup)
             }
         case let .openAppRoute(_, routeID):

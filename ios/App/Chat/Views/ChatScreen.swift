@@ -57,7 +57,7 @@ struct ChatScreen: View {
     var onOpenAppBot: @MainActor @Sendable (String) -> Void = { _ in }
     /// A tapped `#atum-board/…` link: Team space → that company → Board (and card).
     var onOpenCompanyBoard: @MainActor (CompanyBoardLinkTarget) -> Void = { _ in }
-    var onBeginAppBotSetup: @MainActor @Sendable (AppBotPresentation) -> Bool = { _ in false }
+    var onBeginAppBotSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
     var onOpenAppBotRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
     var onOpenAppBotTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var appOnboardingPresented = false

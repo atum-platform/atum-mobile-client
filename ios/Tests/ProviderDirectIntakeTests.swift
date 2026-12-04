@@ -11,11 +11,26 @@ final class ProviderDirectIntakeTests: XCTestCase {
         let client = fixture.client
         let apps = try await client.apps()
         let moon = try XCTUnwrap(apps.apps.first { $0.app == "moon" })
+        XCTAssertEqual(moon.bot?.transportMode, .botAPI)
+        XCTAssertEqual(AppStartPolicy.action(for: moon, existingRoomID: nil), .startChat)
         let setup = try await client.appBotStatus(slug: moon.app)
         XCTAssertEqual(setup.consent.state, .required)
 
         let consent = try AppBotConsentRequest(disclosureVersion: 3, locale: .vietnamese)
-        _ = try await client.acceptAppBotConsent(slug: moon.app, value: consent)
+        var gate = AppOnboardingGate(automaticallyContinue: false)
+        XCTAssertFalse(gate.statusLoaded())
+        await expectFailure(NativeDispatchBlocked()) {
+            try await client.acceptAppBotConsent(slug: moon.app, value: consent, dispatchGate: { gate.consentStarted })
+        }
+        let beforeConsent = try await fixture.evidence()
+        XCTAssertFalse(beforeConsent.requests.contains { $0.hasSuffix("/bot/consent") || $0.hasSuffix("/connect") })
+        XCTAssertTrue(gate.startPressed())
+        _ = try await client.acceptAppBotConsent(slug: moon.app, value: consent, dispatchGate: { gate.consentStarted })
+        await expectFailure(NativeDispatchBlocked()) {
+            try await client.providerIntakeSetup(app: moon, isCurrent: cancelledBeforeReply())
+        }
+        let initial = try await client.providerIntakeSetup(app: moon, isCurrent: { true })
+        XCTAssertEqual(initial, .connect)
         let nonce = try AppLinkNonce(bytes: Data(repeating: 12, count: 32))
         let started = try await client.beginAppConnection(slug: moon.app, value: .init(nonce: nonce))
         let id = started.initiationID.rawValue
@@ -23,36 +38,39 @@ final class ProviderDirectIntakeTests: XCTestCase {
         let returned = try XCTUnwrap(URL(string: "\(nonce.redirectURL)?code=\(code)&initiation_id=\(id)"))
         let proof = try AppLinkReturnProof.parse(returned, nonce: nonce, initiationID: started.initiationID)
         _ = try await client.confirmAppConnection(slug: moon.app, value: .init(proof: proof, disclosureVersion: 3))
-        let linked = try await client.appConnection(slug: moon.app)
-        XCTAssertEqual(linked.connection.readiness, .ready)
+        let waiting = try await client.providerIntakeSetup(app: moon, isCurrent: { true })
+        XCTAssertEqual(waiting, .waiting)
+        let allowed = try await client.providerIntakeSetup(app: moon, isCurrent: { true })
+        XCTAssertEqual(allowed, .ready(started.initiationID))
         let ready = try await client.appBotStatus(slug: moon.app)
         XCTAssertTrue(ready.link.ready)
         XCTAssertEqual(ready.consent.state, .accepted)
-        let initiation = try XCTUnwrap(linked.initiation.initiationID)
-        XCTAssertEqual(initiation, started.initiationID)
+        XCTAssertNil(ready.roomID)
+        let initiation = started.initiationID
 
         let session = try await client.beginProviderIntake(app: moon, initiationID: initiation,
                                                           locale: .vietnamese, isCurrent: { true })
         let form = try requireForm(try await client.providerIntake(session, isCurrent: { true }))
         XCTAssertEqual(form.fields.map(\.name), ["preferred_name", "dob", "birth_time", "birth_city", "gender"])
-        XCTAssertEqual(form.fields[0].label, "Tên gọi của bạn")
-        XCTAssertEqual(form.fields.last?.options?.map(\.label), ["Nữ", "Nam"])
+        XCTAssertEqual(form.fields[0].label, "Tên gọi")
+        XCTAssertEqual(form.fields.map(\.required), [true, true, false, false, true])
+        XCTAssertEqual(form.fields.last?.options?.map(\.label), ["Nam", "Nữ"])
         XCTAssertEqual(form.invalidFields(in: ["dob": "2025-02-29", "birth_time": "24:15", "gender": "unknown"]),
-                       Set(form.fields.map(\.name)))
-        let forged = ProviderIntakeReceipt(binding: session.authority.binding, value: String(repeating: "R", count: 43))
-        do {
-            _ = try await client.completeProviderIntake(session, receipt: forged, isCurrent: { true })
-            XCTFail("Completion requires a recorded provider receipt")
-        } catch let NativeDomainClientFailure.http(failure) {
-            XCTAssertEqual(failure.response.error, .denied)
+                       ["preferred_name", "dob", "birth_time", "gender"])
+        let forged = ProviderIntakeReceipt(binding: session.authority.binding,
+                                         value: String(repeating: "B", count: 42) + "A")
+        await expectFailure(NativeDomainClientFailure.invalidResponse) {
+            try await client.completeProviderIntake(session, receipt: forged, isCurrent: { true })
         }
 
-        var values = ["preferred_name": "Fixture Moon", "dob": "1990-06-02",
-                      "birth_time": "08:10", "birth_city": "Fixture invalid city", "gender": "female"]
-        await expectFailure(AppIntakeSubmissionFailure.invalid(field: "birth_city")) {
+        var values = ["preferred_name": "Test Moon", "dob": "1900-01-01", "gender": "female"]
+        await expectFailure(AppIntakeSubmissionFailure.invalid(field: "dob")) {
             try await client.submitProviderIntake(session, form: form, values: values, isCurrent: { true })
         }
-        values["birth_city"] = "Mẫu Hà Nội"
+        await expectFailure(NativeDispatchBlocked()) {
+            try await client.submitProviderIntake(session, form: form, values: values, isCurrent: cancelledBeforeReply())
+        }
+        values["dob"] = "1990-01-01"
         await expectFailure(NativeDomainClientFailure.transportUnavailable) {
             try await client.submitProviderIntake(session, form: form, values: values, isCurrent: { true })
         }
@@ -66,17 +84,25 @@ final class ProviderDirectIntakeTests: XCTestCase {
         let resumed = try await client.beginProviderIntake(app: moon, initiationID: initiation,
                                                           locale: .vietnamese, resuming: recovered, isCurrent: { true })
         let sameReceipt = try requireReceipt(try await client.providerIntake(resumed, isCurrent: { true }))
-        let room = try await client.completeProviderIntake(resumed, receipt: sameReceipt, isCurrent: { true })
+        let chats = FixtureChatPort()
+        let room = try await client.redeemProviderIntake(
+            resumed, receipt: sameReceipt, app: moon, chats: chats, isCurrent: { true }
+        )
         let replay = try await client.completeProviderIntake(resumed, receipt: sameReceipt, isCurrent: { true })
-        XCTAssertEqual(room.rawValue, "!intake:example.invalid")
-        XCTAssertEqual(room, replay)
+        await expectFailure(NativeDispatchBlocked()) {
+            try await client.completeProviderIntake(resumed, receipt: sameReceipt, isCurrent: cancelledBeforeReply())
+        }
+        XCTAssertEqual(room.rawValue, "!example:atumplatform.com")
+        XCTAssertEqual(replay, .ready(room))
+        XCTAssertEqual(chats.created, 1)
+        XCTAssertEqual(chats.savedRooms, [room.rawValue])
 
         let evidence = try await fixture.evidence()
         XCTAssertEqual(evidence.errors, [])
         XCTAssertEqual(evidence.moon_writes, 1)
         XCTAssertEqual(evidence.provider_backchannel, 1)
-        XCTAssertEqual(evidence.completion_attempts, 3)
-        XCTAssertEqual(evidence.provider_requests, ["GET moon", "POST moon", "POST moon", "GET moon", "GET moon"])
+        XCTAssertEqual(evidence.completion_attempts, 5)
+        XCTAssertEqual(evidence.provider_requests, ["GET moon", "POST moon", "POST moon", "POST moon", "GET moon", "GET moon"])
         XCTAssertFalse(evidence.requests.contains(where: { $0.hasSuffix("/bot/intake") }))
     }
 
@@ -87,18 +113,18 @@ final class ProviderDirectIntakeTests: XCTestCase {
         let apps = try await client.apps()
         let novel = try XCTUnwrap(apps.apps.first { $0.app == "novel" })
         let session = try await client.beginProviderIntake(app: novel, initiationID: fixture.initiation,
-                                                          locale: .vietnamese, isCurrent: { true })
+                                                          locale: .english, isCurrent: { true })
         let form = try requireForm(try await client.providerIntake(session, isCurrent: { true }))
         XCTAssertEqual(form.fields.map(\.required), [true, false])
-        XCTAssertEqual(form.fields[0].label, "Màu chỉ")
-        XCTAssertTrue(form.invalidFields(in: ["thread_color": "teal"]).isEmpty)
+        XCTAssertEqual(form.fields[0].label, "What would you like to focus on?")
+        XCTAssertTrue(form.invalidFields(in: ["focus": "study"]).isEmpty)
         let changed = try requireForm(try await client.submitProviderIntake(
-            session, form: form, values: ["thread_color": "teal", "collection_notes": "  "], isCurrent: { true }
+            session, form: form, values: ["focus": "study", "daily_time": "  "], isCurrent: { true }
         ))
-        XCTAssertEqual(changed.fields.map(\.name), ["thread_color", "due_date"])
-        XCTAssertEqual(changed.fields[0].label, "Màu chỉ mới")
-        XCTAssertEqual(changed.fields[0].options?.map(\.value), ["plum"])
-        XCTAssertEqual(changed.invalidFields(in: ["thread_color": "teal"]), ["thread_color", "due_date"])
+        XCTAssertEqual(changed.fields.map(\.name), ["focus", "due_date"])
+        XCTAssertEqual(changed.schemaRevision, "alternate.2")
+        XCTAssertEqual(changed.fields[0].options?.map(\.value), ["work"])
+        XCTAssertEqual(changed.invalidFields(in: ["focus": "study"]), ["focus", "due_date"])
 
         for slug in ["andy", "skinexa"] {
             let app = try XCTUnwrap(apps.apps.first { $0.app == slug })
@@ -120,7 +146,7 @@ final class ProviderDirectIntakeTests: XCTestCase {
         defer { fixture.stop() }
         let client = fixture.client
         let apps = try await client.apps()
-        for slug in ["unknown", "expired", "wrong-origin", "platform-origin"] {
+        for slug in ["unknown", "expired", "wrong-origin", "platform-origin", "manifest-mismatch", "noncanonical-token"] {
             let app = try XCTUnwrap(apps.apps.first { $0.app == slug })
             let expected: NativeDomainClientFailure = slug == "unknown" ? .invalidRequest : .invalidResponse
             await expectFailure(expected) {
@@ -138,12 +164,13 @@ final class ProviderDirectIntakeTests: XCTestCase {
         for slug in ["wrong-binding", "unknown-schema", "redirect", "novel"] {
             let app = try XCTUnwrap(apps.apps.first { $0.app == slug })
             let session = try await client.beginProviderIntake(app: app, initiationID: fixture.initiation,
-                                                              locale: .vietnamese, isCurrent: { true })
+                                                              locale: slug == "novel" ? .english : .vietnamese,
+                                                              isCurrent: { true })
             if slug == "novel" {
                 let form = try requireForm(try await client.providerIntake(session, isCurrent: { true }))
                 await expectFailure(NativeDispatchBlocked()) {
                     try await client.submitProviderIntake(
-                        session, form: form, values: ["thread_color": "teal"], isCurrent: { false }
+                        session, form: form, values: ["focus": "study"], isCurrent: { false }
                     )
                 }
             } else {
@@ -157,6 +184,111 @@ final class ProviderDirectIntakeTests: XCTestCase {
         XCTAssertEqual(evidence.provider_requests, ["GET wrong-binding", "GET unknown-schema", "GET redirect", "GET novel"])
         XCTAssertFalse(evidence.requests.contains(where: { $0.hasSuffix("/bot/intake") }))
         XCTAssertFalse(evidence.requests.contains(where: { $0.contains("redirect-target") || $0.hasSuffix("unknown/manifest") }))
+    }
+
+    func testPrelinkedSetupUsesServerInitiationAndRelinkRejectsThePriorAttempt() async throws {
+        let fixture = try IntakeHTTPFixture()
+        defer { fixture.stop() }
+        let client = fixture.client
+        let catalog = try await client.apps()
+        let app = try XCTUnwrap(catalog.apps.first { $0.app == "prelinked" })
+        guard case .ready(let prelinked) = try await client.providerIntakeSetup(app: app, isCurrent: { true }) else {
+            throw IntakeFixtureError.unexpectedState
+        }
+        var gate = AppOnboardingGate(automaticallyContinue: false)
+        XCTAssertTrue(gate.statusLoaded(consentAlreadyAccepted: true))
+        XCTAssertFalse(gate.consentStarted)
+        let first = try await client.beginProviderIntake(app: app, initiationID: prelinked,
+                                                        locale: .vietnamese, isCurrent: { true })
+        guard case .ready(let relinked) = try await client.providerIntakeSetup(app: app, isCurrent: { true }) else {
+            throw IntakeFixtureError.unexpectedState
+        }
+        XCTAssertNotEqual(prelinked, relinked)
+        await expectFailure(NativeDomainClientFailure.invalidResponse) {
+            try await client.beginProviderIntake(app: app, initiationID: prelinked, locale: .vietnamese,
+                                                 resuming: first, isCurrent: { true })
+        }
+        await expectFailure(NativeDomainClientFailure.invalidResponse) {
+            try await client.beginProviderIntake(app: app, initiationID: relinked, locale: .vietnamese,
+                                                 resuming: first, isCurrent: { true })
+        }
+        _ = try await client.beginProviderIntake(app: app, initiationID: relinked,
+                                                locale: .vietnamese, isCurrent: { true })
+        let evidence = try await fixture.evidence()
+        XCTAssertFalse(evidence.requests.contains { $0.hasSuffix("/connect") || $0.hasSuffix("/bot/consent") })
+    }
+
+    func testLegacyAnswersStayUnsentAfterCatalogOrAccountChangeBeforeFirstSendOr401Retry() async throws {
+        let fixture = try IntakeHTTPFixture()
+        defer { fixture.stop() }
+        let old = try NativeAPI.decode(AppIntakeStatus.self, from: Data("""
+            {"complete":false,"missing":["name"],"fields":[{"name":"name","type":"text"}]}
+            """.utf8))
+        let draft = try AppIntakeSubmission(values: ["name": "Fixture draft"], fields: old.missingFields)
+        let context = FixtureDispatchContext()
+        let beforeSend = NativeDomainClient(testAuthorization: { _ in
+            context.current = false
+            return "fixture-atum-account"
+        }, protocolClasses: [IntakeLoopbackProtocol.self])
+        await expectFailure(NativeDispatchBlocked()) {
+            try await beforeSend.submitAppIntake(slug: "legacy", value: draft, dispatchGate: { context.current })
+        }
+        let unsent = try await fixture.evidence()
+        XCTAssertTrue(unsent.legacy_posts.isEmpty)
+
+        context.current = true
+        let beforeReplay = NativeDomainClient(testAuthorization: { refreshed in
+            if refreshed {
+                context.current = false
+                return "fixture-bearer-after-switch"
+            }
+            return "fixture-atum-account"
+        }, protocolClasses: [IntakeLoopbackProtocol.self])
+        await expectFailure(NativeDispatchBlocked()) {
+            try await beforeReplay.submitAppIntake(slug: "legacy", value: draft, dispatchGate: { context.current })
+        }
+        let evidence = try await fixture.evidence()
+        XCTAssertEqual(evidence.errors, [])
+        XCTAssertEqual(evidence.legacy_posts, ["Bearer fixture-atum-account"])
+    }
+
+    func testPinnedPlatformFixturesDecodeWithTheNativeReaders() throws {
+        let url = IntakeHTTPFixture.directory.appendingPathComponent("provider-direct-intake-v1.json")
+        let objects = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        func data(_ key: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: XCTUnwrap(objects[key]))
+        }
+        let authority = try NativeAPI.decode(ProviderDirectIntake.Authority.self,
+                                             from: data("authority_response"), forbidden: [])
+        let receipt = try requireReceipt(try readFixtureState("provider_complete", data: data))
+        let room = try NativeAPI.decode(ProviderDirectIntake.Completion.self, from: data("room_response"))
+        XCTAssertEqual(authority.binding, receipt.binding)
+        XCTAssertEqual(room.binding, receipt.binding)
+        _ = try NativeAPI.decode(ProviderDirectIntake.CompletionPending.self, from: data("room_pending"))
+        let initial = try requireForm(try readFixtureState("moon_form", data: data))
+        let revised = try requireForm(try readFixtureState("moon_schema_changed", data: data))
+        XCTAssertEqual(initial.binding, revised.binding)
+        XCTAssertNotEqual(initial.schemaRevision, revised.schemaRevision)
+        XCTAssertEqual(revised.fields.last?.options?.last?.value, "unspecified")
+        let setup = try NativeAPI.decode([ProviderIntakeSetupResponse].self, from: data("setup_responses"))
+        XCTAssertEqual(setup.map(\.state), [.connect, .waiting, .ready(authority.binding.initiationID)])
+        XCTAssertTrue(setup.allSatisfy { $0.appVersionID == authority.binding.appVersionID })
+    }
+
+    private func readFixtureState(_ key: String, data: (String) throws -> Data) throws -> ProviderIntakeState {
+        let response = try NativeAPI.decode(ProviderIntakeResponse.self, from: data(key))
+        guard case let .state(state) = response.outcome else { throw IntakeFixtureError.unexpectedState }
+        return state
+    }
+
+    /// The request may complete after the sheet closes. Each operation must
+    /// check the same fence again before returning the server's result.
+    private func cancelledBeforeReply() -> NativeDispatchGate {
+        var isFirst = true
+        return {
+            defer { isFirst = false }
+            return isFirst
+        }
     }
 
     private func requireForm(_ state: ProviderIntakeState) throws -> ProviderIntakeForm {
@@ -181,12 +313,33 @@ final class ProviderDirectIntakeTests: XCTestCase {
     }
 }
 
+@MainActor private final class FixtureDispatchContext {
+    var current = true
+}
+
+@MainActor private final class FixtureChatPort: AppBotChatPort {
+    var created = 0
+    var savedRooms = [String]()
+
+    func existingChat(appID: String, botUserID: String) async -> String? { nil }
+    func createChat(appID: String, botUserID: String) async -> String? { nil }
+    func createPlainChat(botUserID: String) async -> String? {
+        created += 1
+        return "!example:atumplatform.com"
+    }
+    func writeChatRecords(roomID: String, appID: String, botUserID: String) async { savedRooms.append(roomID) }
+}
+
 private enum IntakeFixtureError: Error {
     case noPorts, unexpectedState, unsupportedOrigin
 }
 
 @MainActor
 private final class IntakeHTTPFixture {
+    static var directory: URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts/fixtures")
+    }
     struct Ports: Decodable { let atum: Int; let provider: Int }
     struct Evidence: Decodable {
         let errors: [String]
@@ -195,18 +348,17 @@ private final class IntakeHTTPFixture {
         let moon_writes: Int
         let completion_attempts: Int
         let provider_backchannel: Int
+        let legacy_posts: [String]
     }
 
-    let initiation = try! NativeID("00000000-0000-4000-8000-000000000002")
+    let initiation = try! NativeID("22222222-2222-4222-8222-222222222222")
     let process = Process()
     let ports: Ports
     let client: NativeDomainClient
 
     init() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [root.appendingPathComponent("scripts/fixtures/provider-direct-intake.py").path]
+        process.arguments = [Self.directory.appendingPathComponent("provider-direct-intake.py").path]
         let stdout = Pipe()
         process.standardOutput = stdout
         try process.run()

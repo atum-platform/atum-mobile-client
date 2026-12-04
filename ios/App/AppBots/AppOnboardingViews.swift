@@ -8,6 +8,7 @@ struct AppOnboardingPresentation: Identifiable, Equatable {
         case consent
         case authenticating
         case connecting
+        case providerConnecting
         case intake([AppIntakeStatus.FieldSpec])
         case providerIntake(ProviderIntakeForm)
         case failed
@@ -101,7 +102,7 @@ struct AppOnboardingSheet: View {
                 .foregroundStyle(design.color("actionStrong", scheme: scheme))
             }
             if let atum {
-                Button(copy("shared.matrix-app-chat-copy.matrixAppChatCopy.startBot"), action: start)
+                Button(copy("shared.matrix-action-copy.matrixActionCopy.consentAllow"), action: start)
                     .buttonStyle(AppAccentButtonStyle(app: presentation.app, atum: atum,
                                                       scheme: scheme, size: .large))
                     .accessibilityIdentifier("app.onboarding.start")
@@ -110,7 +111,7 @@ struct AppOnboardingSheet: View {
             ProgressView()
             Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.opening"))
                 .foregroundStyle(design.color("soft", scheme: scheme))
-        case .connecting:
+        case .connecting, .providerConnecting:
             ProgressView()
             Text(verbatim: presentation.copy.connecting)
                 .foregroundStyle(design.color("soft", scheme: scheme))

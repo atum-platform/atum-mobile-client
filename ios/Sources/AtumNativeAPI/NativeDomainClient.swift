@@ -454,13 +454,19 @@ public struct AgentsRead: Sendable {
     /// `electron/matrix/account.ts` `appRequest`), and adds the optional
     /// `app_panel` sibling only for the `atum.app-panel/1` negotiation header.
     public func appWorkspace(slug: String) async throws -> AppWorkspaceSnapshot {
+        try await appWorkspace(slug: slug, intakeDispatchGate: nil)
+    }
+
+    private func appWorkspace(slug: String, intakeDispatchGate: NativeDispatchGate?) async throws -> AppWorkspaceSnapshot {
+        var headers = [
+            AppPanelContract.negotiationHeader: AppPanelContract.profile,
+            LookPackContract.negotiationHeader: LookPackContract.negotiationValue,
+        ]
+        if intakeDispatchGate != nil { headers[ProviderDirectIntake.negotiationHeader] = ProviderDirectIntake.profile }
         let snapshot = try await requestWithHeaders(
             AppWorkspaceSnapshot.self, url: try appURL(slug, suffix: "manifest"),
             method: "GET", body: nil, acceptsAssistantNameRefusal: false,
-            extraHeaders: [
-                AppPanelContract.negotiationHeader: AppPanelContract.profile,
-                LookPackContract.negotiationHeader: LookPackContract.negotiationValue,
-            ]
+            extraHeaders: headers, dispatchGate: intakeDispatchGate
         ).value
         guard snapshot.slug == slug else { throw NativeDomainClientFailure.invalidResponse }
         return snapshot
@@ -475,13 +481,18 @@ public struct AgentsRead: Sendable {
     /// in this request type.
     public func acceptAppBotConsent(slug: String,
                                     value: AppBotConsentRequest) async throws -> AppBotSetupStatus {
+        try await acceptAppBotConsent(slug: slug, value: value, dispatchGate: nil)
+    }
+
+    public func acceptAppBotConsent(slug: String, value: AppBotConsentRequest,
+                                    dispatchGate: NativeDispatchGate?) async throws -> AppBotSetupStatus {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         let status = try await request(AppBotSetupStatus.self,
                                        url: try appURL(slug, suffix: "bot/consent"),
                                        method: "POST", body: body,
-                                       acceptsAssistantNameRefusal: false)
+                                       acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
         guard status.consent.state == .accepted,
               status.consent.disclosureVersion == value.disclosureVersion,
               status.consent.locale == value.locale else {
@@ -494,10 +505,16 @@ public struct AgentsRead: Sendable {
     /// (or an explicit `not_found`) is the older Shell without the route and
     /// answers `.routeAbsent`; any other refusal is an error, never a fallback.
     public func startAppBot(slug: String, value: AppBotStartRequest) async throws -> AppBotStartResult {
+        try await startAppBot(slug: slug, value: value, dispatchGate: nil)
+    }
+
+    public func startAppBot(slug: String, value: AppBotStartRequest,
+                            dispatchGate: NativeDispatchGate?) async throws -> AppBotStartResult {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
-        let response = try await performAuthorized(url: try appURL(slug, suffix: "bot/start"), body: body)
+        let response = try await performAuthorized(url: try appURL(slug, suffix: "bot/start"), body: body,
+                                                   dispatchGate: dispatchGate)
         switch response.status {
         case 200:
             let answer = try decode(AppBotStartAnswer.self, data: response.body)
@@ -517,40 +534,44 @@ public struct AgentsRead: Sendable {
     }
 
     public func beginAppConnection(slug: String,
-                                   value: AppLinkConnectRequest) async throws -> AppLinkConnectResponse {
+                                   value: AppLinkConnectRequest,
+                                   dispatchGate: NativeDispatchGate? = nil) async throws -> AppLinkConnectResponse {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         return try await request(AppLinkConnectResponse.self,
                                  url: try appURL(slug, suffix: "connect"),
                                  method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false)
+                                 acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
     }
 
     public func confirmAppConnection(slug: String,
-                                     value: AppLinkConfirmRequest) async throws -> AppLinkConfirmResponse {
+                                     value: AppLinkConfirmRequest,
+                                     dispatchGate: NativeDispatchGate? = nil) async throws -> AppLinkConfirmResponse {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         return try await request(AppLinkConfirmResponse.self,
                                  url: try appURL(slug, suffix: "connect/confirm"),
                                  method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false)
+                                 acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
     }
 
-    public func appIntake(slug: String) async throws -> AppIntakeStatus {
-        try await read(AppIntakeStatus.self, url: try appURL(slug, suffix: "bot/intake"))
+    public func appIntake(slug: String, dispatchGate: NativeDispatchGate? = nil) async throws -> AppIntakeStatus {
+        try await request(AppIntakeStatus.self, url: try appURL(slug, suffix: "bot/intake"),
+                          method: "GET", body: nil, acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
     }
 
-    public func submitAppIntake(slug: String,
-                                value: AppIntakeSubmission) async throws -> AppIntakeStatus {
+    public func submitAppIntake(slug: String, value: AppIntakeSubmission,
+                                dispatchGate: @escaping NativeDispatchGate) async throws -> AppIntakeStatus {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         let response = try await response(url: try appURL(slug, suffix: "bot/intake"),
                                           method: "POST", body: body,
                                           maximumRequestBodyBytes: 16_384,
-                                          maximumResponseBodyBytes: 262_144)
+                                          maximumResponseBodyBytes: 262_144,
+                                          acceptedStatuses: [200, 400], dispatchGate: dispatchGate)
         if response.status == 200 { return try decode(AppIntakeStatus.self, data: response.body) }
         if response.status == 400 {
             let failure: AppIntakeErrorResponse
@@ -561,6 +582,17 @@ public struct AgentsRead: Sendable {
         throw NativeDomainClientFailure.http(try httpFailure(response))
     }
 
+    public func providerIntakeSetup(app: AppDescriptor,
+                                    isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeSetup {
+        guard app.intakeProfile == ProviderDirectIntake.profile else { throw NativeDomainClientFailure.invalidRequest }
+        let setup = try await request(ProviderIntakeSetupResponse.self,
+            url: try appURL(app.app, suffix: "bot/intake/setup"), method: "GET", body: nil,
+            acceptsAssistantNameRefusal: false, maximumResponseBodyBytes: 4_096, dispatchGate: isCurrent)
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        guard setup.appVersionID.rawValue == app.appVersionID.rawValue else { throw NativeDomainClientFailure.invalidResponse }
+        return setup.state
+    }
+
     /// The manifest supplies the approved HTTPS origin and the grant must
     /// echo it. Read it fresh in the context of this catalog version.
     public func beginProviderIntake(app: AppDescriptor, initiationID: NativeID,
@@ -569,8 +601,9 @@ public struct AgentsRead: Sendable {
         guard app.intakeProfile == ProviderDirectIntake.profile else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        let workspace = try await appWorkspace(slug: app.app)
-        guard workspace.appVersionID == app.appVersionID, let origin = workspace.webOrigin,
+        let workspace = try await appWorkspace(slug: app.app, intakeDispatchGate: isCurrent)
+        guard workspace.appVersionID == app.appVersionID, workspace.intakeProfile == app.intakeProfile,
+              let origin = workspace.webOrigin,
               let registeredOrigin = try? ProviderDirectIntake.origin(origin.absoluteString),
               registeredOrigin.host != Self.baseURL.host else {
             throw NativeDomainClientFailure.invalidResponse
@@ -587,6 +620,7 @@ public struct AgentsRead: Sendable {
             ProviderDirectIntake.Authority.self, from: response.body, forbidden: []
         ) else { throw NativeDomainClientFailure.invalidResponse }
         let now = Date()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
         guard authority.origin == registeredOrigin,
               authority.binding.appVersionID.rawValue == app.appVersionID.rawValue,
               authority.binding.initiationID == initiationID,
@@ -618,18 +652,47 @@ public struct AgentsRead: Sendable {
     }
 
     public func completeProviderIntake(_ session: ProviderIntakeSession, receipt: ProviderIntakeReceipt,
-                                       isCurrent: @escaping NativeDispatchGate) async throws -> MatrixRoomID {
+                                       isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeCompletion {
         let binding = session.authority.binding
         guard receipt.binding == binding else { throw NativeDomainClientFailure.invalidRequest }
         let body = try JSONEncoder().encode(ProviderDirectIntake.CompletionRequest(
             binding: binding, receipt: receipt.value
         ))
-        let completion = try await request(ProviderDirectIntake.Completion.self,
-            url: try appURL(session.slug, suffix: "bot/intake/complete"), method: "POST", body: body,
-            acceptsAssistantNameRefusal: false, maximumResponseBodyBytes: 16_384,
+        let result = try await response(url: try appURL(session.slug, suffix: "bot/intake/complete"),
+            method: "POST", body: body, maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 16_384,
+            acceptedStatuses: [200, 409],
             dispatchGate: isCurrent)
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        if result.status == 409 {
+            _ = try decode(ProviderDirectIntake.CompletionPending.self, data: result.body)
+            return .roomPending
+        }
+        let completion = try decode(ProviderDirectIntake.Completion.self, data: result.body)
         guard completion.binding == binding else { throw NativeDomainClientFailure.invalidResponse }
-        return completion.roomID
+        return .ready(completion.roomID)
+    }
+
+    /// The receipt is the only authority to finish setup. Start-chat binds a
+    /// canonical room if needed, then the identical receipt goes back to Atum.
+    public func redeemProviderIntake(_ session: ProviderIntakeSession, receipt: ProviderIntakeReceipt,
+                                     app: AppDescriptor, chats: some AppBotChatPort,
+                                     isCurrent: @escaping NativeDispatchGate) async throws -> MatrixRoomID {
+        guard app.app == session.slug, app.appVersionID.rawValue == session.authority.binding.appVersionID.rawValue,
+              app.intakeProfile == ProviderDirectIntake.profile, let bot = app.bot,
+              let requestID = UUID(uuidString: session.authority.binding.initiationID.rawValue) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        switch try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent) {
+        case .ready(let room): return room
+        case .roomPending:
+            guard let started = try await AppBotRoomArbitration.resolve(
+                app: app, bot: bot, requestID: requestID, backend: self, chats: chats,
+                retryDelays: [.milliseconds(500), .seconds(2)], sleep: { try await Task.sleep(for: $0) },
+                dispatchGate: isCurrent, requiresPlatform: true
+            ), case .ready(let room) = try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent),
+                room.rawValue == started else { throw NativeDomainClientFailure.invalidResponse }
+            return room
+        }
     }
 
     private func providerIntakeResponse(_ session: ProviderIntakeSession, body: Data?,
@@ -1972,14 +2035,15 @@ public struct AgentsRead: Sendable {
     /// itself (the assistant placement retries a 4xx with the empty body).
     private func performAuthorized(url: URL, body: Data, extraHeaders: [String: String] = [:],
                                    maximumResponseBodyBytes: Int = 262_144,
-                                   canSend: DeskSendCheck? = nil) async throws -> NativeDomainHTTPResponse {
+                                   canSend: DeskSendCheck? = nil,
+                                   dispatchGate: NativeDispatchGate? = nil) async throws -> NativeDomainHTTPResponse {
         do { try Task.checkCancellation() }
         catch { throw NativeDomainClientFailure.cancelled }
         let firstToken = try await authorize()
         try requireActiveTask()
         let first = try await perform(url: url, token: firstToken, method: "POST", body: body,
                                       maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                      extraHeaders: extraHeaders, canSend: canSend)
+                                      extraHeaders: extraHeaders, canSend: canSend, dispatchGate: dispatchGate)
         try requireActiveTask()
         guard first.status == 401 else { return first }
 
@@ -1989,7 +2053,7 @@ public struct AgentsRead: Sendable {
         try requireActiveTask()
         let second = try await perform(url: url, token: refreshedToken, method: "POST", body: body,
                                        maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                       extraHeaders: extraHeaders, canSend: canSend)
+                                       extraHeaders: extraHeaders, canSend: canSend, dispatchGate: dispatchGate)
         try requireActiveTask()
         if second.status == 401 {
             reportTerminalRejection(refreshedToken)
@@ -2163,6 +2227,10 @@ public struct AgentsRead: Sendable {
                       return value == AppPanelContract.profile && method == "GET"
                           && isAppPath(url.path) && url.path.hasSuffix("/manifest")
                   }
+                  if name == ProviderDirectIntake.negotiationHeader {
+                      return value == ProviderDirectIntake.profile && method == "GET"
+                          && isAppPath(url.path) && url.path.hasSuffix("/manifest")
+                  }
                   if name == LookPackContract.negotiationHeader {
                       return value == LookPackContract.negotiationValue && method == "GET"
                           && (url == Self.appsURL || url == Self.lookGalleryURL
@@ -2276,7 +2344,7 @@ public struct AgentsRead: Sendable {
     private func appURL(_ slug: String, suffix: String? = nil) throws -> URL {
         _ = try checkedString(slug, minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9_-]{0,63}")
         let tail = suffix.map { "/" + $0 } ?? ""
-        guard [nil, "bot", "bot/consent", "bot/intake", "bot/intake/authority", "bot/intake/complete",
+        guard [nil, "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
                "bot/start", "connection", "connect",
                "connect/confirm", "launch", "manifest"].contains(suffix),
               let url = URL(string: Self.appsURL.absoluteString + "/" + slug + tail) else {
@@ -2440,7 +2508,7 @@ public struct AgentsRead: Sendable {
               (try? checkedString(slug, minimum: 1, maximum: 64,
                                   pattern: "[a-z][a-z0-9_-]{0,63}")) != nil else { return false }
         let suffix = parts.dropFirst().joined(separator: "/")
-        return ["", "bot", "bot/consent", "bot/intake", "bot/intake/authority", "bot/intake/complete",
+        return ["", "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
                 "bot/start", "connection", "connect",
                 "connect/confirm", "launch", "manifest"].contains(suffix)
     }

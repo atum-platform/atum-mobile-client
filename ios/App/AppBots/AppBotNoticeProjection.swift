@@ -5,6 +5,7 @@ struct AppBotNoticeDisplay: Equatable, Sendable {
     let app: AppBotPresentation
     let message: AppBotMessage
     let action: AppBotMessage.Action?
+    let setupNotice: AppBotSetupNotice
 }
 
 struct AppBotNoticeProjectionInput: Equatable, Sendable {
@@ -69,8 +70,13 @@ enum AppBotNoticeProjection {
 
         var output = [String: AppBotNoticeDisplay]()
         for (id, value) in parsedByID {
+            let notice = AppBotSetupNotice(appID: value.app.appID, roomID: input.roomID, rowID: id)
+            var action = visibleActions[id]
+            if case .openSetup? = action, input.catalog.fulfilledSetupNotices.contains(notice) {
+                action = nil
+            }
             output[id] = AppBotNoticeDisplay(app: value.app, message: value.message,
-                                             action: visibleActions[id])
+                                             action: action, setupNotice: notice)
         }
         return output
     }

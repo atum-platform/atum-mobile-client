@@ -539,7 +539,8 @@ struct ChatComposer: View {
 
     private var showsAddButton: Bool {
         ComposerRules.showsAddButton(kind: store.kind, isEditing: store.editTarget != nil,
-                                     hasAppComposerActions: !(appBot?.composerActions.isEmpty ?? true))
+                                     hasAppComposerActions: appBot?.hasProviderDirectIntake == true
+                                         || !(appBot?.composerActions.isEmpty ?? true))
     }
 
     private var showsMicButton: Bool { ComposerRules.showsMicButton(isEditing: store.editTarget != nil) }
@@ -591,10 +592,10 @@ struct ChatComposer: View {
     private var appComposerActions: [AttachSheet.AppAction] {
         guard let appBot else { return [] }
         let presenter = appBotPresenter
-        return appBot.composerActions.map { action in
+        let routes = appBot.composerActions.map { action in
             AttachSheet.AppAction(id: action.routeID, label: action.label, icon: action.icon) {
                 guard appBot.setupComplete else {
-                    if presenter?.beginSetup(appBot) != true {
+                    if presenter?.beginSetup(appBot, nil) != true {
                         presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
                     }
                     return
@@ -604,6 +605,14 @@ struct ChatComposer: View {
                 }
             }
         }
+        guard appBot.hasProviderDirectIntake else { return routes }
+        let setup = AttachSheet.AppAction(id: "native.setup", label: ChatCopy.text(design, .appBotFillIn),
+                                          icon: "checklist") {
+            if presenter?.beginSetup(appBot, nil) != true {
+                presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
+            }
+        }
+        return [setup] + routes
     }
 
     /// Dictation: tap to listen, tap again to stop. The recognised words are

@@ -31,6 +31,11 @@ public enum AppStartPolicy {
         guard app.effectiveRosterState == .available,
               app.availability == .available,
               let bot = app.bot, bot.isStartable else { return .none }
+        if let profile = app.intakeProfile {
+            return profile == ProviderDirectIntake.profile && app.supportedModes.contains(.direct)
+                && AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app)
+                ? .startChat : .none
+        }
         if bot.transportMode == .botAPI {
             return app.supportedModes.contains(.direct) ? .startDirect : .none
         }
@@ -84,6 +89,7 @@ public enum AppBotDirectStart {
     public static func run(app: AppDescriptor, chats: some AppBotChatPort) async throws -> String {
         guard app.effectiveRosterState == .available,
               app.availability == .available,
+              app.intakeProfile == nil,
               app.supportedModes.contains(.direct),
               let bot = app.bot, bot.isStartable, bot.transportMode == .botAPI else {
             throw AppStartFailure.unavailable
@@ -108,11 +114,19 @@ public protocol AppStartBackend {
     /// The platform's canonical-room arbitration. A backend without it answers
     /// `.routeAbsent` and the start falls back to local resolution.
     func startAppBot(slug: String, value: AppBotStartRequest) async throws -> AppBotStartResult
+    func startAppBot(slug: String, value: AppBotStartRequest,
+                     dispatchGate: NativeDispatchGate?) async throws -> AppBotStartResult
 }
 
 extension AppStartBackend {
     public func startAppBot(slug: String, value: AppBotStartRequest) async throws -> AppBotStartResult {
         .routeAbsent
+    }
+
+    public func startAppBot(slug: String, value: AppBotStartRequest,
+                            dispatchGate: NativeDispatchGate?) async throws -> AppBotStartResult {
+        guard dispatchGate?() != false else { throw NativeDispatchBlocked() }
+        return try await startAppBot(slug: slug, value: value)
     }
 }
 
@@ -174,18 +188,30 @@ public enum AppBotRoomArbitration {
         app: AppDescriptor, bot: AppBotDescriptor, requestID: UUID,
         backend: some AppStartBackend, chats: some AppBotChatPort,
         retryDelays: [Duration],
-        sleep: @Sendable (Duration) async throws -> Void
+        sleep: @Sendable (Duration) async throws -> Void,
+        dispatchGate: NativeDispatchGate? = nil, requiresPlatform: Bool = false
     ) async throws -> String? {
         let appID = app.appID.rawValue
         let botUserID = bot.userID.rawValue
+        try requireCurrent()
         let adopt = await chats.verifiedChat(appID: appID, botUserID: botUserID)
         let first = try AppBotStartRequest(requestID: requestID,
                                            appVersion: app.appVersionID.rawValue, roomID: adopt)
 
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard dispatchGate?() != false else { throw NativeDispatchBlocked() }
+        }
+
         func call(_ request: AppBotStartRequest) async throws -> AppBotStartResult {
             var delays = retryDelays[...]
             while true {
-                do { return try await backend.startAppBot(slug: app.app, value: request) }
+                do {
+                    try requireCurrent()
+                    let answer = try await backend.startAppBot(slug: app.app, value: request, dispatchGate: dispatchGate)
+                    try requireCurrent()
+                    return answer
+                }
                 catch is CancellationError { throw CancellationError() }
                 catch {
                     // The same request ID goes again: the platform treats a repeat as
@@ -200,7 +226,9 @@ public enum AppBotRoomArbitration {
             guard answered == botUserID else { throw AppStartFailure.unavailable }
         }
         func open(_ roomID: String) async throws -> String {
+            try requireCurrent()
             guard await chats.open(roomID: roomID) else { throw AppStartFailure.noChat }
+            try requireCurrent()
             return roomID
         }
 
@@ -219,6 +247,7 @@ public enum AppBotRoomArbitration {
             }
             switch try await call(first.naming(roomID: mine)) {
             case .routeAbsent, .answer(.notFound):
+                guard !requiresPlatform else { throw AppStartFailure.noChat }
                 // The route went away between the two calls: keep what was made.
                 await chats.writeChatRecords(roomID: mine, appID: appID, botUserID: botUserID)
                 return mine
@@ -305,17 +334,17 @@ public struct AppOnboardingGate: Equatable, Sendable {
     public enum Phase: Equatable, Sendable { case loading, consent, continuing, failed }
 
     public private(set) var phase: Phase = .loading
-    /// True once the person pressed Start, or the entry itself was that press
-    /// (the chat notice's own button).
+    /// True once the person accepted the disclosure in the setup sheet.
     public private(set) var consentStarted: Bool
 
     public init(automaticallyContinue: Bool) { consentStarted = automaticallyContinue }
 
-    /// The first status read succeeded. True when the flow goes straight on to
-    /// the disclosure acceptance (only after an explicit start).
-    public mutating func statusLoaded() -> Bool {
-        phase = consentStarted ? .continuing : .consent
-        return consentStarted
+    /// The first status read succeeded. Continue when the current disclosure
+    /// is already accepted or the person explicitly accepted it before Retry.
+    public mutating func statusLoaded(consentAlreadyAccepted: Bool = false) -> Bool {
+        let canContinue = consentStarted || consentAlreadyAccepted
+        phase = canContinue ? .continuing : .consent
+        return canContinue
     }
 
     /// The person pressed Start on the disclosure.

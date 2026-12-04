@@ -551,6 +551,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
 
     public let slug: String
     public let appVersionID: AppCatalogID
+    public let intakeProfile: String?
     public let routes: [Route]
     public let supportsLaunch: Bool
     /// The optional `atum.app-panel/1` sibling: the app's declared panel pages.
@@ -580,6 +581,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
               descriptor.appVersionID == manifest.appVersionID else { throw ContractViolation.invariant }
         slug = descriptor.slug
         appVersionID = descriptor.appVersionID
+        intakeProfile = manifest.intakeProfile
         hasLookProjection = descriptor.hasLookProjection
         look = descriptor.look
         routes = manifest.routes
@@ -604,6 +606,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         self.supportsLaunch = supportsLaunch
         self.panel = panel
         self.webOrigin = webOrigin
+        intakeProfile = nil
         hasLookProjection = false
         look = nil
     }
@@ -652,6 +655,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         let appVersionID: AppCatalogID
         let routes: [Route]
         let supportsLaunch: Bool
+        let intakeProfile: String?
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
             guard try c.value("profile", as: String.self) == "atum.remote-app-manifest/1" else {
@@ -662,6 +666,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
             appVersionID = app.appVersionID
             routes = try c.value("routes")
             supportsLaunch = !(try c.decodeNil(forKey: Field("launch")))
+            intakeProfile = try c.optional("intake_profile")
         }
     }
 

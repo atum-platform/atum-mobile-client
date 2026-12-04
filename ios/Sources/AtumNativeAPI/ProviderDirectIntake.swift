@@ -5,6 +5,7 @@ import Foundation
 /// Provider messages and form responses never supply destinations.
 public enum ProviderDirectIntake {
     public static let profile = "atum.app-intake-direct/1"
+    static let negotiationHeader = "Atum-App-Intake-Profile"
     static let path = "/api/atum/native-intake/v1"
 
     static func hasProfile(_ c: KeyedDecodingContainer<Field>) throws {
@@ -14,16 +15,14 @@ public enum ProviderDirectIntake {
     }
 
     static func opaque(_ c: KeyedDecodingContainer<Field>, _ name: String) throws -> String {
-        try c.string(name, minimum: 43, maximum: 43, pattern: "[A-Za-z0-9_-]{43}")
+        try c.string(name, minimum: 43, maximum: 43, pattern: "[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
     }
 
-    /// Same origin grammar as the signed launch contract. Normalize the
-    /// optional trailing slash before comparing the manifest and grant.
+    /// The signed-launch origin grammar without its optional trailing slash.
     static func origin(_ raw: String) throws -> URL {
         let value = try checkedString(raw, minimum: 9, maximum: 2_048, pattern:
-            "https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[1-9][0-9]{0,4})?/?")
-        let canonical = value.hasSuffix("/") ? String(value.dropLast()) : value
-        guard let url = URL(string: canonical), url.absoluteString == canonical,
+            "https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[1-9][0-9]{0,4})?")
+        guard let url = URL(string: value), url.absoluteString == value,
               url.port.map({ (1...65_535).contains($0) && $0 != 443 }) ?? true else {
             throw ContractViolation.invalidValue
         }
@@ -118,6 +117,49 @@ public enum ProviderDirectIntake {
             roomID = try c.value("room_id")
         }
     }
+
+    struct CompletionPending: Decodable {
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Field.self)
+            try c.closed(["error"])
+            guard try c.value("error", as: String.self) == "room_pending" else {
+                throw ContractViolation.invalidValue
+            }
+        }
+    }
+}
+
+public enum ProviderIntakeSetup: Equatable, Sendable {
+    case connect
+    case waiting
+    case ready(NativeID)
+}
+
+struct ProviderIntakeSetupResponse: Decodable {
+    let appVersionID: NativeID
+    let state: ProviderIntakeSetup
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try ProviderDirectIntake.hasProfile(c)
+        appVersionID = try c.value("app_version_id")
+        let value: String = try c.value("state")
+        switch value {
+        case "connect", "waiting":
+            try c.closed(["profile", "app_version_id", "state"])
+            state = value == "connect" ? .connect : .waiting
+        case "ready":
+            try c.closed(["profile", "app_version_id", "state", "initiation_id"])
+            state = .ready(try c.value("initiation_id"))
+        default:
+            throw ContractViolation.invalidValue
+        }
+    }
+}
+
+public enum ProviderIntakeCompletion: Equatable, Sendable {
+    case roomPending
+    case ready(MatrixRoomID)
 }
 
 public struct ProviderIntakeSession: Sendable, CustomDebugStringConvertible {
@@ -192,7 +234,7 @@ public struct ProviderIntakeForm: Equatable, Sendable {
     fileprivate init(_ c: KeyedDecodingContainer<Field>, binding: ProviderDirectIntake.Binding) throws {
         self.binding = binding
         locale = try c.value("locale")
-        schemaRevision = try c.string("schema_revision", minimum: 1, maximum: 128, pattern: "[A-Za-z0-9_-]+")
+        schemaRevision = try c.string("schema_revision", minimum: 1, maximum: 128, pattern: "[A-Za-z0-9._-]+")
         fields = try c.value("fields")
         guard (1...32).contains(fields.count), Set(fields.map(\.name)).count == fields.count else {
             throw ContractViolation.invariant

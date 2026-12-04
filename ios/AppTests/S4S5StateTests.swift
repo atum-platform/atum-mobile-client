@@ -71,7 +71,9 @@ final class S4S5StateTests: XCTestCase {
         let envelope = #"{"content":{"io.atum.app_bot":\#(metadata)},"sender":"\#(sender)"}"#
         let item = ChatItem(id: "notice", kind: .notice, sender: sender,
                             body: "Fixture needs intake", appBotMeta: envelope)
-        func action(registered: Bool, item: ChatItem) -> AppBotMessage.Action? {
+        let roomID = "!intake:atum.test"
+        func action(registered: Bool, item: ChatItem, room: String = "!intake:atum.test",
+                    fulfilled: Set<AppBotSetupNotice> = []) -> AppBotMessage.Action? {
             let app = AppBotPresentation(
                 appID: appID, slug: "fixture", botUserID: sender, name: "Fixture", subtitle: nil,
                 avatarURL: URL(string: "https://example.test/fixture.png")!,
@@ -79,9 +81,10 @@ final class S4S5StateTests: XCTestCase {
                 verification: nil, purchaseRouteID: "purchase", transportMode: .botAPI,
                 hasProviderDirectIntake: registered, setupComplete: true
             )
-            let catalog = AppBotCatalogPresentation(appsByBotUserID: [sender: app], roomIDBySlug: [:])
+            let catalog = AppBotCatalogPresentation(appsByBotUserID: [sender: app], roomIDBySlug: [:],
+                                                    fulfilledSetupNotices: fulfilled)
             return AppBotNoticeProjection.displays(.init(rows: [ChatRow(item: item)], catalog: catalog,
-                roomID: "!intake:atum.test", roomIsEncrypted: false))["notice"]?.action
+                roomID: room, roomIsEncrypted: false))[item.id]?.action
         }
         XCTAssertEqual(action(registered: true, item: item), .openSetup(app: "fixture"))
         XCTAssertNil(action(registered: false, item: item))
@@ -93,6 +96,13 @@ final class S4S5StateTests: XCTestCase {
             of: #""kind":"open_setup""#, with: #""kind":"open_setup","url":"https://example.invalid/form""#
         )
         XCTAssertNil(action(registered: true, item: arbitraryDestination))
+        let finished: Set<AppBotSetupNotice> = [.init(appID: appID, roomID: roomID, rowID: item.id)]
+        XCTAssertNil(action(registered: true, item: item, fulfilled: finished))
+        XCTAssertEqual(action(registered: true, item: item, room: "!other:atum.test", fulfilled: finished),
+                       .openSetup(app: "fixture"))
+        var newNotice = item
+        newNotice.id = "another-notice"
+        XCTAssertEqual(action(registered: true, item: newNotice, fulfilled: finished), .openSetup(app: "fixture"))
     }
 
     @MainActor

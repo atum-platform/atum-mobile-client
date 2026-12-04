@@ -89,8 +89,26 @@ struct AppBotComposerAction: Equatable, Sendable, Identifiable {
 struct AppBotCatalogPresentation: Equatable, Sendable {
     var appsByBotUserID: [String: AppBotPresentation]
     var roomIDBySlug: [String: String]
+    var fulfilledSetupNotices: Set<AppBotSetupNotice> = []
 
     static let empty = AppBotCatalogPresentation(appsByBotUserID: [:], roomIDBySlug: [:])
+}
+
+struct AppBotSetupNotice: Hashable, Sendable {
+    let appID: String
+    let roomID: String
+    let rowID: String
+}
+
+struct FulfilledProviderIntakeNotice: Equatable, Sendable {
+    let notice: AppBotSetupNotice
+    let version: AppCatalogID
+    let initiationID: NativeID
+
+    func matches(_ app: AppDescriptor, setup: ProviderIntakeSetup) -> Bool {
+        app.appID.rawValue == notice.appID && app.appVersionID == version
+            && app.intakeProfile == ProviderDirectIntake.profile && setup == .ready(initiationID)
+    }
 }
 
 enum AppBotRoomOpeningPhase: Equatable, Sendable { case joining, failed }
@@ -117,7 +135,7 @@ struct AppBotContinueRequest: Identifiable, Equatable, Sendable {
 final class AppBotPresenter {
     var continueRequest: AppBotContinueRequest?
     @ObservationIgnored var openApp: @MainActor @Sendable (String) -> Void = { _ in }
-    @ObservationIgnored var beginSetup: @MainActor @Sendable (AppBotPresentation) -> Bool = { _ in false }
+    @ObservationIgnored var beginSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
     @ObservationIgnored var openRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
     @ObservationIgnored var openTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var covers: Bool { continueRequest != nil }

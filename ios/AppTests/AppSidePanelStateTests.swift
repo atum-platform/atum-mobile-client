@@ -83,12 +83,13 @@ final class AppSidePanelStateTests: XCTestCase {
           "launch":{"profile":"atum.app-launch/1","path":"/atum/launch"},"routes":[\(routes.joined(separator: ","))]},
          "web_origin":"https://moon.atumplatform.com","network_origins":[]}
         """.utf8))
-        func moon(consent: String) throws -> AppDescriptor {
+        func moon(consent: String, direct: Bool = false, versionID: String? = nil) throws -> AppDescriptor {
             let device = #"{"device_id":"MOON.1","ed25519":"\#(String(repeating: "A", count: 43))","curve25519":"\#(String(repeating: "B", count: 43))"}"#
             return try NativeAPI.decode(AppCatalogResponse.self, from: Data("""
             {"profile":"\(AppCatalogResponse.profile)","apps":[{
-             "app":"moon","app_id":"00000000-0000-4000-8000-00000000a001","app_version_id":"\(version)",
+             "app":"moon","app_id":"00000000-0000-4000-8000-00000000a001","app_version_id":"\(versionID ?? version)",
              "name":{"vi":"Moon","en":"Moon"},"subtitle":null,"description":null,"icon":null,"accent":null,
+             \(direct ? #""intake_profile":"atum.app-intake-direct/1","# : "")
              "affiliation":"first_party","verified":true,"verification":"official","availability":"available",
              "roster_default":true,"roster_order":0,"supported_modes":["direct"],
              "matrix_room_context":"addressed_only","has_surface":true,
@@ -117,6 +118,20 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(pending.composerActions.map(\.routeID), ["readings", "about"])
         // No manifest yet: no `+` until the read lands.
         XCTAssertEqual(AppBotPresentation(app: try moon(consent: "accepted"), locale: "vi")?.composerActions, [])
+
+        let registered = try moon(consent: "accepted", direct: true)
+        XCTAssertTrue(try XCTUnwrap(AppBotPresentation(app: registered, locale: "vi")).hasProviderDirectIntake)
+        let initiation = try NativeID("22222222-2222-4222-8222-222222222222")
+        let relinked = try NativeID("22222222-2222-4222-8222-222222222223")
+        let notice = AppBotSetupNotice(appID: registered.appID.rawValue, roomID: "!first:atumplatform.com", rowID: "notice")
+        let fulfilled = FulfilledProviderIntakeNotice(notice: notice, version: registered.appVersionID,
+                                                      initiationID: initiation)
+        XCTAssertTrue(fulfilled.matches(registered, setup: .ready(initiation)))
+        XCTAssertFalse(fulfilled.matches(registered, setup: .ready(relinked)))
+        XCTAssertFalse(fulfilled.matches(registered, setup: .waiting))
+        let promoted = try moon(consent: "accepted", direct: true, versionID: "00000000-0000-4000-8000-f1d11edf5c5d")
+        XCTAssertFalse(fulfilled.matches(promoted, setup: .ready(initiation)))
+        XCTAssertFalse(fulfilled.matches(try moon(consent: "accepted"), setup: .ready(initiation)))
     }
 
     /// The scripted Moon chat lists the fixture's composer routes only under
