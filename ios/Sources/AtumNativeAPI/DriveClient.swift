@@ -384,8 +384,7 @@ public extension DriveReading {
     private static func validateServer(_ url: URL, permitsTestHost: Bool) throws {
         guard url.scheme == "https", url.port == nil, url.user == nil, url.password == nil,
               url.path.isEmpty, url.query == nil, url.fragment == nil,
-              url.host == "drive.atumplatform.com"
-                || (permitsTestHost && url.host == "drive.atum.test") else {
+              MobileRealm.current.acceptsDriveHost(url.host, permitsTestHost: permitsTestHost) else {
             throw DriveFailure.invalidAccount
         }
     }

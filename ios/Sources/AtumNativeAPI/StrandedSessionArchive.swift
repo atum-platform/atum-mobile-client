@@ -29,9 +29,9 @@ import Security
 /// moves whatever is still there. Old encrypted history may stay unreadable
 /// on the new installation (placeholders; the recovery row in Account).
 @MainActor public final class StrandedSessionArchive {
-    static let matrixArchiveService = "com.atum.mobile.matrix.custody.archive.v1"
-    static let domainArchiveService = "com.atum.mobile.oidc.domain.archive.v1"
-    static let recoveryArchiveService = "com.atum.mobile.recovery.root.archive.v1"
+    static let matrixArchiveService = MobileRealm.current.custodyName("com.atum.mobile.matrix.custody.archive.v1")
+    static let domainArchiveService = MobileRealm.current.custodyName("com.atum.mobile.oidc.domain.archive.v1")
+    static let recoveryArchiveService = MobileRealm.current.custodyName("com.atum.mobile.recovery.root.archive.v1")
 
     /// What still blocks a fresh sign-in, counted from attributes only (no
     /// secret is read).

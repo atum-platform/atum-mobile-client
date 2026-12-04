@@ -4,6 +4,12 @@ options:
     iOS: '26.0'
   developmentLanguage: vi
   xcodeVersion: '27.0'
+configs:
+  Debug: debug
+  Release: release
+  RealmProof: release
+configFiles:
+  RealmProof: App/AtumRealmProof.xcconfig
 packages:
   AtumDesign:
     path: .
@@ -22,6 +28,11 @@ settings:
     DEVELOPMENT_TEAM: 7D5FC62RXD
     MARKETING_VERSION: 1.0.0
     CURRENT_PROJECT_VERSION: 1
+    ATUM_IOS_REALM_PROOF: 'NO'
+  configs:
+    RealmProof:
+      ATUM_IOS_REALM_PROOF: 'YES'
+      ATUM_IOS_COMBINED_SIGN_IN: 'YES'
 targets:
   AtumMobile:
     type: application
@@ -29,6 +40,12 @@ targets:
     info:
       path: App/Info.plist
       properties:
+        <<: &realmInfo
+          AtumRealmProof: $(ATUM_IOS_REALM_PROOF)
+          AtumRealmMASHost: $(ATUM_IOS_REALM_MAS_HOST)
+          AtumRealmMatrixHost: $(ATUM_IOS_REALM_MATRIX_HOST)
+          AtumRealmShellHost: $(ATUM_IOS_REALM_SHELL_HOST)
+          AtumRealmDriveHost: $(ATUM_IOS_REALM_DRIVE_HOST)
         AtumBuildLane: live-private-candidate
         # Opt in at archive time after the combined MAS, Shell and Drive contract is verified.
         AtumCombinedSignIn: $(ATUM_IOS_COMBINED_SIGN_IN)
@@ -61,7 +78,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
     sources:
-      - App
+      - path: App
+        excludes: [AtumRealmProofLocal.xcconfig]
       - path: App/Resources/NOTICE
         buildPhase: resources
       # Shared with the notification extension so Debug simulator builds can
@@ -114,7 +132,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: 'UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight'
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) ATUM_MATRIX_SDK_COMBINED_OAUTH
       configs:
-        Release:
+        Release: &liveRelease
           # Compile the SDK capability without inheriting demo or scripted flags.
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: ATUM_MATRIX_SDK_COMBINED_OAUTH
           EXCLUDED_SOURCE_FILE_NAMES:
@@ -125,12 +143,16 @@ targets:
             - S6ScriptedHost.swift
             - Scripted*.swift
             - StoreScriptedCommerce.swift
+        RealmProof:
+          <<: *liveRelease
+          INFOPLIST_KEY_CFBundleDisplayName: Atum Realm Proof
   AtumNotifications:
     type: app-extension
     platform: iOS
     info:
       path: Notifications/Info.plist
       properties:
+        <<: *realmInfo
         CFBundleDisplayName: Atum
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -174,6 +196,7 @@ targets:
     info:
       path: Share/Info.plist
       properties:
+        <<: *realmInfo
         CFBundleDisplayName: Atum
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -291,6 +314,16 @@ targets:
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: '1'
 schemes:
+  AtumMobileRealmProof:
+    build:
+      targets:
+        AtumMobile: all
+    run:
+      config: RealmProof
+    profile:
+      config: RealmProof
+    archive:
+      config: RealmProof
   AtumShare:
     build:
       targets:

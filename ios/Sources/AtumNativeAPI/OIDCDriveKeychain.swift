@@ -6,7 +6,7 @@ import Security
 /// subject; it cannot address Matrix or domain credentials.
 @MainActor public final class OIDCDriveKeychain: OIDCGrantStore {
     public static let accessGroup = OIDCDomainKeychain.accessGroup
-    static let service = "com.atum.mobile.oidc.drive.v1"
+    static let service = MobileRealm.current.custodyName("com.atum.mobile.oidc.drive.v1")
 
     private let generation: UUID
     private let account: OIDCRestoredAccount

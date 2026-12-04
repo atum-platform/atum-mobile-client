@@ -59,8 +59,8 @@ public final class MASHTTP: Sendable {
     /// Fetch the key set from that pinned MAS origin, independently of the JWT.
     public func verifyCombinedSDKIdentity(_ token: String, expectedNonce: String, authorizationCode: String,
                                           accessToken: String, metadata: MASMetadata) async throws -> VerifiedCombinedSDKIdentity {
-        guard metadata.issuer == MASProduction.issuer,
-              MASMetadata.isHTTPS(metadata.jwksURI), metadata.jwksURI.host == MASProduction.discoveryURL.host,
+        guard metadata.issuer == MobileRealm.current.issuer,
+              MASMetadata.isHTTPS(metadata.jwksURI), metadata.jwksURI.host == MobileRealm.current.masHost,
               metadata.jwksURI.port == nil, metadata.jwksURI.query == nil else {
             throw OIDCFailure.invalidConfiguration
         }
@@ -122,7 +122,7 @@ public final class MASHTTP: Sendable {
             throw OIDCRefreshFailure(.uncertain)
         }
     }
-    /// The app is pinned to Atum's production homeserver. A raw caller URL or
+    /// The app is pinned to the build's homeserver. A raw caller URL or
     /// decoded whoami JSON cannot mint this authenticated device receipt.
     public func matrixWhoami(grant: OIDCVerifiedGrant) async throws -> MatrixAuthenticatedDevice {
         guard let requested = grant.requestedDeviceID, grant.identity.isAuthorizationCode else {
@@ -165,7 +165,7 @@ public final class MASHTTP: Sendable {
     func matrixBinding(domainAccessToken: String, matrixAccessToken: String? = nil) async throws -> MatrixSDKBinding {
         let domainBearer = "Bearer " + domainAccessToken
         let matrixBearer = matrixAccessToken.map { "Bearer " + $0 }
-        var request = URLRequest(url: Self.matrixBindingURL)
+        var request = URLRequest(url: MobileRealm.current.shellURL(Self.matrixBindingURL))
         request.httpMethod = "POST"
         request.setValue(domainBearer, forHTTPHeaderField: "Authorization")
         request.setValue(matrixBearer, forHTTPHeaderField: "X-Atum-Matrix-Authorization")
@@ -178,7 +178,7 @@ public final class MASHTTP: Sendable {
     /// domain grant or the pilot's combined bearer at this fixed endpoint.
     static let domainMeURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/me")!
     func domainMe(accessToken: String, combinedRestore: Bool = false) async throws -> OIDCMe {
-        var request = get(Self.domainMeURL)
+        var request = get(MobileRealm.current.shellURL(Self.domainMeURL))
         let authorization = "Bearer " + accessToken
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         return try await observed(.me) {

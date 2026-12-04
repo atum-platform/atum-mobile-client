@@ -21,7 +21,7 @@ public final class MatrixRefreshLease {
             guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.atum.mobile.shared") else {
                 throw MatrixRefreshFailure.unavailable
             }
-            url = group.appendingPathComponent("matrix-refresh.lock")
+            url = group.appendingPathComponent(MobileRealm.current.custodyName("matrix-refresh.lock"))
             #else
             throw MatrixRefreshFailure.unavailable
             #endif

@@ -323,7 +323,7 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
             if failure.refusesGrant { throw failure }
             if failure.dispatch == .notSent {
                 try replace(pending, with: current)
-            } else if failure.canRecoverLostResponse && metadata.issuer == MASProduction.issuer &&
+            } else if failure.canRecoverLostResponse && metadata.issuer == MobileRealm.current.issuer &&
                         clientID != MASPublicClients.drive {
                 // MAS v1.24.0 replaces a lost successor only while neither
                 // successor credential has been used. No reply has left here.

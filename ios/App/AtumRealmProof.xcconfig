@@ -1,0 +1,2 @@
+// Supply only the four HTTPS hostnames in the ignored file for this configuration.
+#include "AtumRealmProofLocal.xcconfig"

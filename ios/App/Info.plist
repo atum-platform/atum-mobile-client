@@ -10,6 +10,16 @@
 	<string>$(ATUM_POSTHOG_HOST)</string>
 	<key>AtumPostHogKey</key>
 	<string>$(ATUM_POSTHOG_KEY)</string>
+	<key>AtumRealmDriveHost</key>
+	<string>$(ATUM_IOS_REALM_DRIVE_HOST)</string>
+	<key>AtumRealmMASHost</key>
+	<string>$(ATUM_IOS_REALM_MAS_HOST)</string>
+	<key>AtumRealmMatrixHost</key>
+	<string>$(ATUM_IOS_REALM_MATRIX_HOST)</string>
+	<key>AtumRealmProof</key>
+	<string>$(ATUM_IOS_REALM_PROOF)</string>
+	<key>AtumRealmShellHost</key>
+	<string>$(ATUM_IOS_REALM_SHELL_HOST)</string>
 	<key>AtumReportingEnvironment</key>
 	<string>$(ATUM_REPORTING_ENVIRONMENT)</string>
 	<key>AtumSentryDSN</key>

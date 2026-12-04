@@ -12,7 +12,7 @@ public struct OIDCInstallation: Sendable, Equatable {
     private let validatesPlatformProtection: Bool
     private var file: URL { directory.appendingPathComponent("installation-v1.json") }
     public convenience init() {
-        self.init(directory: URL.applicationSupportDirectory.appendingPathComponent("AtumIdentity", isDirectory: true))
+        self.init(directory: URL.applicationSupportDirectory.appendingPathComponent(MobileRealm.current.custodyName("AtumIdentity"), isDirectory: true))
     }
     init(directory: URL) {
         self.directory = directory

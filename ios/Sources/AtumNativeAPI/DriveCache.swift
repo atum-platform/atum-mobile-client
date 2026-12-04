@@ -68,7 +68,7 @@ public actor DriveCache {
     public static func live(scope: DriveCacheScope,
                             configuration: Configuration = .init()) throws -> DriveCache {
         let root = URL.applicationSupportDirectory
-            .appendingPathComponent("AtumDrive", isDirectory: true)
+            .appendingPathComponent(MobileRealm.current.custodyName("AtumDrive"), isDirectory: true)
             .appendingPathComponent("v1", isDirectory: true)
             .appendingPathComponent(scope.key, isDirectory: true)
         return try DriveCache(root: root, configuration: configuration)
@@ -384,7 +384,7 @@ public actor DriveCache {
     /// session from ending.
     public static func wipeAll() {
         let root = URL.applicationSupportDirectory
-            .appendingPathComponent("AtumDrive", isDirectory: true)
+            .appendingPathComponent(MobileRealm.current.custodyName("AtumDrive"), isDirectory: true)
             .appendingPathComponent("v1", isDirectory: true)
         try? FileManager.default.removeItem(at: root)
     }

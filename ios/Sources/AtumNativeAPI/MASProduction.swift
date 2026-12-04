@@ -4,8 +4,8 @@ import Foundation
 /// No credentials. Composition must still discover/verify MAS metadata and
 /// bind both grant subjects to /me before publishing an account.
 public enum MASProduction {
-    public static let issuer = "https://auth.atumplatform.com/"
-    public static let discoveryURL = URL(string: issuer + ".well-known/openid-configuration")!
+    public static let issuer = MobileRealm.production.issuer
+    public static let discoveryURL = MobileRealm.production.discoveryURL
     static let matrixClientID = "01M4AFFPZ5299GNAEJFKC5HAF8"
     public static let combinedMatrixClientID = "01MDQW96M08CJ0D1ZS9C69PAMX"
     public static let combinedAccountScope = "urn:atum:account"
@@ -67,6 +67,6 @@ public enum MASProduction {
     }
 
     public static func metadata(using transport: MASHTTP = MASHTTP()) async throws -> MASMetadata {
-        try await transport.discovery(at: discoveryURL, expectedIssuer: issuer)
+        try await MobileRealm.production.metadata(using: transport)
     }
 }

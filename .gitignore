@@ -28,6 +28,7 @@ __pycache__/
 
 # Local build-time reporting values (never commit)
 ios/App/AtumTelemetry.local.xcconfig
+ios/App/AtumRealmProofLocal.xcconfig
 .derived-data-kit-revamp/
 
 # Public source hygiene

@@ -22,7 +22,7 @@ public enum MatrixNotificationSession {
             if ticket.session.expiresAt > Date().addingTimeInterval(30) { return ticket }
             let transport = MASHTTP()
             // Reachability and verified issuer metadata before the spend journal.
-            let metadata = try await MASProduction.metadata(using: transport)
+            let metadata = try await MobileRealm.current.metadata(using: transport)
             try Task.checkCancellation()
             let keychain = MatrixSessionKeychain(generation: ticket.generation,
                 clients: try MASProduction.clients(), metadata: metadata)

@@ -17,7 +17,7 @@ public struct MatrixStoreDirectory: Sendable {
         guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.atum.mobile.shared") else {
             throw MatrixCustodyFailure.storageUnavailable
         }
-        root = group.appendingPathComponent("AtumMatrix", isDirectory: true)
+        root = group.appendingPathComponent(MobileRealm.current.custodyName("AtumMatrix"), isDirectory: true)
         #else
         throw MatrixCustodyFailure.storageUnavailable
         #endif

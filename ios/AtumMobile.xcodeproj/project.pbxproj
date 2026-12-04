@@ -625,6 +625,7 @@
 		4C83FBB5F314CFF28A1C2482 /* MathFonts-LPPL-1.3c.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "MathFonts-LPPL-1.3c.txt"; sourceTree = "<group>"; };
 		4C87AE2438AF5DBDEE71EA62 /* AppSidePanelUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSidePanelUITests.swift; sourceTree = "<group>"; };
 		A4A2C0DE10F0000000000A06 /* ChatLookUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLookUITests.swift; sourceTree = "<group>"; };
+		5E534CCC04AB07B2E4644BC3 /* AtumRealmProof.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = AtumRealmProof.xcconfig; sourceTree = "<group>"; };
 		4D1FA5F91786EC2378A9735B /* AtumTelemetry.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = AtumTelemetry.xcconfig; sourceTree = "<group>"; };
 		4D212743DCD20D2BC0A45729 /* SDKValueMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SDKValueMapping.swift; sourceTree = "<group>"; };
 		4D90FAB83643A6D6FE0FB40C /* ChatInfoSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatInfoSheet.swift; sourceTree = "<group>"; };
@@ -1260,6 +1261,7 @@
 				23A2083BB4DA250A5DC8B663 /* Assets.xcassets */,
 				0CEDFF380E705A45A33EF920 /* AtumMobile.entitlements */,
 				40C847BF5BA076FDE92399ED /* AtumMobileApp.swift */,
+				5E534CCC04AB07B2E4644BC3 /* AtumRealmProof.xcconfig */,
 				4D1FA5F91786EC2378A9735B /* AtumTelemetry.xcconfig */,
 				25184C8D317FA1322051233C /* Info.plist */,
 				3321C10CB12E085D9D92FF11 /* InfoPlist.xcstrings */,
@@ -2705,6 +2707,7 @@
 		E38F0DD05C7814C5F9610C4D /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ATUM_IOS_REALM_PROOF = NO;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -2764,6 +2767,7 @@
 		F0F81C554C60A20E73BE0CC2 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ATUM_IOS_REALM_PROOF = NO;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -2918,6 +2922,210 @@
 			};
 			name = Release;
 		};
+		3DF2612F31B48757F5CC585F /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.share.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = RealmProof;
+		};
+		4C2EFBFEDA50EAEF348AA6DB /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.tests;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ATUM_MATRIX_SDK_COMBINED_OAUTH";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/AtumMobile.app/AtumMobile";
+			};
+			name = RealmProof;
+		};
+		71E46F6375B6C74D7DDC603C /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Share/AtumShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.share;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = RealmProof;
+		};
+		79E1C90BA47DE7442334E15E /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/AtumMobile.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
+				EXCLUDED_SOURCE_FILE_NAMES = (
+					"$(inherited)",
+					DebugLaunch.swift,
+					ProbeLog.swift,
+					S6SystemGallery.swift,
+					S6ScriptedHost.swift,
+					"Scripted*.swift",
+					StoreScriptedCommerce.swift,
+				);
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Atum Realm Proof";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile;
+				PROVISIONING_PROFILE_SPECIFIER = "Atum Mobile Development";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = ATUM_MATRIX_SDK_COMBINED_OAUTH;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = RealmProof;
+		};
+		8B7B0057FF9AF5A41623F180 /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Notifications/AtumNotifications.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Manual;
+				INFOPLIST_FILE = Notifications/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.notifications;
+				PROVISIONING_PROFILE_SPECIFIER = "Atum Mobile Notifications Development";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = RealmProof;
+		};
+		9ED5DD8CB5881EE1045DA86F /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = AtumMobile;
+			};
+			name = RealmProof;
+		};
+		BC313E1BE90407A2AEFE9141 /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Notifications/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.atum.mobile.notifications.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = RealmProof;
+		};
+		F72A7605116BBB61BCF14E83 /* RealmProof */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5E534CCC04AB07B2E4644BC3 /* AtumRealmProof.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ATUM_IOS_COMBINED_SIGN_IN = YES;
+				ATUM_IOS_REALM_PROOF = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 7D5FC62RXD;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = RealmProof;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -2925,6 +3133,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				788C693276F47EF786C7BB1E /* Debug */,
+				79E1C90BA47DE7442334E15E /* RealmProof */,
 				3AE58D539D5481C696D181BE /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2934,6 +3143,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				3BC8CA7B553531EF31FD20B5 /* Debug */,
+				9ED5DD8CB5881EE1045DA86F /* RealmProof */,
 				640429ED9676448CB3FD815A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2943,6 +3153,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				9F1CBACB2738FF219F5E1317 /* Debug */,
+				8B7B0057FF9AF5A41623F180 /* RealmProof */,
 				FC00B873E93C9D707C362ED6 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2952,6 +3163,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				699FF508AE050D053970BA37 /* Debug */,
+				BC313E1BE90407A2AEFE9141 /* RealmProof */,
 				9EBACECB9B6B9F765D577BB9 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2961,6 +3173,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				BFED76C387B94FEAFABCA1D8 /* Debug */,
+				4C2EFBFEDA50EAEF348AA6DB /* RealmProof */,
 				66D5BBECFEB4EEBE3435DDB8 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2970,6 +3183,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				F0F81C554C60A20E73BE0CC2 /* Debug */,
+				F72A7605116BBB61BCF14E83 /* RealmProof */,
 				E38F0DD05C7814C5F9610C4D /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2979,6 +3193,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				62862693A02BD41C096BE2FC /* Debug */,
+				71E46F6375B6C74D7DDC603C /* RealmProof */,
 				D14911A385A2BA074C02668B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
@@ -2988,6 +3203,7 @@
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				7394B54DF9E2E6DDBA345BB6 /* Debug */,
+				3DF2612F31B48757F5CC585F /* RealmProof */,
 				68FD938B0EA8FC2F22962819 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;

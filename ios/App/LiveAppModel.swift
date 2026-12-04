@@ -370,11 +370,18 @@ final class LiveAppModel {
         transport = MASHTTP(observe: LiveAuthDiagnostics.transport)
         localSignOut = try? LocalSignOutCoordinator()
         usesLiveAccountCleanup = true
-        phoneApprovalCleanup = PhoneApprovalLive.signOut
+        phoneApprovalCleanup = { owner, model, deviceID, server in
+            if MobileRealm.current.isProof {
+                return PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
+                                                  unresolvedAttempt: false, keysSuffice: true)
+            }
+            return await PhoneApprovalLive.signOut(owner: owner, model: model, matrixDeviceID: deviceID, server: server)
+        }
         oidcRevocations = OIDCRevocationJournal()
         sdkMatrixExchanges = MatrixSDKExchangeStore()
         #if ATUM_MATRIX_SDK_COMBINED_OAUTH
-        let combinedSignIn = Bundle.main.object(forInfoDictionaryKey: "AtumCombinedSignIn") as? String == "YES"
+        let combinedSignIn = MobileRealm.current.isProof
+            || Bundle.main.object(forInfoDictionaryKey: "AtumCombinedSignIn") as? String == "YES"
         #if DEBUG
         sdkMatrixLoginEnabled = combinedSignIn || AtumDebugLaunch.sdkMatrixLoginPilot
         #else
@@ -5566,7 +5573,7 @@ final class LiveAppModel {
     /// Called once the chat list is on screen with rooms: the sensible moment
     /// to ask, after the person has seen what Atum is. Asked once per install.
     func chatListDidAppear() async {
-        guard case .signedIn = stage, !pushConsidered else { return }
+        guard !MobileRealm.current.isProof, case .signedIn = stage, !pushConsidered else { return }
         pushConsidered = true
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
@@ -5611,6 +5618,7 @@ final class LiveAppModel {
     /// (for example a development-signed Release build) registers nothing.
     /// A rotated token sets the new pusher first and then deletes the old.
     func receiveRemoteNotificationToken(_ data: Data) async {
+        guard !MobileRealm.current.isProof else { return }
         guard let current = context else {
             LiveFlowLog.push(.pusher, outcome: "skipped_signed_out")
             return
@@ -5645,6 +5653,7 @@ final class LiveAppModel {
     /// Best effort, while the client still authenticates; a failure is a
     /// closed log code and never blocks the sign-out itself.
     private func removePushForSignOut(using runtime: MatrixLiveRuntime) async {
+        guard !MobileRealm.current.isProof else { return }
         switch await push.signOut(using: runtime) {
         case .removed: LiveFlowLog.push(.pusher, outcome: "removed_on_sign_out")
         case .nothingRegistered: break
@@ -5951,7 +5960,7 @@ final class LiveAppModel {
             replayPendingOIDCRevocations()
             return (clients, metadata)
         }
-        let metadata = try await MASProduction.metadata(using: transport)
+        let metadata = try await MobileRealm.current.metadata(using: transport)
         self.metadata = metadata
         replayPendingOIDCRevocations()
         return (clients, metadata)
@@ -6712,7 +6721,7 @@ final class LiveAppModel {
     /// The fresh sign-in uses the client the bearer was issued to: the
     /// combined Matrix client, or the separate domain client.
     func accountDeletionService() -> AccountDeletionService? {
-        guard case .signedIn = stage, let domainClient, let current = context else { return nil }
+        guard !MobileRealm.current.isProof, case .signedIn = stage, let domainClient, let current = context else { return nil }
         let clientID: String
         if current.runtime.ticket.usesCombinedGrant {
             clientID = MASProduction.combinedMatrixClientID
@@ -6725,7 +6734,7 @@ final class LiveAppModel {
             guard let self else { throw AccountDeletionReauthFailure.failed }
             let metadata: MASMetadata
             if let known { metadata = known } else {
-                do { metadata = try await MASProduction.metadata(using: transport) }
+                do { metadata = try await MobileRealm.current.metadata(using: transport) }
                 catch { throw AccountDeletionReauthFailure.failed }
             }
             let flows = OIDCFlows()
@@ -6787,7 +6796,7 @@ final class LiveAppModel {
             do {
                 let metadata: MASMetadata
                 if let cachedMetadata { metadata = cachedMetadata }
-                else { metadata = try await MASProduction.metadata(using: transport) }
+                else { metadata = try await MobileRealm.current.metadata(using: transport) }
                 await oidcRevocations.drain(using: transport, metadata: metadata)
             } catch {
                 LiveAuthDiagnostics.record(phase: "revocation_discovery", error: error)
@@ -6928,7 +6937,7 @@ final class LiveAppModel {
     /// A new domain client (sign-in, renewal, recovery) gets its own phone
     /// approvals lifecycle; its first refresh retries owed revocations.
     private func rebindPhoneApprovals() {
-        guard let domainClient, let owner = context?.runtime.ticket.session.userID,
+        guard !MobileRealm.current.isProof, let domainClient, let owner = context?.runtime.ticket.session.userID,
               let model = PhoneApprovalLive.model(owner: owner, server: domainClient,
                                                   identity: { [weak self] in await self?.liveMatrix?.phoneApprovalIdentity() })
         else {
@@ -6947,7 +6956,7 @@ final class LiveAppModel {
             refresh: refresh,
             preflight: { [weak self] in
                 guard self?.signOutInProgress == false else { throw CancellationError() }
-                _ = try await MASProduction.metadata(using: tokenTransport)
+                _ = try await MobileRealm.current.metadata(using: tokenTransport)
                 guard self?.signOutInProgress == false else { throw CancellationError() }
             },
             exchange: { request in
@@ -7068,7 +7077,7 @@ final class LiveAppModel {
             if let existing = self.metadata {
                 metadata = existing
             } else {
-                metadata = try await MASProduction.metadata(using: transport)
+                metadata = try await MobileRealm.current.metadata(using: transport)
                 self.metadata = metadata
             }
             let finished = try await current.domainStore.finishPendingBinding(
@@ -8126,7 +8135,7 @@ final class LiveAppModel {
         // Refresh custody before taking down the working client. A proven
         // pre-dispatch failure leaves its ticket current and the client live.
         do {
-            if !rebuildStoredOnly { _ = try await MASProduction.metadata(using: transport) }
+            if !rebuildStoredOnly { _ = try await MobileRealm.current.metadata(using: transport) }
             guard self.liveMatrix === session, context?.runtime === current.runtime, !signOutInProgress else {
                 return RenewalAttempt(result: .superseded)
             }

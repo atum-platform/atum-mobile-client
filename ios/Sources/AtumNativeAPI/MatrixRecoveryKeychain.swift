@@ -43,7 +43,7 @@ public struct MatrixRecoveryInput: Codable, Sendable, Equatable, CustomStringCon
 /// this service. No remote writes, published transition, removal or migration.
 @MainActor public final class MatrixRecoveryKeychain {
     public static let accessGroup = OIDCDomainKeychain.accessGroup
-    static let service = "com.atum.mobile.recovery.root.v1"
+    static let service = MobileRealm.current.custodyName("com.atum.mobile.recovery.root.v1")
     static let account = "active-v1"
     private let operations: any OIDCKeychainOperations
     public convenience init() { self.init(operations: SystemOIDCKeychain()) }

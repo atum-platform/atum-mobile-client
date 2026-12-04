@@ -101,7 +101,7 @@ public struct ShareQueue: Sendable {
         #if os(iOS)
         guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.atum.mobile.shared")
         else { throw ShareQueueFailure.unavailable }
-        root = group.appendingPathComponent("AtumShare", isDirectory: true)
+        root = group.appendingPathComponent(MobileRealm.current.custodyName("AtumShare"), isDirectory: true)
         #else
         throw ShareQueueFailure.unavailable
         #endif

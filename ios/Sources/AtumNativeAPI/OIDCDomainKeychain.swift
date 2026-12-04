@@ -5,7 +5,7 @@ import Security
 /// has this access group. No recovery/Matrix record is addressed by this type.
 @MainActor public final class OIDCDomainKeychain: OIDCGrantStore {
     public static let accessGroup = "7D5FC62RXD.com.atum.mobile"
-    static let service = "com.atum.mobile.oidc.domain.v1"
+    static let service = MobileRealm.current.custodyName("com.atum.mobile.oidc.domain.v1")
     private let generation: UUID
     private let issuer, clientID, matrixClientID: String
     private let operations: any OIDCKeychainOperations

@@ -8,7 +8,7 @@ public enum MatrixCustodyFailure: Error, Equatable {
 /// Minted only by the bounded authenticated HTTP adapter. It retains the exact
 /// verified grant response, so callers cannot substitute a different token pair.
 public struct MatrixAuthenticatedDevice: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    public static let homeserver = "https://chat.atumplatform.com/"
+    public static let homeserver = MobileRealm.current.homeserver
     static let whoamiURL = URL(string: homeserver + "_matrix/client/v3/account/whoami")!
     let grant: OIDCVerifiedGrant
     public let userID, deviceID: String

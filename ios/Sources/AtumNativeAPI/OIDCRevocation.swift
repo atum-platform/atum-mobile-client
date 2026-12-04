@@ -73,12 +73,12 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         let result: Self
         if matrix {
             let envelope = try JSONDecoder().decode(MatrixCustodyRecord.Envelope.self, from: data)
-            try MatrixCustodyRecord.validate(envelope, issuer: MASProduction.issuer, clientID: clients.matrix)
+            try MatrixCustodyRecord.validate(envelope, issuer: MobileRealm.current.issuer, clientID: clients.matrix)
             guard generation == nil || generation == envelope.generation else { throw OIDCGrantFailure.invalidIdentity }
             result = Self(matrix: envelope)
         } else {
             let envelope = try JSONDecoder().decode(OIDCDomainKeychain.Envelope.self, from: data)
-            guard envelope.version == 1, envelope.grant.issuer == MASProduction.issuer,
+            guard envelope.version == 1, envelope.grant.issuer == MobileRealm.current.issuer,
                   envelope.grant.clientID == clients.domain,
                   generation == nil || generation == envelope.grant.generation else {
                 throw OIDCGrantFailure.invalidIdentity
@@ -94,7 +94,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
 /// Each acknowledgement is checkpointed so failure of one POST doesn't
 /// prevent the other, and relaunch only replays unfinished work.
 @MainActor public final class OIDCRevocationJournal {
-    static let service = "com.atum.mobile.oidc.revocation.v1"
+    static let service = MobileRealm.current.custodyName("com.atum.mobile.oidc.revocation.v1")
     private let operations: any OIDCKeychainOperations
     private var drainingIssuer: String?
     private var drainAgain = false
@@ -156,7 +156,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         if status == errSecItemNotFound { return false }
         guard status == errSecSuccess, let data = result as? Data, data.count <= 65_536,
               let grant = try? JSONDecoder().decode(OIDCRevocationGrant.self, from: data),
-              (try? grant.validate()) != nil, grant.issuer == MASProduction.issuer,
+              (try? grant.validate()) != nil, grant.issuer == MobileRealm.current.issuer,
               grant.clientID == clientID, grant.sdkAdmissionGeneration == generation else {
             throw OIDCGrantFailure.storageUnavailable
         }
@@ -168,7 +168,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
     public func reconcileSDKGrants(excluding unresolvedAttempts: Set<UUID> = [], admittingGeneration: UUID? = nil) throws {
         for (id, grant) in try entries() where !unresolvedAttempts.contains(id) {
             guard let generation = grant.sdkAdmissionGeneration, generation != admittingGeneration else { continue }
-            let combined = grant.issuer == MASProduction.issuer && grant.clientID == MASProduction.combinedMatrixClientID
+            let combined = grant.issuer == MobileRealm.current.issuer && grant.clientID == MASProduction.combinedMatrixClientID
             let envelope = try MatrixCustodyRecord.load(issuer: grant.issuer,
                 clientID: combined ? MASProduction.matrixClientID : grant.clientID, copy: operations.copy)
             if let envelope, envelope.generation == generation, envelope.phase == .ready {
@@ -250,7 +250,7 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
 
     private func deliver(_ id: UUID, grant: OIDCRevocationGrant, metadata: MASMetadata, using transport: MASHTTP) async throws {
         var remaining = grant
-        if let recoverAt = grant.recoverAt, let token = grant.refreshToken, metadata.issuer == MASProduction.issuer {
+        if let recoverAt = grant.recoverAt, let token = grant.refreshToken, metadata.issuer == MobileRealm.current.issuer {
             guard recoverAt <= Date() else { throw OIDCGrantFailure.refreshInterrupted }
             let request = OIDCGrantRefresh.request(metadata: metadata, clientID: grant.clientID, token: token)
             do {

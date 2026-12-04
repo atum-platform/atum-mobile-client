@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import UserNotifications
 import AtumChat
+import AtumNativeAPI
 import AtumVoiceNote
 
 @main
@@ -11,7 +12,7 @@ struct AtumMobileApp: App {
     private let disablesAnimations: Bool
 
     init() {
-        LiveReporting.shared.start()
+        if !MobileRealm.current.isProof { LiveReporting.shared.start() }
         VoiceNoteFile.cleanForLaunch()
         Task { await AttachmentPreparer.shared.cleanForLaunch() }
         #if DEBUG

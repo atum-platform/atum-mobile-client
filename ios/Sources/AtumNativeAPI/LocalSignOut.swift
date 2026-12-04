@@ -21,7 +21,7 @@ public struct LocalSignOutReceipt: Equatable, Sendable {
 /// never broad Keychain state, and journals only non-secret identifiers.
 @MainActor
 public final class LocalSignOutCoordinator {
-    public static let recoverySaveService = "com.atum.mobile.recovery.save.v1"
+    public static let recoverySaveService = MobileRealm.current.custodyName("com.atum.mobile.recovery.save.v1")
 
     private let marker: OIDCInstallationMarker
     private let directories: MatrixStoreDirectory
@@ -34,7 +34,7 @@ public final class LocalSignOutCoordinator {
         let keychain = SystemOIDCKeychain()
         self.init(marker: OIDCInstallationMarker(), directories: try MatrixStoreDirectory(), keychain: keychain,
                   journalDirectory: URL.applicationSupportDirectory
-                    .appendingPathComponent("AtumSignOut", isDirectory: true),
+                    .appendingPathComponent(MobileRealm.current.custodyName("AtumSignOut"), isDirectory: true),
                   revocations: OIDCRevocationJournal(operations: keychain), coordinatesMatrixRefresh: true)
     }
 
@@ -279,8 +279,6 @@ protocol LocalSignOutOperations: AnyObject {
 
 @MainActor
 private final class SystemLocalSignOutOperations: LocalSignOutOperations {
-    private static let quarantineService = "com.atum.mobile.signout.quarantine.v1"
-
     private let marker: OIDCInstallationMarker
     private let directories: MatrixStoreDirectory
     private let keychain: any OIDCKeychainOperations
@@ -503,7 +501,7 @@ private final class SystemLocalSignOutOperations: LocalSignOutOperations {
 
     func quarantineRecord(_ value: LocalSignOutJournal) -> SystemLocalSignOutOperations.Record {
         let original = originalRecord(value)
-        return .init(service: "com.atum.mobile.signout.quarantine.v1",
+        return .init(service: MobileRealm.current.custodyName("com.atum.mobile.signout.quarantine.v1"),
                      account: value.transactionID.uuidString + "." + rawValue,
                      accessGroup: original.accessGroup, synchronizable: original.synchronizable)
     }

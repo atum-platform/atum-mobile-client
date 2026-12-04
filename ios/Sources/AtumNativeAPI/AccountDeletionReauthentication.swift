@@ -71,7 +71,7 @@ import Security
 /// purpose (contract §3.4): local sign-out purges only its own services.
 /// This device only; never synchronised.
 public struct AccountDeletionReceiptKeychain: Sendable {
-    public static let service = "com.atum.mobile.account-deletion.receipt"
+    public static let service = MobileRealm.current.custodyName("com.atum.mobile.account-deletion.receipt")
     static let account = "receipt"
     public init() {}
 
@@ -135,7 +135,7 @@ public struct AccountDeletionReceiptKeychainFailure: Error, Equatable {
 /// its own request's definite answer, and is dropped past
 /// `AccountDeletionPendingRequest.maximumAge`.
 public struct AccountDeletionPendingKeychain: AccountDeletionPendingCustody {
-    public static let service = "com.atum.mobile.account-deletion.pending"
+    public static let service = MobileRealm.current.custodyName("com.atum.mobile.account-deletion.pending")
     static let maximumStoredBytes = 40_960
     /// Bounds a read of the service; a phone holds one or two at most.
     static let maximumRecords = 16

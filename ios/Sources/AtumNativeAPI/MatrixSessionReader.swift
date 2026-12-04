@@ -16,7 +16,7 @@ public struct MatrixSessionReader: Sendable {
     /// Notification processes need only the deployed public issuer/client ID,
     /// not OIDC discovery or any domain credential. Uses the same record validation.
     public static func notificationReader() throws -> Self {
-        Self(issuer: MASProduction.issuer, clientID: try MASProduction.clients().matrix,
+        Self(issuer: MobileRealm.current.issuer, clientID: try MASProduction.clients().matrix,
              operations: SystemMatrixKeychainReader())
     }
     private init(issuer: String, clientID: String, operations: any MatrixKeychainReading) {
@@ -70,7 +70,7 @@ private struct SystemMatrixKeychainReader: MatrixKeychainReading {
 /// UUID-account survivors from earlier development are refused, never migrated.
 enum MatrixCustodyRecord {
     static let accessGroup = "7D5FC62RXD.com.atum.mobile.matrix"
-    static let service = "com.atum.mobile.matrix.custody.v1"
+    static let service = MobileRealm.current.custodyName("com.atum.mobile.matrix.custody.v1")
     static let account = "active-v1"
     static var match: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
@@ -104,7 +104,7 @@ enum MatrixCustodyRecord {
     /// Reads only the fixed, device-only account for local teardown. Legacy
     /// neighbors cannot hide its cleanup identity or provide one themselves.
     static func loadExactForCleanup(copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
-        try loadExact(issuer: MASProduction.issuer, clientID: MASProduction.matrixClientID,
+        try loadExact(issuer: MobileRealm.current.issuer, clientID: MASProduction.matrixClientID,
                       forCleanup: true, copy: copy)
     }
 
@@ -150,7 +150,7 @@ enum MatrixCustodyRecord {
         // combined installation still needs to refresh, resume and sign out.
         let permittedClient = e.session.clientID == clientID || (clientID == MASProduction.matrixClientID && combined)
         guard e.version == 1, e.issuer == issuer, permittedClient, safe(e.subject, 1024),
-              !combined || (issuer == MASProduction.issuer && e.sdkOAuth == true && e.sdkRevocationEndpoint != nil),
+              !combined || (issuer == MobileRealm.current.issuer && e.sdkOAuth == true && e.sdkRevocationEndpoint != nil),
               e.session.homeserver == MatrixAuthenticatedDevice.homeserver,
               e.session.userID.hasPrefix("@"), e.session.userID.dropFirst().contains(":"), safe(e.session.userID, 1024),
               !e.session.userID.unicodeScalars.contains(where: CharacterSet.whitespacesAndNewlines.contains),

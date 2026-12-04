@@ -11,6 +11,8 @@ This repository contains the published source for Atum Mobile.
 Inspect the Swift package with `cd ios && swift package dump-package`;
 resolve it with `swift package resolve`. The native app project is
 `ios/AtumMobile.xcodeproj`. Signing and releases remain private.
+See the [iOS disposable realm proof](docs/ports/ios-realm-proof.md) for the
+separate development configuration used to check combined sign-in.
 
 Deployment configuration must be supplied
 by the integrator. No production configuration is provided by this tree.

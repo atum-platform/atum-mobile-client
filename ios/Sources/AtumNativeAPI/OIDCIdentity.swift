@@ -63,7 +63,7 @@ public enum OIDCVerifier {
                                accessToken: String, metadata: MASMetadata, now: Date) throws -> VerifiedCombinedSDKIdentity {
         guard MASProduction.isCombinedAuthorizationSecret(expectedNonce),
               !authorizationCode.isEmpty, !accessToken.isEmpty else { throw OIDCFailure.invalidClaims }
-        let identity = try verify(token, jwks: jwks, issuer: MASProduction.issuer,
+        let identity = try verify(token, jwks: jwks, issuer: MobileRealm.current.issuer,
                                   audience: MASProduction.combinedMatrixClientID, nonce: expectedNonce,
                                   subject: nil, metadata: metadata, now: now, accessToken: accessToken,
                                   authorizationCode: authorizationCode)

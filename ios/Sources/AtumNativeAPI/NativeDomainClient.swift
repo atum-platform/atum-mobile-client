@@ -425,7 +425,7 @@ public struct AgentsRead: Sendable {
         _ variant: LookAssetVariant, protocolClasses: [URLProtocol.Type]? = nil
     ) async throws -> Data {
         guard variant.isSupportedRaster else { throw NativeDomainClientFailure.invalidRequest }
-        let url = URL(string: "https://api.atumplatform.com/api/matrix/v1/look-assets/" + variant.sha256)!
+        let url = URL(string: MobileRealm.current.shellOrigin + "/api/matrix/v1/look-assets/" + variant.sha256)!
         var request = URLRequest(url: url)
         request.setValue(variant.mime.rawValue, forHTTPHeaderField: "Accept")
         let operation = NativeDomainBoundedOperation(
@@ -2063,13 +2063,15 @@ public struct AgentsRead: Sendable {
                   return name == AgentHomeContract.wireHeader && value == AgentHomeContract.wireVersion
               })
         else { throw NativeDomainClientFailure.invalidRequest }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: MobileRealm.current.shellURL(url))
         request.httpMethod = method
         request.httpBody = body
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        for (name, value) in extraHeaders { request.setValue(value, forHTTPHeaderField: name) }
+        for (name, value) in extraHeaders {
+            request.setValue(name == "Origin" ? MobileRealm.current.shellOrigin : value, forHTTPHeaderField: name)
+        }
         if let companyWire { request.setValue(companyWire.rawValue, forHTTPHeaderField: CompanyWire.headerName) }
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData

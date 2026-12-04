@@ -5,8 +5,8 @@ import Security
 /// The main app is the sole OAuth exchange owner. The extensions continue to
 /// consume only admitted Matrix custody from their existing shared access group.
 @MainActor final class MatrixSDKExchangeStore {
-    static let service = "com.atum.mobile.matrix.oauth-exchange.v1"
-    static let archiveService = "com.atum.mobile.matrix.oauth-exchange.archive.v1"
+    static let service = MobileRealm.current.custodyName("com.atum.mobile.matrix.oauth-exchange.v1")
+    static let archiveService = MobileRealm.current.custodyName("com.atum.mobile.matrix.oauth-exchange.archive.v1")
 
     struct Pending: Codable, CustomDebugStringConvertible {
         let installationID: UUID
