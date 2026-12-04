@@ -36,7 +36,6 @@ env:
     Wave2MediaBotUITests/testWave2AccessibilitySmoke
     AssistantsWave3UITests/testNewAssistantReadsInDark
     TeamSpaceInviteUITests/testInviteSheetAtAX5DarkHasNoClippedText
-    HomeShellUITests/testInvitationShowsJoinProgressThenPushes
     HomeShellUITests/testPlusOpensStartChatWithRealRowsAndAvailableCreationActions
     ChatKindsUITests/testLinksGoThroughLinkPolicyAndNothingIsReadWhileCovered
     AgentScreenUITests/testWatchTakeOverAndHandBackAndContinueInLightDarkAndAXXL

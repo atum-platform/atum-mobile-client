@@ -143,6 +143,20 @@ final class CommunicationNotificationTests: XCTestCase {
             XCTFail("a cached avatar is not fetched again"); return Data()
         }
         XCTAssertEqual(cached, fetched)
+        // Cold-invite mode (`thumbnail: nil`): uses cached image if present,
+        // and skips uncached remote URIs immediately without a 2s sleep.
+        let cachedCold = await CommunicationNotification.image(
+            for: .init(style: .person, images: [.matrix("mxc://hs.test/b")], monogramName: "Z"),
+            store: store, thumbnail: nil
+        )
+        XCTAssertEqual(cachedCold, fetched)
+        let start = ContinuousClock.now
+        let skippedCold = await CommunicationNotification.image(
+            for: .init(style: .person, images: [.matrix("mxc://hs.test/uncached")], monogramName: "Z"),
+            store: store, thumbnail: nil
+        )
+        XCTAssertNil(skippedCold)
+        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(500))
     }
 
     func testASlowAvatarFetchIsAbandonedAtItsDeadline() async {

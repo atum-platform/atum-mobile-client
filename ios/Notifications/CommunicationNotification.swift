@@ -100,9 +100,10 @@ enum CommunicationNotification {
 
     /// The plan's image: the app's drawn face from the shared store, else a
     /// cached or freshly fetched SDK thumbnail (one URI at a time, each with a
-    /// short deadline), else nil for the monogram.
+    /// short deadline), else nil for the monogram. Passing `thumbnail == nil`
+    /// skips remote fetches without spawning deadline sleep tasks.
     static func image(for plan: CommunicationNotificationPolicy.Plan, store: NotificationSharedStore?,
-                      thumbnail: @escaping @Sendable (String, Int) async throws -> Data) async -> Data? {
+                      thumbnail: (@Sendable (String, Int) async throws -> Data)? = nil) async -> Data? {
         let side = pixelSide
         // At most two network reads: the time budget is the gate's, not ours.
         var fetches = 0
@@ -115,7 +116,7 @@ enum CommunicationNotification {
                 }
             case let .matrix(uri):
                 if let cached = store?.cachedAvatar(uri: uri, pixelSide: side) { return cached }
-                guard fetches < 2 else { continue }
+                guard let thumbnail, fetches < 2 else { continue }
                 fetches += 1
                 guard let data = await firstOf(seconds: fetchSeconds, {
                     try await thumbnail(uri, side)

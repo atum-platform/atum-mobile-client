@@ -594,6 +594,10 @@ final class LiveAppModel {
     @ObservationIgnored private var attemptedGroupBaselines = [String: Set<String>]()
     private var suppressedInvitationIDs = Set<String>()
     private var invitationDeclinesAwaitingReplacement = Set<String>()
+    /// Verified invite-decline attempts in this session (roomID -> blocked
+    /// inviterID if any), so a retry after a partial failure succeeds
+    /// idempotently even if sync already removed the invite row.
+    @ObservationIgnored private var inviteDeclineRetryInviters = [String: String?]()
     private var pendingRoomMutations = [RoomMutationKey: PendingRoomMutation]()
     @ObservationIgnored private var nextRoomMutationGeneration: UInt64 = 0
     @ObservationIgnored private var roomPublicationRevision: UInt64 = 0
@@ -2195,23 +2199,148 @@ final class LiveAppModel {
     }
 
     func declineInvitation(_ roomID: String) {
-        guard let liveMatrix,
-              productRooms().contains(where: { $0.id == roomID && $0.isInvitation }) else { return }
-        suppressedInvitationIDs.insert(roomID)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let succeeded = await liveMatrix.declineInvite(roomID: roomID)
-            // A replacement session will authoritatively republish invitations;
-            // keep the row suppressed until that publication resolves the
-            // unknown outcome instead of flashing it with a false error.
-            guard self.liveMatrix === liveMatrix else {
-                self.invitationDeclinesAwaitingReplacement.insert(roomID)
-                return
+            _ = await self?.declineInvitationAndWait(roomID, reportsFailure: true)
+        }
+    }
+
+    /// Shared protected-account guard for `m.ignored_user_list` writes and the
+    /// invite preview's Decline & Block button. Fails closed until agents, apps,
+    /// and official accounts have loaded, and refuses self, own assistants,
+    /// catalog app bots, and official accounts (including Founder).
+    func canBlockUser(_ userID: String?) -> Bool {
+        let assistants = agentsRead.value.map { Set($0.agents.compactMap { $0.matrixUser?.rawValue }) }
+        let bots = appsRead.value.map { Set($0.apps.compactMap { $0.bot?.userID.rawValue }) }
+        let officials = officialAccountsRead.value.map { response in
+            var ids = Set(response.accounts.map(\.userID))
+            if let founderID = response.founder?.userID { ids.insert(founderID) }
+            return ids
+        }
+        return InvitePreview.canBlock(
+            userID: userID,
+            ownUserID: context?.runtime.ticket.session.userID,
+            ownAssistantUserIDs: assistants,
+            catalogBotUserIDs: bots,
+            officialAccountUserIDs: officials
+        )
+    }
+
+    /// Declines an invitation (Matrix leave) and reports the outcome, for the
+    /// invite preview, which shows its own failure. With `blocking`, SDK
+    /// membership (`.invited`, never `.joined`) and the room's inviter are
+    /// verified first, then the inviter is added via guarded `setIgnored`
+    /// before leaving: blocking is idempotent, so a retry after a failed leave
+    /// succeeds when the SDK already reports `.left` or absent, even if Home's
+    /// roster still lags.
+    @discardableResult
+    func declineInvitationAndWait(_ roomID: String, blocking inviterID: String? = nil,
+                                  reportsFailure: Bool = false,
+                                  onBlocked: (@MainActor (String) -> Void)? = nil) async -> Bool {
+        guard let liveMatrix else { return false }
+        return await performDeclineInvitation(
+            roomID: roomID,
+            blocking: inviterID,
+            reportsFailure: reportsFailure,
+            onBlocked: onBlocked,
+            isCurrentSession: { [weak self, weak liveMatrix] in
+                guard let self, let liveMatrix else { return false }
+                return self.liveMatrix === liveMatrix
+            },
+            inviteState: { [weak liveMatrix] in
+                await liveMatrix?.inviteDeclineState(roomID: roomID) ?? .unavailable
+            },
+            setIgnored: { [weak self] in
+                await self?.setIgnored(userID: $0, ignored: true) ?? false
+            },
+            declineInvite: { [weak liveMatrix] in
+                await liveMatrix?.declineInvite(roomID: roomID) ?? false
             }
-            if !succeeded {
-                self.suppressedInvitationIDs.remove(roomID)
-                self.recordRoomActionFailure(roomID)
+        )
+    }
+
+    func performDeclineInvitation(
+        roomID: String,
+        blocking inviterID: String? = nil,
+        reportsFailure: Bool = false,
+        onBlocked: (@MainActor (String) -> Void)? = nil,
+        isCurrentSession: @MainActor () -> Bool,
+        inviteState: @MainActor () async -> LiveMatrixSession.InviteDeclineState,
+        setIgnored: @MainActor (String) async -> Bool,
+        declineInvite: @MainActor () async -> Bool
+    ) async -> Bool {
+        guard isCurrentSession() else { return false }
+        let state = await inviteState()
+        guard isCurrentSession() else { return false }
+
+        let prior = inviteDeclineRetryInviters[roomID]
+        switch state {
+        case .joined:
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+            return false
+        case .unavailable:
+            if reportsFailure { recordRoomActionFailure(roomID) }
+            return false
+        case .leftOrAbsent:
+            guard let prior else { return false }
+            if let inviterID {
+                guard prior == inviterID else { return false }
             }
+            suppressedInvitationIDs.insert(roomID)
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+            return true
+        case let .invited(resolvedInviterID):
+            if let inviterID {
+                let alreadyIgnored = prior.flatMap { $0 } == inviterID
+                if let resolvedInviterID {
+                    guard resolvedInviterID == inviterID else { return false }
+                } else {
+                    guard alreadyIgnored else { return false }
+                }
+                if !alreadyIgnored {
+                    guard await setIgnored(inviterID), isCurrentSession() else { return false }
+                    inviteDeclineRetryInviters[roomID] = inviterID
+                    onBlocked?(inviterID)
+                }
+            } else if prior == nil {
+                inviteDeclineRetryInviters.updateValue(nil, forKey: roomID)
+            }
+        }
+
+        suppressedInvitationIDs.insert(roomID)
+        let succeeded = await declineInvite()
+        // A replacement session will authoritatively republish invitations;
+        // keep the row suppressed until that publication resolves the
+        // unknown outcome, and return false so the sheet never pretends
+        // the decline succeeded or dismisses prematurely.
+        guard isCurrentSession() else {
+            invitationDeclinesAwaitingReplacement.insert(roomID)
+            return false
+        }
+        if succeeded {
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+        } else {
+            suppressedInvitationIDs.remove(roomID)
+            if reportsFailure { recordRoomActionFailure(roomID) }
+        }
+        return succeeded
+    }
+
+    /// The invite preview's read, with homeserver-checked inviter attribution
+    /// and fail-closed block eligibility.
+    func invitePreview(_ roomID: String) async -> InvitePreview.LoadResult {
+        guard let liveMatrix else { return .failure(.unavailable) }
+        let result = await liveMatrix.invitePreview(roomID: roomID)
+        guard self.liveMatrix === liveMatrix else { return .failure(.unavailable) }
+        let ownerUserID = context?.runtime.ticket.session.userID
+        return result.map { details in
+            var details = details
+            details.attribution = InviterAttribution.classify(
+                inviterID: details.inviterID,
+                ownerUserID: ownerUserID,
+                knownAssistantUserIDs: knownAgentAndBotUserIDs
+            )
+            details.canBlockInviter = canBlockUser(details.inviterID)
+            return details
         }
     }
 
@@ -2233,7 +2362,31 @@ final class LiveAppModel {
     /// Ignore or unignore a person (Matrix `m.ignored_user_list`).
     func setIgnored(userID: String, ignored: Bool) async -> Bool {
         guard let liveMatrix else { return false }
-        return await liveMatrix.setIgnored(userID: userID, ignored: ignored)
+        return await performSetIgnored(
+            userID: userID,
+            ignored: ignored,
+            isCurrentSession: { [weak self, weak liveMatrix] in
+                guard let self, let liveMatrix else { return false }
+                return self.liveMatrix === liveMatrix
+            },
+            canBlock: { [weak self] in self?.canBlockUser($0) ?? false },
+            write: { [weak liveMatrix] uid, flag in
+                await liveMatrix?.setIgnored(userID: uid, ignored: flag) ?? false
+            }
+        )
+    }
+
+    func performSetIgnored(
+        userID: String,
+        ignored: Bool,
+        isCurrentSession: @MainActor () -> Bool,
+        canBlock: @MainActor (String) -> Bool,
+        write: @MainActor (String, Bool) async -> Bool
+    ) async -> Bool {
+        guard isCurrentSession() else { return false }
+        if ignored, !canBlock(userID) { return false }
+        let succeeded = await write(userID, ignored)
+        return succeeded && isCurrentSession()
     }
 
     func ignoredPeople() async -> [IgnoredPerson]? {
@@ -4645,6 +4798,23 @@ final class LiveAppModel {
         syncOpenedRoomState(opened, with: live)
     }
 
+    /// Accepts an invitation and waits for the joined room to publish before
+    /// any navigation or sheet dismissal occurs, so a failed join stays inline
+    /// in the invite preview with Retry.
+    func acceptInvitationAndWait(_ roomID: String,
+                                 stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        guard !signOutInProgress, stillCurrent(),
+              !companyWorkspace.isWithheldTeamSpaceRoom(roomID),
+              let session = liveMatrix else { return false }
+        let rows = productRooms()
+        guard let row = rows.first(where: { $0.id == roomID && $0.canOpen }) else { return false }
+        if !row.isInvitation { return true }
+        guard await session.acceptInvite(roomID: roomID),
+              liveMatrix === session, !signOutInProgress, stillCurrent() else { return false }
+        clearPersonalChatExit(roomID)
+        return await waitForJoinedRoom(roomID, session: session, stillCurrent: stillCurrent)
+    }
+
     /// Opens a chat from a roster row and pushes it (B31). An app row opens
     /// the bot room this phone already has (the same room as the Mac); a
     /// Moon or Andy row without a room is not listed at all (§4.2 item 1).
@@ -4658,12 +4828,7 @@ final class LiveAppModel {
         let rows = productRooms()
         guard let row = rows.first(where: { $0.id == roomID && $0.canOpen }) else { return nil }
         if row.isInvitation {
-            guard let session = liveMatrix, stillCurrent(),
-                  await session.acceptInvite(roomID: roomID), liveMatrix === session else { return nil }
-            clearPersonalChatExit(roomID)
-            guard stillCurrent(),
-                  await waitForJoinedRoom(roomID, session: session, stillCurrent: stillCurrent)
-            else { return nil }
+            guard await acceptInvitationAndWait(roomID, stillCurrent: stillCurrent) else { return nil }
             let joinedRow = productRooms().first(where: { $0.id == roomID }) ?? row
             guard stillCurrent() else { return nil }
             openConversation(roomID: roomID, row: joinedRow)
@@ -7382,6 +7547,7 @@ final class LiveAppModel {
         attemptedGroupBaselines = [:]
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []
+        inviteDeclineRetryInviters = [:]
         pendingRoomMutations = [:]
         roomMutationQueue.cancelAll()
         roomPublicationRevision = 0
@@ -8457,6 +8623,7 @@ final class LiveAppModel {
                                              combinedAccount: current.combinedAccount)
             context = replacementContext
             liveMatrix = replacement
+            inviteDeclineRetryInviters = [:]
             activateDisplayScopes(replacementContext)
             if let catalog = appsRead.value { appWorkspaceReads.updateCatalog(catalog) }
             refreshDisplayProfile(replacementContext)
