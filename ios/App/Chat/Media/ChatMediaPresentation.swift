@@ -9,6 +9,21 @@ struct ChatMediaAccess: Sendable {
     var file: @MainActor @Sendable (_ media: ChatMedia) async -> LiveMediaFile?
     var uploadLimit: @MainActor @Sendable () async -> UInt64
 
+    static func live(_ model: @escaping @MainActor @Sendable () -> LiveAppModel?) -> Self {
+        Self(
+            thumbnail: { media, width, height in
+                await model()?.mediaThumbnail(sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
+                                              pixelWidth: width, pixelHeight: height)
+            },
+            content: { media in await model()?.mediaContent(sourceHandle: media.sourceHandle) },
+            file: { media in
+                await model()?.mediaFile(sourceHandle: media.sourceHandle, filename: media.filename,
+                                         mimetype: media.mimetype ?? "application/octet-stream")
+            },
+            uploadLimit: { await model()?.maximumMediaUploadSize() ?? MediaAttachmentPolicy.fallbackUploadLimit }
+        )
+    }
+
     init(
         thumbnail: @escaping @MainActor @Sendable (ChatMedia, Int, Int) async -> Data? = { _, _, _ in nil },
         content: @escaping @MainActor @Sendable (ChatMedia) async -> Data? = { _ in nil },
@@ -58,37 +73,6 @@ final class ChatMediaPresenter {
         quickLookFile = nil
         photoPickerPresented = false
         fileImporterPresented = false
-    }
-}
-
-actor ChatMediaMemoryCache {
-    static let shared = ChatMediaMemoryCache()
-    private var values = [String: Data]()
-    private var order = [String]()
-    private var totalBytes = 0
-    private let maximumEntries: Int
-    private let maximumBytes: Int
-
-    init(maximumEntries: Int = 128, maximumBytes: Int = 32 * 1024 * 1024) {
-        self.maximumEntries = max(1, maximumEntries)
-        self.maximumBytes = max(1, maximumBytes)
-    }
-
-    func value(for key: String) -> Data? { values[key] }
-
-    func insert(_ data: Data, for key: String) {
-        if let previous = values[key] {
-            totalBytes -= previous.count
-        } else {
-            order.append(key)
-        }
-        values[key] = data
-        totalBytes += data.count
-        while order.count > maximumEntries || totalBytes > maximumBytes {
-            guard let evicted = order.first else { break }
-            order.removeFirst()
-            if let value = values.removeValue(forKey: evicted) { totalBytes -= value.count }
-        }
     }
 }
 

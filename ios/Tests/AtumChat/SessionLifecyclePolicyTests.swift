@@ -59,6 +59,25 @@ final class SessionLifecyclePolicyTests: XCTestCase {
                        "Control Center is not a return from the background")
     }
 
+    func testForegroundRestartsAfterRequestedStopEvenWhenSDKStillReportsRunning() {
+        for secondBackground in [false, true] {
+            var policy = Policy()
+            _ = policy.handle(.scenePhase(.active, sessionIsCurrent: true))
+            _ = policy.handle(.syncState(.running, sessionIsCurrent: true))
+            _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+            XCTAssertEqual(policy.handle(.backgroundGraceElapsed), [.stopSync, .endBackgroundTask])
+            _ = policy.handle(.scenePhase(.inactive, sessionIsCurrent: true))
+            if secondBackground {
+                _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+            }
+
+            let foreground = policy.handle(.scenePhase(.active, sessionIsCurrent: true))
+            XCTAssertEqual(Array(foreground.suffix(2)), [.startSync, .wakeSendQueues(.foreground)])
+            _ = policy.handle(.scenePhase(.inactive, sessionIsCurrent: true))
+            XCTAssertEqual(policy.handle(.scenePhase(.active, sessionIsCurrent: true)), [.wakeSendQueues(.foreground)])
+        }
+    }
+
     func testNetworkRegainWakesTheQueues() {
         for lost in [Policy.SyncState.offline, .error] {
             var policy = Policy()
@@ -95,6 +114,18 @@ final class SessionLifecyclePolicyTests: XCTestCase {
         XCTAssertEqual(policy.handle(.scenePhase(.active, sessionIsCurrent: false)),
                        [.cancelBackgroundStop, .endBackgroundTask, .refreshDomainReads],
                        "domain reads still refresh; the keep-alive renews the Matrix session")
+    }
+
+    func testQueuedBackgroundStopSurvivesAnExpiredForeground() {
+        var policy = Policy()
+        _ = policy.handle(.scenePhase(.active, sessionIsCurrent: true))
+        _ = policy.handle(.syncState(.running, sessionIsCurrent: true))
+        _ = policy.handle(.scenePhase(.background, sessionIsCurrent: true))
+        _ = policy.handle(.backgroundGraceElapsed)
+        XCTAssertEqual(policy.handle(.scenePhase(.active, sessionIsCurrent: false)), [.refreshDomainReads])
+        _ = policy.handle(.scenePhase(.inactive, sessionIsCurrent: true))
+        XCTAssertEqual(policy.handle(.scenePhase(.active, sessionIsCurrent: true)),
+                       [.startSync, .wakeSendQueues(.foreground)])
     }
 
     func testTheGlyphShowsOnlyWhileOfflineOrInError() {

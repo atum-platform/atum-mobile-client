@@ -129,7 +129,7 @@ struct ProviderMark: View {
 /// Atum's real logo on its dark tile: the mark (`marks/eclipse.json`, the
 /// same file as the desktop's `atum-mark.svg`) on the brand's own `#141311`
 /// (`--atum-brand-tile`), which stays dark in light mode too. The one place
-/// the phone draws the logo at mark and avatar sizes; there is no second copy.
+/// the phone draws the logo at mark and avatar sizes, using the compiled export.
 ///
 /// - `.pickerMark`: the desktop's inset `BrandMark`
 ///   (`components/brand-mark.tsx`, `PickerRouteMark` in
@@ -180,7 +180,7 @@ struct AtumBrandTile: View {
         let mark = side * Self.markScale(for: cut)
         ZStack {
             shape.fill(Self.tile)
-            LiveEclipseMark(design: design)
+            LiveEclipseMark()
                 .frame(width: mark, height: mark)
         }
         .frame(width: side, height: side)

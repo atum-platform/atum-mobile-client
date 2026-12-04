@@ -279,8 +279,6 @@ protocol LocalSignOutOperations: AnyObject {
 
 @MainActor
 private final class SystemLocalSignOutOperations: LocalSignOutOperations {
-    private static let quarantineService = "com.atum.mobile.signout.quarantine.v1"
-
     private let marker: OIDCInstallationMarker
     private let directories: MatrixStoreDirectory
     private let keychain: any OIDCKeychainOperations

@@ -5,6 +5,7 @@ import Security
 final class FixtureSignOutKeychain: OIDCKeychainOperations, MatrixKeychainReading, @unchecked Sendable {
     private let lock = NSLock()
     nonisolated(unsafe) private var records = [[String: Any]]()
+    nonisolated(unsafe) private var copies = 0
     private let failedAddService: String?
     private let mismatchedReadbackService: String?
 
@@ -20,9 +21,11 @@ final class FixtureSignOutKeychain: OIDCKeychainOperations, MatrixKeychainReadin
     }
 
     var isEmpty: Bool { lock.withLock { records.isEmpty } }
+    var copyCount: Int { lock.withLock { copies } }
 
     nonisolated func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
         lock.withLock {
+            copies += 1
             let found = records.filter { matches($0, query) }
             guard let first = found.first else { return (errSecItemNotFound, nil) }
             if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {

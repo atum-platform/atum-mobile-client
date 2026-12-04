@@ -173,13 +173,13 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
     /// (`ChatItem.foldedNoticeEventID`) for `ReadPolicy` to aim the receipt
     /// at, though it never draws a row.
     public static func fold(_ items: [ChatItem]) -> [ChatItem] {
+        guard items.contains(where: { !$0.isOwn && $0.subscriptionFallback != nil }) else { return items }
         var notices: [String: ChatSubscriptionFallback] = [:]
         for item in items where !item.isOwn {
             if let fallback = item.subscriptionFallback, let replyTo = item.replyTo {
                 notices[item.sender + "\n" + replyTo] = fallback
             }
         }
-        guard items.contains(where: { !$0.isOwn && $0.subscriptionFallback != nil }) else { return items }
         var folded: [ChatItem] = []
         folded.reserveCapacity(items.count)
         for item in items {

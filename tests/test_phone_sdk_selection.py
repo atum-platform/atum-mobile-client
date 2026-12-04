@@ -53,6 +53,10 @@ class PhoneSDKSelectionTests(unittest.TestCase):
         self.assertEqual(matrix[0]["identity"], IDENTITY)
         self.assertEqual(matrix[0]["location"], URL)
         self.assertEqual(matrix[0]["state"], {"revision": REVISION})
+        inventory = json.loads((ROOT / "THIRD-PARTY.json").read_text())
+        app_locks = [lock for lock in inventory["swiftPackages"]
+                     if any(pin["identity"] == IDENTITY for pin in lock["pins"])]
+        self.assertEqual(app_locks, [resolved])
 
     def test_notices_name_the_selected_pin_and_the_bundled_license_matches(self):
         root = (ROOT / "NOTICE").read_bytes()

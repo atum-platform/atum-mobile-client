@@ -80,6 +80,24 @@ public struct TimelineBuffer: Equatable, Sendable {
     /// was. On an out-of-range index nothing is applied.
     @discardableResult
     public mutating func apply(_ diffs: [ChatDiff], hidesGroupThreadReplies: Bool = false) throws -> SnapshotChange {
+        // A receipt or send-state update changes one existing slot. A new event
+        // at the tail is after every old anchor. Neither operation needs a
+        // second buffer for rollback once its preconditions have been checked.
+        if diffs.count == 1 {
+            switch diffs[0] {
+            case let .set(index, item):
+                guard items.indices.contains(index) else { throw TimelineReducerError.indexOutOfRange(diffIndex: 0) }
+                items[index] = item
+                return .inPlace
+            case let .pushBack(item) where item.kind.isEventContent
+                && !(hidesGroupThreadReplies && item.isGroupThreadReply)
+                && !items.contains(where: { $0.id == item.id }):
+                items.append(item)
+                return .appendedAtEnd(count: item.countsAsNewMessage ? 1 : 0, localEcho: item.isLocalEcho)
+            default:
+                break
+            }
+        }
         var working = items
         // Parallel to `working`: true for an item this batch inserted. A `set`
         // keeps the flag, so an edited old item stays old.

@@ -187,6 +187,8 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -p test_import_design_exports.py -v
       - run: python3 -m unittest discover -s tests -p test_native_push_projection.py -v
+      - name: Verify the selected Matrix SDK revision and bundled notices
+        run: python3 -m unittest discover -s tests -p test_phone_sdk_selection.py -v
       - run: python3 scripts/import-design-exports --verify
       - run: python3 scripts/generate-native-push-fixtures.py --check
       - run: python3 -m unittest discover -s tests -p test_native_purchase_contract.py -v

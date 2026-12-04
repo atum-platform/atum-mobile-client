@@ -72,8 +72,10 @@ public enum MessageMarkup {
     /// outside existing links; e-mail addresses and phone numbers stay text
     /// (data detectors are deferred, plan §6.2).
     private static func linkBareWebAddresses(in value: inout AttributedString) {
-        guard String(value.characters).contains("://") || String(value.characters).contains("www."),
-              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return }
+        let text = String(value.characters)
+        guard text.contains("://") || text.contains("www."),
+              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        else { return }
         // One block (paragraph, list item, code block) at a time: Foundation
         // joins blocks without a separator, so two addresses in adjacent
         // blocks must not read as one.
@@ -83,12 +85,9 @@ public enum MessageMarkup {
             let block = value[blockRange]
             let plain = String(block.characters)
             for match in detector.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
-                guard let url = match.url, canOpen(url), let range = Range(match.range, in: plain) else { continue }
-                let lower = plain.distance(from: plain.startIndex, to: range.lowerBound)
-                let length = plain.distance(from: range.lowerBound, to: range.upperBound)
-                let start = value.characters.index(blockRange.lowerBound, offsetBy: lower)
-                let end = value.characters.index(start, offsetBy: length)
-                let target = start..<end
+                guard let url = match.url, canOpen(url),
+                      Range(match.range, in: plain) != nil,
+                      let target = Range<AttributedString.Index>(match.range, in: block) else { continue }
                 let isCodeOrLinked = value[target].runs.contains { run in
                     run.link != nil || run.inlinePresentationIntent?.contains(.code) == true
                 }
@@ -114,15 +113,16 @@ public enum MessageMarkup {
         return url
     }
 
+    private static let htmlTagPattern = try! NSRegularExpression(pattern: "<[^>]*>")
+
     /// The host emits only these tags. Validate the complete tag stream before
     /// asking the system HTML reader to interpret it; text must escape angle
     /// brackets, and only a bounded href or spoiler attribute is accepted.
     private static func safeBotAPIHTML(_ input: String) -> Bool {
         guard !input.isEmpty, input.utf16.count <= 16_384 else { return false }
-        let expression = try! NSRegularExpression(pattern: "<[^>]*>")
         let full = NSRange(input.startIndex..., in: input)
         var cursor = input.startIndex
-        for match in expression.matches(in: input, range: full) {
+        for match in htmlTagPattern.matches(in: input, range: full) {
             guard let range = Range(match.range, in: input) else { return false }
             let text = input[cursor..<range.lowerBound]
             guard !text.contains("<"), !text.contains(">") else { return false }

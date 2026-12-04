@@ -1,3 +1,4 @@
+import AtumChat
 import CryptoKit
 import Foundation
 import MatrixRustSDK
@@ -1764,6 +1765,10 @@ final class MatrixSecurityTests: XCTestCase {
                 XCTAssertEqual($0 as? OIDCGrantFailure, .reauthenticationRequired)
             }
         }
+        let draftRoom = "!draft:example.test"
+        let restoreUnsent = model.unsentRestorer(for: draftRoom)
+        restoreUnsent(.init(text: "Same account", replyToEventID: "$original"))
+        XCTAssertEqual(model.savedDraft(for: draftRoom), "Same account")
         let pendingID = UUID()
         if scenario == .pendingRecovery {
             try receiptStore.write(id: pendingID, storageKeyID: nil, pendingKey: "fixture-unsaved-recovery-key")
@@ -1816,6 +1821,23 @@ final class MatrixSecurityTests: XCTestCase {
 
         XCTAssertEqual(model.stage, .signedOut(nil))
         XCTAssertEqual(cleanupCalls, scenario == .approvalCleanupRequired ? 2 : 1)
+        let draftAfterSignOut = model.savedDraft(for: draftRoom)
+        let file = directory.appendingPathComponent("staged-attachment")
+        let thumbnail = directory.appendingPathComponent("staged-thumbnail")
+        try Data([0]).write(to: file)
+        try Data([0]).write(to: thumbnail)
+        let attachment = OutgoingChatAttachment(id: "stale", kind: .image(width: 1, height: 1, isAnimated: false),
+            filePath: file.path, thumbnailPath: thumbnail.path, filename: "photo.jpg",
+            mimetype: "image/jpeg", byteSize: 1)
+        restoreUnsent(.init(text: "Delayed refusal", replyToEventID: "$stale", attachments: [attachment]))
+        XCTAssertEqual(model.savedDraft(for: draftRoom), draftAfterSignOut)
+        let timeout = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < timeout,
+              FileManager.default.fileExists(atPath: file.path) || FileManager.default.fileExists(atPath: thumbnail.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumbnail.path))
         XCTAssertNoThrow(try reader.requireAbsent())
         XCTAssertNoThrow(try domainStore.requireAbsentForExplicitSignIn())
         XCTAssertNil(try marker.load())
@@ -2143,8 +2165,26 @@ final class MatrixSecurityTests: XCTestCase {
         return client
     }
 
+    func testLiveRuntimeChecksTheStoredSessionOnceOnEveryCall() async throws {
+        let server = try SecurityFixtureHomeserver()
+        defer { server.stop() }
+        let custody = FixtureSignOutKeychain()
+        let runtime = try await provisionableRuntime(server, keychain: FixtureReceiptKeychain(),
+                                                     custody: custody, crossSign: false)
+        for _ in 0..<2 {
+            let before = custody.copyCount
+            try runtime.requireCurrent()
+            XCTAssertEqual(custody.copyCount - before, 2, "One inventory query and one read of the exact record")
+        }
+        XCTAssertEqual(custody.delete(MatrixCustodyRecord.match), errSecSuccess)
+        XCTAssertThrowsError(try runtime.requireCurrent()) {
+            XCTAssertEqual($0 as? MatrixCustodyFailure, .recoveryRequired)
+        }
+    }
+
     private func provisionableRuntime(_ server: SecurityFixtureHomeserver,
                                       keychain: FixtureReceiptKeychain,
+                                      custody: FixtureSignOutKeychain = FixtureSignOutKeychain(),
                                       gate: MatrixRecoveryOperationGate = MatrixRecoveryOperationGate(),
                                       crossSign: Bool = true) async throws
         -> MatrixLiveRuntime {
@@ -2163,7 +2203,6 @@ final class MatrixSecurityTests: XCTestCase {
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         let envelope = try await custodyEnvelope(client: client, clients: clients, metadata: metadata,
                                                  installation: installation)
-        let custody = FixtureSignOutKeychain()
         let item = MatrixCustodyRecord.match.merging([
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: try JSONEncoder().encode(envelope)

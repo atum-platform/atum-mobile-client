@@ -17,15 +17,11 @@ final class LiveDesign {
         let dark: [String: RGBA]
         let radii: [String: Double]
     }
-    struct Glyphs: Decodable { let aliases: [String: String] }
-    struct Eclipse: Decodable { let svg: String; let viewBox: [Double] }
 
     let copy: AtumCopy
     /// Atum Kit 0.1 (`atum-kit-tokens.json`): the roles every surface draws with.
     let kit: AtumKit
     let palette: Palette
-    let glyphs: Glyphs
-    let eclipse: Eclipse
     let locale: String
 
     init() throws {
@@ -33,8 +29,6 @@ final class LiveDesign {
         kit = try AtumKit.vendored()
         let decoder = JSONDecoder()
         palette = try decoder.decode(Palette.self, from: AtumDesign.data(for: "phone-design.json"))
-        glyphs = try decoder.decode(Glyphs.self, from: AtumDesign.data(for: "glyphs.json"))
-        eclipse = try decoder.decode(Eclipse.self, from: AtumDesign.data(for: "marks/eclipse.json"))
         locale = Self.selectedLocale(from: copy.locales)
         PeopleNameWords.configure(unnamed: text("src.matrix.conversation-copy.copies.unnamed"),
                                   untitledChat: text("desktop.atum.roster.untitledChat"))
@@ -136,52 +130,10 @@ struct LiveGlass: ViewModifier {
 }
 
 struct LiveEclipseMark: View {
-    let design: LiveDesign
-
     var body: some View {
-        Canvas { context, size in
-            let svg = design.eclipse.svg
-            let attributes = try! NSRegularExpression(pattern: "([\\w-]+)=\"([^\"]+)\"")
-            func values(_ tag: String) -> [String: String] {
-                Dictionary(uniqueKeysWithValues: attributes.matches(in: tag,
-                    range: NSRange(tag.startIndex..., in: tag)).map {
-                    (String(tag[Range($0.range(at: 1), in: tag)!]),
-                     String(tag[Range($0.range(at: 2), in: tag)!]))
-                })
-            }
-            func sourceColor(_ hex: String) -> Color {
-                let number = UInt32(hex.dropFirst(), radix: 16)!
-                return Color(.sRGB,
-                             red: Double((number >> 16) & 255) / 255,
-                             green: Double((number >> 8) & 255) / 255,
-                             blue: Double(number & 255) / 255,
-                             opacity: 1)
-            }
-            let circles = try! NSRegularExpression(pattern: "<circle\\s+[^>]+>")
-            let stops = try! NSRegularExpression(pattern: "<stop\\s+[^>]+>")
-            let gradient = Gradient(stops: stops.matches(in: svg,
-                range: NSRange(svg.startIndex..., in: svg)).map {
-                let value = values(String(svg[Range($0.range, in: svg)!]))
-                return .init(color: sourceColor(value["stop-color"]!)
-                    .opacity(Double(value["stop-opacity"]!)!),
-                    location: Double(value["offset"]!.dropLast())! / 100)
-            })
-            context.scaleBy(x: size.width / design.eclipse.viewBox[2],
-                            y: size.height / design.eclipse.viewBox[3])
-            for match in circles.matches(in: svg, range: NSRange(svg.startIndex..., in: svg)) {
-                let value = values(String(svg[Range(match.range, in: svg)!]))
-                let x = Double(value["cx"]!)!
-                let y = Double(value["cy"]!)!
-                let r = Double(value["r"]!)!
-                let path = Path(ellipseIn: CGRect(x: x - r, y: y - r,
-                                                  width: r * 2, height: r * 2))
-                let shading: GraphicsContext.Shading = value["fill"]!.hasPrefix("#")
-                    ? .color(sourceColor(value["fill"]!))
-                    : .radialGradient(gradient, center: CGPoint(x: x, y: y),
-                                      startRadius: 0, endRadius: r)
-                context.fill(path, with: shading)
-            }
-        }
-        .accessibilityHidden(true)
+        Image("AtumEclipseMark")
+            .renderingMode(.original)
+            .resizable()
+            .accessibilityHidden(true)
     }
 }

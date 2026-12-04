@@ -16,6 +16,7 @@ REPOSITORY = "atum-platform/atum-desktop"
 ORIGIN = "https://github.com/atum-platform/atum-desktop.git"
 PREFIX = "packages/mobile-design-exports/dist/"
 ROOT = Path(__file__).resolve().parents[1]
+ECLIPSE_ASSET = Path("ios/App/Assets.xcassets/AtumEclipseMark.imageset/eclipse.svg")
 LOCALES = {"en", "vi", "ja", "zh", "zh-Hant"}
 REQUIRED = {"atum-kit-tokens.json", "Localizable.xcstrings", "copy-contract.json", "copy-inventory.json", "colors.json", "tokens.json", "glyphs.json", "ATTRIBUTION.md", "fixtures/playground.json", "fixtures/phone.json", "marks/eclipse.json", "marks/atom.json", "marks/proton.json"}
 
@@ -118,6 +119,13 @@ def read_export(repo, revision):
     return files
 
 
+def eclipse_svg(files):
+    mark = parse_json(files["marks/eclipse.json"])
+    if not isinstance(mark, dict) or not isinstance(mark.get("svg"), str) or not mark["svg"]:
+        raise ImportFailure("Missing eclipse mark SVG")
+    return mark["svg"].encode()
+
+
 def install(root, files, revision):
     validate(files)
     vendor = root / "ios/Vendor/AtumDesign"
@@ -135,6 +143,10 @@ def install(root, files, revision):
             target.write_bytes(data)
         new_lock = staging / "lock"
         new_lock.write_bytes(lock_data)
+        new_mark = staging / "eclipse.svg"
+        new_mark.write_bytes(eclipse_svg(files))
+        mark_path = root / ECLIPSE_ASSET
+        mark_path.parent.mkdir(parents=True, exist_ok=True)
         old_vendor = staging / "old"
         old_lock = lock.read_bytes() if lock.exists() else None
         had_vendor = vendor.exists()
@@ -143,6 +155,7 @@ def install(root, files, revision):
         try:
             os.replace(new_vendor, vendor)
             os.replace(new_lock, lock)
+            os.replace(new_mark, mark_path)
         except OSError:
             if vendor.exists():
                 shutil.rmtree(vendor)
@@ -177,6 +190,9 @@ def verify(root):
     validate(files)
     if digest(files["manifest.json"]) != lock.get("manifestSha256"):
         raise ImportFailure("Manifest does not match atum-design.lock")
+    mark_path = root / ECLIPSE_ASSET
+    if not mark_path.is_file() or mark_path.is_symlink() or mark_path.read_bytes() != eclipse_svg(files):
+        raise ImportFailure("Eclipse image asset does not match the design export")
     return lock
 
 

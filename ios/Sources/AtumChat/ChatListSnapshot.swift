@@ -1,6 +1,13 @@
 import CryptoKit
 import Foundation
 
+/// A cached preview may replace the empty preview of a suppressed delivery notice.
+public protocol ChatListPreviewRow {
+    var id: String { get }
+    var latestWasDeliveryNotice: Bool { get }
+    var preview: RowPreview.Display { get set }
+}
+
 /// The last complete chat list the phone painted, kept on disk so a cold
 /// launch shows the person's real rows before the Matrix room list, `/agents`
 /// and `/apps` answer. It is presentation only: every field is what the row
@@ -47,7 +54,7 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
         }
     }
 
-    public struct Room: Codable, Equatable, Sendable {
+    public struct Room: ChatListPreviewRow, Codable, Equatable, Sendable {
         public var id: String
         public var roomID: String
         public var kind: Kind
@@ -202,17 +209,27 @@ public extension ChatListSnapshot {
     /// those rows; genuinely empty rooms stay empty.
     static func authoritative(cached: [Room], live: [Room]) -> [Room] {
         guard !cached.isEmpty else { return live }
-        var cachedByID = [String: Room]()
-        for room in cached where cachedByID[room.id] == nil { cachedByID[room.id] = room }
-        return live.map { row in
-            guard row.latestWasDeliveryNotice, !row.hasSemanticPreview,
-                  let cached = cachedByID[row.id], cached.hasSemanticPreview else {
-                return row
-            }
-            var kept = row
-            kept.preview = cached.preview
-            return kept
+        return restoringDeliveryPreviews(in: live, cachedRows: { cached })
+    }
+
+    /// A complete live roster owns all fields except this one preview fallback.
+    /// Only consult the eligible cache if a displayed notice actually needs it.
+    @inlinable
+    static func restoringDeliveryPreviews<Row: ChatListPreviewRow>(in live: [Row], cachedRows: () -> [Room]) -> [Row] {
+        func needsPreview(_ row: Row) -> Bool {
+            row.latestWasDeliveryNotice && row.preview.value == .empty
         }
+        guard let first = live.firstIndex(where: needsPreview) else { return live }
+        let cached = cachedRows()
+        guard !cached.isEmpty else { return live }
+        let cachedByID = Dictionary(cached.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var rows = live
+        for index in first..<live.endIndex where needsPreview(live[index]) {
+            if let previous = cachedByID[live[index].id], previous.hasSemanticPreview {
+                rows[index].preview = previous.preview
+            }
+        }
+        return rows
     }
 }
 

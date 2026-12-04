@@ -70,6 +70,32 @@ final class TimelineReducerTests: XCTestCase {
         XCTAssertEqual(b.items.count, 2)
     }
 
+    func testIndividualEchoAndReplacementAgreeWithBatchedUpdatesAndPreservePriorBuffer() throws {
+        let history = [F.text("old", from: F.friend), F.echo("pending")]
+        let prior = TimelineBuffer(items: history)
+        let candidates = [F.echo("new"), F.text("pending", from: F.friend), F.divider("day"),
+                          F.notice("notice", from: F.agent), F.text("reply", from: F.agent, threadRoot: "$root")]
+        for item in candidates {
+            for hidesReplies in [true, false] {
+                var single = prior
+                var batched = prior
+                for diff in [ChatDiff.pushBack(item), .set(index: 1, item: item)] {
+                    let expected = try batched.apply([diff, .append([])], hidesGroupThreadReplies: hidesReplies)
+                    XCTAssertEqual(try single.apply([diff], hidesGroupThreadReplies: hidesReplies), expected)
+                    XCTAssertEqual(single, batched)
+                }
+                XCTAssertEqual(prior.items, history)
+            }
+        }
+        var unchanged = prior
+        for index in [-1, history.count] {
+            XCTAssertThrowsError(try unchanged.apply([.set(index: index, item: F.echo("bad"))])) {
+                XCTAssertEqual($0 as? TimelineReducerError, .indexOutOfRange(diffIndex: 0))
+            }
+            XCTAssertEqual(unchanged, prior)
+        }
+    }
+
     func testRemoveDropsOneIndex() throws {
         var b = buffer("a", "b", "c")
         XCTAssertEqual(try b.apply([.remove(index: 1)]), .mixed(appendedAtEnd: 0, localEcho: false))
