@@ -76,6 +76,44 @@ import XCTest
         c.bind(accountID: nil, api: nil)
     }
 
+    func testProofRealmRejectsStoreKitEvenWithAnOpenMatchingCatalogue() async throws {
+        let realm = try MobileRealm(info: MobileRealmFixture.proofInfo)
+        let store = PurchaseStoreStub()
+        let api = PurchaseAPIStub()
+        var finishes = 0
+        var refreshes = 0
+        let pending = transaction { finishes += 1 }
+        store.queue = [pending]
+        store.result = .verified(pending)
+        let coordinator = ApplePurchaseCoordinator(store: store, environment: .production, realm: realm,
+                                                   refreshWallet: { refreshes += 1 })
+
+        coordinator.start()
+        coordinator.bind(accountID: "synthetic-account-a", api: api)
+        await coordinator.load()
+        store.continuation?.yield(pending)
+        await coordinator.replayUnfinished()
+        await coordinator.restore()
+        await coordinator.purchase(id) {
+            XCTFail("Proof checkout reached the dispatch gate")
+            return true
+        }
+        await Task.yield()
+
+        XCTAssertNil(store.continuation)
+        XCTAssertEqual(store.unfinishedReads, 0)
+        XCTAssertEqual(store.environmentReads, 0)
+        XCTAssertEqual(store.productReads, 0)
+        XCTAssertEqual(store.purchaseCalls, 0)
+        XCTAssertEqual(api.catalogReads, 0)
+        XCTAssertEqual(api.tokenReads, 0)
+        XCTAssertEqual(api.posts, 0)
+        XCTAssertEqual(finishes, 0)
+        XCTAssertEqual(refreshes, 0)
+        XCTAssertEqual(coordinator.state, .unavailable)
+        XCTAssertFalse(coordinator.canPurchase)
+    }
+
     func testAccountSwitchCancelsOldRetriesAndRejectsLateResponse() async throws {
         let store = PurchaseStoreStub(); let api = PurchaseAPIStub()
         var finishes = 0
@@ -948,6 +986,7 @@ import XCTest
     var purchaseBlocked: CheckedContinuation<AppleStorePurchaseResult, Never>?
     var tokens: [UUID] = []
     var purchaseCalls = 0; var productReads = 0; var failProducts = false
+    var unfinishedReads = 0
     var environment: ApplePurchaseEnvironment? = .sandbox
     var environmentReads = 0; var failEnvironment = false; var blockEnvironment = false
     var environmentBlocked: CheckedContinuation<ApplePurchaseEnvironment?, Never>?
@@ -970,11 +1009,15 @@ import XCTest
     func updates() -> AsyncStream<AppleVerifiedTransaction> {
         AsyncStream { continuation = $0 }
     }
-    func unfinished() async -> [AppleVerifiedTransaction] { queue }
+    func unfinished() async -> [AppleVerifiedTransaction] {
+        unfinishedReads += 1
+        return queue
+    }
 }
 
 @MainActor private final class PurchaseAPIStub: ApplePurchasesAPI {
     var posts = 0; var tokenReads = 0; var closed = false
+    var catalogReads = 0
     var blockToken = false
     var tokenBlocked: CheckedContinuation<Void, Never>?
     var token = UUID(uuidString: "00000000-0000-4000-8000-0000000000aa")!
@@ -990,6 +1033,7 @@ import XCTest
     var blockPost = false
     var blocked: CheckedContinuation<AppleTransactionResponse, Never>?
     func appleProducts() async throws -> AppleProductsResponse {
+        catalogReads += 1
         if blockCatalog { return await withCheckedContinuation { catalogBlocked = $0 } }
         if let catalogData { return try NativeAPI.decode(AppleProductsResponse.self, from: catalogData) }
         var value = ApplePurchaseTestData.object(closed ? .productsClosed : .productsOpen, ownerProducts: true)

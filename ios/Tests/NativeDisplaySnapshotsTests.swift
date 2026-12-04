@@ -13,6 +13,40 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
     }
 
+    func testProofActivationAndRetirementLeaveLegacyProductionSnapshotsReadable() throws {
+        let legacyRoot = root.appendingPathComponent("AtumNativeDisplay", isDirectory: true)
+        let legacy = NativeDisplaySnapshots(root: legacyRoot)
+        let productionEntry = NativeDisplayValue(value: profile, observedAt: Date())
+        legacy.saveProfile(productionEntry, in: legacy.activate(scope))
+
+        let realm = try MobileRealm(info: MobileRealmFixture.proofInfo)
+        let proof = NativeDisplaySnapshots(applicationSupport: root, realm: realm)
+        let proofGeneration = proof.activate(scope)
+        XCTAssertNil(proof.profile(in: proofGeneration))
+        let proofEntry = NativeDisplayValue(value: NativeDisplayProfile(displayName: "Proof", avatarURL: nil),
+                                            observedAt: Date())
+        proof.saveProfile(proofEntry, in: proofGeneration)
+
+        let reopenedProof = NativeDisplaySnapshots(applicationSupport: root, realm: realm)
+        XCTAssertEqual(reopenedProof.profile(in: reopenedProof.activate(scope)), proofEntry)
+        let production = NativeDisplaySnapshots(applicationSupport: root, realm: .production)
+        let productionGeneration = production.activate(scope)
+        XCTAssertEqual(production.profile(in: productionGeneration), productionEntry)
+
+        var otherInfo = MobileRealmFixture.proofInfo
+        otherInfo["AtumRealmDriveHost"] = "other-drive.example.test"
+        let otherRealm = try MobileRealm(info: otherInfo)
+        let otherProof = NativeDisplaySnapshots(applicationSupport: root, realm: otherRealm)
+        XCTAssertNil(otherProof.profile(in: otherProof.activate(scope)))
+        otherProof.retire()
+        XCTAssertEqual(reopenedProof.profile(in: reopenedProof.activate(scope)), proofEntry)
+
+        reopenedProof.retire()
+        XCTAssertNil(proof.profile(in: proofGeneration))
+        XCTAssertEqual(production.profile(in: productionGeneration), productionEntry)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyRoot.path))
+    }
+
     func testProfileAndRosterRoundTripAsDisplayFieldsOnly() throws {
         let store = NativeDisplaySnapshots(root: root)
         let generation = store.activate(scope)

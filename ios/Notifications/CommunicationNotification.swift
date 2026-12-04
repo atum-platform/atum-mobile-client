@@ -76,8 +76,10 @@ enum CommunicationNotification {
     /// The communication content, or nil to keep `content` as it is. Never
     /// throws: an avatar or intent failure only costs the big image.
     static func apply(_ face: CommunicationFace, to content: UNNotificationContent,
+                      allowsDonation: Bool = !MobileRealm.current.isProof,
                       donate: @escaping @Sendable (INInteraction) async throws -> Void = { try await $0.donate() },
                       log: (CommunicationFallback) -> Void = { _ in }) async -> UNNotificationContent? {
+        guard allowsDonation else { return nil }
         guard let data = face.image ?? monogram(face.plan.monogramName) else { log(.noPlan); return nil }
         let intent = intent(for: face, image: INImage(imageData: data))
         let interaction = InteractionBox(INInteraction(intent: intent, response: nil))

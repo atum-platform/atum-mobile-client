@@ -2,14 +2,18 @@ import Foundation
 import XCTest
 @testable import AtumNativeAPI
 
-final class MobileRealmTests: XCTestCase {
-    private let info = [
+enum MobileRealmFixture {
+    static let proofInfo = [
         "AtumRealmProof": "YES",
         "AtumRealmMASHost": "auth.atum.test",
         "AtumRealmMatrixHost": "matrix.example.test",
         "AtumRealmShellHost": "shell.example.test",
         "AtumRealmDriveHost": "drive.example.test",
     ]
+}
+
+final class MobileRealmTests: XCTestCase {
+    private let info = MobileRealmFixture.proofInfo
 
     func testProductionIgnoresProofHostSettingsWhenDisabled() throws {
         var disabled = info

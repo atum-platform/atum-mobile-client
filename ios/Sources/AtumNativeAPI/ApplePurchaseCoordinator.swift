@@ -69,6 +69,7 @@ public extension ApplePurchaseStore {
     public func purchaseState(for productID: String) -> State { purchaseStates[productID] ?? .idle }
 
     private let store: any ApplePurchaseStore
+    private let realm: MobileRealm
     private var deviceEnvironment: ApplePurchaseEnvironment?
     /// The account's catalogue environment, admitted only after a runtime match.
     @Published public private(set) var acceptedEnvironment: ApplePurchaseEnvironment?
@@ -100,16 +101,19 @@ public extension ApplePurchaseStore {
     /// `environment` is retained for source compatibility with build-origin callers.
     /// Only the store's verified runtime environment authorizes purchases.
     public init(store: any ApplePurchaseStore, environment _: ApplePurchaseEnvironment,
+                realm: MobileRealm = .current,
                 sleep: @escaping @MainActor (UInt64) async throws -> Void = { seconds in
                     try await Task.sleep(nanoseconds: seconds * 1_000_000_000)
                 }, refreshWallet: @escaping @MainActor () async -> Void) {
         self.store = store; self.sleep = sleep
+        self.realm = realm
         self.refreshWallet = refreshWallet
+        if realm.isProof { state = .unavailable }
     }
 
     /// Starts once at app launch, including while signed out.
     public func start() {
-        guard listener == nil else { return }
+        guard !realm.isProof, listener == nil else { return }
         let stream = store.updates()
         listener = Task { [weak self] in
             for await transaction in stream {
@@ -122,6 +126,9 @@ public extension ApplePurchaseStore {
     /// Call synchronously before old account authority is withdrawn. Cancels in-flight
     /// HTTP and retries; generation checks also refuse late replies from old authority.
     public func bind(accountID: String?, api: (any ApplePurchasesAPI)?) {
+        // A proof build shares the StoreKit identity of the shipped app.
+        // Withhold account authority as well as the updates subscription.
+        guard !realm.isProof else { return }
         generation = UUID(); loadTask?.cancel()
         submissions.values.forEach { $0.cancel() }; submissions.removeAll()
         purchaseInProgress = false; awaitingPurchaseProductID = nil; unresolvedTransactions.removeAll()

@@ -98,6 +98,30 @@ final class OutgoingShareSuggestionsTests: XCTestCase {
         await sut.sent(account: account, roomID: chat.id)
         XCTAssertEqual(donated, 0)
     }
+    func testProofDoesNotDonateOrReconcileTheProductionIndex() async {
+        let store = defaults()
+        let key = "atum.share.donatedGroups.v2"
+        let id = account.generation.uuidString + ":" + chat.id
+        let production = OutgoingShareSuggestions(defaults: store, donate: { interaction in
+            XCTAssertEqual(interaction.groupIdentifier, id)
+            XCTAssertEqual((interaction.intent as? INSendMessageIntent)?.conversationIdentifier, id)
+        })
+        production.resolve = { [chat] _, _ in chat }
+        await production.sent(account: account, roomID: chat.id)
+        XCTAssertEqual(store.stringArray(forKey: key), [id])
+
+        let proof = OutgoingShareSuggestions(defaults: store, allowsDonation: false, donate: { _ in
+            XCTFail("Proof donated a share suggestion")
+        }, delete: { _ in
+            XCTFail("Proof touched a production interaction")
+        })
+        let otherAccount = ShareAccount(userID: account.userID, generation: UUID())
+        proof.resolve = { [chat] _, _ in chat }
+        await proof.sent(account: otherAccount, roomID: chat.id)
+        await proof.reconcile(directory: ShareDirectory(account: otherAccount, chats: [chat]))
+        await proof.reconcile(directory: nil)
+        XCTAssertEqual(store.stringArray(forKey: key), [id])
+    }
     func testSignOutDeletesAllPersistedGroups() async {
         let store = defaults(); var deleted = [String]()
         let sut = OutgoingShareSuggestions(defaults: store, donate: { _ in }, delete: { deleted.append($0) })

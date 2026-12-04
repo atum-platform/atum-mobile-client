@@ -164,7 +164,11 @@ public final class NativeDisplaySnapshots {
 
     public convenience init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        self.init(root: support?.appendingPathComponent("AtumNativeDisplay", isDirectory: true))
+        self.init(applicationSupport: support, realm: .current)
+    }
+
+    convenience init(applicationSupport: URL?, realm: MobileRealm) {
+        self.init(root: applicationSupport?.appendingPathComponent(realm.custodyName("AtumNativeDisplay"), isDirectory: true))
     }
 
     init(root: URL?, now: @escaping () -> Date = { Date() }) {

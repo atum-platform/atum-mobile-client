@@ -194,6 +194,16 @@ final class CommunicationNotificationTests: XCTestCase {
         XCTAssertEqual(delivered.userInfo["room_id"] as? String, "!room:hs.test")
     }
 
+    func testProofKeepsPlainContentWithoutDonatingAnInteraction() async {
+        let content = UNMutableNotificationContent()
+        content.body = "Synthetic message"
+        let result = await CommunicationNotification.apply(face(.person), to: content, allowsDonation: false,
+            donate: { _ in XCTFail("Proof donated a notification interaction") },
+            log: { _ in XCTFail("Proof attempted a communication notification") })
+        XCTAssertNil(result)
+        XCTAssertEqual(content.body, "Synthetic message")
+    }
+
     private func pixel(_ image: CGImage, x: Int, y: Int) throws -> (red: UInt8, alpha: UInt8) {
         var bytes = [UInt8](repeating: 0, count: 4)
         let context = try XCTUnwrap(CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
