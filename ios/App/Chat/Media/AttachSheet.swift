@@ -41,75 +41,83 @@ struct AttachSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var pick: PhotosPickerItem?
 
     private var kit: AtumKit { design.kit }
 
     var body: some View {
-        VStack(spacing: 18) {
-            if let closedReason {
-                Text(verbatim: closedReason)
-                    .font(.subheadline)
-                    .foregroundStyle(kit.color(.ink3, scheme: scheme))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                    .accessibilityIdentifier("chat.attachments.closed")
-            } else if offersFiles {
-                PhotosPicker(selection: $pick, matching: .images, preferredItemEncoding: .compatible) {
-                    EmptyView()
+        ScrollView {
+            VStack(spacing: 18) {
+                if let closedReason {
+                    Text(verbatim: closedReason)
+                        .font(.subheadline)
+                        .foregroundStyle(kit.color(.ink3, scheme: scheme))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 24)
+                        .accessibilityIdentifier("chat.attachments.closed")
+                } else if offersFiles {
+                    PhotosPicker(selection: $pick, matching: .images, preferredItemEncoding: .compatible) {
+                        EmptyView()
+                    }
+                    .photosPickerStyle(.compact)
+                    .photosPickerDisabledCapabilities([.selectionActions, .collectionNavigation, .search])
+                    .photosPickerAccessoryVisibility(.hidden, edges: .all)
+                    .frame(height: 84)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .disabled(isFull)
+                    .accessibilityIdentifier("chat.attach.recent")
                 }
-                .photosPickerStyle(.compact)
-                .photosPickerDisabledCapabilities([.selectionActions, .collectionNavigation, .search])
-                .photosPickerAccessoryVisibility(.hidden, edges: .all)
-                .frame(height: 84)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .padding(.horizontal, 16)
-                .disabled(isFull)
-                .accessibilityIdentifier("chat.attach.recent")
-            }
-            HStack(alignment: .top, spacing: 24) {
-                if closedReason == nil && offersFiles {
-                    destination(design.symbol(AtumGlyph.photo.rawValue), ChatCopy.text(design, ChatCopy.Key.photo),
-                                id: "chat.attach.photos") { openPhotos() }
-                    destination(design.symbol(AtumGlyph.folder.rawValue),
-                                design.text("desktop.atum.workspace.launcherFiles"),
-                                id: "chat.attach.files") { openFiles() }
-                }
-                if !appActions.isEmpty {
-                    VStack(spacing: kit.space(.s4)) {
-                        ForEach(appActionRows.indices, id: \.self) { row in
-                            HStack(alignment: .top, spacing: kit.space(.s6)) {
-                                ForEach(appActionRows[row]) { action in
-                                    destination(AppPanelGlyph.asset(action.icon, design: design), action.label,
-                                                id: "chat.attach.app." + action.id) { action.run() }
-                                        .frame(maxWidth: 72)
+                HStack(alignment: .top, spacing: 24) {
+                    if closedReason == nil && offersFiles {
+                        destination(design.symbol(AtumGlyph.photo.rawValue), ChatCopy.text(design, ChatCopy.Key.photo),
+                                    id: "chat.attach.photos") { openPhotos() }
+                        destination(design.symbol(AtumGlyph.folder.rawValue),
+                                    design.text("desktop.atum.workspace.launcherFiles"),
+                                    id: "chat.attach.files") { openFiles() }
+                    }
+                    if !appActions.isEmpty {
+                        VStack(spacing: kit.space(.s4)) {
+                            ForEach(appActionRows.indices, id: \.self) { row in
+                                HStack(alignment: .top, spacing: kit.space(.s6)) {
+                                    ForEach(appActionRows[row]) { action in
+                                        destination(AppPanelGlyph.asset(action.icon, design: design), action.label,
+                                                    id: "chat.attach.app." + action.id) { action.run() }
+                                            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 72)
+                                    }
                                 }
                             }
                         }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("chat.attach.app")
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("chat.attach.app")
                 }
+                .disabled(isFull && appActions.isEmpty)
             }
-            .disabled(isFull && appActions.isEmpty)
+            .padding(.top, 22)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.top, 22)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity)
+        .scrollBounceBehavior(.basedOnSize)
         .onChange(of: pick) { _, item in
             guard let item else { return }
             pick = nil
             dismiss()
             photo(item)
         }
-        .presentationDetents([.height(height)])
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize
+                             ? [.medium, .large]
+                             : [.height(height), .medium, .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(44)
     }
 
     private var appActionRows: [[AppAction]] {
-        stride(from: 0, to: appActions.count, by: Self.appActionsPerRow).map {
-            Array(appActions[$0..<min($0 + Self.appActionsPerRow, appActions.count)])
+        let perRow = dynamicTypeSize.isAccessibilitySize ? 2 : Self.appActionsPerRow
+        return stride(from: 0, to: appActions.count, by: perRow).map {
+            Array(appActions[$0..<min($0 + perRow, appActions.count)])
         }
     }
 
@@ -140,8 +148,9 @@ struct AttachSheet: View {
                 Text(verbatim: label)
                     .font(.footnote)
                     .foregroundStyle(kit.color(.ink2, scheme: scheme))
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(minWidth: 64)
         }

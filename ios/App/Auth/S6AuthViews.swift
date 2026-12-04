@@ -292,9 +292,7 @@ struct S6StatusScreen: View {
                 copy("src.matrix.chat-copy.copies.errorGeneric")
             case .phoneApprovalCleanupRequired:
                 // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked
-                design.copy.contains("src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked")
-                    ? copy("src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked")
-                    : "Unlock this iPhone and try signing out again, or sign in to finish turning off phone approvals."
+                SignOutPendingCopy.phoneApprovalSignOutBlocked(design)
             case .domainUnavailable, .refused, .rateLimited, .network, .schema, .storage:
                 copy("src.matrix.mobile-device-copy.mobileDeviceCopy.browserSignInStatesDomainUnavailableText")
             }
@@ -309,6 +307,25 @@ struct S6StatusScreen: View {
     }
 
     private func copy(_ key: String) -> String { design.text(key) }
+}
+
+/// Five-locale fallback for sign-out cleanup copy until the design export pins it.
+private enum SignOutPendingCopy {
+    private static let exportKey = "src.matrix.mobile-copy.mobilePhoneCopy.phoneApprovalSignOutBlocked"
+
+    private static let tables: [String: String] = [
+        "en": "Unlock this iPhone and try signing out again, or sign in to finish turning off phone approvals.",
+        "vi": "Hãy mở khóa iPhone này rồi thử đăng xuất lại, hoặc đăng nhập để hoàn tất việc tắt phê duyệt trên điện thoại.",
+        "ja": "この iPhone のロックを解除してもう一度ログアウトを試すか、ログインしてスマートフォン承認のオフを完了してください。",
+        "zh": "请解锁此 iPhone 后重试退出登录，或重新登录以完成关闭手机审批。",
+        "zh-Hant": "請解鎖此 iPhone 後重試登出，或重新登入以完成關閉手機核准。",
+    ]
+
+    @MainActor
+    static func phoneApprovalSignOutBlocked(_ design: LiveDesign) -> String {
+        if design.copy.contains(exportKey) { return design.text(exportKey) }
+        return tables[PhoneApprovalPendingCopy.normalized(design.locale)] ?? tables["en"]!
+    }
 }
 
 /// REL-B4/B2 finalize: the consent and usage-data words
@@ -329,6 +346,17 @@ enum AIConsentText {
     }
 }
 
+extension EnvironmentValues {
+    /// REL-B2 / OPT-3: whether third-party AI providers are allowed for this
+    /// signed-in account, installed by `AppRoot`. Defaults to `true` so
+    /// standalone scripted UI tests and previews stay open when no root
+    /// installs a gate.
+    @Entry var atumAIProviderConsentAllowed: Bool = true
+    /// Grants third-party AI provider consent from any gated assistant surface
+    /// (`AIProviderConsentCard`), installed by `AppRoot`.
+    @Entry var atumAllowAIProviderConsent: (@MainActor () -> Void)? = nil
+}
+
 /// REL-B2 (App Store guideline 5.1.2(i)), finalized: "Allow third-party AI
 /// for assistants?", who processes what (the model's provider, through
 /// OpenRouter), where it applies (assistant, group and team chats), Allow
@@ -341,7 +369,7 @@ struct AIProviderConsentCard: View {
 
     let design: LiveDesign
     let placement: Placement
-    let allow: @MainActor () -> Void
+    let allow: (@MainActor () -> Void)?
     var notNow: (@MainActor () -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
@@ -370,12 +398,14 @@ struct AIProviderConsentCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("ai-consent.decline-note")
             }
-            Button(action: allow) {
-                Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.allow"))
-                    .frame(maxWidth: .infinity)
+            if let allow {
+                Button(action: allow) {
+                    Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.allow"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
+                .accessibilityIdentifier("ai-consent.allow")
             }
-            .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
-            .accessibilityIdentifier("ai-consent.allow")
             if let notNow {
                 Button(copy("src.matrix.mobile-copy.mobilePhoneCopy.notNow"), action: notNow)
                     .buttonStyle(AtumQuietButtonStyle(atum: atum, scheme: scheme))

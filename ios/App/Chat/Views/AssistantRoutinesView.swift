@@ -72,6 +72,8 @@ struct AssistantRoutinesView: View {
     @State private var toggling: NativeID?
     @State private var listNotice: String?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
+    @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private let requestLedger = RoutineRequestLedger()
     /// Desktop `MAX_ROUTINES`: past this, the quota line replaces "+".
@@ -91,6 +93,14 @@ struct AssistantRoutinesView: View {
                 }
             } else if let snapshot {
                 List {
+                    if !aiConsentAllowed {
+                        Section {
+                            AIProviderConsentCard(design: design, placement: .chat,
+                                                  allow: allowAIProviderConsent)
+                                .listRowInsets(EdgeInsets())
+                                .listRowBackground(Color.clear)
+                        }
+                    }
                     if snapshot.legacyState == .unknown {
                         // Desktop says only "Getting ready…" here (`routinePreparing`).
                         ContentUnavailableView {
@@ -112,18 +122,20 @@ struct AssistantRoutinesView: View {
                         ContentUnavailableView {
                             Label(copy(.routineEmpty), image: atum.symbol(.clock))
                         } actions: {
-                            // Desktop's one suggestion: a routine already
-                            // written, for the person to adjust and save.
-                            NavigationLink {
-                                AssistantRoutineEditor(
-                                    design: design, actions: actions, routine: nil,
-                                    seedInstruction: cardCopy.polish(.routineSuggestBriefInstruction),
-                                    onChanged: apply)
-                            } label: {
-                                Text(cardCopy.polish(.routineSuggestBrief))
+                            if aiConsentAllowed {
+                                // Desktop's one suggestion: a routine already
+                                // written, for the person to adjust and save.
+                                NavigationLink {
+                                    AssistantRoutineEditor(
+                                        design: design, actions: actions, routine: nil,
+                                        seedInstruction: cardCopy.polish(.routineSuggestBriefInstruction),
+                                        onChanged: apply)
+                                } label: {
+                                    Text(cardCopy.polish(.routineSuggestBrief))
+                                }
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("assistant.routines.suggest-brief")
                             }
-                            .buttonStyle(.bordered)
-                            .accessibilityIdentifier("assistant.routines.suggest-brief")
                         }
                         .listRowBackground(Color.clear)
                         .accessibilityIdentifier("assistant.routines.empty")
@@ -141,10 +153,16 @@ struct AssistantRoutinesView: View {
                                         routineRow(routine)
                                     }
                                     .accessibilityIdentifier("assistant.routine.\(routine.id.rawValue)")
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                        pauseButton(routine)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: aiConsentAllowed) {
+                                        if aiConsentAllowed {
+                                            pauseButton(routine)
+                                        }
                                     }
-                                    .contextMenu { pauseButton(routine) }
+                                    .contextMenu {
+                                        if aiConsentAllowed {
+                                            pauseButton(routine)
+                                        }
+                                    }
                                 }
                             }
                         } footer: {
@@ -170,7 +188,7 @@ struct AssistantRoutinesView: View {
         .background(atum.color(.ground, scheme: scheme))
         .phoneScreenName(copy(.routines))
         .toolbar {
-            if let snapshot, snapshot.legacyState == .clear,
+            if aiConsentAllowed, let snapshot, snapshot.legacyState == .clear,
                snapshot.routines.count < Self.maximumRoutines, !loading {
                 ToolbarItem(placement: .confirmationAction) {
                     NavigationLink {
@@ -237,14 +255,14 @@ struct AssistantRoutinesView: View {
             toggle(routine)
         }
         .tint(atum.color(.actionStrong, scheme: scheme))
-        .disabled(toggling != nil)
+        .disabled(toggling != nil || !aiConsentAllowed)
         .accessibilityIdentifier("assistant.routine.\(routine.id.rawValue).toggle")
     }
 
     /// The same update the editor sends, with only `enabled` flipped. A
     /// conflict shows the routine as it now is and says so.
     private func toggle(_ routine: AgentRoutine) {
-        guard toggling == nil, !routine.schedule.isReadOnly else { return }
+        guard aiConsentAllowed, toggling == nil, !routine.schedule.isReadOnly else { return }
         let key = requestLedger.key(scope: actions.scope, operation: "toggle",
                                     fingerprint: "\(routine.id.rawValue):\(routine.revision):\(!routine.enabled)")
         let requestID = requestLedger.requestID(for: key)
@@ -315,6 +333,8 @@ private struct AssistantRoutineEditor: View {
     @State private var deleteRequestKey: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
+    @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private let requestLedger = RoutineRequestLedger()
 
@@ -341,6 +361,14 @@ private struct AssistantRoutineEditor: View {
 
     var body: some View {
         Form {
+            if !aiConsentAllowed {
+                Section {
+                    AIProviderConsentCard(design: design, placement: .chat,
+                                          allow: allowAIProviderConsent)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            }
             Section {
                 // Desktop's dialog subtitle, then the name ("Leave empty to
                 // use the first words") and the instruction.
@@ -352,6 +380,7 @@ private struct AssistantRoutineEditor: View {
                 LabeledContent {
                     TextField(cardCopy.polish(.routineNamePlaceholder), text: $title, axis: .vertical)
                         .lineLimit(1...3)
+                        .disabled(!aiConsentAllowed)
                         .accessibilityIdentifier("assistant.routine.title")
                 } label: {
                     Text(copy(.routineTitle))
@@ -360,6 +389,7 @@ private struct AssistantRoutineEditor: View {
                 LabeledContent {
                     TextField(copy(.purposePlaceholder), text: $instruction, axis: .vertical)
                         .lineLimit(4...12)
+                        .disabled(!aiConsentAllowed)
                         .accessibilityIdentifier("assistant.routine.instruction")
                 } label: {
                     Text(copy(.routineInstruction))
@@ -374,17 +404,21 @@ private struct AssistantRoutineEditor: View {
                     Text(copy(.routineMonthly)).tag(AgentRoutineSchedule.Kind.monthly)
                 }
                 .pickerStyle(.segmented)
+                .disabled(!aiConsentAllowed)
                 .accessibilityIdentifier("assistant.routine.schedule")
                 scheduleFields
+                    .disabled(!aiConsentAllowed)
                 NavigationLink {
                     AssistantRoutineTimezonePicker(design: design, timezone: $timezone)
                 } label: {
                     LabeledContent(copy(.routineTimezone), value: timezone)
                 }
+                .disabled(!aiConsentAllowed)
                 .accessibilityIdentifier("assistant.routine.timezone")
             }
             Section {
                 Toggle(copy(.routineNotifications), isOn: $notifications)
+                    .disabled(!aiConsentAllowed)
                     .accessibilityIdentifier("assistant.routine.notifications")
                 Toggle(isOn: $enabled) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -395,6 +429,7 @@ private struct AssistantRoutineEditor: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .disabled(!aiConsentAllowed)
                 .accessibilityIdentifier("assistant.routine.enabled")
             }
             Section { status }
@@ -405,7 +440,7 @@ private struct AssistantRoutineEditor: View {
                     Button(canSave ? cardCopy.polish(.routineSaveAndRun) : copy(.routineRunNow)) {
                         if canSave { save(thenRun: true) } else { run(base) }
                     }
-                    .disabled(running || saving || deleting)
+                    .disabled(!aiConsentAllowed || running || saving || deleting)
                     .accessibilityIdentifier("assistant.routine.run")
                     NavigationLink {
                         AssistantRoutineRunsView(design: design, routine: base, actions: actions)
@@ -530,7 +565,7 @@ private struct AssistantRoutineEditor: View {
     }
     private var normalizedInstruction: String { instruction.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSave: Bool {
-        guard !saving, !running, !deleting, !normalizedTitle.isEmpty,
+        guard aiConsentAllowed, !saving, !running, !deleting, !normalizedTitle.isEmpty,
               normalizedTitle.unicodeScalars.count <= 120,
               !normalizedInstruction.isEmpty, normalizedInstruction.utf8.count <= 65_536,
               TimeZone(identifier: timezone) != nil, let schedule else { return false }
@@ -549,7 +584,7 @@ private struct AssistantRoutineEditor: View {
     }
 
     private func save(thenRun: Bool = false) {
-        guard let schedule else { return }
+        guard aiConsentAllowed, let schedule else { return }
         let operation = base == nil ? "create" : "update"
         let key = requestLedger.key(scope: actions.scope, operation: operation, fingerprint: draftToken)
         let requestID = pendingSaveID ?? requestLedger.requestID(for: key)
@@ -592,6 +627,7 @@ private struct AssistantRoutineEditor: View {
     }
 
     private func run(_ routine: AgentRoutine) {
+        guard aiConsentAllowed else { return }
         let key = requestLedger.key(scope: actions.scope, operation: "run",
                                     fingerprint: "\(routine.id.rawValue):\(routine.revision)")
         let id = runRequestID ?? requestLedger.requestID(for: key)

@@ -148,6 +148,8 @@ struct AssistantCard: View {
     @Environment(\.assistantCompanions) private var companions
     /// Desktop #145: without beta features "Find more skills" is greyed.
     @Environment(\.atumBetaFeatures) private var betaFeatures
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
+    @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
 
     private enum Field: Hashable {
         case name, what, who, instructions
@@ -214,9 +216,10 @@ struct AssistantCard: View {
 
     /// An ambiguous persona (desktop's parser and a fence-aware one would
     /// disagree about its fields) is shown but not edited here. No exported
-    /// copy says why yet, so the fields are simply read-only.
+    /// copy says why yet, so the fields are simply read-only. Without third-party
+    /// AI consent, persona/definition editing is also gated off (REL-B2 / OPT-3).
     private var editable: Bool {
-        snapshot?.definition != nil && definition != nil && !loading
+        aiConsentAllowed && snapshot?.definition != nil && definition != nil && !loading
             && persona?.isAmbiguous != true
     }
 
@@ -258,6 +261,14 @@ struct AssistantCard: View {
                         .listRowInsets(EdgeInsets(top: 0, leading: kit.space(.s4), bottom: 0, trailing: kit.space(.s4)))
                 } footer: {
                     offlineCaption
+                }
+                if !aiConsentAllowed {
+                    Section {
+                        AIProviderConsentCard(design: design, placement: .chat,
+                                              allow: allowAIProviderConsent)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                 }
                 band
                 handleSection
@@ -308,7 +319,7 @@ struct AssistantCard: View {
             // "Rename…": the field takes focus once the card has its name.
             guard startsRenaming else { return }
             try? await Task.sleep(for: .milliseconds(350))
-            if definition?.rename != nil { focused = .name }
+            if aiConsentAllowed, definition?.rename != nil { focused = .name }
         }
         .alert(retireCopy.text(.agentRetireTitle, name: displayName), isPresented: $confirmsRetire) {
             Button(retireCopy.text(.agentCancel), role: .cancel) {}
@@ -397,6 +408,8 @@ struct AssistantCard: View {
                         }
                 }
             }
+            .environment(\.atumAIProviderConsentAllowed, aiConsentAllowed)
+            .environment(\.atumAllowAIProviderConsent, allowAIProviderConsent)
         }
     }
 
@@ -547,7 +560,7 @@ struct AssistantCard: View {
             .autocorrectionDisabled()
             .submitLabel(.done)
             .onSubmit { focused = nil }
-            .disabled(definition?.rename == nil || snapshot == nil)
+            .disabled(!aiConsentAllowed || definition?.rename == nil || snapshot == nil)
             .padding(.horizontal, kit.space(.s3))
             .padding(.vertical, 6)
             .background {
@@ -1325,6 +1338,7 @@ struct AssistantCard: View {
     }
 
     private func enqueue(_ field: Field) {
+        guard aiConsentAllowed else { return }
         if !queued.contains(field) { queued.append(field) }
         guard !writing else { return }
         writing = true
@@ -1338,6 +1352,7 @@ struct AssistantCard: View {
     }
 
     private func enqueueAllDirty() {
+        guard aiConsentAllowed else { return }
         if nameEdit.isDirty { enqueue(.name) }
         if whatEdit.isDirty { enqueue(.what) }
         if whoEdit.isDirty { enqueue(.who) }
@@ -1345,7 +1360,7 @@ struct AssistantCard: View {
     }
 
     @MainActor private func save(_ field: Field) async {
-        guard let base = conflict ?? snapshot else { return }
+        guard aiConsentAllowed, let base = conflict ?? snapshot else { return }
         if field == .name {
             await saveName(base)
         } else {

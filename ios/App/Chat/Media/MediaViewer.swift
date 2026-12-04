@@ -19,6 +19,7 @@ struct MediaViewer: View {
     @State private var failed = false
     @State private var controlsVisible = true
     @State private var zoomScale = 1.0
+    @State private var viewerHeight: CGFloat = 0
 
     var body: some View {
         NavigationStack {
@@ -28,6 +29,11 @@ struct MediaViewer: View {
                 if failed, imageData != nil || request.initialImageData != nil {
                     failureOverlay
                 }
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { _, height in
+                viewerHeight = height
+            }
+            .overlay(alignment: .bottom) {
                 if controlsVisible { details }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -108,36 +114,44 @@ struct MediaViewer: View {
     }
 
     private var details: some View {
-        VStack {
-            Spacer()
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(verbatim: request.sender).font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(request.timestamp.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
-                        .locale(Locale(identifier: design.locale))))
-                        .font(.footnote)
-                        .opacity(0.7)
-                }
-                if !request.caption.isEmpty {
+        let maxCaptionHeight = viewerHeight > 0 ? viewerHeight * 0.35 : 220
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: request.sender).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(request.timestamp.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
+                    .locale(Locale(identifier: design.locale))))
+                    .font(.footnote)
+                    .opacity(0.7)
+            }
+            .allowsHitTesting(false)
+            if !request.caption.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    Text(verbatim: request.caption)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     ScrollView {
                         Text(verbatim: request.caption)
                             .font(.body)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .containerRelativeFrame(.vertical) { length, _ in length * 0.35 }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: maxCaptionHeight)
                 }
+                .frame(maxHeight: maxCaptionHeight)
             }
-            .foregroundStyle(design.color("viewerInk", scheme: .dark))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .padding(.top, 48)
-            .background(
-                LinearGradient(colors: [.clear, design.color("mediaScrim", scheme: .dark)],
-                               startPoint: .top, endPoint: .bottom)
-            )
         }
-        .allowsHitTesting(false)
+        .foregroundStyle(design.color("viewerInk", scheme: .dark))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .padding(.top, 48)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(colors: [.clear, design.color("mediaScrim", scheme: .dark)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+        )
     }
 
     private var failureOverlay: some View {

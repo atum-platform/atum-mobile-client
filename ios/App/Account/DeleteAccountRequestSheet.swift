@@ -18,45 +18,58 @@ struct DeleteAccountRequestSheet: View {
     let onDone: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     @State private var composing = false
     @State private var failed = false
+    @State private var detent: PresentationDetent = .medium
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: kit.space(.s4)) {
-            Text(title)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(atum.color(.ink, scheme: scheme))
-                .accessibilityAddTraits(.isHeader)
-            Text(message)
-                .font(.body)
-                .foregroundStyle(atum.color(.soft, scheme: scheme))
-                .fixedSize(horizontal: false, vertical: true)
-            if failed {
-                AtumNotice(glyph: .mail, title: copy("src.matrix.legal-copy.copy.deleteAccountFailed"),
-                           tone: .warning) { EmptyView() }
-                    .accessibilityIdentifier("account.delete-account.failed")
+        let buttonLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: kit.space(.s3)))
+            : AnyLayout(HStackLayout(spacing: kit.space(.s3)))
+        ScrollView {
+            VStack(alignment: .leading, spacing: kit.space(.s4)) {
+                Text(title)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text(message)
+                    .font(.body)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                if failed {
+                    AtumNotice(glyph: .mail, title: copy("src.matrix.legal-copy.copy.deleteAccountFailed"),
+                               tone: .warning) { EmptyView() }
+                        .accessibilityIdentifier("account.delete-account.failed")
+                }
+                buttonLayout {
+                    Button(copy("src.matrix.chat-copy.copies.cancel"), action: onDone)
+                        .buttonStyle(.atumSecondary)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("account.delete-account.cancel")
+                    Button(confirmLabel, role: .destructive, action: request)
+                        .buttonStyle(.atumDestructive)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("account.delete-account.confirm")
+                }
+                .padding(.top, kit.space(.s2))
             }
-            Spacer(minLength: 0)
-            HStack(spacing: kit.space(.s3)) {
-                Button(copy("src.matrix.chat-copy.copies.cancel"), action: onDone)
-                    .buttonStyle(.atumSecondary)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("account.delete-account.cancel")
-                Button(confirmLabel, role: .destructive, action: request)
-                    .buttonStyle(.atumDestructive)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("account.delete-account.confirm")
-            }
+            .padding(kit.space(.s5))
+            .padding(.top, kit.space(.s2))
         }
-        .padding(kit.space(.s5))
-        .padding(.top, kit.space(.s2))
+        .scrollBounceBehavior(.basedOnSize)
         .atumDesign(design)
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
+        .onAppear { if dynamicTypeSize.isAccessibilitySize { detent = .large } }
+        .onChange(of: dynamicTypeSize) { _, size in
+            if size.isAccessibilitySize { detent = .large }
+        }
         .atumSheet(isPresented: $composing) {
             DeleteAccountMailComposer(draft: draft) { result in
                 composing = false

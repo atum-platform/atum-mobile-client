@@ -23,7 +23,7 @@ struct LegalScreen: View {
                     LicencesScreen(design: design)
                 } label: {
                     rowLabel(copy("src.matrix.legal-copy.copy.openSourceLicences"),
-                             indicator: .chevronRight)
+                             indicator: nil)
                 }
                 .accessibilityIdentifier("account.legal.licences-link")
             } footer: {
@@ -48,16 +48,18 @@ struct LegalScreen: View {
         .accessibilityIdentifier(identifier)
     }
 
-    private func rowLabel(_ title: String, indicator: AtumGlyph) -> some View {
+    private func rowLabel(_ title: String, indicator: AtumGlyph?) -> some View {
         HStack(spacing: kit.space(.s3)) {
             Text(title)
                 .font(.body)
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
             Spacer()
-            Image(atum.symbol(indicator))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(atum.color(.muted, scheme: scheme))
-                .accessibilityHidden(true)
+            if let indicator {
+                Image(atum.symbol(indicator))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .accessibilityHidden(true)
+            }
         }
         .frame(minHeight: 44)
         .contentShape(Rectangle())

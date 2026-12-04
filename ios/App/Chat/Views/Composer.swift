@@ -389,9 +389,12 @@ struct ChatComposer: View {
                                               : design.color("ink", scheme: scheme).opacity(0.12))
                     }
                 }
-                .contentShape(Circle())
+                // Match `stopButton`: keep the 36 pt circle fill and row height
+                // while expanding the hit target to >=44 pt each way.
+                .frame(width: target, height: circle)
+                .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
-        .lookSendButtonStyle(accent)
+        .lookSendButtonStyle(accent, circle: circle, target: target)
         .disabled(!canSend)
         .accessibilityLabel(ChatCopy.text(design, editing ? ChatCopy.Key.saveEdit : ChatCopy.Key.send))
         .accessibilityIdentifier(AccessibilityID.composerSend)
@@ -625,7 +628,8 @@ struct ChatComposer: View {
                                            : design.color("soft", scheme: scheme))
                 .frame(width: circle, height: circle)
                 .background(Circle().fill(recording ? design.color("ink", scheme: scheme) : .clear))
-                .contentShape(Circle())
+                .frame(width: target, height: circle)
+                .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
         .buttonStyle(.plain)
         .disabled(dictation.state == .requesting || dictation.state == .finishing)
@@ -1117,7 +1121,7 @@ private struct ComposerChipRow: View {
                 Image(design.symbol("X"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(design.color("muted", scheme: scheme))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1305,17 +1309,24 @@ struct ComposerMentionPicker: View {
 /// call site rather than forwarded from `makeBody`).
 private struct LookSendButtonStyle: ButtonStyle {
     let accent: LookAccentFill
+    let circle: CGFloat
+    let target: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(Circle().fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill)))
+            .background {
+                Circle()
+                    .fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill))
+                    .frame(width: circle, height: circle)
+            }
+            .contentShape(Rectangle().inset(by: -(target - circle) / 2))
     }
 }
 
 private extension View {
-    @ViewBuilder func lookSendButtonStyle(_ accent: LookAccentFill?) -> some View {
+    @ViewBuilder func lookSendButtonStyle(_ accent: LookAccentFill?, circle: CGFloat, target: CGFloat) -> some View {
         if let accent {
-            buttonStyle(LookSendButtonStyle(accent: accent))
+            buttonStyle(LookSendButtonStyle(accent: accent, circle: circle, target: target))
         } else {
             buttonStyle(.plain)
         }
