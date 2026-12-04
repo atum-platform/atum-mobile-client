@@ -204,10 +204,13 @@ struct AppRoot: View {
                                    retry: beginSignInAgain, signOut: beginStatusSignOut)
                 } else {
                     S6StatusScreen(design: design, kind: .cannotConnect,
-                                   busy: false,
+                                   busy: signInAttempt.isInProgress,
                                    retry: {
+                                       guard signInAttempt.begin() else { return }
                                        Task {
-                                           if await model.retryFromStatus() { beginStatusSignOut() }
+                                           let needsConfirmation = await model.retryFromStatus()
+                                           signInAttempt.finish(signInOutcome)
+                                           if needsConfirmation { beginStatusSignOut() }
                                        }
                                    },
                                    signOut: beginStatusSignOut)
@@ -219,6 +222,12 @@ struct AppRoot: View {
         .atumDesign(design)
         // The account's beta features for every Store under the shell (W4-Z2).
         .environment(\.atumBetaFeatures, model.betaFeatures)
+        // REL-B2 / OPT-3: propagate third-party AI provider consent to every
+        // assistant management surface under the shell (persona, handle,
+        // routines, model picker, Desk).
+        .environment(\.atumAIProviderConsentAllowed,
+                     AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
+        .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
         .focusEffectDisabled()
         .task {
             configureRouter()

@@ -19,16 +19,32 @@ struct MediaViewer: View {
     @State private var failed = false
     @State private var controlsVisible = true
     @State private var zoomScale = 1.0
+    @State private var viewerHeight: CGFloat = 0
+
+    private var kit: AtumKit { design.kit }
+    private var showsFailureBanner: Bool {
+        failed && (imageData != nil || request.initialImageData != nil)
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 design.color("viewerGround", scheme: .dark).ignoresSafeArea()
                 content
-                if failed, imageData != nil || request.initialImageData != nil {
-                    failureOverlay
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { _, height in
+                viewerHeight = height
+            }
+            .overlay(alignment: .bottom) {
+                if showsFailureBanner || controlsVisible {
+                    VStack(spacing: kit.space(.s3)) {
+                        if showsFailureBanner {
+                            failureBanner
+                                .padding(.bottom, controlsVisible ? 0 : kit.space(.s6))
+                        }
+                        if controlsVisible { details }
+                    }
                 }
-                if controlsVisible { details }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(controlsVisible ? .visible : .hidden, for: .navigationBar)
@@ -108,54 +124,73 @@ struct MediaViewer: View {
     }
 
     private var details: some View {
-        VStack {
-            Spacer()
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(verbatim: request.sender).font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(request.timestamp.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
-                        .locale(Locale(identifier: design.locale))))
-                        .font(.footnote)
-                        .opacity(0.7)
-                }
-                if !request.caption.isEmpty {
+        let maxCaptionHeight = viewerHeight > 0 ? viewerHeight * 0.35 : 220
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: request.sender).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(request.timestamp.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
+                    .locale(Locale(identifier: design.locale))))
+                    .font(.footnote)
+                    .opacity(0.7)
+            }
+            .allowsHitTesting(false)
+            if !request.caption.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    Text(verbatim: request.caption)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     ScrollView {
                         Text(verbatim: request.caption)
                             .font(.body)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .containerRelativeFrame(.vertical) { length, _ in length * 0.35 }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: maxCaptionHeight)
                 }
+                .frame(maxHeight: maxCaptionHeight)
             }
-            .foregroundStyle(design.color("viewerInk", scheme: .dark))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .padding(.top, 48)
-            .background(
-                LinearGradient(colors: [.clear, design.color("mediaScrim", scheme: .dark)],
-                               startPoint: .top, endPoint: .bottom)
-            )
         }
-        .allowsHitTesting(false)
+        .foregroundStyle(design.color("viewerInk", scheme: .dark))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .padding(.top, 48)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(colors: [.clear, design.color("mediaScrim", scheme: .dark)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+        )
     }
 
-    private var failureOverlay: some View {
-        VStack(spacing: 8) {
-            Spacer()
+    private var failureBanner: some View {
+        VStack(spacing: kit.space(.s2)) {
             Text(copy(.mediaOriginalFailed))
                 .font(.footnote)
-            Button(copy(.retry)) {
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
                 failed = false
                 Task { await load() }
+            } label: {
+                Text(copy(.retry))
+                    .padding(.horizontal, kit.space(.s2))
+                    .frame(minHeight: 44)
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .tint(design.color("viewerInk", scheme: .dark))
-            .frame(minHeight: 44)
-            Spacer().frame(height: 150)
+            .contentShape(Capsule())
         }
         .foregroundStyle(design.color("viewerInk", scheme: .dark))
+        .padding(.horizontal, kit.space(.s4))
+        .padding(.vertical, kit.space(.s3))
+        .background(
+            RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous)
+                .fill(design.color("viewerGround", scheme: .dark).opacity(0.84))
+        )
+        .padding(.horizontal, kit.space(.s4))
     }
 
     private func load() async {

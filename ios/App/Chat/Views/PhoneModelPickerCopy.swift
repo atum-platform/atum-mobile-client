@@ -80,8 +80,7 @@ enum PhonePickerCopyKey: String, CaseIterable {
     // `mobileScreensCopy.relay`. The note under a plan's greyed rows
     // (`relayNote`) and the composer chip's warning for that plan. The export
     // does not carry `greyed.unavailable` or `chipGreyed.unavailable` yet, so
-    // the pending table below holds desktop's own words (English and
-    // Vietnamese; the other locales read English, as desktop shows them).
+    // the pending table below holds localized words for all five shipped locales.
     case relayGreyedConnect = "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.connect"
     case relayGreyedUnavailable = "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable"
     case relayChipGreyedConnect = "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.connect"
@@ -298,9 +297,9 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "モデルを読み込んでいます…",
             .modelCountOne: "%1$@ 個のモデル",
             .modelCountOther: "%1$@ 個のモデル",
-            .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
-            .relayChipGreyedUnavailable: "%1$@ unavailable",
-            .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
+            .relayGreyedUnavailable: "プランを利用できません。この Mac を Atum Work に接続してください。",
+            .relayChipGreyedUnavailable: "%1$@ は利用不可",
+            .relayFallbackWhyMacSlow: "お使いの Mac の応答が間に合いませんでした",
         ],
         "zh": [
             .badgeDefault: "默认",
@@ -318,9 +317,9 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "正在加载模型…",
             .modelCountOne: "%1$@ 个模型",
             .modelCountOther: "%1$@ 个模型",
-            .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
-            .relayChipGreyedUnavailable: "%1$@ unavailable",
-            .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
+            .relayGreyedUnavailable: "方案不可用。请将此 Mac 连接到 Atum Work。",
+            .relayChipGreyedUnavailable: "%1$@ 不可用",
+            .relayFallbackWhyMacSlow: "你的 Mac 未能及时回答",
         ],
         "zh-Hant": [
             .badgeDefault: "預設",
@@ -338,9 +337,9 @@ enum PhoneModelPickerPendingCopy {
             .modelLoading: "正在載入模型…",
             .modelCountOne: "%1$@ 個模型",
             .modelCountOther: "%1$@ 個模型",
-            .relayGreyedUnavailable: "Plan unavailable. Connect this Mac to Atum Work.",
-            .relayChipGreyedUnavailable: "%1$@ unavailable",
-            .relayFallbackWhyMacSlow: "your Mac didn’t answer in time",
+            .relayGreyedUnavailable: "方案無法使用。請將此 Mac 連接到 Atum Work。",
+            .relayChipGreyedUnavailable: "%1$@ 無法使用",
+            .relayFallbackWhyMacSlow: "你的 Mac 未能及時回答",
         ],
     ]
 

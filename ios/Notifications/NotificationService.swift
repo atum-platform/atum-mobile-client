@@ -32,19 +32,26 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
         guard shouldStart else { delivery.expire(onDelivery: { Self.log(.systemExpiry) }); return }
         let copy = Self.copy(bundle: .main)
+        #if DEBUG && targetEnvironment(simulator)
         let scripted = Self.scriptedFixture(request.content.userInfo)
+        #endif
         delivery.start(waitForDeadline: {
             try await Task.sleep(for: .seconds(20))
         }, onDeadline: { Self.log(.fetchTimeout) }, onFailure: {
             Self.log(NotificationFallbackReason.classify($0))
         }) {
             let fetched: FetchedNotification
+            #if DEBUG && targetEnvironment(simulator)
             if let scripted {
                 fetched = await ScriptedNotificationFixtures.fetched(scripted, roomID: payload.roomID.rawValue)
             } else {
                 fetched = try await MatrixNotificationFetcher.shared.fetch(
                     roomID: payload.roomID.rawValue, eventID: payload.eventID.rawValue, copy: copy)
             }
+            #else
+            fetched = try await MatrixNotificationFetcher.shared.fetch(
+                roomID: payload.roomID.rawValue, eventID: payload.eventID.rawValue, copy: copy)
+            #endif
             let rich = Self.content(fetched.result, generic: generic.content)
             guard let face = fetched.face else { return NotificationSnapshot(rich) }
             let communication = await CommunicationNotification.apply(face, to: rich, log: Self.log)
@@ -54,18 +61,16 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
     /// Debug simulator builds only: `atum_scripted_notification` picks a
     /// compiled-in fixture so `xcrun simctl push` can show the communication
     /// layout without a live Matrix session. The key selects a fixture; no
     /// display string, image or URI is read from the push. Release and device
     /// builds compile this out.
     static func scriptedFixture(_ userInfo: [AnyHashable: Any]) -> ScriptedNotificationFixtures.Fixture? {
-        #if DEBUG && targetEnvironment(simulator)
-        return (userInfo["atum_scripted_notification"] as? String).flatMap(ScriptedNotificationFixtures.Fixture.init)
-        #else
-        return nil
-        #endif
+        (userInfo["atum_scripted_notification"] as? String).flatMap(ScriptedNotificationFixtures.Fixture.init)
     }
+    #endif
 
     override func serviceExtensionTimeWillExpire() {
         let deliveries = lock.withLock {

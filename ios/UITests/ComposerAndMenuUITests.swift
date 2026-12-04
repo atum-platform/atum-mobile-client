@@ -78,7 +78,12 @@ class WS3UITestCase: AtumUITestCase {
     func openMenu(_ app: XCUIApplication, text: String) {
         let target = labelContains(element(app, AccessibilityID.transcript), text)
         XCTAssertTrue(target.waitForExistence(timeout: Self.waitSeconds), "missing \(text)")
-        target.press(forDuration: 1.2)
+        for _ in 0..<3 where shownItems(app).isEmpty {
+            target.press(forDuration: 1.2)
+            _ = eventually(5, { !self.shownItems(app).isEmpty })
+        }
+        XCTAssertTrue(eventually(5, { !self.shownItems(app).isEmpty }),
+                      "the system context menu did not open")
     }
 
     /// Waits until `element` is gone.

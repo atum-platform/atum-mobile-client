@@ -1,4 +1,4 @@
-"""Focused check that every App Swift source is in the generated Sources phase."""
+"""Check iOS project source registration and Release metadata."""
 
 from pathlib import Path
 import fnmatch
@@ -50,6 +50,27 @@ class IOSProjectSourcesTests(unittest.TestCase):
         self.assertIn("FounderRavenAvatar.swift in Sources", project)
         self.assertIn("FounderRavenAvatar.swift */ = {isa = PBXFileReference;", project)
 
+    def test_every_app_test_swift_file_is_in_the_app_test_sources_phase(self):
+        objects = self.objects()
+        target = next(value for value in objects.values()
+                      if "isa = PBXNativeTarget;" in value and "name = AtumMobileTests;" in value)
+        phase_id = re.search(r"([0-9A-F]{24}) /\* Sources \*/", target)[1]
+        build_ids = set(re.findall(r"([0-9A-F]{24}) /\* .*? in Sources \*/,", objects[phase_id]))
+        project = PROJECT.read_text()
+        references = {reference_id for build_id, reference_id in re.findall(
+            r"([0-9A-F]{24}) /\* .*? in Sources \*/ = \{isa = PBXBuildFile; fileRef = ([0-9A-F]{24})",
+            project,
+        ) if build_id in build_ids}
+        group = next(value for value in objects.values() if "path = AppTests;" in value)
+        group_ids = set(re.findall(r"([0-9A-F]{24}) /\* .*? \*/,", group))
+        registered = {name.strip('"') for reference_id, name in re.findall(
+            r'([0-9A-F]{24}) /\* .*? \*/ = \{isa = PBXFileReference; [^\n]*?path = ([^;\n]+\.swift"?);',
+            project,
+        ) if reference_id in references & group_ids}
+        files = {path.name for path in ROOT.joinpath("ios/AppTests").glob("*.swift")}
+        self.assertTrue(files)
+        self.assertEqual(sorted(files - registered), [], "Swift files missing from AtumMobileTests Sources")
+
     def test_release_excludes_debug_hosts_and_has_no_scripted_flags(self):
         objects = self.objects()
         target = next(value for value in objects.values()
@@ -70,6 +91,15 @@ class IOSProjectSourcesTests(unittest.TestCase):
                                    config, re.S)
                 self.assertNotRegex(" ".join(flags), r"DEBUG|SCRIPTED|ATUM_DEMO_RELEASE")
         self.assertNotIn("ATUM_DEMO_RELEASE", (APP / "AtumMobileApp.swift").read_text())
+
+    def test_notifications_release_excludes_scripted_sources(self):
+        objects = self.objects()
+        target = next(value for value in objects.values()
+                      if "isa = PBXNativeTarget;" in value and "name = AtumNotifications;" in value)
+        config_id = re.search(r"buildConfigurationList = ([0-9A-F]{24})", target)[1]
+        release_id = re.search(r"([0-9A-F]{24}) /\* Release \*/", objects[config_id])[1]
+        self.assertRegex(objects[release_id],
+                         r'EXCLUDED_SOURCE_FILE_NAMES = \(\s*"\$\(inherited\)",\s*"Scripted\*\.swift",\s*\);')
 
     def test_shared_scenarios_and_app_debug_sources_are_compile_time_debug_only(self):
         paths = [*APP.joinpath("Debug").glob("*.swift"),
@@ -111,6 +141,10 @@ class IOSProjectSourcesTests(unittest.TestCase):
                 # OtherDataTypes: Moon's intake (date of birth, birth time, birth city, gender), REL-B2/B5.
                 required |= {"EmailAddress", "PurchaseHistory", "CustomerSupport", "CrashData",
                              "OtherDiagnosticData", "ProductInteraction", "AudioData", "OtherDataTypes"}
+            if target_name == "AtumNotifications":
+                required.add("AudioData")
+                self.assertEqual(types["AudioData"]["NSPrivacyCollectedDataTypePurposes"],
+                                 ["NSPrivacyCollectedDataTypePurposeAppFunctionality"])
             if target_name == "AtumShare":
                 # The shared text, links, photos, videos and files the extension stages for the app (REL-B5).
                 required = {"EmailsOrTextMessages", "PhotosorVideos", "OtherUserContent"}
@@ -126,7 +160,7 @@ class IOSProjectSourcesTests(unittest.TestCase):
             expected = {"FileTimestamp": {"C617.1"}}
             if target_name == "AtumMobile":
                 expected.update(UserDefaults={"CA92.1"}, SystemBootTime={"35F9.1"}, DiskSpace={"E174.1"},
-                                FileTimestamp={"C617.1", "3B52.1"})
+                                FileTimestamp={"C617.1", "3B52.1"}, ActiveKeyboards={"54BD.1"})
             self.assertEqual(reasons, expected)
 
     def test_licences_screen_contains_complete_retained_legal_texts(self):

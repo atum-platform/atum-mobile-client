@@ -57,13 +57,14 @@ struct SharePickerView: View {
         if model.phase != .queued {
             ToolbarItem(placement: .cancellationAction) {
                 Button(action: cancel) { Text(verbatim: SharePickerCopy.text(.cancel)) }
+                    .disabled(model.phase == .queuing)
                     .accessibilityIdentifier("share.cancel")
             }
             ToolbarItem(placement: .confirmationAction) {
                 if model.phase == .queuing {
                     ProgressView().accessibilityIdentifier("share.queuing")
                 } else {
-                    Button { model.send() } label: { Text(verbatim: SharePickerCopy.text(.send)) }
+                    Button { Task { await model.send() } } label: { Text(verbatim: SharePickerCopy.text(.send)) }
                         .disabled(!model.canSend)
                         .accessibilityIdentifier("share.send")
                 }

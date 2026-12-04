@@ -85,9 +85,7 @@ struct RecoveryKeySaveView: View {
             Button(copy.exported("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
         } message: {
             // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecoveryBody
-            let key = "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecoveryBody"
-            Text(design.copy.contains(key) ? design.text(key)
-                 : "Your unsaved recovery key and encrypted messages will stay on this iPhone.")
+            Text(RecoveryKeySignOutPendingCopy.text(.body, design: design))
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -202,8 +200,7 @@ struct RecoveryKeySaveView: View {
 
     private var keepRecoveryLabel: String {
         // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecovery
-        let key = "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecovery"
-        return design.copy.contains(key) ? design.text(key) : "Sign Out and Keep Recovery Data"
+        RecoveryKeySignOutPendingCopy.text(.action, design: design)
     }
 
     private func signOutKeepingRecovery() {
@@ -299,5 +296,43 @@ struct RecoveryKeySaveView: View {
             busy = false
             if signedOut { close() } else { notice = .notReady }
         }
+    }
+}
+
+/// Five-locale fallback for keeping recovery data on sign-out until the design
+/// export pins these keys.
+private enum RecoveryKeySignOutPendingCopy {
+    enum Key: String {
+        case action = "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecovery"
+        case body = "src.matrix.mobile-copy.mobilePhoneCopy.signOutKeepingRecoveryBody"
+    }
+
+    private static let tables: [String: [Key: String]] = [
+        "en": [
+            .action: "Sign Out and Keep Recovery Data",
+            .body: "Your unsaved recovery key and encrypted messages will stay on this iPhone.",
+        ],
+        "vi": [
+            .action: "Đăng xuất và giữ dữ liệu khôi phục",
+            .body: "Khóa khôi phục chưa lưu và các tin nhắn đã mã hóa của bạn sẽ vẫn ở trên iPhone này.",
+        ],
+        "ja": [
+            .action: "復旧データを残してログアウト",
+            .body: "保存されていない復旧キーと暗号化されたメッセージは、この iPhone に残ります。",
+        ],
+        "zh": [
+            .action: "退出登录并保留恢复数据",
+            .body: "你未保存的恢复密钥和加密消息将保留在此 iPhone 上。",
+        ],
+        "zh-Hant": [
+            .action: "登出並保留復原資料",
+            .body: "你未儲存的復原金鑰與加密訊息會保留在此 iPhone 上。",
+        ],
+    ]
+
+    @MainActor
+    static func text(_ key: Key, design: LiveDesign) -> String {
+        if design.copy.contains(key.rawValue) { return design.text(key.rawValue) }
+        return tables[PhoneApprovalPendingCopy.normalized(design.locale)]?[key] ?? tables["en"]![key]!
     }
 }

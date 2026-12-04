@@ -33,18 +33,27 @@ final class ShareComposerModel {
 
     func load(providers: [NSItemProvider], intent: INIntent?) async {
         guard jobID == nil, !cancelled else { return }
+        let id = UUID()
+        jobID = id
         do {
-            guard let directory = try queue.readDirectory() else { throw ShareQueueFailure.accountChanged }
+            guard let directory = try await queue.performIO({ try $0.readDirectory() }) else {
+                throw ShareQueueFailure.accountChanged
+            }
+            guard !cancelled else { return }
+            try Task.checkCancellation()
             let current = directory.account
             identity = current; recentChats = directory.chats
             selection = ShareSuggestions.preselection(intent: intent, directory: directory)
             suggestedChatID = selection.first
-            let id = try queue.begin(account: current); jobID = id
+            _ = try await queue.performIO { try $0.begin(account: current, id: id) }
+            guard !cancelled else { return }
             items = try await ShareItemLoader(queue: queue).load(providers, jobID: id) { progress = $0 }
-            guard !cancelled else { try? queue.remove(id); return }
+            guard !cancelled else { return }
             phase = .ready
         } catch {
-            if let jobID { try? queue.remove(jobID) }; jobID = nil
+            guard !cancelled else { return }
+            _ = try? await queue.performIO { try $0.remove(id) }
+            jobID = nil
             self.error = SharePickerCopy.text(.failed); phase = .failed
         }
     }
@@ -63,17 +72,21 @@ final class ShareComposerModel {
         return try? queue.fileURL(item, jobID: jobID)
     }
     /// Success means durable intake, never network delivery. The owner controls dismissal.
-    func send() {
+    func send() async {
         guard canSend, let jobID, let identity else { return }
         phase = .queuing; error = nil
         do {
-            try queue.commit(ShareJob(id: jobID, account: identity, items: items,
-                                      caption: caption, rooms: selection.sorted()))
+            let job = ShareJob(id: jobID, account: identity, items: items,
+                               caption: caption, rooms: selection.sorted())
+            try await queue.performIO { try $0.commit(job) }
             phase = .queued; progress = 1
         } catch { self.error = SharePickerCopy.text(.failed); phase = .ready }
     }
-    func cancel() {
+    @discardableResult
+    func cancel() async -> Bool {
+        guard !cancelled, phase != .queuing, phase != .queued else { return false }
         cancelled = true
-        if phase != .queued, let jobID { try? queue.remove(jobID) }
+        if let jobID { _ = try? await queue.performIO { try $0.remove(jobID) } }
+        return true
     }
 }

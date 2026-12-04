@@ -37,7 +37,8 @@ final class ShareQueueDelivery {
             let limit = await session.maximumMediaUploadSize() ?? AttachmentPreparer.fallbackUploadLimit
             guard eligible() else { throw ShareQueueFailure.accountChanged }
             if item.kind == .image {
-                attachment = try await preparer.preparePhoto(data: Data(contentsOf: url, options: .mappedIfSafe),
+                let data = try await queue.performIO { _ in try Data(contentsOf: url, options: .mappedIfSafe) }
+                attachment = try await preparer.preparePhoto(data: data,
                                                             suggestedFilename: item.filename,
                                                             type: item.typeIdentifier.flatMap { UTType($0) },
                                                             uploadLimit: limit)

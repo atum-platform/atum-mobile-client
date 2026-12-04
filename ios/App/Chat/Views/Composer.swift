@@ -389,9 +389,11 @@ struct ChatComposer: View {
                                               : design.color("ink", scheme: scheme).opacity(0.12))
                     }
                 }
-                .contentShape(Circle())
+                // Match `addButton` / `VoiceNoteStartButton`: keep the 36x36 circle
+                // frame while expanding the hit target to >=44 pt each way.
+                .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
-        .lookSendButtonStyle(accent)
+        .lookSendButtonStyle(accent, circle: circle, target: target)
         .disabled(!canSend)
         .accessibilityLabel(ChatCopy.text(design, editing ? ChatCopy.Key.saveEdit : ChatCopy.Key.send))
         .accessibilityIdentifier(AccessibilityID.composerSend)
@@ -625,7 +627,7 @@ struct ChatComposer: View {
                                            : design.color("soft", scheme: scheme))
                 .frame(width: circle, height: circle)
                 .background(Circle().fill(recording ? design.color("ink", scheme: scheme) : .clear))
-                .contentShape(Circle())
+                .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
         .buttonStyle(.plain)
         .disabled(dictation.state == .requesting || dictation.state == .finishing)
@@ -744,6 +746,7 @@ private struct ComposerModelChoiceButton: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
@@ -768,7 +771,10 @@ private struct ComposerModelChoiceButton: View {
             PhoneModelPickerProjection.chipEffort(shown, offer: snapshot))
         HStack(spacing: design.kit.space(.s2)) {
             if let warning { warningGlyph(warning) }
-            Button { presented = true } label: {
+            Button {
+                guard aiConsentAllowed else { return }
+                presented = true
+            } label: {
                 HStack(spacing: design.kit.space(.s2)) {
                     if warning != nil {
                         EmptyView() // the glyph is `warningGlyph`, outside this button
@@ -813,6 +819,7 @@ private struct ComposerModelChoiceButton: View {
                 .contentShape(RoundedRectangle(cornerRadius: design.kit.radius(.lg) - 2, style: .continuous)) // design-lint: allow: T3 rounded-xl (12 pt)
             }
             .buttonStyle(.plain)
+            .disabled(!aiConsentAllowed)
             .accessibilityLabel(warning.map { "\(label) · \($0)" } ?? label)
             // T3 reads the reasoning summary after the name (`ComposerModelControl.tsx:56-64`);
             // as the value, VoiceOver reads it in the same place.
@@ -865,6 +872,14 @@ private struct ComposerModelChoiceButton: View {
         }
         .task { if isVisible { await read() } }
         .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            if !allowed {
+                presented = false
+                readLifetime.retire()
+                work?.retire()
+                work = nil
+            }
+        }
         .onDisappear { readLifetime.retire() }
     }
 
@@ -897,7 +912,7 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private func read() async {
-        guard !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
+        guard aiConsentAllowed, !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
         defer { readLifetime.endLoad(token) }
         readsSettled = false
         if let actions, case let .value(value) = await actions.read(),
@@ -912,12 +927,18 @@ private struct ComposerModelChoiceButton: View {
             if case let .value(value) = result { adopt(destination: value) }
             destinationReadState = result.state
         }
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
+        guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
         // The Work selection answers ahead of the cloud choice (desktop #143).
         // A read only: the chip never writes a Work or cloud choice.
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
         await work?.reload()
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled else {
+            if !aiConsentAllowed {
+                work?.retire()
+                work = nil
+            }
+            return
+        }
         // Landed, read or failed: the hold ends either way (desktop: a failed
         // read, `null`, falls back as before).
         landWorkRead()
@@ -1117,7 +1138,7 @@ private struct ComposerChipRow: View {
                 Image(design.symbol("X"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(design.color("muted", scheme: scheme))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1305,17 +1326,20 @@ struct ComposerMentionPicker: View {
 /// call site rather than forwarded from `makeBody`).
 private struct LookSendButtonStyle: ButtonStyle {
     let accent: LookAccentFill
+    let circle: CGFloat
+    let target: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(Circle().fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill)))
+            .contentShape(Rectangle().inset(by: -(target - circle) / 2))
     }
 }
 
 private extension View {
-    @ViewBuilder func lookSendButtonStyle(_ accent: LookAccentFill?) -> some View {
+    @ViewBuilder func lookSendButtonStyle(_ accent: LookAccentFill?, circle: CGFloat, target: CGFloat) -> some View {
         if let accent {
-            buttonStyle(LookSendButtonStyle(accent: accent))
+            buttonStyle(LookSendButtonStyle(accent: accent, circle: circle, target: target))
         } else {
             buttonStyle(.plain)
         }

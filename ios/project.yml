@@ -168,6 +168,9 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: '1'
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: [$(inherited), Scripted*.swift]
   AtumShare:
     type: app-extension
     platform: iOS

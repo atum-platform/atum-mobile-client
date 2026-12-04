@@ -28,6 +28,7 @@ extension LiveMatrixSession {
             assistantID: assistantID, currentProvider: provider, confirmed: confirmed,
             read: { try await room.fetchGlobalAccountDataRaw(eventType: $0) },
             writeGrant: { type in
+                guard isCurrent() else { throw VoiceNoteMatrixError.unavailable }
                 try runtime.requireCurrent()
                 try Task.checkCancellation()
                 try await runtime.client.setAccountData(eventType: type, content: VoiceNoteTranscription.grantJSON)

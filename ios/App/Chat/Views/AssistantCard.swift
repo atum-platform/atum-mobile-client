@@ -139,6 +139,9 @@ struct AssistantCard: View {
     @State private var confirmsRetire = false
     @State private var retiring = false
     @State private var retireFailed = false
+    /// Reference-backed mirror of `aiConsentAllowed` so in-flight async tasks
+    /// and retry loops read live revocation across `await` suspension points.
+    @State private var consentBox = ConsentBox()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The session is offline or in error: desktop's card caption
@@ -148,6 +151,54 @@ struct AssistantCard: View {
     @Environment(\.assistantCompanions) private var companions
     /// Desktop #145: without beta features "Find more skills" is greyed.
     @Environment(\.atumBetaFeatures) private var betaFeatures
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
+    @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
+
+    @MainActor
+    private final class ConsentBox {
+        private(set) var allowed = true
+        private(set) var generation: UInt64 = 0
+        private var onRevoke: [() -> Void] = []
+        private var activeCancels: [UUID: () -> Void] = [:]
+
+        func setAllowed(_ allowed: Bool) {
+            let changed = self.allowed != allowed
+            self.allowed = allowed
+            if changed || !allowed {
+                generation &+= 1
+            }
+            if !allowed {
+                let hooks = onRevoke
+                onRevoke.removeAll()
+                for hook in hooks { hook() }
+                let cancels = Array(activeCancels.values)
+                activeCancels.removeAll()
+                for cancel in cancels { cancel() }
+            }
+        }
+
+        func registerWorkSelection(_ selection: PhoneModelPickerWorkSelection) {
+            if !allowed {
+                selection.retire()
+                return
+            }
+            onRevoke.append { [weak selection] in selection?.retire() }
+        }
+
+        func registerCancel(_ id: UUID, _ cancel: @escaping () -> Void) {
+            if !allowed {
+                cancel()
+                return
+            }
+            activeCancels[id] = cancel
+        }
+
+        func unregisterCancel(_ id: UUID) {
+            activeCancels.removeValue(forKey: id)
+        }
+    }
+
+    private var currentAIConsentAllowed: Bool { aiConsentAllowed && consentBox.allowed }
 
     private enum Field: Hashable {
         case name, what, who, instructions
@@ -214,9 +265,10 @@ struct AssistantCard: View {
 
     /// An ambiguous persona (desktop's parser and a fence-aware one would
     /// disagree about its fields) is shown but not edited here. No exported
-    /// copy says why yet, so the fields are simply read-only.
+    /// copy says why yet, so the fields are simply read-only. Without third-party
+    /// AI consent, persona/definition editing is also gated off (REL-B2 / OPT-3).
     private var editable: Bool {
-        snapshot?.definition != nil && definition != nil && !loading
+        aiConsentAllowed && snapshot?.definition != nil && definition != nil && !loading
             && persona?.isAmbiguous != true
     }
 
@@ -258,6 +310,14 @@ struct AssistantCard: View {
                         .listRowInsets(EdgeInsets(top: 0, leading: kit.space(.s4), bottom: 0, trailing: kit.space(.s4)))
                 } footer: {
                     offlineCaption
+                }
+                if !aiConsentAllowed {
+                    Section {
+                        AIProviderConsentCard(design: design, placement: .chat,
+                                              allow: allowAIProviderConsent)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
                 }
                 band
                 handleSection
@@ -308,7 +368,7 @@ struct AssistantCard: View {
             // "Rename…": the field takes focus once the card has its name.
             guard startsRenaming else { return }
             try? await Task.sleep(for: .milliseconds(350))
-            if definition?.rename != nil { focused = .name }
+            if aiConsentAllowed, definition?.rename != nil { focused = .name }
         }
         .alert(retireCopy.text(.agentRetireTitle, name: displayName), isPresented: $confirmsRetire) {
             Button(retireCopy.text(.agentCancel), role: .cancel) {}
@@ -316,6 +376,18 @@ struct AssistantCard: View {
                 .accessibilityIdentifier("assistant.card.retire.confirm")
         } message: {
             Text(retireCopy.text(.agentRetireBody, name: displayName))
+        }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            consentBox.setAllowed(allowed)
+            if !allowed {
+                queued.removeAll()
+                focused = nil
+                editorFocus = nil
+                confirmsRetire = false
+                if aboutEditing != nil { aboutEditing = nil }
+                if modelPresented { modelPresented = false }
+                if destinationsPresented { destinationsPresented = false }
+            }
         }
         .onChange(of: photoItem) { _, item in
             if let item { loadPhoto(item) }
@@ -355,8 +427,8 @@ struct AssistantCard: View {
                 if let models {
                     PhoneConversationModelPicker(
                         design: design,
-                        actions: models,
-                        destinations: modelDestinations,
+                        actions: gatedModels(models),
+                        destinations: modelDestinations.map(gatedDestinations),
                         initialSnapshot: modelSnapshot,
                         initialDestination: modelDestination,
                         onSnapshot: { value in
@@ -376,7 +448,7 @@ struct AssistantCard: View {
         .atumSheet(isPresented: $destinationsPresented) {
             NavigationStack {
                 if let modelDestinations {
-                    PhoneModelDestinationsPicker(design: design, actions: modelDestinations)
+                    PhoneModelDestinationsPicker(design: design, actions: gatedDestinations(modelDestinations))
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button(copy.text(.done)) { destinationsPresented = false }
@@ -397,6 +469,8 @@ struct AssistantCard: View {
                         }
                 }
             }
+            .environment(\.atumAIProviderConsentAllowed, aiConsentAllowed)
+            .environment(\.atumAllowAIProviderConsent, allowAIProviderConsent)
         }
     }
 
@@ -446,7 +520,7 @@ struct AssistantCard: View {
     @ViewBuilder private var avatarBlock: some View {
         let face = HomeAvatar(row: identity.homeRow(name: displayName), size: 88,
                               loadMatrixThumbnail: loadMatrixThumbnail)
-        if let avatar, !savingPhoto {
+        if let avatar, aiConsentAllowed, !savingPhoto {
             PhotosPicker(selection: $photoItem, matching: .images) {
                 face.overlay(alignment: .bottom) {
                     Text(copy.text(.avatarBand))
@@ -470,14 +544,18 @@ struct AssistantCard: View {
         }
         if identity.avatarPhotoURL != nil, avatar != nil {
             Button(copy.text(.photoRemove)) {
-                Task { @MainActor in await savePhoto(nil) }
+                guard currentAIConsentAllowed else { return }
+                Task { @MainActor in
+                    guard currentAIConsentAllowed else { return }
+                    await savePhoto(nil)
+                }
             }
             .font(.footnote)
             .foregroundStyle(atum.color(.soft, scheme: scheme))
             // Its own target inside the header row (a list row runs every
             // default-style button it holds).
             .buttonStyle(.borderless)
-            .disabled(savingPhoto)
+            .disabled(savingPhoto || !aiConsentAllowed)
             .accessibilityIdentifier("assistant.card.photo.remove")
         }
         if photoFailed {
@@ -547,7 +625,7 @@ struct AssistantCard: View {
             .autocorrectionDisabled()
             .submitLabel(.done)
             .onSubmit { focused = nil }
-            .disabled(definition?.rename == nil || snapshot == nil)
+            .disabled(!aiConsentAllowed || definition?.rename == nil || snapshot == nil)
             .padding(.horizontal, kit.space(.s3))
             .padding(.vertical, 6)
             .background {
@@ -603,6 +681,7 @@ struct AssistantCard: View {
                     Button(copy.text(.retry)) { self.retry() }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.borderless)
+                        .disabled(!aiConsentAllowed)
                 }
             }
             .foregroundStyle(atum.color(.danger, scheme: scheme))
@@ -957,13 +1036,124 @@ struct AssistantCard: View {
         .padding(.horizontal, kit.space(.s4))
     }
 
+    private func gatedModels(_ base: AssistantModelActions) -> AssistantModelActions {
+        let box = consentBox
+        let baseSave = base.save
+        return AssistantModelActions(
+            matrixAccountID: base.matrixAccountID,
+            read: base.read,
+            save: { snapshot, model, effort, requestID, workFence, gate in
+                guard box.allowed else { return .failed }
+                let saveGeneration = box.generation
+                let id = UUID()
+                let work = Task { @MainActor in
+                    await baseSave(snapshot, model, effort, requestID, workFence) {
+                        gate() && box.allowed && box.generation == saveGeneration
+                    }
+                }
+                box.registerCancel(id) { work.cancel() }
+                defer { box.unregisterCancel(id) }
+                let result = await withTaskCancellationHandler {
+                    await work.value
+                } onCancel: {
+                    work.cancel()
+                }
+                guard box.allowed && box.generation == saveGeneration else { return .failed }
+                return result
+            },
+            faceKey: base.faceKey,
+            isCurrent: { base.isCurrent() && box.allowed }
+        )
+    }
+
+    private func gatedDestinations(_ base: AssistantModelDestinationActions) -> AssistantModelDestinationActions {
+        let box = consentBox
+        let wrappedSubscriptions = base.subscriptions.map { subs in
+            let wrappedTraining = subs.training.map { training in
+                ChatGPTTrainingActions(
+                    read: training.read,
+                    confirm: { connectionID, isSelectionCurrent in
+                        guard box.allowed else { return .unavailable }
+                        let saveGeneration = box.generation
+                        let result = await training.confirm(connectionID) {
+                            isSelectionCurrent() && box.allowed && box.generation == saveGeneration
+                        }
+                        guard box.allowed && box.generation == saveGeneration else { return .unavailable }
+                        return result
+                    }
+                )
+            }
+            let subsSave = subs.save
+            return AssistantSubscriptionActions(
+                read: subs.read,
+                save: { snapshot, source, model, effort, requestID, consent, gate in
+                    guard box.allowed else { return .cancelled }
+                    let saveGeneration = box.generation
+                    let id = UUID()
+                    let work = Task { @MainActor in
+                        await subsSave(snapshot, source, model, effort, requestID, consent) {
+                            gate() && box.allowed && box.generation == saveGeneration
+                        }
+                    }
+                    box.registerCancel(id) { work.cancel() }
+                    defer { box.unregisterCancel(id) }
+                    let result = await withTaskCancellationHandler {
+                        await work.value
+                    } onCancel: {
+                        work.cancel()
+                    }
+                    guard box.allowed && box.generation == saveGeneration else { return .cancelled }
+                    return result
+                },
+                training: wrappedTraining,
+                makeConnectionsPoll: subs.makeConnectionsPoll
+            )
+        }
+        let wrappedMakeWorkSelection: (@MainActor () -> PhoneModelPickerWorkSelection?)? = base.makeWorkSelection.map { make in
+            { @MainActor () -> PhoneModelPickerWorkSelection? in
+                guard box.allowed, let selection = make() else { return nil }
+                box.registerWorkSelection(selection)
+                return selection
+            }
+        }
+        let destSave = base.save
+        return AssistantModelDestinationActions(
+            matrixAccountID: base.matrixAccountID,
+            isCurrent: { base.isCurrent() && box.allowed },
+            read: base.read,
+            readOffer: base.readOffer,
+            save: { snapshot, destination, model, effort, requestID in
+                guard box.allowed else { return .cancelled }
+                let saveGeneration = box.generation
+                let id = UUID()
+                let work = Task { @MainActor in
+                    await destSave(snapshot, destination, model, effort, requestID)
+                }
+                box.registerCancel(id) { work.cancel() }
+                defer { box.unregisterCancel(id) }
+                let result = await withTaskCancellationHandler {
+                    await work.value
+                } onCancel: {
+                    work.cancel()
+                }
+                guard box.allowed && box.generation == saveGeneration else { return .cancelled }
+                return result
+            },
+            subscriptions: wrappedSubscriptions,
+            makeWorkSelection: wrappedMakeWorkSelection,
+            faceKey: base.faceKey
+        )
+    }
+
     @ViewBuilder private var modelRow: some View {
         if models != nil || modelDestinations != nil {
             Button {
+                guard currentAIConsentAllowed else { return }
                 if models != nil { modelPresented = true } else { destinationsPresented = true }
             } label: {
                 cardRow(label: AssistantCardStandaloneCopy.model(design), value: modelValue)
             }
+            .disabled(!aiConsentAllowed)
             .accessibilityIdentifier("assistant.card.model")
         }
     }
@@ -1018,11 +1208,17 @@ struct AssistantCard: View {
     @ViewBuilder private var petVisibleRow: some View {
         if let reader = companions.reader(identity.roomID), let shown = petVisibilityShown {
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
-                Toggle(isOn: Binding(get: { shown }, set: { next in Task { await reader.setShown(next) } })) {
+                Toggle(isOn: Binding(get: { shown }, set: { next in
+                    guard currentAIConsentAllowed else { return }
+                    Task { @MainActor in
+                        guard currentAIConsentAllowed else { return }
+                        await reader.setShown(next)
+                    }
+                })) {
                     Text(design.text(AgentPetCopyKey.visible.rawValue))
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                 }
-                .disabled(reader.requestedShown != nil)
+                .disabled(reader.requestedShown != nil || !aiConsentAllowed)
                 .accessibilityIdentifier("assistant.card.pet.visible")
                 if let failure = reader.writeFailure {
                     Text(design.text(AgentPetCopyKey.failure(failure).rawValue))
@@ -1221,7 +1417,7 @@ struct AssistantCard: View {
             Group {
                 if let handles {
                     AssistantHandleEditor(design: design, assistantName: displayName, actions: handles,
-                                          disabled: offline)
+                                          disabled: offline || !aiConsentAllowed)
                 } else {
                     handleRow
                 }
@@ -1245,6 +1441,7 @@ struct AssistantCard: View {
         if rows.contains(.retire), retire != nil {
             Section {
                 Button(role: .destructive) {
+                    guard currentAIConsentAllowed else { return }
                     retireFailed = false
                     confirmsRetire = true
                 } label: {
@@ -1258,7 +1455,7 @@ struct AssistantCard: View {
                     .foregroundStyle(atum.color(.danger, scheme: scheme))
                     .contentShape(Rectangle())
                 }
-                .disabled(retiring || offline)
+                .disabled(retiring || offline || !aiConsentAllowed)
                 .accessibilityIdentifier("assistant.card.retire")
                 .id(Self.retireRowID)
             } footer: {
@@ -1274,12 +1471,13 @@ struct AssistantCard: View {
     }
 
     private func retireNow() {
-        guard let retire, !retiring else { return }
+        guard currentAIConsentAllowed, let retire, !retiring else { return }
         retiring = true
         retireFailed = false
         Task { @MainActor in
+            defer { retiring = false }
+            guard currentAIConsentAllowed else { return }
             let result = await retire.retire()
-            retiring = false
             switch result {
             case .retired: onRetired?()
             case .failed: retireFailed = true
@@ -1308,7 +1506,7 @@ struct AssistantCard: View {
     /// The band's Retry. A held conflict is an explicit choice to write the
     /// newer draft over the other device's version, so it rebases first.
     private func retry() {
-        guard let field = saveBand.retryField else { return }
+        guard currentAIConsentAllowed, let field = saveBand.retryField else { return }
         if let personaField = field.persona, saveBand.isHeld(field), let persona {
             setEdit(personaField) { $0.rebase(AssistantPersonaMerge.value(persona, personaField)) }
         }
@@ -1325,11 +1523,16 @@ struct AssistantCard: View {
     }
 
     private func enqueue(_ field: Field) {
+        guard currentAIConsentAllowed else { return }
         if !queued.contains(field) { queued.append(field) }
         guard !writing else { return }
         writing = true
         Task { @MainActor in
             while !queued.isEmpty {
+                guard currentAIConsentAllowed else {
+                    queued.removeAll()
+                    break
+                }
                 let next = queued.removeFirst()
                 await save(next)
             }
@@ -1338,6 +1541,7 @@ struct AssistantCard: View {
     }
 
     private func enqueueAllDirty() {
+        guard currentAIConsentAllowed else { return }
         if nameEdit.isDirty { enqueue(.name) }
         if whatEdit.isDirty { enqueue(.what) }
         if whoEdit.isDirty { enqueue(.who) }
@@ -1345,6 +1549,11 @@ struct AssistantCard: View {
     }
 
     @MainActor private func save(_ field: Field) async {
+        guard currentAIConsentAllowed else {
+            queued.removeAll()
+            saveBand.discard(field)
+            return
+        }
         guard let base = conflict ?? snapshot else { return }
         if field == .name {
             await saveName(base)
@@ -1369,6 +1578,10 @@ struct AssistantCard: View {
         guard value.unicodeScalars.count <= 40 else {
             nameRefusal = copy.text(.problemsTooLong)
             saveBand.settled(.name, note: nil)
+            return
+        }
+        guard currentAIConsentAllowed else {
+            saveBand.discard(.name)
             return
         }
         let result = await rename(base, value)
@@ -1412,6 +1625,10 @@ struct AssistantCard: View {
         var base = base
         var conflicts = 0
         while true {
+            guard currentAIConsentAllowed else {
+                saveBand.discard(field)
+                return
+            }
             guard var value = base.definition else { return }
             let outcome = AssistantPersonaMerge.prepare(
                 field: personaField, before: before, after: after, soul: value.soul,
@@ -1443,6 +1660,10 @@ struct AssistantCard: View {
                 // Desktop: after a second revision conflict the write is a failure.
                 guard conflicts < 2 else {
                     saveBand.failed(field, note: .failed)
+                    return
+                }
+                guard currentAIConsentAllowed else {
+                    saveBand.discard(field)
                     return
                 }
                 value.soul = soul
@@ -1515,14 +1736,25 @@ struct AssistantCard: View {
     // MARK: Photo and routines
 
     private func loadPhoto(_ item: PhotosPickerItem) {
-        guard let avatar else { return }
+        guard currentAIConsentAllowed, let avatar else {
+            photoItem = nil
+            return
+        }
         Task { @MainActor in
+            guard currentAIConsentAllowed else {
+                photoItem = nil
+                return
+            }
             photoFailed = false
             photoSaved = false
             guard let data = try? await item.loadTransferable(type: Data.self),
                   let prepared = try? AssistantAvatarPhoto.prepare(data) else {
                 photoItem = nil
                 photoFailed = true
+                return
+            }
+            guard currentAIConsentAllowed else {
+                photoItem = nil
                 return
             }
             let result = await avatar.save(prepared)
@@ -1535,7 +1767,7 @@ struct AssistantCard: View {
     }
 
     @MainActor private func savePhoto(_ image: AgentAvatarImage?) async {
-        guard let avatar else { return }
+        guard currentAIConsentAllowed, let avatar else { return }
         savingPhoto = true
         photoFailed = false
         photoSaved = false

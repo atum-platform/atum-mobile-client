@@ -13,15 +13,50 @@ extension View {
                                     wait: @escaping () -> Void, signOut: @escaping () -> Void) -> some View {
         // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting
         // PENDING-COPY:src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait
-        let bodyKey = "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting"
-        let waitKey = "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait"
         return alert(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"), isPresented: isPresented) {
-            Button(design.copy.contains(waitKey) ? design.text(waitKey) : "Keep Waiting", role: .cancel, action: wait)
+            Button(RecoverySignOutPendingCopy.text(.wait, design: design), role: .cancel, action: wait)
             Button(design.text("desktop.dm.signOut"), role: .destructive, action: signOut)
         } message: {
-            Text(design.copy.contains(bodyKey) ? design.text(bodyKey)
-                 : "Recovery is taking longer than expected. If you sign out now, you could lose a new recovery key.")
+            Text(RecoverySignOutPendingCopy.text(.waiting, design: design))
         }
+    }
+}
+
+/// Five-locale fallback for recovery sign-out timeout copy until the design
+/// export pins these keys.
+private enum RecoverySignOutPendingCopy {
+    enum Key: String {
+        case wait = "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWait"
+        case waiting = "src.matrix.mobile-copy.mobilePhoneCopy.recoverySignOutWaiting"
+    }
+
+    private static let tables: [String: [Key: String]] = [
+        "en": [
+            .wait: "Keep Waiting",
+            .waiting: "Recovery is taking longer than expected. If you sign out now, you could lose a new recovery key.",
+        ],
+        "vi": [
+            .wait: "Tiếp tục chờ",
+            .waiting: "Quá trình khôi phục đang mất nhiều thời gian hơn dự kiến. Nếu bạn đăng xuất ngay bây giờ, bạn có thể mất khóa khôi phục mới.",
+        ],
+        "ja": [
+            .wait: "このまま待つ",
+            .waiting: "復旧に予想より時間がかかっています。今ログアウトすると、新しい復旧キーを失う可能性があります。",
+        ],
+        "zh": [
+            .wait: "继续等待",
+            .waiting: "恢复所需时间比预期更长。如果现在退出登录，你可能会丢失新的恢复密钥。",
+        ],
+        "zh-Hant": [
+            .wait: "繼續等待",
+            .waiting: "復原所需時間比預期更長。如果現在登出，你可能會遺失新的復原金鑰。",
+        ],
+    ]
+
+    @MainActor
+    static func text(_ key: Key, design: LiveDesign) -> String {
+        if design.copy.contains(key.rawValue) { return design.text(key.rawValue) }
+        return tables[PhoneApprovalPendingCopy.normalized(design.locale)]?[key] ?? tables["en"]![key]!
     }
 }
 

@@ -57,6 +57,8 @@ struct AgentDeskPage: View {
     let close: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
+    @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
     @State private var model: AgentDeskModel
     @State private var muted: Bool
     @State private var moreOpen = false
@@ -94,6 +96,14 @@ struct AgentDeskPage: View {
         // then Files and Controls as the list's own sections, with the
         // system's headers, footers and row highlights.
         List {
+            if !aiConsentAllowed {
+                Section {
+                    AIProviderConsentCard(design: design, placement: .chat,
+                                          allow: allowAIProviderConsent)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            }
             if Self.isWorking(now) {
                 Section {
                     AgentDeskNow(design: design, now: now, steers: actions.steers)
@@ -121,6 +131,7 @@ struct AgentDeskPage: View {
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))
         .phoneScreenName(info.title)
         // A page pushed inside the panel: the system Back only (P6 rule).
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in model.setAIConsentAllowed(allowed) }
         .onChange(of: info.isMuted) { _, value in muted = value }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
@@ -238,8 +249,11 @@ struct AgentDeskPage: View {
             if model.canControl {
                 toggleRow(glyph: .clock, title: copy("pause"), id: "desk.pause",
                           isOn: Binding(get: { HostAgentDesk.isPaused(model.jobs) },
-                                        set: { on in model.run(on ? .pause : .resume) }))
-                    .disabled(model.controlsDisabled)
+                                        set: { on in
+                                            guard aiConsentAllowed else { return }
+                                            model.run(on ? .pause : .resume)
+                                        }))
+                    .disabled(model.controlsDisabled || !aiConsentAllowed)
                     .accessibilityHint(AgentDeskCopy.text(design, "pauseHint"))
             }
             toggleRow(glyph: .bell, title: copy("notifications"), id: "desk.notifications",
@@ -327,12 +341,15 @@ struct AgentDeskPage: View {
             Spacer(minLength: kit.space(.s2))
             if actions.control != nil, HostAgentDesk.isSwitchable(job) {
                 Toggle(isOn: Binding(get: { job.state != .paused },
-                                     set: { on in model.run(on ? .routineOn(job: job.id) : .routineOff(job: job.id)) })) {
+                                     set: { on in
+                                         guard aiConsentAllowed else { return }
+                                         model.run(on ? .routineOn(job: job.id) : .routineOff(job: job.id))
+                                     })) {
                     Text(verbatim: job.name)
                 }
                 .labelsHidden()
                 .tint(atum.color(.actionStrong, scheme: scheme))
-                .disabled(model.controlsDisabled)
+                .disabled(model.controlsDisabled || !aiConsentAllowed)
                 .accessibilityIdentifier("desk.routine." + job.id)
             }
         }

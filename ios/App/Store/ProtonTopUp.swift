@@ -238,6 +238,7 @@ struct ProtonTopUpSheet: View {
     @Environment(\.protonTopUpRequiresBeta) private var requiresBeta
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(design: LiveDesign, context: ProtonTopUpContext, finish: Finish = .done,
          onFinished: (() -> Void)? = nil) {
@@ -357,26 +358,31 @@ struct ProtonTopUpSheet: View {
         let label = copy(ProtonTopUpCopyKey.packLabel, [.text(total), .text(row.displayPrice)])
         let state = purchases.purchaseState(for: row.id)
         let working = state == .purchasing
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s3)))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: kit.space(.s3)))
         return VStack(alignment: .leading, spacing: kit.space(.s2)) {
-            HStack(alignment: .center, spacing: kit.space(.s3)) {
+            layout {
                 VStack(alignment: .leading, spacing: kit.space(.s1)) {
                     HStack(spacing: kit.space(.s2)) {
                         ProtonMark(.regular)
                         Text(verbatim: total)
                             .font(kit.font(.title))
                             .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(kit.color(.ink, scheme: scheme))
                     Text(verbatim: row.displayPrice)
                         .font(kit.font(.callout))
                         .foregroundStyle(kit.color(.ink2, scheme: scheme))
                         .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(label)
                 // On the info element only: on the row it would replace Buy's.
                 .accessibilityIdentifier("topup.pack.\(row.id)")
-                Spacer(minLength: kit.space(.s3))
                 Button {
                     let dispatchGate = requiresBeta ? context.betaFeatures : nil
                     Task { await purchases.purchase(row.id, dispatchGate: dispatchGate) }
@@ -435,6 +441,8 @@ struct ProtonTopUpSheet: View {
                     Text(copy(ProtonTopUpCopyKey.restore)).opacity(restoring ? 0 : 1)
                     if restoring { AtomWait().frame(width: 16, height: 16) }
                 }
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .font(kit.font(.callout).weight(.semibold))

@@ -89,6 +89,7 @@ public enum ShareQueueFailure: Error { case unavailable, invalid, tooLarge, full
 /// Atomic manifests, disk-to-disk provider copies, and one short cross-process metadata lock.
 /// The extension never starts a Matrix client or touches the crypto store/refresh token.
 public struct ShareQueue: Sendable {
+    private static let io = DispatchQueue(label: "com.atum.mobile.share-queue", qos: .userInitiated)
     public static let maximumItems = 10
     public static let maximumRecipients = 20
     public static let maximumItemBytes = 20 * 1_024 * 1_024
@@ -109,6 +110,21 @@ public struct ShareQueue: Sendable {
     public func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
     private var directoryURL: URL { root.appendingPathComponent("directory.json") }
 
+    /// The app and extension await blocking filesystem operations on a serial
+    /// queue. The file lock still coordinates across their separate processes.
+    public func performIO<T: Sendable>(_ operation: @escaping @Sendable (ShareQueue) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.io.async { continuation.resume(with: Result { try operation(self) }) }
+        }
+    }
+
+    /// For NSItemProvider's background completion only. The provider's file
+    /// must be copied before that completion returns.
+    public func copyProviderFile(_ url: URL, jobID: UUID, kind: ShareItem.Kind,
+                                 type: String?, name: String?) throws -> ShareItem {
+        try Self.io.sync { try copyFile(url, jobID: jobID, kind: kind, type: type, name: name) }
+    }
+
     public func readDirectory() throws -> ShareDirectory? {
         try locked { try decodeOptionalDirectory() }
     }
@@ -125,7 +141,7 @@ public struct ShareQueue: Sendable {
             if previous != directory { try write(directory, to: directoryURL) }
         }
     }
-    public func begin(account: ShareAccount) throws -> UUID {
+    public func begin(account: ShareAccount, id: UUID = UUID()) throws -> UUID {
         try locked {
             try requireAccount(account)
             let folders = try jobFolders()
@@ -135,7 +151,7 @@ public struct ShareQueue: Sendable {
                    date < Date().addingTimeInterval(-86_400) { try? fm.removeItem(at: url) }
             }
             guard try jobFolders().count < 20, diskBytes() < Self.maximumDiskBytes else { throw ShareQueueFailure.full }
-            let id = UUID()
+            guard !fm.fileExists(atPath: folder(id).path) else { throw ShareQueueFailure.invalid }
             try prepare(folder(id))
             try write(account, to: folder(id).appendingPathComponent("account.json"))
             return id
