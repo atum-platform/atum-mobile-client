@@ -539,10 +539,12 @@ public struct AgentsRead: Sendable {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AppLinkConnectResponse.self,
-                                 url: try appURL(slug, suffix: "connect"),
-                                 method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+        let connection = try await request(AppLinkConnectResponse.self,
+                                           url: try appURL(slug, suffix: "connect"),
+                                           method: "POST", body: body,
+                                           acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+        guard dispatchGate?() != false else { throw NativeDispatchBlocked() }
+        return connection
     }
 
     public func confirmAppConnection(slug: String,
@@ -555,6 +557,18 @@ public struct AgentsRead: Sendable {
                                  url: try appURL(slug, suffix: "connect/confirm"),
                                  method: "POST", body: body,
                                  acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+    }
+
+    /// The next authenticated setup read establishes the outcome of this
+    /// confirmation, including when its reply was lost or refused.
+    public func confirmAppConnectionForIntake(slug: String, value: AppLinkConfirmRequest,
+                                             isCurrent: @escaping NativeDispatchGate) async throws {
+        do {
+            _ = try await confirmAppConnection(slug: slug, value: value, dispatchGate: isCurrent)
+        } catch {
+            try requireActiveTask()
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+        }
     }
 
     public func appIntake(slug: String, dispatchGate: NativeDispatchGate? = nil) async throws -> AppIntakeStatus {
@@ -676,23 +690,36 @@ public struct AgentsRead: Sendable {
     /// canonical room if needed, then the identical receipt goes back to Atum.
     public func redeemProviderIntake(_ session: ProviderIntakeSession, receipt: ProviderIntakeReceipt,
                                      app: AppDescriptor, chats: some AppBotChatPort,
-                                     roomStart: ProviderIntakeRoomStartAttempt,
+                                     account: UUID, journal: ProviderIntakeRoomStartJournal,
                                      isCurrent: @escaping NativeDispatchGate) async throws -> MatrixRoomID {
         guard app.app == session.slug, app.appVersionID.rawValue == session.authority.binding.appVersionID.rawValue,
-              app.intakeProfile == ProviderDirectIntake.profile, let bot = app.bot,
-              roomStart.initiationID == session.authority.binding.initiationID else {
+              app.intakeProfile == ProviderDirectIntake.profile, let bot = app.bot else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        switch try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent) {
-        case .ready(let room): return room
-        case .roomPending:
-            guard let started = try await AppBotRoomArbitration.resolve(
-                app: app, bot: bot, requestID: roomStart.requestID, backend: self, chats: chats,
-                retryDelays: [], sleep: { _ in },
-                dispatchGate: isCurrent, requiresPlatform: true
-            ), case .ready(let room) = try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent),
-                room.rawValue == started else { throw NativeDomainClientFailure.invalidResponse }
+        let binding = session.authority.binding
+        let appID = app.appID.rawValue
+        func finish(_ room: MatrixRoomID) throws -> MatrixRoomID {
+            try journal.clear(account: account, appID: appID, binding: binding)
             return room
+        }
+        switch try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent) {
+        case .ready(let room): return try finish(room)
+        case .roomPending:
+            let requestID = try journal.requestID(account: account, appID: appID, binding: binding)
+            do {
+                guard let started = try await AppBotRoomArbitration.resolve(
+                    app: app, bot: bot, requestID: requestID, backend: self, chats: chats,
+                    retryDelays: [], sleep: { _ in },
+                    dispatchGate: isCurrent, requiresPlatform: true
+                ), case .ready(let room) = try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent),
+                    room.rawValue == started else { throw NativeDomainClientFailure.invalidResponse }
+                return try finish(room)
+            } catch let failure as AppStartFailure {
+                if case .platformUnavailable = failure, isCurrent() {
+                    try journal.clear(account: account, appID: appID, binding: binding)
+                }
+                throw failure
+            }
         }
     }
 

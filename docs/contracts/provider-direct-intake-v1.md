@@ -2,7 +2,7 @@
 
 The native intake sheet renders an approved app's questions and sends answers
 to its provider. Atum verifies completion and returns the canonical bot room.
-The wire follows platform checkpoint `dea1ff574`,
+The wire follows platform checkpoint `4f8b33ec`,
 `spec/app-intake-direct/v1`. The iOS transport fixture uses a byte-for-byte
 copy of its [synthetic fixtures](../../scripts/fixtures/provider-direct-intake-v1.json).
 
@@ -18,8 +18,11 @@ this capability. Omit the field for deployed legacy apps. The existing catalog
 reader accepts an additive member. A client that recognizes v1 uses the v1
 routes for that pinned version. An unknown, invalid or failed declaration
 ends the attempt. A rollback to the legacy submission path is a new registration
-decision, outside the current attempt. The legacy platform route refuses a
-registration with a direct declaration before consuming the submitted answers.
+decision, outside the current attempt. A staged declaration leaves the old
+approved version on the legacy path until the direct version becomes active.
+Once it is active, the legacy Matrix intake route returns HTTP 409
+`{"error":"direct_intake_required","action":"upgrade_client"}` before consuming
+the submitted answers.
 
 The v1 app must publish an HTTPS `web_origin` through its existing authenticated
 `/api/matrix/v1/apps/:slug/manifest` workspace response. The client freshly reads
@@ -57,6 +60,10 @@ starts the existing exact-account browser Connect and confirm flow. State
 `initiation_id` for the ready link. A prelinked account can receive the ID of
 its settled lifecycle event. Direct setup doesn't require a room at this step.
 Once the attempt pins an initiation, a different link requires a new attempt.
+Direct Connect can be dismissed during the request that precedes the browser.
+After a refused or lost confirm response, the phone reads setup again. If it
+reports `connect`, Retry opens a fresh Connect session in the same sheet. If
+setup reports `waiting` or `ready`, the phone follows that link's status.
 
 ## Request authority after linking
 
@@ -199,12 +206,19 @@ rechecks the current linked account, app version, initiation and consent, and
 returns `{profile,binding,room_id:"!intake:example.invalid"}` on HTTP 200.
 If redemption returns HTTP 409 with exactly `{"error":"room_pending"}`, the
 client completes the existing `POST /bot/start` canonical-room arbitration.
-The first Start request uses the setup initiation UUID as `requestId`.
-An ambiguous Start response keeps that UUID on user Retry. The platform
-records explicit `unavailable` as terminal for that UUID, so the next user
-Retry uses a fresh Start UUID. Both retries recover the receipt through
-provider status before proceeding. Once Start succeeds, the client retries
-the identical receipt. The confirmed room must match the arbitration result.
+Each new Start attempt generates a fresh `requestId` independent of the
+setup initiation UUID. The initiation remains part of the receipt binding.
+The phone writes the Start UUID atomically before dispatch. The journal holds
+the local account installation, app ID, version, link initiation and epoch,
+intake session ID, and Start UUID. It stores no answers, bearer, or receipt.
+An ambiguous response retains the Start UUID through Retry, reopening, and
+process restart for the same binding. Successful redemption or terminal
+`unavailable` clears it. An explicit retry after terminal unavailability
+generates a fresh UUID. Sign-out, an account switch, registration withdrawal,
+or a different verified link or intake session invalidates old state.
+On retry the phone reads the provider's authoritative status to recover
+the receipt. Once Start succeeds, it retries that same receipt. The confirmed
+room must match the arbitration result.
 Other refusals stop the attempt. This includes HTTP 403
 `{"error":"intake_authority_invalid"}` for a stale or unverified receipt.
 Identical redemptions return the same room while the binding remains current.
@@ -214,9 +228,12 @@ lost, the client reads setup and provider status before retrying.
 Direct setup can be dismissed while reading status, submitting, or confirming.
 Account, catalog and attempt fences discard late results. After successful
 redemption the phone suppresses the initiating notice in the current account
-session. Its scope uses the exact room, row, app version and verified initiation.
-A catalog refresh revalidates the link through setup status. A new notice or
-relink can open a new attempt.
+session. The phone takes a snapshot of authenticated notices already known
+when setup opens, including from the composer's Fill in details action.
+Suppression uses the account, exact room and row, app version, and verified
+initiation. Failed catalog or setup reads keep the last verified scope.
+Successful refreshes can retire it when the registration or link changes.
+New notices remain eligible for setup.
 
 Legacy drafts are discarded on a catalog version or profile switch. Each
 legacy intake send, including the bearer-refresh replay, checks the current
@@ -230,8 +247,8 @@ content and telemetry.
 
 ## Local verification
 
-The focused Swift package run passed 189 tests. The byte-for-byte platform
-fixture has SHA-256 `f45860f75f9038e59c17ae637777ebc346706f5253b51fd4e668322e8df69edc`.
+The focused Swift package run passed 191 tests. The byte-for-byte platform fixture has SHA-256
+`e0527f68e857367e357b803d2f5ad1e3bf81525de090822a7d5f8bc5b9c42d1f`.
 
 ```sh
 swift test --package-path ios --filter 'ProviderDirectIntakeTests|AppOnboardingTests|AppStartTests|NativeDomainClientTests|AppBotPolicyTests'

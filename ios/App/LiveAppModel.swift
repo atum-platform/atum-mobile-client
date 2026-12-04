@@ -252,22 +252,24 @@ final class LiveAppModel {
         var slug: String { app.app }
         let accountGeneration: UInt64
         let disclosureVersion: Int64
-        let notice: AppBotSetupNotice?
+        let knownSetupNotices: Set<AppBotSetupNotice>
         /// Whether the person has agreed yet. A retry never goes past the
         /// disclosure on its own before they have.
         var gate: AppOnboardingGate
         var mode: AppStartPolicy.Mode = .linked
         var initiationID: NativeID?
         var providerIntakeStarted = false
+        var providerLink = ProviderIntakeLinkProgress()
         var providerIntakeSession: ProviderIntakeSession?
-        var providerRoomStart: ProviderIntakeRoomStartAttempt?
     }
     @ObservationIgnored private var appOnboardingAttempt: AppOnboardingAttempt?
     @ObservationIgnored private var appOnboardingTask: Task<Void, Never>?
     @ObservationIgnored private var appLinkPresenter: AppLinkWebAuthPresenter?
-    @ObservationIgnored private var fulfilledProviderNotices: [String: FulfilledProviderIntakeNotice] = [:]
+    @ObservationIgnored private let providerRoomStarts = ProviderIntakeRoomStartJournal(
+        file: URL.applicationSupportDirectory.appendingPathComponent("Atum/provider-intake-room-start.json")
+    )
     @ObservationIgnored private var providerNoticeRefresh: Task<Void, Never>?
-    private var verifiedProviderNotices: Set<AppBotSetupNotice> = []
+    private var providerNoticeHistory = ProviderIntakeNoticeHistory()
     @ObservationIgnored private var appAccountGeneration: UInt64 = 0
     @ObservationIgnored private var appAccountInstallationID: UUID?
     /// The last launch attempt, for the spaced foreground retry (W4 E3).
@@ -1065,6 +1067,7 @@ final class LiveAppModel {
         }
         retireDisplayScopes(clear: false, clearNative: true)
         if usesLiveAccountCleanup { await withdrawDrive(current, reason: .signOut) }
+        try? providerRoomStarts.activate(account: nil)
         invalidateAppAccount(preserveChatList: true)
         closeConversation()
         productTask?.cancel(); productTask = nil
@@ -3594,7 +3597,7 @@ final class LiveAppModel {
         }
         return AppBotCatalogPresentation(appsByBotUserID: byUserID,
                                          roomIDBySlug: roomsBySlug,
-                                         fulfilledSetupNotices: verifiedProviderNotices)
+                                         fulfilledSetupNotices: providerNoticeHistory.suppressed)
     }
 
     private func appBotPresentation(_ app: AppDescriptor) -> AppBotPresentation? {
@@ -3652,9 +3655,18 @@ final class LiveAppModel {
                                     usesLegacyIntake: descriptor.intakeProfile == nil)
               }), let locale = AppBotConsentLocale(designLocale: appLanguage),
               case .signedIn = stage else { return false }
+        var knownSetupNotices = Set<AppBotSetupNotice>()
+        if app.hasProviderDirectIntake {
+            if let store = conversation {
+                knownSetupNotices = AppBotNoticeProjection.knownSetupNotices(
+                    rows: store.snapshot.rows, app: app, roomID: store.roomID, roomIsEncrypted: store.roomIsEncrypted
+                )
+            }
+            if let notice { knownSetupNotices.insert(notice) }
+        }
         startAppOnboarding(app: app, descriptor: descriptor, copy: copy, locale: locale,
                            disclosureVersion: bot.disclosureVersion,
-                           notice: notice, client: client, automaticallyContinue: false)
+                           knownSetupNotices: knownSetupNotices, client: client, automaticallyContinue: false)
         return true
     }
 
@@ -3724,13 +3736,12 @@ final class LiveAppModel {
         guard let current = appOnboarding, current.phase == .failed,
               let client = domainClient, let attempt = appOnboardingAttempt else { return }
         guard appOnboardingCatalogMatches(attempt.app) else {
-            _ = prepareAppOnboarding(current.app, notice: attempt.notice)
+            _ = prepareAppOnboarding(current.app)
             return
         }
         if attempt.providerIntakeStarted {
             // A response may have been lost after the provider saved answers
             // or after Atum accepted a receipt. Resume this link from status.
-            appOnboardingAttempt?.providerRoomStart?.userRetried()
             appOnboarding?.phase = .providerConnecting
             appOnboardingTask = Task { @MainActor [weak self] in
                 await self?.runAppConnection(client: client, attemptID: attempt.id, acceptConsent: false)
@@ -3743,7 +3754,7 @@ final class LiveAppModel {
         let resumes = attempt.app.intakeProfile == nil && attempt.gate.retried().consentStarted
         startAppOnboarding(app: current.app, descriptor: attempt.app, copy: current.copy, locale: current.locale,
                            disclosureVersion: current.disclosureVersion,
-                           notice: attempt.notice,
+                           knownSetupNotices: attempt.knownSetupNotices,
                            client: client, automaticallyContinue: resumes)
     }
 
@@ -4099,7 +4110,7 @@ final class LiveAppModel {
 
     private func startAppOnboarding(app: AppBotPresentation, descriptor: AppDescriptor, copy: AppOnboardingCopy,
                                     locale: AppBotConsentLocale, disclosureVersion: Int64,
-                                    notice: AppBotSetupNotice?,
+                                    knownSetupNotices: Set<AppBotSetupNotice>,
                                     client: NativeDomainClient,
                                     automaticallyContinue: Bool) {
         cancelAppOnboarding()
@@ -4107,7 +4118,7 @@ final class LiveAppModel {
         let id = UUID()
         appOnboardingAttempt = AppOnboardingAttempt(
             id: id, app: descriptor, accountGeneration: appAccountGeneration,
-            disclosureVersion: disclosureVersion, notice: notice,
+            disclosureVersion: disclosureVersion, knownSetupNotices: knownSetupNotices,
             gate: AppOnboardingGate(automaticallyContinue: automaticallyContinue)
         )
         appOnboarding = AppOnboardingPresentation(
@@ -4184,7 +4195,8 @@ final class LiveAppModel {
 
     private func connectAppAccount(_ attempt: AppOnboardingAttempt, client: NativeDomainClient) async throws {
         let gate = appOnboardingDispatchGate(attempt.id, client: client)
-        appOnboarding?.phase = .authenticating
+        let direct = attempt.app.intakeProfile == ProviderDirectIntake.profile
+        appOnboarding?.phase = direct ? .providerAuthenticating : .authenticating
         let nonce = try AppLinkNonce.random()
         let connection = try await client.beginAppConnection(
             slug: attempt.slug, value: AppLinkConnectRequest(nonce: nonce), dispatchGate: gate
@@ -4197,38 +4209,48 @@ final class LiveAppModel {
         )
         try requireCurrentAppAttempt(attempt.id, client: client)
         appLinkPresenter = nil
-        appOnboardingAttempt?.initiationID = connection.initiationID
-        appOnboarding?.phase = attempt.app.intakeProfile == nil ? .connecting : .providerConnecting
-        _ = try await client.confirmAppConnection(
-            slug: attempt.slug,
-            value: try AppLinkConfirmRequest(proof: proof, disclosureVersion: attempt.disclosureVersion),
-            dispatchGate: gate
-        )
+        appOnboarding?.phase = direct ? .providerConnecting : .connecting
+        if direct {
+            appOnboardingAttempt?.providerLink.beganConfirming(connection.initiationID)
+        } else {
+            appOnboardingAttempt?.initiationID = connection.initiationID
+        }
+        let confirmation = try AppLinkConfirmRequest(proof: proof, disclosureVersion: attempt.disclosureVersion)
+        if direct {
+            try await client.confirmAppConnectionForIntake(slug: attempt.slug, value: confirmation, isCurrent: gate)
+        } else {
+            _ = try await client.confirmAppConnection(slug: attempt.slug, value: confirmation, dispatchGate: gate)
+        }
     }
 
     private func awaitProviderSetup(client: NativeDomainClient, attemptID: UUID) async throws {
         let isCurrent = appOnboardingDispatchGate(attemptID, client: client)
-        guard let pinned = appOnboardingAttempt, pinned.id == attemptID else { throw AppOnboardingFlowFailure.stale }
+        guard let pinned = appOnboardingAttempt, pinned.id == attemptID, let account = appAccountInstallationID else {
+            throw AppOnboardingFlowFailure.stale
+        }
         let delays: [Duration] = [.zero, .seconds(1), .seconds(2), .seconds(4),
                                   .seconds(6), .seconds(8), .seconds(10), .seconds(10)]
         for delay in delays {
             if delay != .zero { try await Task.sleep(for: delay) }
             let setup = try await client.providerIntakeSetup(app: pinned.app, isCurrent: isCurrent)
             try requireCurrentAppAttempt(attemptID, client: client)
-            reconcileProviderNotice(app: pinned.app, setup: setup)
-            guard let attempt = appOnboardingAttempt else { throw AppOnboardingFlowFailure.stale }
-            switch setup {
+            providerNoticeHistory.reconcile(app: pinned.app, setup: setup)
+            try providerRoomStarts.reconcile(account: account, app: pinned.app, setup: setup)
+            guard let next = appOnboardingAttempt?.providerLink.observe(setup),
+                  let attempt = appOnboardingAttempt else { throw AppOnboardingFlowFailure.stale }
+            switch next {
             case .connect:
-                guard attempt.initiationID == nil else { throw AppOnboardingFlowFailure.stale }
                 try await connectAppAccount(attempt, client: client)
             case .waiting:
                 continue
-            case .ready(let initiationID):
-                guard attempt.initiationID == nil || attempt.initiationID == initiationID else {
-                    throw AppOnboardingFlowFailure.stale
-                }
+            case .retryConnect:
+                throw AppOnboardingFlowFailure.failed
+            case .linkChanged:
+                appOnboardingAttempt?.providerLink = ProviderIntakeLinkProgress()
+                appOnboardingAttempt?.providerIntakeSession = nil
+                throw AppOnboardingFlowFailure.stale
+            case .intake:
                 guard try await hasCurrentProviderConsent(attempt, client: client) else { return }
-                appOnboardingAttempt?.initiationID = initiationID
                 try await loadProviderIntake(client: client, attemptID: attemptID)
                 return
             }
@@ -4247,9 +4269,8 @@ final class LiveAppModel {
             var gate = AppOnboardingGate(automaticallyContinue: false)
             _ = gate.statusLoaded()
             appOnboardingAttempt?.gate = gate
-            appOnboardingAttempt?.initiationID = nil
+            appOnboardingAttempt?.providerLink = ProviderIntakeLinkProgress()
             appOnboardingAttempt?.providerIntakeSession = nil
-            appOnboardingAttempt?.providerRoomStart = nil
             appOnboardingAttempt?.providerIntakeStarted = false
             appOnboardingTask = nil
             appOnboarding?.phase = .consent
@@ -4297,13 +4318,15 @@ final class LiveAppModel {
 
     private func loadProviderIntake(client: NativeDomainClient, attemptID: UUID) async throws {
         let isCurrent = appOnboardingDispatchGate(attemptID, client: client)
-        guard isCurrent(), let attempt = appOnboardingAttempt, let initiationID = attempt.initiationID,
+        guard isCurrent(), let attempt = appOnboardingAttempt, let initiationID = attempt.providerLink.readyID,
+              let account = appAccountInstallationID,
               let locale = appOnboarding?.locale else { throw AppOnboardingFlowFailure.stale }
         let session = try await client.beginProviderIntake(
             app: attempt.app, initiationID: initiationID, locale: locale,
             resuming: attempt.providerIntakeSession, isCurrent: isCurrent
         )
         guard isCurrent() else { throw AppOnboardingFlowFailure.stale }
+        try providerRoomStarts.reconcile(account: account, app: attempt.app, session: session)
         appOnboardingAttempt?.providerIntakeSession = session
         let state = try await client.providerIntake(session, isCurrent: isCurrent)
         try await applyProviderIntake(state, session: session, client: client, attemptID: attemptID)
@@ -4322,23 +4345,18 @@ final class LiveAppModel {
             appOnboarding = presentation
             appOnboardingTask = nil
         case .complete(let receipt):
-            guard let attempt = appOnboardingAttempt, let initiationID = attempt.initiationID,
-                  let matrix = liveMatrix else { throw AppOnboardingFlowFailure.stale }
-            let chats = AppStartChatPort(model: self, session: matrix)
-            let start = try attempt.providerRoomStart ?? ProviderIntakeRoomStartAttempt(initiationID: initiationID)
-            appOnboardingAttempt?.providerRoomStart = start
-            let roomID: MatrixRoomID
-            do {
-                roomID = try await client.redeemProviderIntake(
-                    session, receipt: receipt, app: attempt.app, chats: chats, roomStart: start, isCurrent: isCurrent
-                )
-            } catch let failure as AppStartFailure {
-                if case .platformUnavailable = failure, isCurrent() {
-                    appOnboardingAttempt?.providerRoomStart?.recordTerminalUnavailability()
-                }
-                throw failure
+            guard let attempt = appOnboardingAttempt, let account = appAccountInstallationID,
+                  let initiationID = attempt.providerLink.readyID, let matrix = liveMatrix else {
+                throw AppOnboardingFlowFailure.stale
             }
+            let chats = AppStartChatPort(model: self, session: matrix)
+            let roomID = try await client.redeemProviderIntake(
+                session, receipt: receipt, app: attempt.app, chats: chats,
+                account: account, journal: providerRoomStarts, isCurrent: isCurrent
+            )
             guard isCurrent() else { throw AppOnboardingFlowFailure.stale }
+            providerNoticeHistory.fulfill(attempt.knownSetupNotices, app: attempt.app,
+                                          initiationID: initiationID, account: account)
             if !matrix.rooms.contains(where: { $0.roomID == roomID.rawValue }) {
                 guard await chats.open(roomID: roomID.rawValue), isCurrent() else {
                     throw AppOnboardingFlowFailure.failed
@@ -4422,13 +4440,6 @@ final class LiveAppModel {
         guard liveMatrix?.rooms.contains(where: { $0.roomID == roomID }) == true else {
             throw AppOnboardingFlowFailure.failed
         }
-        if let attempt = appOnboardingAttempt, attempt.app.intakeProfile == ProviderDirectIntake.profile,
-           let notice = attempt.notice, let initiationID = attempt.initiationID {
-            if let old = fulfilledProviderNotices[notice.appID] { verifiedProviderNotices.remove(old.notice) }
-            fulfilledProviderNotices[notice.appID] = .init(notice: notice, version: attempt.app.appVersionID,
-                                                           initiationID: initiationID)
-            verifiedProviderNotices.insert(notice)
-        }
         appOnboardingTask = nil
         appOnboardingAttempt = nil
         appOnboarding = nil
@@ -4457,24 +4468,14 @@ final class LiveAppModel {
             && live.bot?.userID == pinned.bot?.userID && live.bot?.disclosureVersion == pinned.bot?.disclosureVersion
     }
 
-    private func reconcileProviderNotice(app: AppDescriptor, setup: ProviderIntakeSetup) {
-        guard let fulfilled = fulfilledProviderNotices[app.appID.rawValue] else { return }
-        if fulfilled.matches(app, setup: setup) {
-            verifiedProviderNotices.insert(fulfilled.notice)
-        } else {
-            verifiedProviderNotices.remove(fulfilled.notice)
-            fulfilledProviderNotices[app.appID.rawValue] = nil
-        }
-    }
-
-    /// A linked catalog row can survive a relink. Re-read setup before
-    /// suppressing the old notice under a newly published catalog snapshot.
-    private func refreshFulfilledProviderNotices(client: NativeDomainClient, catalogRevision: UInt64) {
+    /// A linked catalog row can survive a relink. Keep the last confirmed
+    /// suppression while a refresh is unavailable, then reconcile fresh setup.
+    private func refreshFulfilledProviderNotices(catalog: AppCatalogResponse, client: NativeDomainClient,
+                                                 catalogRevision: UInt64) {
         providerNoticeRefresh?.cancel()
-        verifiedProviderNotices = []
-        guard appsRead.condition == .fresh, !fulfilledProviderNotices.isEmpty else { return }
-        let records = fulfilledProviderNotices
-        let apps = appsRead.value?.apps ?? []
+        providerNoticeHistory.reconcile(catalog: catalog)
+        let records = providerNoticeHistory.records
+        guard !records.isEmpty else { return }
         let generation = appAccountGeneration
         providerNoticeRefresh = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -4485,21 +4486,21 @@ final class LiveAppModel {
             }
             for (appID, record) in records {
                 guard isCurrent(), !Task.isCancelled else { return }
-                guard self.fulfilledProviderNotices[appID] == record else { continue }
-                guard let app = apps.first(where: { $0.appID.rawValue == appID }),
-                      app.link.state == .linked, record.matches(app, setup: .ready(record.initiationID)) else {
-                    self.fulfilledProviderNotices[appID] = nil
-                    continue
-                }
+                guard self.providerNoticeHistory.records[appID] == record,
+                      let app = catalog.apps.first(where: { $0.appID.rawValue == appID }) else { continue }
                 guard let setup = try? await client.providerIntakeSetup(app: app, isCurrent: isCurrent),
-                      isCurrent(), self.fulfilledProviderNotices[appID] == record else { continue }
-                self.reconcileProviderNotice(app: app, setup: setup)
+                      isCurrent(), self.providerNoticeHistory.records[appID] == record else { continue }
+                self.providerNoticeHistory.reconcile(app: app, setup: setup)
+                if let account = self.appAccountInstallationID {
+                    try? self.providerRoomStarts.reconcile(account: account, app: app, setup: setup)
+                }
             }
         }
     }
 
     private func requireCurrentAppAttempt(_ id: UUID,
                                           client: NativeDomainClient) throws {
+        try Task.checkCancellation()
         guard isCurrentAppAttempt(id, client: client) else { throw AppOnboardingFlowFailure.stale }
     }
 
@@ -7056,6 +7057,7 @@ final class LiveAppModel {
         rejectedCombinedBearer = nil
         personalChatRestoreSession.begin(installationID: current.installation.id)
         if appAccountInstallationID != current.installation.id {
+            try? providerRoomStarts.activate(account: current.installation.id)
             invalidateAppAccount(nextInstallationID: current.installation.id)
         }
         activateDisplayScopes(current)
@@ -7153,8 +7155,7 @@ final class LiveAppModel {
         cancelAppOnboarding()
         providerNoticeRefresh?.cancel()
         providerNoticeRefresh = nil
-        fulfilledProviderNotices = [:]
-        verifiedProviderNotices = []
+        providerNoticeHistory.bind(account: nextInstallationID)
         appContentPage = nil
         appOnboardingReadyRoomID = nil
         appRouteFailed = false
@@ -8600,6 +8601,8 @@ final class LiveAppModel {
             case .success(let catalog):
                 appsRead.receive(catalog)
                 appWorkspaceReads.updateCatalog(catalog)
+                try? providerRoomStarts.reconcile(account: current.installation.id, catalog: catalog)
+                refreshFulfilledProviderNotices(catalog: catalog, client: domainClient, catalogRevision: catalogRevision)
             case .failure(.denied):
                 appsRead.clear()
                 appsRead.fail(.unavailable)
@@ -8613,7 +8616,6 @@ final class LiveAppModel {
                 appLinkPresenter?.cancel()
                 failAppOnboarding(attempt.id)
             }
-            refreshFulfilledProviderNotices(client: domainClient, catalogRevision: catalogRevision)
             refreshConversationIdentity()
         }
         apply(storeCatalogResult, to: &storeCatalogRead)

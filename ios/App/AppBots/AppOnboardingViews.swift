@@ -7,11 +7,19 @@ struct AppOnboardingPresentation: Identifiable, Equatable {
         case loading
         case consent
         case authenticating
+        case providerAuthenticating
         case connecting
         case providerConnecting
         case intake([AppIntakeStatus.FieldSpec])
         case providerIntake(ProviderIntakeForm)
         case failed
+
+        var canDismiss: Bool {
+            switch self {
+            case .authenticating, .connecting: false
+            default: true
+            }
+        }
     }
 
     let id: UUID
@@ -61,7 +69,7 @@ struct AppOnboardingSheet: View {
             .background(design.color("ground", scheme: scheme).ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if canDismiss {
+                    if presentation.phase.canDismiss {
                         Button(action: dismiss) {
                             (atum?.barIcon(.close) ?? Image("ph.x"))
                         }
@@ -70,19 +78,12 @@ struct AppOnboardingSheet: View {
                 }
             }
         }
-        .interactiveDismissDisabled(!canDismiss)
+        .interactiveDismissDisabled(!presentation.phase.canDismiss)
         .atumFullScreenCover(item: $termsPage) { page in
             // REL-B4: the app's own terms, in the browser that never reaches a checkout.
             AppContentBrowser(url: page.url, design: design) { termsPage = nil }.ignoresSafeArea()
         }
         .accessibilityIdentifier("app.onboarding.sheet")
-    }
-
-    private var canDismiss: Bool {
-        switch presentation.phase {
-        case .authenticating, .connecting: false
-        default: true
-        }
     }
 
     @ViewBuilder private var content: some View {
@@ -107,7 +108,7 @@ struct AppOnboardingSheet: View {
                                                       scheme: scheme, size: .large))
                     .accessibilityIdentifier("app.onboarding.start")
             }
-        case .authenticating:
+        case .authenticating, .providerAuthenticating:
             ProgressView()
             Text(copy("src.matrix.mobile-copy.mobilePhoneCopy.opening"))
                 .foregroundStyle(design.color("soft", scheme: scheme))

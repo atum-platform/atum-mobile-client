@@ -162,23 +162,33 @@ public enum ProviderIntakeCompletion: Equatable, Sendable {
     case ready(MatrixRoomID)
 }
 
-public struct ProviderIntakeRoomStartAttempt: Sendable {
-    let initiationID: NativeID
-    public private(set) var requestID: UUID
-    private var terminal = false
-
-    public init(initiationID: NativeID) throws {
-        guard let id = UUID(uuidString: initiationID.rawValue) else { throw ContractViolation.invalidValue }
-        self.initiationID = initiationID
-        requestID = id
+public struct ProviderIntakeLinkProgress: Sendable {
+    public enum Next: Equatable, Sendable {
+        case connect, retryConnect, waiting, intake(NativeID), linkChanged
     }
 
-    public mutating func recordTerminalUnavailability() { terminal = true }
+    private var confirming: NativeID?
+    public private(set) var readyID: NativeID?
 
-    public mutating func userRetried() {
-        guard terminal else { return }
-        requestID = UUID()
-        terminal = false
+    public init() {}
+
+    public mutating func beganConfirming(_ initiation: NativeID) { confirming = initiation }
+
+    public mutating func observe(_ setup: ProviderIntakeSetup) -> Next {
+        switch setup {
+        case .connect:
+            if readyID != nil { return .linkChanged }
+            guard confirming != nil else { return .connect }
+            confirming = nil
+            return .retryConnect
+        case .waiting:
+            return .waiting
+        case .ready(let initiation):
+            if let expected = readyID ?? confirming, expected != initiation { return .linkChanged }
+            readyID = initiation
+            confirming = nil
+            return .intake(initiation)
+        }
     }
 }
 

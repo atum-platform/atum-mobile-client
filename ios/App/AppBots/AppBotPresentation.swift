@@ -100,14 +100,56 @@ struct AppBotSetupNotice: Hashable, Sendable {
     let rowID: String
 }
 
-struct FulfilledProviderIntakeNotice: Equatable, Sendable {
-    let notice: AppBotSetupNotice
-    let version: AppCatalogID
-    let initiationID: NativeID
+struct ProviderIntakeNoticeHistory {
+    struct Fulfillment: Equatable, Sendable {
+        let version: AppCatalogID
+        let initiationID: NativeID
+        var notices: Set<AppBotSetupNotice>
 
-    func matches(_ app: AppDescriptor, setup: ProviderIntakeSetup) -> Bool {
-        app.appID.rawValue == notice.appID && app.appVersionID == version
-            && app.intakeProfile == ProviderDirectIntake.profile && setup == .ready(initiationID)
+        func matchesRegistration(_ app: AppDescriptor) -> Bool {
+            app.appVersionID == version && app.intakeProfile == ProviderDirectIntake.profile
+        }
+    }
+
+    private var account: UUID?
+    private(set) var records: [String: Fulfillment] = [:]
+
+    var suppressed: Set<AppBotSetupNotice> { Set(records.values.flatMap(\.notices)) }
+
+    mutating func bind(account: UUID?) {
+        guard self.account != account else { return }
+        self.account = account
+        records = [:]
+    }
+
+    mutating func fulfill(_ known: Set<AppBotSetupNotice>, app: AppDescriptor,
+                          initiationID: NativeID, account: UUID) {
+        guard self.account == account, app.intakeProfile == ProviderDirectIntake.profile else { return }
+        let appID = app.appID.rawValue
+        let applicable = known.filter { $0.appID == appID }
+        guard !applicable.isEmpty else { return }
+        if let previous = records[appID], previous.matchesRegistration(app), previous.initiationID == initiationID {
+            records[appID]?.notices.formUnion(applicable)
+        } else {
+            records[appID] = Fulfillment(version: app.appVersionID, initiationID: initiationID, notices: applicable)
+        }
+    }
+
+    mutating func reconcile(catalog: AppCatalogResponse?) {
+        guard let catalog else { return }
+        records = records.filter { appID, record in
+            catalog.apps.contains {
+                $0.appID.rawValue == appID && record.matchesRegistration($0) && $0.link.state == .linked
+            }
+        }
+    }
+
+    mutating func reconcile(app: AppDescriptor, setup: ProviderIntakeSetup?) {
+        let appID = app.appID.rawValue
+        guard let setup, let record = records[appID] else { return }
+        if !record.matchesRegistration(app) || setup != .ready(record.initiationID) {
+            records[appID] = nil
+        }
     }
 }
 

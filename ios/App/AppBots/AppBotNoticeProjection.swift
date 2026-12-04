@@ -21,22 +21,8 @@ enum AppBotNoticeProjection {
     static func displays(_ input: AppBotNoticeProjectionInput) -> [String: AppBotNoticeDisplay] {
         var parsedByID = [String: (app: AppBotPresentation, message: AppBotMessage)]()
         for row in input.rows {
-            guard case .notice = row.item.kind,
-                  let raw = row.item.appBotMeta,
-                  let app = input.catalog.appsByBotUserID[row.item.sender],
-                  app.transportMode == .legacyTurn || app.hasProviderDirectIntake else { continue }
-            let authorization = AppBotMessage.Authorization(
-                expectedCatalogAppID: app.appID,
-                expectedCatalogAppSlug: app.slug,
-                expectedCatalogBotUserID: app.botUserID,
-                itemSender: row.item.sender,
-                roomIsEncrypted: input.roomIsEncrypted != false
-            )
-            guard let message = AppBotMessage.parse(latestJSON: raw, authorization: authorization) else { continue }
-            if app.transportMode == .botAPI {
-                guard case .openSetup? = message.action,
-                      message.code == .needsIntake || message.code == .needsSetup else { continue }
-            }
+            guard let app = input.catalog.appsByBotUserID[row.item.sender],
+                  let message = parse(row, app: app, roomIsEncrypted: input.roomIsEncrypted) else { continue }
             parsedByID[row.id] = (app, message)
         }
 
@@ -79,6 +65,37 @@ enum AppBotNoticeProjection {
                                              action: action, setupNotice: notice)
         }
         return output
+    }
+
+    /// Snapshot authenticated requests already known when setup opens,
+    /// including older requests whose button was superseded in the timeline.
+    static func knownSetupNotices(rows: [ChatRow], app: AppBotPresentation,
+                                 roomID: String, roomIsEncrypted: Bool?) -> Set<AppBotSetupNotice> {
+        Set(rows.compactMap { row in
+            guard let message = parse(row, app: app, roomIsEncrypted: roomIsEncrypted),
+                  case .openSetup? = message.action,
+                  message.code == .needsIntake || message.code == .needsSetup else { return nil }
+            return AppBotSetupNotice(appID: app.appID, roomID: roomID, rowID: row.id)
+        })
+    }
+
+    private static func parse(_ row: ChatRow, app: AppBotPresentation, roomIsEncrypted: Bool?) -> AppBotMessage? {
+        guard case .notice = row.item.kind,
+              let raw = row.item.appBotMeta,
+              app.transportMode == .legacyTurn || app.hasProviderDirectIntake else { return nil }
+        let authorization = AppBotMessage.Authorization(
+            expectedCatalogAppID: app.appID,
+            expectedCatalogAppSlug: app.slug,
+            expectedCatalogBotUserID: app.botUserID,
+            itemSender: row.item.sender,
+            roomIsEncrypted: roomIsEncrypted != false
+        )
+        guard let message = AppBotMessage.parse(latestJSON: raw, authorization: authorization) else { return nil }
+        if app.transportMode == .botAPI {
+            guard case .openSetup? = message.action,
+                  message.code == .needsIntake || message.code == .needsSetup else { return nil }
+        }
+        return message
     }
 }
 

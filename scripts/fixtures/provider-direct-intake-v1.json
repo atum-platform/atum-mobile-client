@@ -255,5 +255,47 @@
       "state": "ready",
       "initiation_id": "22222222-2222-4222-8222-222222222222"
     }
-  ]
+  ],
+  "room_pending_recovery": {
+    "first_start": {
+      "requestId": "55555555-5555-4555-8555-555555555555"
+    },
+    "terminal_start_response": {
+      "state": "unavailable",
+      "reason": "bot_unavailable"
+    },
+    "new_start": {
+      "requestId": "66666666-6666-4666-8666-666666666666"
+    },
+    "ambiguous_start_retry": {
+      "requestId": "66666666-6666-4666-8666-666666666666"
+    },
+    "start_response": {
+      "state": "create",
+      "botUserId": "@app-moon:atumplatform.com"
+    },
+    "start_continuation": {
+      "requestId": "66666666-6666-4666-8666-666666666666",
+      "roomId": "!example:atumplatform.com"
+    },
+    "start_ready_response": {
+      "state": "ready",
+      "roomId": "!example:atumplatform.com",
+      "botUserId": "@app-moon:atumplatform.com"
+    },
+    "redeem_after_start": {
+      "profile": "atum.app-intake-direct/1",
+      "binding": {
+        "app_version_id": "11111111-1111-4111-8111-111111111111",
+        "initiation_id": "22222222-2222-4222-8222-222222222222",
+        "link_epoch": 3,
+        "session_id": "33333333-3333-4333-8333-333333333333"
+      },
+      "receipt": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+    }
+  },
+  "legacy_upgrade": {
+    "error": "direct_intake_required",
+    "action": "upgrade_client"
+  }
 }

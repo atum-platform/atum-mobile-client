@@ -85,9 +85,9 @@ final class ProviderDirectIntakeTests: XCTestCase {
                                                           locale: .vietnamese, resuming: recovered, isCurrent: { true })
         let sameReceipt = try requireReceipt(try await client.providerIntake(resumed, isCurrent: { true }))
         let chats = FixtureChatPort()
-        let roomStart = try ProviderIntakeRoomStartAttempt(initiationID: initiation)
         let room = try await client.redeemProviderIntake(
-            resumed, receipt: sameReceipt, app: moon, chats: chats, roomStart: roomStart, isCurrent: { true }
+            resumed, receipt: sameReceipt, app: moon, chats: chats,
+            account: fixture.account, journal: fixture.roomStartJournal, isCurrent: { true }
         )
         let replay = try await client.completeProviderIntake(resumed, receipt: sameReceipt, isCurrent: { true })
         await expectFailure(NativeDispatchBlocked()) {
@@ -103,6 +103,9 @@ final class ProviderDirectIntakeTests: XCTestCase {
         XCTAssertEqual(evidence.moon_writes, 1)
         XCTAssertEqual(evidence.provider_backchannel, 1)
         XCTAssertEqual(evidence.completion_attempts, 5)
+        let startID = try XCTUnwrap(evidence.start_requests.first)
+        XCTAssertNotEqual(startID, initiation.rawValue)
+        XCTAssertEqual(evidence.start_requests, [startID, startID])
         XCTAssertEqual(evidence.provider_requests, ["GET moon", "POST moon", "POST moon", "POST moon", "GET moon", "GET moon"])
         XCTAssertFalse(evidence.requests.contains(where: { $0.hasSuffix("/bot/intake") }))
     }
@@ -229,32 +232,43 @@ final class ProviderDirectIntakeTests: XCTestCase {
                                                           locale: .vietnamese, isCurrent: { true })
         let receipt = try requireReceipt(try await client.providerIntake(session, isCurrent: { true }))
         let chats = FixtureChatPort()
-        var start = try ProviderIntakeRoomStartAttempt(initiationID: fixture.initiation)
-        func redeem() async throws -> MatrixRoomID {
-            try await client.redeemProviderIntake(session, receipt: receipt, app: moon,
-                                                  chats: chats, roomStart: start, isCurrent: { true })
+        // A new journal instance on each retry discards all in-memory Start
+        // state, as reopening the app after an ambiguous request would do.
+        func redeem(using client: NativeDomainClient) async throws -> MatrixRoomID {
+            let fresh = try await client.beginProviderIntake(app: moon, initiationID: fixture.initiation,
+                                                             locale: .vietnamese, isCurrent: { true })
+            let recovered = try requireReceipt(try await client.providerIntake(fresh, isCurrent: { true }))
+            XCTAssertEqual(recovered.value, receipt.value)
+            return try await client.redeemProviderIntake(
+                fresh, receipt: recovered, app: moon, chats: chats, account: fixture.account,
+                journal: fixture.roomStartJournal, isCurrent: { true }
+            )
         }
-        await expectFailure(NativeDomainClientFailure.transportUnavailable) { try await redeem() }
-        let afterLoss = try await fixture.evidence()
-        XCTAssertEqual(afterLoss.start_requests, [fixture.initiation.rawValue])
-        start.userRetried()
-        await expectFailure(AppStartFailure.platformUnavailable(.botUnavailable)) { try await redeem() }
-        start.recordTerminalUnavailability()
+        await expectFailure(AppStartFailure.platformUnavailable(.botUnavailable)) { try await redeem(using: client) }
         let afterUnavailable = try await fixture.evidence()
-        XCTAssertEqual(afterUnavailable.start_requests, Array(repeating: fixture.initiation.rawValue, count: 2))
-        XCTAssertEqual(start.requestID.uuidString.lowercased(), fixture.initiation.rawValue)
+        let first = try XCTUnwrap(afterUnavailable.start_requests.first)
+        XCTAssertNotEqual(first, fixture.initiation.rawValue)
+        XCTAssertEqual(afterUnavailable.start_requests, [first])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.journalFile.path))
         XCTAssertEqual(chats.created, 0)
 
-        start.userRetried()
-        let replacement = start.requestID.uuidString.lowercased()
+        await expectFailure(NativeDomainClientFailure.transportUnavailable) { try await redeem(using: client) }
+        let afterLoss = try await fixture.evidence()
+        let replacement = try XCTUnwrap(afterLoss.start_requests.last)
+        XCTAssertNotEqual(replacement, first)
         XCTAssertNotEqual(replacement, fixture.initiation.rawValue)
-        let room = try await redeem()
+        XCTAssertEqual(afterLoss.start_requests, [first, replacement])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.journalFile.path))
+
+        let reopenedClient = NativeDomainClient(testAuthorization: { _ in "fixture-atum-account" },
+                                                 protocolClasses: [IntakeLoopbackProtocol.self])
+        let room = try await redeem(using: reopenedClient)
         let completed = try await fixture.evidence()
-        XCTAssertEqual(completed.start_requests, [fixture.initiation.rawValue, fixture.initiation.rawValue,
-                                                  replacement, replacement])
+        XCTAssertEqual(completed.start_requests, [first, replacement, replacement, replacement])
         XCTAssertEqual(completed.completion_attempts, 4)
         XCTAssertEqual(room.rawValue, "!example:atumplatform.com")
         XCTAssertEqual(completed.errors, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.journalFile.path))
     }
 
     func testLegacyAnswersStayUnsentAfterCatalogOrAccountChangeBeforeFirstSendOr401Retry() async throws {
@@ -291,6 +305,53 @@ final class ProviderDirectIntakeTests: XCTestCase {
         XCTAssertEqual(evidence.legacy_posts, ["Bearer fixture-atum-account"])
     }
 
+    func testRoomStartJournalKeepsOnlyScopedIDsAndInvalidatesOnNewAttemptRelinkAndAccountSwitch() async throws {
+        let fixture = try IntakeHTTPFixture(terminalStart: true)
+        defer { fixture.stop() }
+        let catalog = try await fixture.client.apps()
+        let app = try XCTUnwrap(catalog.apps.first { $0.app == "moon" })
+        let session = try await fixture.client.beginProviderIntake(app: app, initiationID: fixture.initiation,
+                                                                  locale: .vietnamese, isCurrent: { true })
+        let binding = session.authority.binding
+        let appID = app.appID.rawValue
+        let account = fixture.account
+        let initial = try fixture.roomStartJournal.requestID(account: account, appID: appID, binding: binding)
+        XCTAssertNotEqual(initial.uuidString.lowercased(), binding.initiationID.rawValue)
+        XCTAssertEqual(initial, try fixture.roomStartJournal.requestID(account: account, appID: appID, binding: binding))
+        let storedData = try Data(contentsOf: fixture.journalFile)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: storedData) as? [String: Any])
+        let apps = try XCTUnwrap(record["apps"] as? [String: [String: Any]])
+        let entry = try XCTUnwrap(apps[appID])
+        let storedBinding = try XCTUnwrap(entry["binding"] as? [String: Any])
+        XCTAssertEqual(Set(record.keys), ["account", "apps"])
+        XCTAssertEqual(Set(entry.keys), ["binding", "requestID"])
+        XCTAssertEqual(Set(storedBinding.keys), ["app_version_id", "initiation_id", "link_epoch", "session_id"])
+
+        var newSession = storedBinding
+        newSession["session_id"] = "33333333-3333-4333-8333-333333333339"
+        let newBinding = try NativeAPI.decode(ProviderDirectIntake.Binding.self,
+            from: JSONSerialization.data(withJSONObject: newSession))
+        let fresh = try fixture.roomStartJournal.requestID(account: account, appID: appID, binding: newBinding)
+        XCTAssertNotEqual(initial, fresh)
+        XCTAssertEqual(fresh, try fixture.roomStartJournal.requestID(account: account, appID: appID, binding: newBinding))
+
+        let relinked = try NativeID("22222222-2222-4222-8222-222222222224")
+        try fixture.roomStartJournal.reconcile(account: account, app: app, setup: .ready(relinked))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.journalFile.path))
+        let afterRelink = try fixture.roomStartJournal.requestID(account: account, appID: appID, binding: newBinding)
+        XCTAssertNotEqual(fresh, afterRelink)
+
+        let switched = UUID()
+        try fixture.roomStartJournal.activate(account: switched)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.journalFile.path))
+        let afterSwitch = try fixture.roomStartJournal.requestID(account: switched, appID: appID, binding: newBinding)
+        XCTAssertNotEqual(afterRelink, afterSwitch)
+        let emptyCatalog = try NativeAPI.decode(AppCatalogResponse.self,
+            from: Data(#"{"profile":"atum.app-catalog/1","apps":[]}"#.utf8))
+        try fixture.roomStartJournal.reconcile(account: switched, catalog: emptyCatalog)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.journalFile.path))
+    }
+
     func testPinnedPlatformFixturesDecodeWithTheNativeReaders() throws {
         let url = IntakeHTTPFixture.directory.appendingPathComponent("provider-direct-intake-v1.json")
         let objects = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
@@ -312,6 +373,53 @@ final class ProviderDirectIntakeTests: XCTestCase {
         let setup = try NativeAPI.decode([ProviderIntakeSetupResponse].self, from: data("setup_responses"))
         XCTAssertEqual(setup.map(\.state), [.connect, .waiting, .ready(authority.binding.initiationID)])
         XCTAssertTrue(setup.allSatisfy { $0.appVersionID == authority.binding.appVersionID })
+    }
+
+    func testPendingConnectCanBeCancelledAndConfirmationOutcomesUseSetup() async throws {
+        let fixture = try IntakeHTTPFixture(confirmRecovery: true)
+        defer { fixture.stop() }
+        let client = fixture.client
+        let catalog = try await client.apps()
+        let moon = try XCTUnwrap(catalog.apps.first { $0.app == "moon" })
+        _ = try await client.acceptAppBotConsent(slug: moon.app,
+                                                value: .init(disclosureVersion: 3, locale: .vietnamese))
+        let nonce = try AppLinkNonce(bytes: Data(repeating: 8, count: 32))
+        await expectFailure(NativeDispatchBlocked()) {
+            try await client.beginAppConnection(slug: moon.app, value: .init(nonce: nonce),
+                                                dispatchGate: cancelledBeforeReply())
+        }
+
+        var progress = ProviderIntakeLinkProgress()
+        let connect = try await client.providerIntakeSetup(app: moon, isCurrent: { true })
+        XCTAssertEqual(progress.observe(connect), .connect)
+        func confirm(_ initiation: NativeID, nonce: AppLinkNonce) async throws {
+            let code = String(repeating: "C", count: 43)
+            let callback = try XCTUnwrap(URL(string: "\(nonce.redirectURL)?code=\(code)&initiation_id=\(initiation.rawValue)"))
+            let proof = try AppLinkReturnProof.parse(callback, nonce: nonce, initiationID: initiation)
+            try await client.confirmAppConnectionForIntake(slug: moon.app,
+                value: .init(proof: proof, disclosureVersion: 3), isCurrent: { true })
+        }
+        // The first browser attempt gets a definitive refusal from confirm.
+        // The server still reports connect, and Retry can use this same sheet.
+        let first = try await client.beginAppConnection(slug: moon.app, value: .init(nonce: nonce))
+        progress.beganConfirming(first.initiationID)
+        try await confirm(first.initiationID, nonce: nonce)
+        let disconnected = try await client.providerIntakeSetup(app: moon, isCurrent: { true })
+        XCTAssertEqual(progress.observe(disconnected), .retryConnect)
+        XCTAssertEqual(progress.observe(disconnected), .connect)
+
+        // The replacement confirm commits before its HTTP reply is lost.
+        let nextNonce = try AppLinkNonce(bytes: Data(repeating: 9, count: 32))
+        let next = try await client.beginAppConnection(slug: moon.app, value: .init(nonce: nextNonce))
+        progress.beganConfirming(next.initiationID)
+        try await confirm(next.initiationID, nonce: nextNonce)
+        let waiting = try await client.providerIntakeSetup(app: moon, isCurrent: { true })
+        XCTAssertEqual(progress.observe(waiting), .waiting)
+        let ready = try await client.providerIntakeSetup(app: moon, isCurrent: { true })
+        XCTAssertEqual(progress.observe(ready), .intake(next.initiationID))
+        XCTAssertEqual(progress.observe(.ready(first.initiationID)), .linkChanged)
+        let evidence = try await fixture.evidence()
+        XCTAssertEqual(evidence.errors, [])
     }
 
     private func readFixtureState(_ key: String, data: (String) throws -> Data) throws -> ProviderIntakeState {
@@ -393,13 +501,18 @@ private final class IntakeHTTPFixture {
 
     let initiation = try! NativeID("22222222-2222-4222-8222-222222222222")
     let process = Process()
+    let account = UUID()
+    let journalFile = FileManager.default.temporaryDirectory
+        .appendingPathComponent("atum-provider-intake-test-" + UUID().uuidString)
+    var roomStartJournal: ProviderIntakeRoomStartJournal { ProviderIntakeRoomStartJournal(file: journalFile) }
     let ports: Ports
     let client: NativeDomainClient
 
-    init(terminalStart: Bool = false) throws {
+    init(terminalStart: Bool = false, confirmRecovery: Bool = false) throws {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = [Self.directory.appendingPathComponent("provider-direct-intake.py").path]
         if terminalStart { process.arguments?.append("--terminal-start") }
+        if confirmRecovery { process.arguments?.append("--confirm-recovery") }
         let stdout = Pipe()
         process.standardOutput = stdout
         try process.run()
@@ -422,6 +535,7 @@ private final class IntakeHTTPFixture {
     func stop() {
         process.terminate()
         process.waitUntilExit()
+        try? FileManager.default.removeItem(at: journalFile)
     }
 
     func evidence() async throws -> Evidence {

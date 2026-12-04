@@ -11,12 +11,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 WIRE = json.loads(Path(__file__).with_name("provider-direct-intake-v1.json").read_text())
+RECOVERY = WIRE["room_pending_recovery"]
 PROFILE = WIRE["authority_request"]["profile"]
 BINDING = WIRE["authority_response"]["binding"]
 VERSION = BINDING["app_version_id"]
 INITIATION = BINDING["initiation_id"]
 PRELINKED = "22222222-2222-4222-8222-222222222223"
 RELINKED = "22222222-2222-4222-8222-222222222224"
+CONFIRM_RETRY = "22222222-2222-4222-8222-222222222225"
 ROOM = WIRE["room_response"]["room_id"]
 ACCOUNT = "fixture-atum-account"
 PROVIDER_SERVICE = "fixture-provider-server"
@@ -29,6 +31,7 @@ ATUM = "/api/matrix/v1/apps"
 PROVIDER = "/api/atum/native-intake/v1"
 LOCALE = "vi"
 TERMINAL_START = "--terminal-start" in sys.argv
+CONFIRM_RECOVERY = "--confirm-recovery" in sys.argv
 FIELDS = WIRE["moon_form"]["fields"]
 NOVEL = WIRE["alternate_form"]
 
@@ -116,7 +119,7 @@ class Wire(BaseHTTPRequestHandler):
         self.connection.shutdown(socket.SHUT_RDWR)
 
     def atum(self, body, auth):
-        global moon_consent, moon_connecting, moon_linked, moon_room_bound, moon_waiting
+        global moon_consent, moon_connecting, moon_linked, moon_room_bound, moon_waiting, moon_connect_id
         if self.path == "/fixture/evidence":
             return self.reply(200, dict(errors=errors, requests=atum_requests, provider_requests=provider_requests,
                                         moon_writes=moon_writes, completion_attempts=completion_attempts,
@@ -158,12 +161,18 @@ class Wire(BaseHTTPRequestHandler):
             assert self.command == "POST" and moon_consent and set(body) == {"redirect_uri"}
             assert body["redirect_uri"].startswith("https://api.atumplatform.com/atum/app-link/")
             moon_connecting = True
-            return self.reply(200, dict(authorize_url="https://api.atumplatform.com/link/start", initiation_id=INITIATION))
+            if CONFIRM_RECOVERY and f"POST {self.path}/confirm" in atum_requests:
+                moon_connect_id = CONFIRM_RETRY
+            return self.reply(200, dict(authorize_url="https://api.atumplatform.com/link/start", initiation_id=moon_connect_id))
         if path == "connect/confirm":
-            assert self.command == "POST" and moon_connecting and body["initiation_id"] == INITIATION
+            assert self.command == "POST" and moon_connecting and body["initiation_id"] == moon_connect_id
             assert body["confirmation"] and body["return_code"] == "C" * 43
+            if CONFIRM_RECOVERY and moon_connect_id == INITIATION:
+                return self.reply(503, {"error": "matrix_503"})
             moon_linked = True
             moon_waiting = True
+            if CONFIRM_RECOVERY:
+                return self.lose_response()
             return self.reply(200, dict(status="confirmed"))
         if path == "bot/intake/setup":
             assert self.command == "GET" and body is None and slug in GRANTS
@@ -179,19 +188,26 @@ class Wire(BaseHTTPRequestHandler):
         if path == "bot/start":
             assert self.command == "POST" and slug == "moon" and backchannel_count == 1
             request_id = body["requestId"]
-            assert request_id == str(uuid.UUID(request_id))
+            assert request_id == str(uuid.UUID(request_id)) and request_id != INITIATION
             start_requests.append(request_id)
-            if TERMINAL_START and request_id == INITIATION:
-                if len(start_requests) == 1:
-                    return self.lose_response()
-                return self.reply(200, dict(state="unavailable", reason="bot_unavailable"))
-            assert TERMINAL_START or request_id == INITIATION
             core = dict(requestId=request_id, appVersion=VERSION)
+            if TERMINAL_START:
+                if request_id == start_requests[0]:
+                    assert body == dict(RECOVERY["first_start"], requestId=request_id, appVersion=VERSION)
+                    return self.reply(200, RECOVERY["terminal_start_response"])
+                assert request_id == start_requests[1], "ambiguous Start must reuse its UUID"
+                if len(start_requests) == 2:
+                    assert body == dict(RECOVERY["new_start"], requestId=request_id, appVersion=VERSION)
+                    return self.lose_response()
+                if body == core:
+                    assert body == dict(RECOVERY["ambiguous_start_retry"], requestId=request_id, appVersion=VERSION)
+            else:
+                assert request_id == start_requests[0], "Start continuation must reuse its UUID"
             if body == core:
-                return self.reply(200, dict(state="create", botUserId=bot(slug)["user_id"]))
-            assert body == dict(core, roomId=ROOM)
+                return self.reply(200, RECOVERY["start_response"])
+            assert body == dict(RECOVERY["start_continuation"], requestId=request_id, appVersion=VERSION)
             moon_room_bound = True
-            return self.reply(200, dict(state="ready", botUserId=bot(slug)["user_id"], roomId=ROOM))
+            return self.reply(200, RECOVERY["start_ready_response"])
         if path == "connection":
             assert self.command == "GET" and body is None
             return self.reply(200, dict(connection=dict(state="linked", connectionRequired=False,
@@ -252,7 +268,7 @@ class Wire(BaseHTTPRequestHandler):
     def complete(self, body, slug):
         global completion_attempts
         assert self.command == "POST" and slug == "moon"
-        assert body == dict(profile=PROFILE, binding=BINDING, receipt=RECEIPT)
+        assert body == RECOVERY["redeem_after_start"]
         if backchannel_count != 1:
             return self.reply(403, {"error": "intake_authority_invalid"})
         completion_attempts += 1
@@ -309,6 +325,8 @@ class Wire(BaseHTTPRequestHandler):
 
 
 def current_initiation(slug):
+    if slug == "moon":
+        return moon_connect_id
     if slug != "prelinked":
         return INITIATION
     reads = atum_requests.count(f"GET {ATUM}/prelinked/bot/intake/setup")
@@ -319,6 +337,7 @@ errors, atum_requests, provider_requests, legacy_posts, start_requests = [], [],
 moon_writes, completion_attempts, backchannel_count = 0, 0, int(TERMINAL_START)
 moon_consent, moon_connecting, moon_linked = TERMINAL_START, False, TERMINAL_START
 moon_waiting, moon_room_bound = False, False
+moon_connect_id = INITIATION
 atum = ThreadingHTTPServer(("127.0.0.1", 0), Wire)
 provider = ThreadingHTTPServer(("127.0.0.1", 0), Wire)
 provider_origin = f"https://provider.example.invalid:{provider.server_port}"

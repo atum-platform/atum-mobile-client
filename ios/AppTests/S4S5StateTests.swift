@@ -72,15 +72,18 @@ final class S4S5StateTests: XCTestCase {
         let item = ChatItem(id: "notice", kind: .notice, sender: sender,
                             body: "Fixture needs intake", appBotMeta: envelope)
         let roomID = "!intake:atum.test"
-        func action(registered: Bool, item: ChatItem, room: String = "!intake:atum.test",
-                    fulfilled: Set<AppBotSetupNotice> = []) -> AppBotMessage.Action? {
-            let app = AppBotPresentation(
+        func app(registered: Bool) -> AppBotPresentation {
+            AppBotPresentation(
                 appID: appID, slug: "fixture", botUserID: sender, name: "Fixture", subtitle: nil,
                 avatarURL: URL(string: "https://example.test/fixture.png")!,
                 avatarSHA256: String(repeating: "0", count: 64), accentHex: nil,
                 verification: nil, purchaseRouteID: "purchase", transportMode: .botAPI,
                 hasProviderDirectIntake: registered, setupComplete: true
             )
+        }
+        func action(registered: Bool, item: ChatItem, room: String = "!intake:atum.test",
+                    fulfilled: Set<AppBotSetupNotice> = []) -> AppBotMessage.Action? {
+            let app = app(registered: registered)
             let catalog = AppBotCatalogPresentation(appsByBotUserID: [sender: app], roomIDBySlug: [:],
                                                     fulfilledSetupNotices: fulfilled)
             return AppBotNoticeProjection.displays(.init(rows: [ChatRow(item: item)], catalog: catalog,
@@ -96,13 +99,23 @@ final class S4S5StateTests: XCTestCase {
             of: #""kind":"open_setup""#, with: #""kind":"open_setup","url":"https://example.invalid/form""#
         )
         XCTAssertNil(action(registered: true, item: arbitraryDestination))
-        let finished: Set<AppBotSetupNotice> = [.init(appID: appID, roomID: roomID, rowID: item.id)]
+        let finished = AppBotNoticeProjection.knownSetupNotices(
+            rows: [ChatRow(item: item), ChatRow(item: impostor)], app: app(registered: true),
+            roomID: roomID, roomIsEncrypted: false
+        )
+        XCTAssertEqual(finished, [.init(appID: appID, roomID: roomID, rowID: item.id)])
         XCTAssertNil(action(registered: true, item: item, fulfilled: finished))
         XCTAssertEqual(action(registered: true, item: item, room: "!other:atum.test", fulfilled: finished),
                        .openSetup(app: "fixture"))
         var newNotice = item
         newNotice.id = "another-notice"
         XCTAssertEqual(action(registered: true, item: newNotice, fulfilled: finished), .openSetup(app: "fixture"))
+    }
+
+    func testDirectSetupCanBeDismissedWhileOpeningConnectAndWaitingForConfirmation() {
+        XCTAssertTrue(AppOnboardingPresentation.Phase.providerAuthenticating.canDismiss)
+        XCTAssertTrue(AppOnboardingPresentation.Phase.providerConnecting.canDismiss)
+        XCTAssertFalse(AppOnboardingPresentation.Phase.authenticating.canDismiss)
     }
 
     @MainActor
