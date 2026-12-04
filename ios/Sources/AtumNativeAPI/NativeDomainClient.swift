@@ -1298,9 +1298,10 @@ public struct AgentsRead: Sendable {
     }
 
     public func deleteAgentRoutine(assistantID: NativeID,
-                                   value: AgentRoutineAction) async throws {
+                                   value: AgentRoutineAction,
+                                   isCurrent: NativeDispatchGate = { true }) async throws {
         guard value.operation == .delete else { throw NativeDomainClientFailure.invalidRequest }
-        let result = try await agentRoutineMutation(assistantID: assistantID, value: value)
+        let result = try await agentRoutineMutation(assistantID: assistantID, value: value, isCurrent: isCurrent)
         guard case let .deleted(id, revision) = result,
               id == value.routineId, revision == value.expectedRevision else {
             throw NativeDomainClientFailure.invalidResponse

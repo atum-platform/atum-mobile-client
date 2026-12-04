@@ -3587,8 +3587,8 @@ final class LiveAppModel {
     private func deleteAssistantRoutine(roomID: String, value: AgentRoutineAction)
         async -> AssistantRoutineMutationResult {
         guard value.operation == .delete else { return .failed }
-        return await mutateAssistantRoutine(roomID: roomID, requiresAIConsent: false) { client, assistantID, _ in
-            try await client.deleteAgentRoutine(assistantID: assistantID, value: value)
+        return await mutateAssistantRoutine(roomID: roomID, requiresAIConsent: false) { client, assistantID, isCurrent in
+            try await client.deleteAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent)
             return .delete(value.routineId)
         }
     }
