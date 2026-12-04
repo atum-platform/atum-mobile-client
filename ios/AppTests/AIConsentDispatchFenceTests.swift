@@ -117,7 +117,7 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         await store.attach(source: source)
         defer { store.close() }
         let answer = FenceAnswer(.hold)
-        store.aiConsentDispatch = { _ in answer.value }
+        store.aiConsentDispatch = { _ in answer.value ?? .restore }
         store.draft = "hello"
         store.send()
         await eventually { store.snapshot.rows.contains { $0.id.hasPrefix(ConversationCore.heldRowPrefix) } }
@@ -140,7 +140,7 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         await store.attach(source: source)
         defer { store.close() }
         let answer = FenceAnswer(.hold)
-        store.aiConsentDispatch = { _ in answer.value }
+        store.aiConsentDispatch = { _ in answer.value ?? .restore }
         store.draft = "one"
         store.send()
         await eventually { store.snapshot.rows.contains { $0.id.hasPrefix(ConversationCore.heldRowPrefix) } }

@@ -83,7 +83,9 @@ private final class AssistantHomePendingMove {
     private var nextReadSequence: UInt64 = 0
     private var latestAppliedReadSequence: UInt64 = 0
     @ObservationIgnored private var reconcileTask: Task<Void, Never>?
+    @ObservationIgnored private var reconcileTaskID: UUID?
     @ObservationIgnored private var verifyActiveTask: Task<Void, Never>?
+    @ObservationIgnored private var verifyActiveTaskID: UUID?
 
     var hasUnresolvedMove: Bool { unknownMoveID != nil }
 
@@ -124,7 +126,18 @@ private final class AssistantHomePendingMove {
     }
 
     func recordProgress(_ next: AgentHomeMoveProgress) {
-        stopBackgroundChecks()
+        recordProgress(next, keepingReconcileTask: nil, keepingVerifyTask: nil)
+    }
+
+    private func recordProgress(_ next: AgentHomeMoveProgress,
+                                keepingReconcileTask: UUID?,
+                                keepingVerifyTask: UUID?) {
+        stopBackgroundChecks(keepingReconcileTask: keepingReconcileTask,
+                             keepingVerifyTask: keepingVerifyTask)
+        if keepingReconcileTask != nil {
+            reconciling = false
+            reconcileRequested = false
+        }
         activeSubmissionToken = nil
         submissionInFlight = false
         unknownMoveID = nil
@@ -197,18 +210,21 @@ private final class AssistantHomePendingMove {
         guard !submissionInFlight, unknownMoveID == nil,
               let activeID = confirmedActiveMoveID,
               verifyActiveTask == nil else { return }
+        let taskID = UUID()
+        verifyActiveTaskID = taskID
         verifyActiveTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if !Task.isCancelled {
+                if self.verifyActiveTaskID == taskID {
                     self.verifyActiveTask = nil
+                    self.verifyActiveTaskID = nil
                 }
             }
             switch await actions.progress(activeID) {
             case let .success(next):
                 guard !Task.isCancelled, !self.submissionInFlight,
                       self.confirmedActiveMoveID == activeID else { return }
-                self.recordProgress(next)
+                self.recordProgress(next, keepingReconcileTask: nil, keepingVerifyTask: taskID)
                 if next.isTerminal, next.state == .ready {
                     await onTerminalReady()
                 }
@@ -224,12 +240,23 @@ private final class AssistantHomePendingMove {
     }
 
     func stopBackgroundChecks() {
-        reconcileTask?.cancel()
-        reconcileTask = nil
-        verifyActiveTask?.cancel()
-        verifyActiveTask = nil
-        reconciling = false
-        reconcileRequested = false
+        stopBackgroundChecks(keepingReconcileTask: nil, keepingVerifyTask: nil)
+    }
+
+    private func stopBackgroundChecks(keepingReconcileTask: UUID?,
+                                      keepingVerifyTask: UUID?) {
+        if keepingReconcileTask == nil || reconcileTaskID != keepingReconcileTask {
+            reconcileTask?.cancel()
+            reconcileTask = nil
+            reconcileTaskID = nil
+            reconciling = false
+            reconcileRequested = false
+        }
+        if keepingVerifyTask == nil || verifyActiveTaskID != keepingVerifyTask {
+            verifyActiveTask?.cancel()
+            verifyActiveTask = nil
+            verifyActiveTaskID = nil
+        }
     }
 
     func reconcile(actions: AssistantHomeActions,
@@ -240,22 +267,28 @@ private final class AssistantHomePendingMove {
             reconcileRequested = true
             return
         }
+        reconciling = true
+        let taskID = UUID()
+        reconcileTaskID = taskID
         reconcileTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.runReconcileLoop(moveID: id, actions: actions,
+            await self.runReconcileLoop(taskID: taskID, moveID: id, actions: actions,
                                       onProgress: onProgress, onRead: onRead)
         }
     }
 
-    private func runReconcileLoop(moveID id: NativeID,
+    private func runReconcileLoop(taskID: UUID,
+                                  moveID id: NativeID,
                                   actions: AssistantHomeActions,
                                   onProgress: @escaping @MainActor (AgentHomeMoveProgress) async -> Void,
                                   onRead: @escaping @MainActor (AssistantHomeValue) -> Void) async {
-        reconciling = true
+        guard !Task.isCancelled, reconcileTaskID == taskID else { return }
         defer {
-            reconciling = false
-            if !Task.isCancelled {
+            if reconcileTaskID == taskID {
+                reconciling = false
+                reconcileRequested = false
                 reconcileTask = nil
+                reconcileTaskID = nil
             }
         }
         while !Task.isCancelled, !submissionInFlight, unknownMoveID == id {
@@ -264,7 +297,7 @@ private final class AssistantHomePendingMove {
             switch await actions.progress(id) {
             case let .success(next):
                 guard !Task.isCancelled, !submissionInFlight, unknownMoveID == id else { return }
-                recordProgress(next)
+                recordProgress(next, keepingReconcileTask: taskID, keepingVerifyTask: nil)
                 await onProgress(next)
                 return
             case let .failure(error):
@@ -280,18 +313,17 @@ private final class AssistantHomePendingMove {
                 switch await actions.read() {
                 case let .value(latest):
                     guard !Task.isCancelled, !submissionInFlight, unknownMoveID == id else { return }
-                    let applied = applyRead(latest.snapshot, sequence: readSeq)
-                    if let active = latest.snapshot.placement.activeMove {
-                        if applied { onRead(latest) }
-                        confirmActiveMove(active.moveID, homeEpoch: latest.snapshot.placement.homeEpoch)
+                    guard applyRead(latest.snapshot, sequence: readSeq) else { break }
+                    onRead(latest)
+                    if latest.snapshot.placement.activeMove != nil {
                         return
                     } else if progressConfirmedMissing
                         || (expectedEpoch != nil && latest.snapshot.placement.homeEpoch != expectedEpoch) {
-                        if applied { onRead(latest) }
-                        resolved(keepMoveID: nil)
+                        if unknownMoveID != nil {
+                            resolved(keepMoveID: nil)
+                        }
                         return
                     }
-                    if applied { onRead(latest) }
                 case .unavailable, .failed:
                     break
                 }
