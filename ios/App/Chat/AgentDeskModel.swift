@@ -103,7 +103,9 @@ final class AgentDeskModel {
     }
 
     /// The desk left the screen: nothing it started is sent any more, not even
-    /// a control's delayed retry (desktop skips the retry after unmount).
+    /// a control's delayed retry (desktop skips the retry after unmount). Any
+    /// pending optimistic control is rolled back so dismissal never leaves an
+    /// unconfirmed toggle change in place.
     func disappear() {
         started = false
         scheduleTask?.cancel()
@@ -111,14 +113,17 @@ final class AgentDeskModel {
         ownTask = nil
         ownTarget = ownPath
         waitingForControlRetry = false
-        pendingControlRollback = nil
         if let controlTask {
+            if let rollback = pendingControlRollback {
+                undo(rollback.control, rollback.before)
+            }
             controlToken &+= 1
             controlTask.cancel()
             self.controlTask = nil
             controlPending = false
             scheduleState = .unconfirmed
         }
+        pendingControlRollback = nil
     }
 
     // MARK: Files

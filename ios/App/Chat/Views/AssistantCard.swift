@@ -156,15 +156,24 @@ struct AssistantCard: View {
 
     @MainActor
     private final class ConsentBox {
-        var allowed = true
+        private(set) var allowed = true
+        private(set) var generation: UInt64 = 0
         private var onRevoke: [() -> Void] = []
+        private var activeCancels: [UUID: () -> Void] = [:]
 
         func setAllowed(_ allowed: Bool) {
+            let changed = self.allowed != allowed
             self.allowed = allowed
+            if changed || !allowed {
+                generation &+= 1
+            }
             if !allowed {
                 let hooks = onRevoke
                 onRevoke.removeAll()
                 for hook in hooks { hook() }
+                let cancels = Array(activeCancels.values)
+                activeCancels.removeAll()
+                for cancel in cancels { cancel() }
             }
         }
 
@@ -174,6 +183,18 @@ struct AssistantCard: View {
                 return
             }
             onRevoke.append { [weak selection] in selection?.retire() }
+        }
+
+        func registerCancel(_ id: UUID, _ cancel: @escaping () -> Void) {
+            if !allowed {
+                cancel()
+                return
+            }
+            activeCancels[id] = cancel
+        }
+
+        func unregisterCancel(_ id: UUID) {
+            activeCancels.removeValue(forKey: id)
         }
     }
 
@@ -1017,14 +1038,28 @@ struct AssistantCard: View {
 
     private func gatedModels(_ base: AssistantModelActions) -> AssistantModelActions {
         let box = consentBox
+        let baseSave = base.save
         return AssistantModelActions(
             matrixAccountID: base.matrixAccountID,
             read: base.read,
             save: { snapshot, model, effort, requestID, workFence, gate in
                 guard box.allowed else { return .failed }
-                return await base.save(snapshot, model, effort, requestID, workFence) {
-                    gate() && box.allowed
+                let saveGeneration = box.generation
+                let id = UUID()
+                let work = Task { @MainActor in
+                    await baseSave(snapshot, model, effort, requestID, workFence) {
+                        gate() && box.allowed && box.generation == saveGeneration
+                    }
                 }
+                box.registerCancel(id) { work.cancel() }
+                defer { box.unregisterCancel(id) }
+                let result = await withTaskCancellationHandler {
+                    await work.value
+                } onCancel: {
+                    work.cancel()
+                }
+                guard box.allowed && box.generation == saveGeneration else { return .failed }
+                return result
             },
             faceKey: base.faceKey,
             isCurrent: { base.isCurrent() && box.allowed }
@@ -1039,31 +1074,49 @@ struct AssistantCard: View {
                     read: training.read,
                     confirm: { connectionID, isSelectionCurrent in
                         guard box.allowed else { return .unavailable }
-                        return await training.confirm(connectionID) {
-                            isSelectionCurrent() && box.allowed
+                        let saveGeneration = box.generation
+                        let result = await training.confirm(connectionID) {
+                            isSelectionCurrent() && box.allowed && box.generation == saveGeneration
                         }
+                        guard box.allowed && box.generation == saveGeneration else { return .unavailable }
+                        return result
                     }
                 )
             }
+            let subsSave = subs.save
             return AssistantSubscriptionActions(
                 read: subs.read,
                 save: { snapshot, source, model, effort, requestID, consent, gate in
                     guard box.allowed else { return .cancelled }
-                    return await subs.save(snapshot, source, model, effort, requestID, consent) {
-                        gate() && box.allowed
+                    let saveGeneration = box.generation
+                    let id = UUID()
+                    let work = Task { @MainActor in
+                        await subsSave(snapshot, source, model, effort, requestID, consent) {
+                            gate() && box.allowed && box.generation == saveGeneration
+                        }
                     }
+                    box.registerCancel(id) { work.cancel() }
+                    defer { box.unregisterCancel(id) }
+                    let result = await withTaskCancellationHandler {
+                        await work.value
+                    } onCancel: {
+                        work.cancel()
+                    }
+                    guard box.allowed && box.generation == saveGeneration else { return .cancelled }
+                    return result
                 },
                 training: wrappedTraining,
                 makeConnectionsPoll: subs.makeConnectionsPoll
             )
         }
         let wrappedMakeWorkSelection: (@MainActor () -> PhoneModelPickerWorkSelection?)? = base.makeWorkSelection.map { make in
-            {
+            { @MainActor () -> PhoneModelPickerWorkSelection? in
                 guard box.allowed, let selection = make() else { return nil }
                 box.registerWorkSelection(selection)
                 return selection
             }
         }
+        let destSave = base.save
         return AssistantModelDestinationActions(
             matrixAccountID: base.matrixAccountID,
             isCurrent: { base.isCurrent() && box.allowed },
@@ -1071,7 +1124,20 @@ struct AssistantCard: View {
             readOffer: base.readOffer,
             save: { snapshot, destination, model, effort, requestID in
                 guard box.allowed else { return .cancelled }
-                return await base.save(snapshot, destination, model, effort, requestID)
+                let saveGeneration = box.generation
+                let id = UUID()
+                let work = Task { @MainActor in
+                    await destSave(snapshot, destination, model, effort, requestID)
+                }
+                box.registerCancel(id) { work.cancel() }
+                defer { box.unregisterCancel(id) }
+                let result = await withTaskCancellationHandler {
+                    await work.value
+                } onCancel: {
+                    work.cancel()
+                }
+                guard box.allowed && box.generation == saveGeneration else { return .cancelled }
+                return result
             },
             subscriptions: wrappedSubscriptions,
             makeWorkSelection: wrappedMakeWorkSelection,
