@@ -26,7 +26,9 @@ Pre-PR lane builds and focused tests run on hosted runners too: see
   appearance/content-size runner,
   plus three tests whose scenario windows hosted runners miss (second hosted run,
   2026-11-11): `HomeShellUITests/testInvitationShowsJoinProgressThenPushes`
-  (the 0.8 s "joining" window passes before the poll sees it),
+  (the 0.8 s "joining" window passes before the poll sees it; replaced in
+  Messaging slice 2 by `testInvitationOpensPreviewThenAcceptJoinsAndPushes`,
+  which has no sub-second window and runs hosted),
   `HomeShellUITests/testPlusOpensStartChatWithRealRowsAndAvailableCreationActions`
   (3 s push window) and
   `ChatKindsUITests/testLinksGoThroughLinkPolicyAndNothingIsReadWhileCovered`

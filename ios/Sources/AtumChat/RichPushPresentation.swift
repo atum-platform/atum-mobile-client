@@ -28,6 +28,15 @@ public enum RichPushPresentation {
             self.audio = audio; self.file = file; self.sticker = sticker; self.invite = invite
         }
     }
+    /// How loudly an alert arrives. A cold invitation is someone asking, not
+    /// a chat the person already chose: it lands quietly in Notification
+    /// Center (`UNNotificationInterruptionLevel.passive`, no sound), while
+    /// messages in accepted chats keep the normal sound and banner.
+    public enum Interruption: Equatable, Sendable {
+        case active
+        case passive
+    }
+
     public struct Content: Equatable, Sendable {
         public let title, subtitle, body: String
         /// The validated sender name (or the exported "unnamed" word) and,
@@ -35,24 +44,48 @@ public enum RichPushPresentation {
         /// person and group names. Never push-supplied.
         public var senderName: String = ""
         public var roomName: String? = nil
+        public var interruption: Interruption = .active
 
         public init(title: String, subtitle: String, body: String, senderName: String = "",
-                    roomName: String? = nil) {
+                    roomName: String? = nil, interruption: Interruption = .active) {
             self.title = title; self.subtitle = subtitle; self.body = body
             self.senderName = senderName; self.roomName = roomName
+            self.interruption = interruption
         }
     }
     public enum Result: Equatable, Sendable {
-        case generic, suppress, content(Content)
+        case generic, passiveGeneric, suppress, content(Content)
     }
 
-    public static func map(_ item: RichPushItem, ownUserID: String, copy: Copy) -> Result {
+    /// Maximum byte length accepted for `m.ignored_user_list` account data in
+    /// the memory-constrained notification extension (256 KiB).
+    public static let maxIgnoredUserListBytes = 256 * 1_024
+
+    /// The interruption for an event kind: only an invitation is passive.
+    public static func interruption(for kind: RichPushItem.Kind) -> Interruption {
+        if case .invite = kind { return .passive }
+        return .active
+    }
+
+    /// `ignoredUserIDs` is the account's `m.ignored_user_list` as the local
+    /// store holds it. A blocked person's invitation (or any event from them
+    /// that still reached the extension) is dropped like a filtered event.
+    /// When `allowsRichContent` is false (e.g. Team Space authority denial),
+    /// an invitation stays `.passiveGeneric` (`.passive`, no sound) rather
+    /// than falling back to a loud generic alert.
+    public static func map(_ item: RichPushItem, ownUserID: String, copy: Copy,
+                           ignoredUserIDs: Set<String> = [],
+                           allowsRichContent: Bool = true) -> Result {
         guard item.senderID != ownUserID else { return .suppress }
+        guard !ignoredUserIDs.contains(item.senderID) else { return .suppress }
+        let interruption = interruption(for: item.kind)
+        let genericFallback: Result = interruption == .passive ? .passiveGeneric : .generic
+        guard allowsRichContent else { return genericFallback }
         switch item.kind {
         case .undecryptable, .unsupported: return .generic
         default: break
         }
-        guard let sender = displayName(item.senderName, userID: item.senderID) ?? copy.unnamed else { return .generic }
+        guard let sender = displayName(item.senderName, userID: item.senderID) ?? copy.unnamed else { return genericFallback }
         let body: String
         switch item.kind {
         case let .text(text), let .notice(text): body = text
@@ -71,13 +104,37 @@ public enum RichPushPresentation {
             body = copy.generic
         case .undecryptable, .unsupported: return .generic
         }
-        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .generic }
+        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return genericFallback }
         if item.isDirect {
-            return .content(Content(title: sender, subtitle: "", body: body, senderName: sender))
+            return .content(Content(title: sender, subtitle: "", body: body, senderName: sender,
+                                    interruption: interruption))
         }
-        guard let room = displayName(item.roomName, userID: item.senderID) else { return .generic }
+        guard let room = displayName(item.roomName, userID: item.senderID) else {
+            // An unnamed or sanitized-name group invite still delivers quietly
+            // using the safe sender layout, never falling back to a loud push.
+            if case .invite = item.kind {
+                return .content(Content(title: sender, subtitle: "", body: body, senderName: sender,
+                                        interruption: .passive))
+            }
+            return .generic
+        }
         // Element X's group layout: room title, sender subtitle, message body.
-        return .content(Content(title: room, subtitle: sender, body: body, senderName: sender, roomName: room))
+        return .content(Content(title: room, subtitle: sender, body: body, senderName: sender, roomName: room,
+                                interruption: interruption))
+    }
+
+    /// The user IDs in `m.ignored_user_list` account data. Accepts the event
+    /// content (`{"ignored_users": {…}}`, what the SDK's `accountData` read
+    /// returns) or a whole event (`{"type": …, "content": {…}}`). Anything
+    /// unreadable or oversized is an empty list: the server already withholds
+    /// ignored users' invitations, so this is a second, local line only.
+    public static func ignoredUserIDs(accountDataJSON json: String?) -> Set<String> {
+        guard let json, json.utf8.count <= maxIgnoredUserListBytes,
+              let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let content = (object["content"] as? [String: Any]) ?? object
+        guard let users = content["ignored_users"] as? [String: Any] else { return [] }
+        return Set(users.keys.filter { $0.hasPrefix("@") && $0.contains(":") })
     }
 
     private static func displayName(_ raw: String?, userID: String) -> String? {
