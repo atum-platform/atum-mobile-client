@@ -33,12 +33,107 @@ public enum InviterAttribution: Equatable, Sendable {
     }
 
     private static func parseMatrixID(_ raw: String?) -> (localpart: String, server: String)? {
-        guard let raw, raw.hasPrefix("@"), !raw.contains(where: \.isWhitespace),
+        guard let raw, raw.hasPrefix("@"),
               let colon = raw.firstIndex(of: ":") else { return nil }
         let localpart = raw[raw.index(after: raw.startIndex)..<colon]
         let server = raw[raw.index(after: colon)...]
-        guard !localpart.isEmpty, !server.isEmpty else { return nil }
+        guard isValidLocalpart(localpart), isValidServerName(server) else { return nil }
         return (String(localpart), String(server))
+    }
+
+    private static func isValidLocalpart(_ localpart: Substring) -> Bool {
+        !localpart.isEmpty && localpart.unicodeScalars.allSatisfy { s in
+            s.isASCII && (
+                (0x30...0x39).contains(s.value) // 0-9
+                || (0x41...0x5A).contains(s.value) // A-Z
+                || (0x61...0x7A).contains(s.value) // a-z
+                || s.value == 0x2E || s.value == 0x5F || s.value == 0x3D // . _ =
+                || s.value == 0x2D || s.value == 0x2F || s.value == 0x2B // - / +
+            )
+        }
+    }
+
+    /// Matrix server-name grammar: DNS hostname, IPv4, or bracketed IPv6
+    /// literal, with an optional `:1..65535` port.
+    private static func isValidServerName(_ server: Substring) -> Bool {
+        guard !server.isEmpty else { return false }
+        let host: Substring
+        let port: Substring?
+        if server.hasPrefix("[") {
+            guard let close = server.firstIndex(of: "]") else { return false }
+            host = server[server.index(after: server.startIndex)..<close]
+            let rest = server[server.index(after: close)...]
+            if rest.isEmpty {
+                port = nil
+            } else if rest.hasPrefix(":") {
+                port = rest.dropFirst()
+            } else {
+                return false
+            }
+            guard isValidIPv6(host) else { return false }
+        } else {
+            let parts = server.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            switch parts.count {
+            case 1:
+                host = parts[0]
+                port = nil
+            case 2:
+                host = parts[0]
+                port = parts[1]
+            default:
+                return false
+            }
+            guard isValidIPv4OrHostname(host) else { return false }
+        }
+        if let port {
+            guard !port.isEmpty, !port.hasPrefix("0"),
+                  port.unicodeScalars.allSatisfy({ $0.isASCII && (0x30...0x39).contains($0.value) }),
+                  let number = Int(port), (1...65535).contains(number) else { return false }
+        }
+        return true
+    }
+
+    private static func isValidIPv6(_ host: Substring) -> Bool {
+        guard !host.isEmpty,
+              host.unicodeScalars.allSatisfy({
+                  $0.isASCII && (
+                      (0x30...0x39).contains($0.value)
+                      || (0x41...0x46).contains($0.value)
+                      || (0x61...0x66).contains($0.value)
+                      || $0.value == 0x3A || $0.value == 0x2E
+                  )
+              }) else { return false }
+        var addr = in6_addr()
+        return String(host).withCString { inet_pton(AF_INET6, $0, &addr) == 1 }
+    }
+
+    private static func isValidIPv4OrHostname(_ host: Substring) -> Bool {
+        guard !host.isEmpty, host.count <= 253 else { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy({ !$0.isEmpty && $0.count <= 63 }) else { return false }
+        let allDigits: (Substring) -> Bool = {
+            $0.unicodeScalars.allSatisfy { $0.isASCII && (0x30...0x39).contains($0.value) }
+        }
+        if labels.allSatisfy(allDigits) {
+            return labels.count == 4 && labels.allSatisfy {
+                ($0.count == 1 || !$0.hasPrefix("0")) && UInt8($0) != nil
+            }
+        }
+        guard !(labels.count > 1 && allDigits(labels[labels.index(before: labels.endIndex)])) else {
+            return false
+        }
+        return labels.allSatisfy { label in
+            guard let first = label.unicodeScalars.first, let last = label.unicodeScalars.last,
+                  first.value != 0x2D, last.value != 0x2D else { return false }
+            return label.unicodeScalars.allSatisfy { s in
+                s.isASCII && (
+                    (0x30...0x39).contains(s.value)
+                    || (0x41...0x5A).contains(s.value)
+                    || (0x61...0x7A).contains(s.value)
+                    || s.value == 0x2D
+                )
+            }
+        }
     }
 }
 

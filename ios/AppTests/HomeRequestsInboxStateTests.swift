@@ -2,6 +2,7 @@
 import XCTest
 import AtumNativeAPI
 import AtumChat
+import MatrixRustSDK
 
 /// Messaging slice 2: the Requests inbox, safe invite preview, accept-before-
 /// dismiss routing, and protected-account / partial-failure decline guards.
@@ -43,17 +44,28 @@ final class HomeRequestsInboxStateTests: XCTestCase {
     }
 
     /// Single-shot async gate that cannot hang a test if resolved before the
-    /// waiter arrives or if a timeout aborts the test early.
+    /// waiter arrives, if a second concurrent waiter enters, or if a timeout
+    /// aborts the test early.
     @MainActor
     private final class Gate<Value: Sendable> {
+        private let fallback: Value
         private var continuation: CheckedContinuation<Value, Never>?
-        private var pendingResult: Value?
+        private var resolvedValue: Value?
         private(set) var isWaiting = false
+        private(set) var duplicateWaitCount = 0
 
-        func wait() async -> Value {
-            if let value = pendingResult {
-                pendingResult = nil
-                return value
+        init(fallback: Value) {
+            self.fallback = fallback
+        }
+
+        func wait(file: StaticString = #filePath, line: UInt = #line) async -> Value {
+            if let resolvedValue {
+                return resolvedValue
+            }
+            if continuation != nil {
+                duplicateWaitCount += 1
+                XCTFail("unexpected concurrent waiter on single-shot Gate", file: file, line: line)
+                return fallback
             }
             isWaiting = true
             return await withCheckedContinuation { continuation in
@@ -62,14 +74,19 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         }
 
         func release(_ value: Value) {
+            guard resolvedValue == nil else { return }
+            resolvedValue = value
             if let continuation {
                 self.continuation = nil
                 isWaiting = false
                 continuation.resume(returning: value)
-            } else {
-                pendingResult = value
             }
         }
+    }
+
+    @MainActor
+    private final class CompletionFlag {
+        var isCompleted = false
     }
 
     @discardableResult
@@ -79,6 +96,24 @@ final class HomeRequestsInboxStateTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(5))
         }
         return condition()
+    }
+
+    @discardableResult
+    private func waitForCompletion(
+        of task: Task<Void, Never>,
+        timeout: Duration = .seconds(1)
+    ) async -> Bool {
+        let flag = CompletionFlag()
+        let observer = Task { @MainActor in
+            await task.value
+            flag.isCompleted = true
+        }
+        let completed = await waitUntil(timeout: timeout) { flag.isCompleted }
+        if !completed {
+            task.cancel()
+            observer.cancel()
+        }
+        return completed
     }
 
     // MARK: Invite preview lifecycle
@@ -98,7 +133,7 @@ final class HomeRequestsInboxStateTests: XCTestCase {
     func testAcceptRunsOnceWhileInFlightAndDismissesOnSuccess() async {
         let calls = Calls()
         var dismissed = 0
-        let joinGate = Gate<Bool>()
+        let joinGate = Gate<Bool>(fallback: false)
         var previewActions = actions(calls)
         previewActions.accept = { roomID in
             calls.accepts.append(roomID)
@@ -113,24 +148,26 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         let reached = await waitUntil { model.phase == .acting(.accept) && joinGate.isWaiting }
         guard reached else {
             joinGate.release(false)
-            await first.value
+            _ = await waitForCompletion(of: first)
             return XCTFail("timed out waiting for in-flight accept")
         }
         XCTAssertTrue(model.isActing)
         await model.accept()
         await model.decline()
         XCTAssertEqual(calls.accepts, ["!r"], "second tap while acting must be ignored")
+        XCTAssertEqual(joinGate.duplicateWaitCount, 0)
         XCTAssertTrue(calls.declines.isEmpty)
 
         joinGate.release(true)
-        await first.value
+        let completed = await waitForCompletion(of: first)
+        XCTAssertTrue(completed, "timed out waiting for accept task completion")
         XCTAssertEqual(model.phase, .finished)
         XCTAssertEqual(dismissed, 1)
     }
 
     func testLateDeclineCompletionForPreviewADoesNotDismissPreviewB() async {
         let calls = Calls()
-        let declineGate = Gate<Bool>()
+        let declineGate = Gate<Bool>(fallback: false)
         var actionsA = actions(calls)
         actionsA.decline = { roomID in
             calls.declines.append(roomID)
@@ -140,8 +177,8 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         var presented: HomeInvitePreviewModel?
         let previewA = HomeInvitePreviewModel(row: row("!a", name: "Alice"), actions: actionsA)
         previewA.onDismiss = { [weak previewA] in
-            guard let previewA else { return }
-            HomeScreen.dismissInvitePreview(previewA, from: &presented)
+            guard let previewA, HomeScreen.shouldDismissInvitePreview(previewA, current: presented) else { return }
+            presented = nil
         }
         presented = previewA
         await previewA.loadIfNeeded()
@@ -151,7 +188,7 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         let reached = await waitUntil { previewA.phase == .acting(.decline) && declineGate.isWaiting }
         guard reached else {
             declineGate.release(false)
-            await declineA.value
+            _ = await waitForCompletion(of: declineA)
             return XCTFail("timed out waiting for in-flight decline")
         }
 
@@ -159,25 +196,25 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         presented = nil
         let previewB = HomeInvitePreviewModel(row: row("!b", name: "Bao"), actions: actions(calls))
         previewB.onDismiss = { [weak previewB] in
-            guard let previewB else { return }
-            HomeScreen.dismissInvitePreview(previewB, from: &presented)
+            guard let previewB, HomeScreen.shouldDismissInvitePreview(previewB, current: presented) else { return }
+            presented = nil
         }
         presented = previewB
 
         declineGate.release(true)
-        await declineA.value
+        let completed = await waitForCompletion(of: declineA)
+        XCTAssertTrue(completed, "timed out waiting for decline task completion")
         XCTAssertEqual(previewA.phase, .finished)
         XCTAssertTrue(presented === previewB, "late Decline completion for preview A must not dismiss preview B")
 
         // Even a freshly reopened preview for the same room ID (!a) has a distinct preview instance ID.
         let reopenedA = HomeInvitePreviewModel(row: row("!a", name: "Alice"), actions: actions(calls))
         presented = reopenedA
-        HomeScreen.dismissInvitePreview(previewA, from: &presented)
-        XCTAssertTrue(presented === reopenedA, "stale preview instance must not dismiss a reopened preview for the same room")
+        XCTAssertFalse(HomeScreen.shouldDismissInvitePreview(previewA, current: presented),
+                       "stale preview instance must not dismiss a reopened preview for the same room")
 
         // The currently presented preview still dismisses cleanly.
-        HomeScreen.dismissInvitePreview(reopenedA, from: &presented)
-        XCTAssertNil(presented)
+        XCTAssertTrue(HomeScreen.shouldDismissInvitePreview(reopenedA, current: presented))
     }
 
     func testDeclineAndBlockPassesInviterAndUpdatesBlockedEvenOnPartialFailure() async {
@@ -358,6 +395,113 @@ final class HomeRequestsInboxStateTests: XCTestCase {
         XCTAssertFalse(mismatchResult)
         XCTAssertFalse(ignoredCalled)
         XCTAssertFalse(declinedCalled)
+    }
+
+    func testFreshDeclineAndBlockFailsClosedWhenSDKInviterIsNilEvenWithStalePublishedRow() async {
+        let model = LiveAppModel()
+        let publishedInvite = LiveMatrixInvite(
+            roomID: "!stale-inviter",
+            inviterID: "@old-inviter:evil.org",
+            displayName: "Old Invite",
+            inviterDisplayName: "Old Inviter",
+            isDirect: true
+        )
+
+        // Authoritative SDK room state has RoomInfo.inviter == nil while the published
+        // invite row still carries "@old-inviter:evil.org"; inviteDeclineState must not
+        // substitute the published row's inviter.
+        let sdkState = LiveMatrixSession.inviteDeclineState(membership: .invited, sdkInviterID: nil)
+        XCTAssertEqual(sdkState, .invited(inviterID: nil))
+
+        var ignoreWrites = 0
+        var declineCalls = 0
+        let freshBlocked = await model.performDeclineInvitation(
+            roomID: publishedInvite.roomID,
+            blocking: publishedInvite.inviterID,
+            isCurrentSession: { true },
+            inviteState: { sdkState },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return true }
+        )
+        XCTAssertFalse(freshBlocked, "fresh Decline & Block must fail closed when SDK RoomInfo.inviter is nil")
+        XCTAssertEqual(ignoreWrites, 0, "must never write ignore without fresh SDK inviter evidence")
+        XCTAssertEqual(declineCalls, 0)
+
+        // Plain Decline fails leave; escalating to Decline & Block when SDK inviter is nil
+        // must still fail closed with no ignore write.
+        let failedPlainDecline = await model.performDeclineInvitation(
+            roomID: "!plain-then-block",
+            blocking: nil,
+            isCurrentSession: { true },
+            inviteState: { LiveMatrixSession.inviteDeclineState(membership: .invited, sdkInviterID: nil) },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return false }
+        )
+        XCTAssertFalse(failedPlainDecline)
+        XCTAssertEqual(declineCalls, 1)
+
+        let escalatedBlock = await model.performDeclineInvitation(
+            roomID: "!plain-then-block",
+            blocking: publishedInvite.inviterID,
+            isCurrentSession: { true },
+            inviteState: { LiveMatrixSession.inviteDeclineState(membership: .invited, sdkInviterID: nil) },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return true }
+        )
+        XCTAssertFalse(escalatedBlock, "plain-decline retry must not write ignore when SDK inviter is nil")
+        XCTAssertEqual(ignoreWrites, 0)
+        XCTAssertEqual(declineCalls, 1)
+
+        // Retry of a Decline & Block whose ignore already completed succeeds leaving even if
+        // SDK RoomInfo.inviter is subsequently nil, without issuing a second ignore write.
+        let initialPartial = await model.performDeclineInvitation(
+            roomID: "!retry-nil-inviter",
+            blocking: "@spam:evil.org",
+            isCurrentSession: { true },
+            inviteState: { LiveMatrixSession.inviteDeclineState(membership: .invited, sdkInviterID: "@spam:evil.org") },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return false }
+        )
+        XCTAssertFalse(initialPartial)
+        XCTAssertEqual(ignoreWrites, 1)
+        XCTAssertEqual(declineCalls, 2)
+
+        let retriedNilInviter = await model.performDeclineInvitation(
+            roomID: "!retry-nil-inviter",
+            blocking: "@spam:evil.org",
+            isCurrentSession: { true },
+            inviteState: { LiveMatrixSession.inviteDeclineState(membership: .invited, sdkInviterID: nil) },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return true }
+        )
+        XCTAssertTrue(retriedNilInviter, "retry after completed ignore may still finish leaving when SDK inviter is nil")
+        XCTAssertEqual(ignoreWrites, 1, "retry must not write ignore again without a fresh SDK inviter")
+        XCTAssertEqual(declineCalls, 3)
+
+        // If the SDK reports a different non-nil inviter on retry, refuse to leave or ignore.
+        let initialBeforeChange = await model.performDeclineInvitation(
+            roomID: "!retry-different-inviter",
+            blocking: "@spam:evil.org",
+            isCurrentSession: { true },
+            inviteState: { LiveMatrixSession.inviteDeclineState(membership: .invited, sdkInviterID: "@spam:evil.org") },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return false }
+        )
+        XCTAssertFalse(initialBeforeChange)
+        XCTAssertEqual(ignoreWrites, 2)
+        XCTAssertEqual(declineCalls, 4)
+
+        let retriedDifferentInviter = await model.performDeclineInvitation(
+            roomID: "!retry-different-inviter",
+            blocking: "@spam:evil.org",
+            isCurrentSession: { true },
+            inviteState: { LiveMatrixSession.inviteDeclineState(membership: .invited, sdkInviterID: "@different:evil.org") },
+            setIgnored: { _ in ignoreWrites += 1; return true },
+            declineInvite: { declineCalls += 1; return true }
+        )
+        XCTAssertFalse(retriedDifferentInviter, "retry must fail closed if SDK reports a different inviter")
+        XCTAssertEqual(ignoreWrites, 2)
+        XCTAssertEqual(declineCalls, 4)
     }
 
     func testProtectedRosterClearingOrUpdatingAcrossAwaitBlocksIgnoreWrite() async {

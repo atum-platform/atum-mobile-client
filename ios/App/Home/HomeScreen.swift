@@ -1179,13 +1179,6 @@ struct HomeScreen: View {
         return active.id == candidate.id && active.roomID == candidate.roomID
     }
 
-    static func dismissInvitePreview(_ candidate: HomeInvitePreviewModel,
-                                     from current: inout HomeInvitePreviewModel?) {
-        if shouldDismissInvitePreview(candidate, current: current) {
-            current = nil
-        }
-    }
-
     /// Opens the safe invite preview for a request row. Accept joins and
     /// opens the chat only from the preview's own button.
     private func openInvitePreview(_ row: HomeRow) {

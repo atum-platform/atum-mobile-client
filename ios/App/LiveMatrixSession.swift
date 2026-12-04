@@ -815,8 +815,30 @@ final class LiveMatrixSession {
         case unavailable
     }
 
+    /// Maps authoritative SDK room membership and `RoomInfo.inviter?.userId`
+    /// into `InviteDeclineState`. Deliberately ignores the published `invites`
+    /// roster when `sdkInviterID` is nil so fresh Decline & Block fails closed
+    /// without trusting a stale inviter from an earlier invite.
+    nonisolated static func inviteDeclineState(
+        membership: Membership,
+        sdkInviterID: String?
+    ) -> InviteDeclineState {
+        switch membership {
+        case .invited:
+            .invited(inviterID: sdkInviterID)
+        case .left:
+            .leftOrAbsent
+        case .joined:
+            .joined
+        default:
+            .unavailable
+        }
+    }
+
     /// Reads the room's current SDK membership and (when still `.invited`) its
-    /// inviter ID, for defense-in-depth verification before blocking or leaving.
+    /// authoritative SDK inviter ID, for defense-in-depth verification before
+    /// blocking or leaving. Never falls back to the published `invites` roster
+    /// when `RoomInfo.inviter` is nil.
     func inviteDeclineState(roomID: String) async -> InviteDeclineState {
         do {
             try runtime.requireCurrent()
@@ -825,17 +847,7 @@ final class LiveMatrixSession {
             }
             let info = try await room.roomInfo()
             try runtime.requireCurrent()
-            switch info.membership {
-            case .invited:
-                let listed = invites.first { $0.roomID == roomID }?.inviterID
-                return .invited(inviterID: info.inviter?.userId ?? listed)
-            case .left:
-                return .leftOrAbsent
-            case .joined:
-                return .joined
-            default:
-                return .unavailable
-            }
+            return Self.inviteDeclineState(membership: info.membership, sdkInviterID: info.inviter?.userId)
         } catch {
             return .unavailable
         }

@@ -152,13 +152,36 @@ final class RequestsInboxTests: XCTestCase {
             )
         }
 
-        // Missing or invalid ownerUserID must fail closed for both pattern matching
-        // and the exact-ID allowlist (`knownAssistantUserIDs`).
+        // Missing or invalid ownerUserID (including malformed Matrix server names)
+        // must fail closed for both pattern matching and `knownAssistantUserIDs`.
         let allowlist: Set<String> = [
             "@custom:other.example",
             "@agent-0123456789abcdef0123:atumplatform.com",
         ]
-        for badOwner in [nil, "", "@me:", "me", "@:atumplatform.com", "@me: "] as [String?] {
+        let badOwners: [String?] = [
+            nil,
+            "",
+            "@me:",
+            "me",
+            "@:atumplatform.com",
+            "@me: ",
+            "@me::",
+            "@me:example.com:",
+            "@me::8448",
+            "@me:bad host",
+            "@@me:example.com",
+            "@me:example.com:0",
+            "@me:example.com:65536",
+            "@me:example.com:abc",
+            "@me:example.com:08448",
+            "@me:::1",
+            "@me:[not-ipv6]",
+            "@me:[::1]:",
+            "@me:999.0.0.1",
+            "@me:-bad.example",
+            "@me:example..com",
+        ]
+        for badOwner in badOwners {
             XCTAssertEqual(
                 InviterAttribution.classify(inviterID: "@agent-0123456789abcdef0123:atumplatform.com",
                                             ownerUserID: badOwner),
@@ -174,6 +197,18 @@ final class RequestsInboxTests: XCTestCase {
                     "allowlist must not bypass ownerUserID validation for \(candidate) / \(badOwner ?? "nil")"
                 )
             }
+        }
+
+        // Valid Matrix server names with port, IPv4, or bracketed IPv6 remain accepted.
+        for validServer in ["atumplatform.com:8448", "127.0.0.1:8448", "[2001:db8::1]:8448", "[::1]"] {
+            XCTAssertEqual(
+                InviterAttribution.classify(
+                    inviterID: "@agent-0123456789abcdef0123:\(validServer)",
+                    ownerUserID: "@user-0123456789abcdef0123456789abcdef:\(validServer)"
+                ),
+                .assistant,
+                "valid Matrix server name should match: \(validServer)"
+            )
         }
     }
 

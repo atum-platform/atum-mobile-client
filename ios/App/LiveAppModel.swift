@@ -2288,10 +2288,17 @@ final class LiveAppModel {
             return true
         case let .invited(resolvedInviterID):
             if let inviterID {
-                guard resolvedInviterID == inviterID else { return false }
-                guard await setIgnored(inviterID), isCurrentSession() else { return false }
-                inviteDeclineRetryInviters[roomID] = inviterID
-                onBlocked?(inviterID)
+                let alreadyIgnored = prior.flatMap { $0 } == inviterID
+                if let resolvedInviterID {
+                    guard resolvedInviterID == inviterID else { return false }
+                } else {
+                    guard alreadyIgnored else { return false }
+                }
+                if !alreadyIgnored {
+                    guard await setIgnored(inviterID), isCurrentSession() else { return false }
+                    inviteDeclineRetryInviters[roomID] = inviterID
+                    onBlocked?(inviterID)
+                }
             } else if prior == nil {
                 inviteDeclineRetryInviters.updateValue(nil, forKey: roomID)
             }
