@@ -575,7 +575,9 @@ final class LiveAppModel {
     private var savedChatList: [ChatListSnapshot.Room]?
     var cachedChatList: [ChatListSnapshot.Room] { savedChatList ?? [] }
     private(set) var chatListSnapshotScope: ChatListSnapshotSession.Scope?
-    @ObservationIgnored private let chatListSnapshots = ChatListSnapshotSession()
+    @ObservationIgnored private let chatListSnapshots = ChatListSnapshotSession(
+        store: ChatListSnapshotStore(directory: MobileRealm.current.chatCacheDirectory())
+    )
     @ObservationIgnored private var personalChatRestoreSession = PersonalChatRestoreSession()
     private var preparedChatRestore: UUID?
     @ObservationIgnored private var conversationAttachTask: Task<Void, Never>?
@@ -8646,7 +8648,7 @@ final class LiveAppModel {
     private func clearAccountCaches(accountID: String?) async {
         ModelNameMemory.clear(accountID: accountID)
         await shareIntake.clearAccount()
-        await AvatarDiskCache().removeAll()
+        await AtumRemoteAvatarLoader.diskCache.removeAll()
         NotificationRoomPublisher.removeAll()
     }
 

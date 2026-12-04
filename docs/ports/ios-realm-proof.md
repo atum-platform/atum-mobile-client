@@ -47,7 +47,9 @@ advertised server only on the chosen Drive host. The four hosts also scope the
 installation marker, OAuth custody and journals, Matrix stores, notification and
 share files, Drive cache and native display snapshots. A proof display root is a
 sibling of the shipped `AtumNativeDisplay` directory, so activation and sign-out
-cleanup stay within the selected realm. Share intake still works. The proof app
+cleanup stay within the selected realm. Home snapshots and catalog avatar
+bytes use `Caches/AtumChat.proof.<realm digest>/` in the proof build, with the
+same file and directory names as Release. Share intake still works. The proof app
 skips outgoing interaction donation and reconciliation of the shipped donation
 index. The notification extension skips incoming interaction donation. Push
 registration and reporting are disabled. The purchase coordinator stays
@@ -151,3 +153,41 @@ authorization codes, PKCE values, Keychain contents and raw request or log dumps
 - The device checks above are compile and bundle checks. A signed installation
   and live sign-out and revocation receipt still require the dedicated phone
   and the authorized disposable realm.
+
+### Home and avatar cache isolation
+
+Release continues to use `Caches/atum-chat-list/snapshot.v1.json` and
+`Caches/atum-avatar-bytes/`, including existing files and their usual cleanup.
+`AppRoot` reads the cached Home rows and publishes authoritative rows through
+`LiveAppModel`. Its snapshot session uses the selected root for activation,
+mismatch cleanup, runtime retirement and sign-out. `AtumRemoteAvatarLoader` reads
+and writes the catalog disk cache for Home and other avatar surfaces.
+`clearAccountCaches` removes that same cache and its legacy thumbnail entries
+during normal and contextless sign-out. Authenticated Matrix thumbnails use a
+session-scoped memory cache and the SDK's separately namespaced Matrix installation.
+`ModelNameMemory` also uses realm-specific keys for cached aliases, resolved
+model faces and legacy label cleanup, so a contextless sign-out clears only its
+own realm's resolved models. Release retains the existing preference keys.
+
+The regression tests in `MobileRealmTests` put both realms under one temporary
+cache base. They exercise snapshot writes, account mismatch cleanup and session
+retirement in both directions. The avatar test stores different bytes under the
+same catalog and legacy thumbnail keys, then checks in both directions that
+pruning and sign-out removal leave the other cache intact. The model memory
+test checks accountless cleanup with both realms in the same defaults suite.
+
+The repository's focused macOS SwiftPM run passed all 52 tests, including the
+three new cross-realm cases. Swift parsing and the trusted public guard against
+`origin/main` also passed. To reproduce the package coverage, run
+
+```sh
+swift test --package-path ios --disable-index-store -j 1 \
+  --filter 'MobileRealmTests|NativeDisplaySnapshotsTests|ChatListSnapshot(Session)?Tests|AvatarDiskCacheTests|ModelPickerPreferencesTests|LocalSignOutTests'
+```
+
+Unsigned generic-iOS builds of this cache change are pending. An active
+packaging job held the shared build lock during verification. Use the existing
+proof and Release build caches under that lock, with `CODE_SIGNING_ALLOWED=NO`
+and reserved example hosts for RealmProof. The installed gate still requires a
+signed build on the dedicated phone and the live sign-in, sign-out and
+revocation checks above.

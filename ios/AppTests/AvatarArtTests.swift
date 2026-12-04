@@ -100,7 +100,7 @@ final class MatrixAvatarThumbnailCacheTests: XCTestCase {
     func testLegacyUnscopedThumbnailOnDiskIsIgnored() async {
         let legacyURI = "mxc://atum.test/\(UUID().uuidString)"
         let legacyKey = "v1|mxc|\(legacyURI)|\(pixelSide)"
-        let disk = AvatarDiskCache()
+        let disk = AtumRemoteAvatarLoader.diskCache
         let filename = SHA256.hash(data: Data(legacyKey.utf8))
             .map { String(format: "%02x", $0) }.joined() + ".bin"
         let legacyFile = await disk.directory.appendingPathComponent(filename)

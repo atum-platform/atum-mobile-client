@@ -46,7 +46,6 @@ public struct ModelPickerPreferencesStore {
     private static let version = 1
     private static let maximumBytes = 1_000_000
     private static let keyPrefix = "atum.phone-model-picker.v1."
-    private static let modelKeyPrefix = "atum.phone-model-picker.resolved.v1."
 
     public struct AgentScope: Equatable, Sendable {
         public let accountID: String
@@ -77,9 +76,11 @@ public struct ModelPickerPreferencesStore {
     }
 
     private let defaults: UserDefaults
+    private let modelKeyPrefix: String
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, resolvedModelKeyPrefix: String = "") {
         self.defaults = defaults
+        modelKeyPrefix = resolvedModelKeyPrefix + "atum.phone-model-picker.resolved.v1."
     }
 
     public func read(matrixAccountID: String, destinationID: String) -> ModelPickerPreferences {
@@ -110,7 +111,7 @@ public struct ModelPickerPreferencesStore {
     }
 
     public func resolvedModel(for scope: AgentScope) -> ResolvedModel? {
-        guard let account = Self.modelKey(accountID: scope.accountID), let key = scope.roomAgentKey,
+        guard let account = modelKey(accountID: scope.accountID), let key = scope.roomAgentKey,
               let data = defaults.dictionary(forKey: account)?[key] as? Data, data.count <= 8_192,
               let model = try? JSONDecoder().decode(ResolvedModel.self, from: data),
               Self.valid(model) else { return nil }
@@ -118,7 +119,7 @@ public struct ModelPickerPreferencesStore {
     }
 
     public func remember(_ model: ResolvedModel, for scope: AgentScope) {
-        guard let account = Self.modelKey(accountID: scope.accountID), let key = scope.roomAgentKey,
+        guard let account = modelKey(accountID: scope.accountID), let key = scope.roomAgentKey,
               Self.valid(model), let data = try? JSONEncoder().encode(model) else { return }
         var models = defaults.dictionary(forKey: account) ?? [:]
         if let existing = models[key] as? Data,
@@ -130,16 +131,16 @@ public struct ModelPickerPreferencesStore {
     /// A contextless sign-out has no reliable account ID to target.
     public func clearResolvedModels(accountID: String?) {
         if let accountID {
-            if let key = Self.modelKey(accountID: accountID) { defaults.removeObject(forKey: key) }
+            if let key = modelKey(accountID: accountID) { defaults.removeObject(forKey: key) }
         } else {
-            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.modelKeyPrefix) {
+            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(modelKeyPrefix) {
                 defaults.removeObject(forKey: key)
             }
         }
     }
 
-    private static func modelKey(accountID: String) -> String? {
-        guard validMatrixAccountID(accountID) else { return nil }
+    private func modelKey(accountID: String) -> String? {
+        guard Self.validMatrixAccountID(accountID) else { return nil }
         return modelKeyPrefix + Data(accountID.utf8).base64EncodedString()
     }
 

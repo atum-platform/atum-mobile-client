@@ -53,6 +53,21 @@ public struct MobileRealm: Sendable {
     /// Keep existing on-device names byte-for-byte for ordinary builds.
     public func custodyName(_ name: String) -> String { name + custodySuffix }
 
+    /// Root for the Home snapshot and catalog avatar bytes. Keep the shipped
+    /// locations at the top level and give each proof realm its own subtree.
+    public func chatCacheDirectory(base: URL? = nil) -> URL {
+        let base = base
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return isProof ? base.appendingPathComponent(custodyName("AtumChat"), isDirectory: true) : base
+    }
+
+    /// A leading prefix keeps the shipped resolved-model cleanup disjoint
+    /// from proof keys, even when a sign-out has no account to target.
+    public var modelNameCachePrefix: String {
+        isProof ? custodyName("AtumModelNames") + "." : ""
+    }
+
     public func metadata(using transport: MASHTTP) async throws -> MASMetadata {
         let metadata = try await transport.discovery(at: discoveryURL, expectedIssuer: issuer)
         if isProof {

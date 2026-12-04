@@ -698,6 +698,10 @@ struct AtumSourcedAvatar: View {
 actor AtumRemoteAvatarLoader {
     static let shared = AtumRemoteAvatarLoader()
 
+    /// Public catalog art survives a cold launch here. Sign-out clears the
+    /// same disk cache, including legacy thumbnails for this realm.
+    static let diskCache = AvatarDiskCache(directory: MobileRealm.current.chatCacheDirectory())
+
     private let cache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
         cache.countLimit = 128
@@ -707,9 +711,6 @@ actor AtumRemoteAvatarLoader {
     private let maximumBytes = 5 * 1_024 * 1_024
     private let negativeCacheSeconds: TimeInterval = 20
     private var retryAfter = [String: TimeInterval]()
-    /// Public catalog art survives a cold launch here. The key carries the
-    /// URL and declared digest, so a changed photo is a new entry.
-    private let diskCache = AvatarDiskCache()
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -729,7 +730,7 @@ actor AtumRemoteAvatarLoader {
         retryAfter.removeValue(forKey: key)
         if let cached = cache.object(forKey: objectKey) { return cached as Data }
 
-        if let data = await diskCache.data(for: key),
+        if let data = await Self.diskCache.data(for: key),
            data.count <= maximumBytes, Self.matches(data, expectedSHA256: expectedSHA256) {
             cache.setObject(data as NSData, forKey: objectKey, cost: data.count)
             return data
@@ -748,7 +749,7 @@ actor AtumRemoteAvatarLoader {
             }
             cache.setObject(data as NSData, forKey: objectKey, cost: data.count)
             retryAfter.removeValue(forKey: key)
-            _ = await diskCache.store(data, for: key)
+            _ = await Self.diskCache.store(data, for: key)
             return data
         } catch {
             guard !Task.isCancelled else { return nil }

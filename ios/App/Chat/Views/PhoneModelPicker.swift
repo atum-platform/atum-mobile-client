@@ -28,11 +28,12 @@ private struct ModelPickerRefreshModifier: ViewModifier {
 @MainActor
 enum ModelNameMemory {
     typealias Scope = ModelPickerPreferencesStore.AgentScope
-    private static let aliasKey = "atum.model-picker.model-names.v3"
-    private static let legacyFaceKey = "atum.model-picker.assistant-model-labels.v1"
+    private static let prefix = MobileRealm.current.modelNameCachePrefix
+    private static let aliasKey = prefix + "atum.model-picker.model-names.v3"
+    private static let legacyFaceKey = prefix + "atum.model-picker.assistant-model-labels.v1"
     private static var store: UserDefaults { .standard }
     private static var aliases = store.dictionary(forKey: aliasKey) as? [String: [String: String]] ?? [:]
-    private static let preferences = ModelPickerPreferencesStore()
+    private static let preferences = ModelPickerPreferencesStore(resolvedModelKeyPrefix: prefix)
 
     static func names(accountID: String, principal: String) -> ManagedModelNames {
         ManagedModelNames(cached: aliases[accountID + "\u{0}" + principal] ?? [:])
