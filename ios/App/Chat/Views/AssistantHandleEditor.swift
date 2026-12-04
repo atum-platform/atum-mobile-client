@@ -129,7 +129,16 @@ struct AssistantHandleEditor: View {
     /// A change whose answer was lost: resent as it was, so the platform
     /// replays it instead of making a second change.
     @State private var unanswered: Change?
+    @State private var consentBox = ConsentBox()
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
+
+    @MainActor
+    private final class ConsentBox {
+        var allowed = true
+    }
+
+    private var currentAIConsentAllowed: Bool { aiConsentAllowed && consentBox.allowed }
 
     private enum Change: Equatable {
         case claim(AgentAliasClaimRequest)
@@ -156,7 +165,7 @@ struct AssistantHandleEditor: View {
         localProblem == nil && checked?.handle == full && checked?.problem == nil && checked?.failed == false
     }
     private var canSave: Bool {
-        loaded && !busy && !disabled && editing && available && !unchanged && unanswered == nil
+        aiConsentAllowed && loaded && !busy && !disabled && editing && available && !unchanged && unanswered == nil
     }
 
     var body: some View {
@@ -184,6 +193,13 @@ struct AssistantHandleEditor: View {
         }
         .task { await load() }
         .task(id: full) { await check() }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            consentBox.allowed = allowed
+            if !allowed {
+                confirming = nil
+                stopEditing()
+            }
+        }
         .alert(confirmTitle, isPresented: confirmBinding, presenting: confirming) { change in
             Button(copy.text("cancel"), role: .cancel) { confirming = nil }
             Button(confirmLabel(change)) { send(change) }
@@ -238,7 +254,7 @@ struct AssistantHandleEditor: View {
             Button(current == nil ? copy.text("botChoose") : copy.text("change")) { startEditing() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(disabled || busy || readFailed)
+                .disabled(!aiConsentAllowed || disabled || busy || readFailed)
                 .accessibilityIdentifier("assistant.card.handle.edit")
         }
     }
@@ -337,7 +353,7 @@ struct AssistantHandleEditor: View {
             Spacer(minLength: 8)
             Button(copy.text("retry")) { if let unanswered { send(unanswered) } }
                 .font(.footnote.weight(.semibold))
-                .disabled(busy)
+                .disabled(!aiConsentAllowed || disabled || busy)
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
@@ -421,7 +437,7 @@ struct AssistantHandleEditor: View {
     }
 
     private func ask() {
-        guard canSave, let handle = try? NativeHandle(full),
+        guard currentAIConsentAllowed, canSave, let handle = try? NativeHandle(full),
               let requestID = try? NativeID(UUID().uuidString.lowercased()) else { return }
         if let current {
             guard let request = try? AgentAliasRenameRequest(handle: handle, from: current,
@@ -436,10 +452,12 @@ struct AssistantHandleEditor: View {
 
     private func send(_ change: Change) {
         confirming = nil
+        guard currentAIConsentAllowed else { return }
         busy = true
         failure = nil
         Task { @MainActor in
             defer { busy = false }
+            guard currentAIConsentAllowed else { return }
             do {
                 let assignment: AgentAliasAssignment
                 switch change {

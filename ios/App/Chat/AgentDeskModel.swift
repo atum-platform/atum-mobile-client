@@ -49,6 +49,8 @@ final class AgentDeskModel {
     @ObservationIgnored private var ownCache: [String: HostAgentDesk.Files] = [:]
     @ObservationIgnored private var ownTask: Task<Void, Never>?
     @ObservationIgnored private var controlTask: Task<Void, Never>?
+    @ObservationIgnored private var controlToken: UInt64 = 0
+    @ObservationIgnored private var pendingControlRollback: (control: HostAgentDesk.Control, before: [HostAgentDesk.Job])?
     @ObservationIgnored private var waitingForControlRetry = false
     @ObservationIgnored private var scheduleTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
@@ -81,11 +83,22 @@ final class AgentDeskModel {
     }
 
     /// Updates live AI provider consent; revoking while sleeping for a cooldown
-    /// retry cancels the pending retry immediately so it cannot dispatch.
+    /// retry aborts and rolls back synchronously so even an immediate re-allow
+    /// or timer/cancellation race cannot leave controls stuck or retry later.
     func setAIConsentAllowed(_ allowed: Bool) {
         aiConsentAllowed = allowed
         if !allowed, waitingForControlRetry {
-            controlTask?.cancel()
+            let task = controlTask
+            let token = controlToken
+            if let rollback = pendingControlRollback {
+                abortOwnedControl(token: token, control: rollback.control, before: rollback.before)
+            } else {
+                controlToken &+= 1
+                waitingForControlRetry = false
+                controlTask = nil
+                controlPending = false
+            }
+            task?.cancel()
         }
     }
 
@@ -98,7 +111,9 @@ final class AgentDeskModel {
         ownTask = nil
         ownTarget = ownPath
         waitingForControlRetry = false
+        pendingControlRollback = nil
         if let controlTask {
+            controlToken &+= 1
             controlTask.cancel()
             self.controlTask = nil
             controlPending = false
@@ -206,23 +221,28 @@ final class AgentDeskModel {
         scheduleTask?.cancel()
         problem = nil
         controlPending = true
+        controlToken &+= 1
+        let token = controlToken
+        pendingControlRollback = (control, before)
         jobs = HostAgentDesk.optimistic(control, before)
         controlTask = Task { [weak self] in
             var retried = false
             while true {
-                guard !Task.isCancelled else { return }
                 if let model = self {
-                    guard model.aiConsentAllowed else {
-                        model.undo(control, before)
-                        model.controlPending = false
-                        model.controlTask = nil
+                    guard model.controlToken == token else { return }
+                    if Task.isCancelled || !model.aiConsentAllowed {
+                        model.abortOwnedControl(token: token, control: control, before: before)
                         return
                     }
                 } else {
                     return
                 }
                 let outcome = await send(control)
-                guard !Task.isCancelled, let self else { return }
+                guard let self, self.controlToken == token else { return }
+                if Task.isCancelled {
+                    self.abortOwnedControl(token: token, control: control, before: before)
+                    return
+                }
                 switch HostAgentDesk.resolve(outcome, for: control, retried: retried) {
                 case .keep:
                     break
@@ -237,37 +257,51 @@ final class AgentDeskModel {
                     if outcome == .failed {
                         self.scheduleState = .unconfirmed
                         await self.readSchedule()
+                        guard self.controlToken == token else { return }
                     } else {
                         self.undo(control, before)
                     }
                 case .retryAfterCooldown:
-                    guard self.aiConsentAllowed else {
-                        self.undo(control, before)
-                        self.controlPending = false
-                        self.controlTask = nil
+                    if !self.aiConsentAllowed || Task.isCancelled {
+                        self.abortOwnedControl(token: token, control: control, before: before)
                         return
                     }
                     retried = true
                     self.waitingForControlRetry = true
                     do {
-                        defer { self.waitingForControlRetry = false }
+                        defer {
+                            if self.controlToken == token { self.waitingForControlRetry = false }
+                        }
                         try await Task.sleep(for: self.controlRetryDelay)
                     } catch {
-                        if !self.aiConsentAllowed, self.controlTask != nil {
-                            self.undo(control, before)
-                            self.controlPending = false
-                            self.controlTask = nil
+                        if self.controlToken == token {
+                            self.abortOwnedControl(token: token, control: control, before: before)
                         }
                         return
                     }
                     continue
                 }
-                guard !Task.isCancelled else { return }
+                guard self.controlToken == token else { return }
+                if Task.isCancelled {
+                    self.abortOwnedControl(token: token, control: control, before: before)
+                    return
+                }
+                self.pendingControlRollback = nil
                 self.controlPending = false
                 self.controlTask = nil
                 return
             }
         }
+    }
+
+    private func abortOwnedControl(token: UInt64, control: HostAgentDesk.Control, before: [HostAgentDesk.Job]) {
+        guard controlToken == token else { return }
+        controlToken &+= 1
+        waitingForControlRetry = false
+        pendingControlRollback = nil
+        controlTask = nil
+        controlPending = false
+        undo(control, before)
     }
 
     private func undo(_ control: HostAgentDesk.Control, _ before: [HostAgentDesk.Job]) {

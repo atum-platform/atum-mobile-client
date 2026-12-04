@@ -71,11 +71,18 @@ struct AssistantRoutinesView: View {
     @State private var appeared = false
     @State private var toggling: NativeID?
     @State private var listNotice: String?
+    @State private var consentBox = ConsentBox()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private let requestLedger = RoutineRequestLedger()
+    private var currentAIConsentAllowed: Bool { aiConsentAllowed && consentBox.allowed }
+
+    @MainActor
+    private final class ConsentBox {
+        var allowed = true
+    }
     /// Desktop `MAX_ROUTINES`: past this, the quota line replaces "+".
     static let maximumRoutines = 64
 
@@ -203,6 +210,9 @@ struct AssistantRoutinesView: View {
             }
         }
         .task { if snapshot == nil, !loading { await load() } }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            consentBox.allowed = allowed
+        }
         .onAppear {
             if appeared, !loading { Task { await load() } }
             else { appeared = true }
@@ -262,7 +272,7 @@ struct AssistantRoutinesView: View {
     /// The same update the editor sends, with only `enabled` flipped. A
     /// conflict shows the routine as it now is and says so.
     private func toggle(_ routine: AgentRoutine) {
-        guard aiConsentAllowed, toggling == nil, !routine.schedule.isReadOnly else { return }
+        guard currentAIConsentAllowed, toggling == nil, !routine.schedule.isReadOnly else { return }
         let key = requestLedger.key(scope: actions.scope, operation: "toggle",
                                     fingerprint: "\(routine.id.rawValue):\(routine.revision):\(!routine.enabled)")
         let requestID = requestLedger.requestID(for: key)
@@ -270,6 +280,7 @@ struct AssistantRoutinesView: View {
         listNotice = nil
         Task { @MainActor in
             defer { toggling = nil }
+            guard currentAIConsentAllowed else { return }
             let result: AssistantRoutineMutationResult
             do {
                 result = await actions.update(try AgentRoutineUpdate(
@@ -604,6 +615,10 @@ private struct AssistantRoutineEditor: View {
         pendingSaveID = requestID; pendingSaveKey = key
         saving = true; saveFailed = false; conflict = false
         Task { @MainActor in
+            guard currentAIConsentAllowed else {
+                saving = false
+                return
+            }
             let result: AssistantRoutineMutationResult
             do {
                 if let base {
@@ -647,6 +662,10 @@ private struct AssistantRoutineEditor: View {
         runRequestID = id; runRequestKey = key
         running = true; runFailed = false
         Task { @MainActor in
+            guard currentAIConsentAllowed else {
+                running = false
+                return
+            }
             let result = await actions.run(AgentRoutineAction(operation: .run, requestId: id, routine: routine))
             guard !Task.isCancelled else { return }
             running = false
@@ -672,6 +691,10 @@ private struct AssistantRoutineEditor: View {
         deleteRequestID = id; deleteRequestKey = key
         deleting = true; deleteFailed = false
         Task { @MainActor in
+            guard currentAIConsentAllowed else {
+                deleting = false
+                return
+            }
             let result = await actions.delete(AgentRoutineAction(operation: .delete, requestId: id, routine: routine))
             guard !Task.isCancelled else { return }
             deleting = false

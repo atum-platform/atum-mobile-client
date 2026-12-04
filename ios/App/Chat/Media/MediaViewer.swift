@@ -170,21 +170,25 @@ struct MediaViewer: View {
                 .font(.footnote)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(copy(.retry)) {
+            Button {
                 failed = false
                 Task { await load() }
+            } label: {
+                Text(copy(.retry))
+                    .padding(.horizontal, kit.space(.s2))
+                    .frame(minHeight: 44)
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .tint(design.color("viewerInk", scheme: .dark))
-            .frame(minHeight: 44)
+            .contentShape(Capsule())
         }
         .foregroundStyle(design.color("viewerInk", scheme: .dark))
         .padding(.horizontal, kit.space(.s4))
         .padding(.vertical, kit.space(.s3))
         .background(
             RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous)
-                .fill(design.color("mediaScrim", scheme: .dark))
+                .fill(design.color("viewerGround", scheme: .dark).opacity(0.84))
         )
         .padding(.horizontal, kit.space(.s4))
     }

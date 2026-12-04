@@ -157,6 +157,24 @@ struct AssistantCard: View {
     @MainActor
     private final class ConsentBox {
         var allowed = true
+        private var onRevoke: [() -> Void] = []
+
+        func setAllowed(_ allowed: Bool) {
+            self.allowed = allowed
+            if !allowed {
+                let hooks = onRevoke
+                onRevoke.removeAll()
+                for hook in hooks { hook() }
+            }
+        }
+
+        func registerWorkSelection(_ selection: PhoneModelPickerWorkSelection) {
+            if !allowed {
+                selection.retire()
+                return
+            }
+            onRevoke.append { [weak selection] in selection?.retire() }
+        }
     }
 
     private var currentAIConsentAllowed: Bool { aiConsentAllowed && consentBox.allowed }
@@ -339,7 +357,7 @@ struct AssistantCard: View {
             Text(retireCopy.text(.agentRetireBody, name: displayName))
         }
         .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
-            consentBox.allowed = allowed
+            consentBox.setAllowed(allowed)
             if !allowed {
                 queued.removeAll()
                 focused = nil
@@ -388,8 +406,8 @@ struct AssistantCard: View {
                 if let models {
                     PhoneConversationModelPicker(
                         design: design,
-                        actions: models,
-                        destinations: modelDestinations,
+                        actions: gatedModels(models),
+                        destinations: modelDestinations.map(gatedDestinations),
                         initialSnapshot: modelSnapshot,
                         initialDestination: modelDestination,
                         onSnapshot: { value in
@@ -409,7 +427,7 @@ struct AssistantCard: View {
         .atumSheet(isPresented: $destinationsPresented) {
             NavigationStack {
                 if let modelDestinations {
-                    PhoneModelDestinationsPicker(design: design, actions: modelDestinations)
+                    PhoneModelDestinationsPicker(design: design, actions: gatedDestinations(modelDestinations))
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button(copy.text(.done)) { destinationsPresented = false }
@@ -505,7 +523,11 @@ struct AssistantCard: View {
         }
         if identity.avatarPhotoURL != nil, avatar != nil {
             Button(copy.text(.photoRemove)) {
-                Task { @MainActor in await savePhoto(nil) }
+                guard currentAIConsentAllowed else { return }
+                Task { @MainActor in
+                    guard currentAIConsentAllowed else { return }
+                    await savePhoto(nil)
+                }
             }
             .font(.footnote)
             .foregroundStyle(atum.color(.soft, scheme: scheme))
@@ -993,6 +1015,70 @@ struct AssistantCard: View {
         .padding(.horizontal, kit.space(.s4))
     }
 
+    private func gatedModels(_ base: AssistantModelActions) -> AssistantModelActions {
+        let box = consentBox
+        return AssistantModelActions(
+            matrixAccountID: base.matrixAccountID,
+            read: base.read,
+            save: { snapshot, model, effort, requestID, workFence, gate in
+                guard box.allowed else { return .failed }
+                return await base.save(snapshot, model, effort, requestID, workFence) {
+                    gate() && box.allowed
+                }
+            },
+            faceKey: base.faceKey,
+            isCurrent: { base.isCurrent() && box.allowed }
+        )
+    }
+
+    private func gatedDestinations(_ base: AssistantModelDestinationActions) -> AssistantModelDestinationActions {
+        let box = consentBox
+        let wrappedSubscriptions = base.subscriptions.map { subs in
+            let wrappedTraining = subs.training.map { training in
+                ChatGPTTrainingActions(
+                    read: training.read,
+                    confirm: { connectionID, isSelectionCurrent in
+                        guard box.allowed else { return .unavailable }
+                        return await training.confirm(connectionID) {
+                            isSelectionCurrent() && box.allowed
+                        }
+                    }
+                )
+            }
+            return AssistantSubscriptionActions(
+                read: subs.read,
+                save: { snapshot, source, model, effort, requestID, consent, gate in
+                    guard box.allowed else { return .cancelled }
+                    return await subs.save(snapshot, source, model, effort, requestID, consent) {
+                        gate() && box.allowed
+                    }
+                },
+                training: wrappedTraining,
+                makeConnectionsPoll: subs.makeConnectionsPoll
+            )
+        }
+        let wrappedMakeWorkSelection: (@MainActor () -> PhoneModelPickerWorkSelection?)? = base.makeWorkSelection.map { make in
+            {
+                guard box.allowed, let selection = make() else { return nil }
+                box.registerWorkSelection(selection)
+                return selection
+            }
+        }
+        return AssistantModelDestinationActions(
+            matrixAccountID: base.matrixAccountID,
+            isCurrent: { base.isCurrent() && box.allowed },
+            read: base.read,
+            readOffer: base.readOffer,
+            save: { snapshot, destination, model, effort, requestID in
+                guard box.allowed else { return .cancelled }
+                return await base.save(snapshot, destination, model, effort, requestID)
+            },
+            subscriptions: wrappedSubscriptions,
+            makeWorkSelection: wrappedMakeWorkSelection,
+            faceKey: base.faceKey
+        )
+    }
+
     @ViewBuilder private var modelRow: some View {
         if models != nil || modelDestinations != nil {
             Button {
@@ -1058,7 +1144,10 @@ struct AssistantCard: View {
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
                 Toggle(isOn: Binding(get: { shown }, set: { next in
                     guard currentAIConsentAllowed else { return }
-                    Task { await reader.setShown(next) }
+                    Task { @MainActor in
+                        guard currentAIConsentAllowed else { return }
+                        await reader.setShown(next)
+                    }
                 })) {
                     Text(design.text(AgentPetCopyKey.visible.rawValue))
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -1320,8 +1409,9 @@ struct AssistantCard: View {
         retiring = true
         retireFailed = false
         Task { @MainActor in
+            defer { retiring = false }
+            guard currentAIConsentAllowed else { return }
             let result = await retire.retire()
-            retiring = false
             switch result {
             case .retired: onRetired?()
             case .failed: retireFailed = true
@@ -1585,6 +1675,10 @@ struct AssistantCard: View {
             return
         }
         Task { @MainActor in
+            guard currentAIConsentAllowed else {
+                photoItem = nil
+                return
+            }
             photoFailed = false
             photoSaved = false
             guard let data = try? await item.loadTransferable(type: Data.self),
