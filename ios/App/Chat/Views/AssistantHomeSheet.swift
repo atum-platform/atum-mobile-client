@@ -73,54 +73,118 @@ private final class AssistantHomePendingMove {
     private(set) var moveID: NativeID?
     private(set) var unknownMoveID: NativeID?
     private(set) var baselineHomeEpoch: Int64?
+    private(set) var confirmedActiveMoveID: NativeID?
     private(set) var confirmedProgress: AgentHomeMoveProgress?
+    private(set) var submissionInFlight = false
+    private var activeSubmissionToken: UUID?
     var writes = AgentHomeOwnerWrites<AgentHomeMovePayload>()
     private(set) var reconciling = false
     private var reconcileRequested = false
+    private var nextReadSequence: UInt64 = 0
+    private var latestAppliedReadSequence: UInt64 = 0
     @ObservationIgnored private var reconcileTask: Task<Void, Never>?
+    @ObservationIgnored private var verifyActiveTask: Task<Void, Never>?
 
     var hasUnresolvedMove: Bool { unknownMoveID != nil }
 
     var hasActiveMove: Bool {
-        unknownMoveID != nil || (confirmedProgress.map { !$0.isTerminal } ?? false)
+        submissionInFlight
+            || unknownMoveID != nil
+            || confirmedActiveMoveID != nil
+            || (confirmedProgress.map { !$0.isTerminal } ?? false)
     }
 
-    func beginSubmission(moveID: NativeID, homeEpoch: Int64) {
-        stopReconciling()
+    @discardableResult
+    func beginSubmission(moveID: NativeID, homeEpoch: Int64) -> UUID {
+        stopBackgroundChecks()
+        let token = UUID()
+        activeSubmissionToken = token
+        submissionInFlight = true
         self.moveID = moveID
         unknownMoveID = moveID
         baselineHomeEpoch = homeEpoch
+        confirmedActiveMoveID = nil
         confirmedProgress = nil
+        return token
+    }
+
+    func isActiveSubmission(token: UUID) -> Bool {
+        activeSubmissionToken == token
+    }
+
+    @discardableResult
+    func finishSubmissionInconclusive(token: UUID, moveID: NativeID, homeEpoch: Int64) -> Bool {
+        guard activeSubmissionToken == token else { return false }
+        activeSubmissionToken = nil
+        submissionInFlight = false
+        self.moveID = moveID
+        unknownMoveID = moveID
+        baselineHomeEpoch = homeEpoch
+        return true
     }
 
     func recordProgress(_ next: AgentHomeMoveProgress) {
-        stopReconciling()
+        stopBackgroundChecks()
+        activeSubmissionToken = nil
+        submissionInFlight = false
         unknownMoveID = nil
         baselineHomeEpoch = nil
         writes.settled()
         confirmedProgress = next
+        confirmedActiveMoveID = next.isTerminal ? nil : next.moveID
         moveID = next.isTerminal ? nil : next.moveID
     }
 
+    func confirmActiveMove(_ activeMoveID: NativeID, homeEpoch: Int64) {
+        stopBackgroundChecks()
+        activeSubmissionToken = nil
+        submissionInFlight = false
+        unknownMoveID = nil
+        baselineHomeEpoch = homeEpoch
+        confirmedActiveMoveID = activeMoveID
+        if confirmedProgress?.moveID != activeMoveID || confirmedProgress?.isTerminal == true {
+            confirmedProgress = nil
+        }
+        moveID = activeMoveID
+        writes.settled()
+    }
+
     func resolved(keepMoveID: NativeID? = nil) {
-        stopReconciling()
+        stopBackgroundChecks()
+        activeSubmissionToken = nil
+        submissionInFlight = false
         unknownMoveID = nil
         baselineHomeEpoch = nil
+        confirmedActiveMoveID = nil
         confirmedProgress = nil
         moveID = keepMoveID
         writes.settled()
     }
 
+    func beginRead() -> UInt64 {
+        nextReadSequence &+= 1
+        return nextReadSequence
+    }
+
+    @discardableResult
+    func applyRead(_ snapshot: AgentHomeSnapshot, sequence: UInt64) -> Bool {
+        guard sequence > latestAppliedReadSequence else { return false }
+        latestAppliedReadSequence = sequence
+        observeAuthoritativeSnapshot(snapshot)
+        return true
+    }
+
     func observeAuthoritativeSnapshot(_ snapshot: AgentHomeSnapshot) {
+        if submissionInFlight { return }
         if let active = snapshot.placement.activeMove {
-            if unknownMoveID != nil {
-                resolved(keepMoveID: active.moveID)
+            if unknownMoveID != nil || confirmedActiveMoveID != active.moveID {
+                confirmActiveMove(active.moveID, homeEpoch: snapshot.placement.homeEpoch)
             }
         } else {
-            if unknownMoveID != nil,
-               let expectedEpoch = baselineHomeEpoch,
+            if let expectedEpoch = baselineHomeEpoch,
                snapshot.placement.homeEpoch != expectedEpoch {
                 resolved(keepMoveID: nil)
+                return
             }
             if confirmedProgress?.isTerminal == true {
                 confirmedProgress = nil
@@ -128,9 +192,42 @@ private final class AssistantHomePendingMove {
         }
     }
 
-    func stopReconciling() {
+    func verifyConfirmedActiveMove(actions: AssistantHomeActions,
+                                   onTerminalReady: @escaping @MainActor () async -> Void) {
+        guard !submissionInFlight, unknownMoveID == nil,
+              let activeID = confirmedActiveMoveID,
+              verifyActiveTask == nil else { return }
+        verifyActiveTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.verifyActiveTask = nil
+                }
+            }
+            switch await actions.progress(activeID) {
+            case let .success(next):
+                guard !Task.isCancelled, !self.submissionInFlight,
+                      self.confirmedActiveMoveID == activeID else { return }
+                self.recordProgress(next)
+                if next.isTerminal, next.state == .ready {
+                    await onTerminalReady()
+                }
+            case let .failure(error):
+                guard !Task.isCancelled, !self.submissionInFlight,
+                      self.confirmedActiveMoveID == activeID else { return }
+                if case let .http(http) = error as? NativeDomainClientFailure,
+                   http.response.error == .notFound {
+                    self.resolved(keepMoveID: nil)
+                }
+            }
+        }
+    }
+
+    func stopBackgroundChecks() {
         reconcileTask?.cancel()
         reconcileTask = nil
+        verifyActiveTask?.cancel()
+        verifyActiveTask = nil
         reconciling = false
         reconcileRequested = false
     }
@@ -138,7 +235,7 @@ private final class AssistantHomePendingMove {
     func reconcile(actions: AssistantHomeActions,
                    onProgress: @escaping @MainActor (AgentHomeMoveProgress) async -> Void,
                    onRead: @escaping @MainActor (AssistantHomeValue) -> Void) {
-        guard let id = unknownMoveID else { return }
+        guard !submissionInFlight, let id = unknownMoveID else { return }
         if reconciling {
             reconcileRequested = true
             return
@@ -161,21 +258,17 @@ private final class AssistantHomePendingMove {
                 reconcileTask = nil
             }
         }
-        while !Task.isCancelled, unknownMoveID == id {
+        while !Task.isCancelled, !submissionInFlight, unknownMoveID == id {
             reconcileRequested = false
             let expectedEpoch = baselineHomeEpoch
             switch await actions.progress(id) {
             case let .success(next):
-                guard !Task.isCancelled, unknownMoveID == id else { return }
-                unknownMoveID = nil
-                baselineHomeEpoch = nil
-                writes.settled()
-                confirmedProgress = next
-                moveID = next.isTerminal ? nil : next.moveID
+                guard !Task.isCancelled, !submissionInFlight, unknownMoveID == id else { return }
+                recordProgress(next)
                 await onProgress(next)
                 return
             case let .failure(error):
-                guard !Task.isCancelled, unknownMoveID == id else { return }
+                guard !Task.isCancelled, !submissionInFlight, unknownMoveID == id else { return }
                 let progressConfirmedMissing: Bool
                 if case let .http(http) = error as? NativeDomainClientFailure,
                    http.response.error == .notFound {
@@ -183,24 +276,22 @@ private final class AssistantHomePendingMove {
                 } else {
                     progressConfirmedMissing = false
                 }
+                let readSeq = beginRead()
                 switch await actions.read() {
                 case let .value(latest):
-                    guard !Task.isCancelled, unknownMoveID == id else { return }
-                    onRead(latest)
+                    guard !Task.isCancelled, !submissionInFlight, unknownMoveID == id else { return }
+                    let applied = applyRead(latest.snapshot, sequence: readSeq)
                     if let active = latest.snapshot.placement.activeMove {
-                        unknownMoveID = nil
-                        baselineHomeEpoch = nil
-                        moveID = active.moveID
-                        writes.settled()
+                        if applied { onRead(latest) }
+                        confirmActiveMove(active.moveID, homeEpoch: latest.snapshot.placement.homeEpoch)
                         return
                     } else if progressConfirmedMissing
                         || (expectedEpoch != nil && latest.snapshot.placement.homeEpoch != expectedEpoch) {
-                        unknownMoveID = nil
-                        baselineHomeEpoch = nil
-                        moveID = nil
-                        writes.settled()
+                        if applied { onRead(latest) }
+                        resolved(keepMoveID: nil)
                         return
                     }
+                    if applied { onRead(latest) }
                 case .unavailable, .failed:
                     break
                 }
@@ -240,16 +331,16 @@ struct AssistantHomeCardControl: View {
             .task { await load() }
             .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
                 if !allowed, !hasActiveMove { showsSheet = false }
-                if allowed, pendingMove.hasUnresolvedMove { reconcilePendingMove() }
+                if allowed, pendingMove.hasUnresolvedMove, !pendingMove.submissionInFlight { reconcilePendingMove() }
             }
             .onChange(of: showsSheet) { _, open in
                 if !open {
                     sheetHasActiveMove = false
                     Task { await load() }
-                    if pendingMove.hasUnresolvedMove { reconcilePendingMove() }
+                    if pendingMove.hasUnresolvedMove, !pendingMove.submissionInFlight { reconcilePendingMove() }
                 }
             }
-            .onDisappear { pendingMove.stopReconciling() }
+            .onDisappear { pendingMove.stopBackgroundChecks() }
             .atumSheet(isPresented: $showsSheet) {
                 NavigationStack {
                     AssistantHomeMoveSheet(design: design, assistantName: assistantName,
@@ -322,10 +413,14 @@ struct AssistantHomeCardControl: View {
         // `condition` starts as `.loading`. A later read keeps the row that is
         // showing until its answer arrives, so coming back from the sheet does
         // not flash the row.
+        let readSeq = pendingMove.beginRead()
         switch await actions.read() {
         case let .value(next):
+            guard pendingMove.applyRead(next.snapshot, sequence: readSeq) else { return }
             value = next; condition = .ready
-            pendingMove.observeAuthoritativeSnapshot(next.snapshot)
+            if pendingMove.confirmedActiveMoveID != nil, next.snapshot.placement.activeMove == nil {
+                pendingMove.verifyConfirmedActiveMove(actions: actions) { await load() }
+            }
         case .unavailable: condition = .unavailable
         case .failed: if value == nil { condition = .failed }
         }
@@ -473,7 +568,9 @@ private struct AssistantHomeMoveSheet: View {
         if let confirmed = pendingMove.confirmedProgress {
             return confirmed.isTerminal ? nil : confirmed.moveID
         }
-        return value.snapshot.placement.activeMove?.moveID ?? pendingMove.unknownMoveID
+        return value.snapshot.placement.activeMove?.moveID
+            ?? pendingMove.confirmedActiveMoveID
+            ?? pendingMove.unknownMoveID
     }
 
     private var hasActiveMove: Bool {
@@ -525,7 +622,11 @@ private struct AssistantHomeMoveSheet: View {
             }
         }
         .task {
-            if pendingMove.hasUnresolvedMove { onRequestReconcile() }
+            if pendingMove.hasUnresolvedMove, !pendingMove.submissionInFlight { onRequestReconcile() }
+            if let activeID = pendingMove.confirmedActiveMoveID, let currentValue = value,
+               progress.progress == nil {
+                startPoll(currentValue, moveID: activeID)
+            }
             if value == nil { await load() } else { await loadCatalogForSelection() }
         }
         .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
@@ -905,12 +1006,14 @@ private struct AssistantHomeMoveSheet: View {
                         return
                     }
                     modelSaveFailed = true
+                    let readSeq = pendingMove.beginRead()
                     if case let .value(latest) = await actions.read() {
                         guard box.allowed, box.generation == saveGeneration, !Task.isCancelled else {
                             selectedChoice = self.value?.currentChoice
                             modelSaveFailed = false
                             return
                         }
+                        guard pendingMove.applyRead(latest.snapshot, sequence: readSeq) else { return }
                         self.value = latest; selectedChoice = latest.currentChoice; onValue(latest)
                     } else if !box.allowed || box.generation != saveGeneration || Task.isCancelled {
                         selectedChoice = self.value?.currentChoice
@@ -942,17 +1045,20 @@ private struct AssistantHomeMoveSheet: View {
 
     @MainActor private func load() async {
         loadFailed = false
+        let readSeq = pendingMove.beginRead()
         switch await actions.read() {
         case let .value(next):
+            guard pendingMove.applyRead(next.snapshot, sequence: readSeq) else { return }
             value = next
-            if !aiConsentAllowed || !pendingMove.hasUnresolvedMove {
+            if !aiConsentAllowed || (!pendingMove.hasUnresolvedMove && !pendingMove.submissionInFlight) {
                 selectedHome = next.snapshot.placement.location
                 selectedChoice = next.currentChoice
             }
             onValue(next)
-            pendingMove.observeAuthoritativeSnapshot(next.snapshot)
             if let active = next.snapshot.placement.activeMove {
                 startPoll(next, moveID: active.moveID)
+            } else if let activeID = pendingMove.confirmedActiveMoveID, progress.progress == nil {
+                startPoll(next, moveID: activeID)
             }
             syncActiveMove()
             await loadCatalogForSelection()
@@ -1073,10 +1179,14 @@ private struct AssistantHomeMoveSheet: View {
                 acceptedPreflight: accepted,
                 acceptCheckpointLoss: acceptsLoss
             )
-            pendingMove.beginSubmission(moveID: id, homeEpoch: value.snapshot.placement.homeEpoch)
+            let submissionToken = pendingMove.beginSubmission(moveID: id, homeEpoch: value.snapshot.placement.homeEpoch)
             onActiveMoveChanged(true)
             switch await actions.move(input, identity.requestID) {
             case let .success(.progress(next)):
+                guard pendingMove.isActiveSubmission(token: submissionToken) else {
+                    syncActiveMove()
+                    return
+                }
                 pendingMove.recordProgress(next)
                 _ = progress.receive(next)
                 if next.isTerminal {
@@ -1087,7 +1197,9 @@ private struct AssistantHomeMoveSheet: View {
                 }
                 syncActiveMove()
             case .success(.refused):
-                pendingMove.resolved(keepMoveID: nil)
+                if pendingMove.isActiveSubmission(token: submissionToken) {
+                    pendingMove.resolved(keepMoveID: nil)
+                }
                 self.preflight = nil
                 acceptsCheckpointLoss = false
                 if consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled {
@@ -1098,20 +1210,26 @@ private struct AssistantHomeMoveSheet: View {
                 if !consentBox.allowed || consentBox.generation != consentGeneration
                     || Task.isCancelled || Self.isCancellation(error) {
                     commandFailed = false
-                    onRequestReconcile()
+                    if pendingMove.finishSubmissionInconclusive(token: submissionToken, moveID: id,
+                                                               homeEpoch: value.snapshot.placement.homeEpoch) {
+                        onRequestReconcile()
+                    }
                     syncActiveMove()
                     return
                 }
                 commandFailed = true
                 if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) {
-                    pendingMove.resolved(keepMoveID: nil)
-                } else {
+                    if pendingMove.isActiveSubmission(token: submissionToken) {
+                        pendingMove.resolved(keepMoveID: nil)
+                    }
+                } else if pendingMove.finishSubmissionInconclusive(token: submissionToken, moveID: id,
+                                                                   homeEpoch: value.snapshot.placement.homeEpoch) {
                     onRequestReconcile()
                 }
                 syncActiveMove()
             }
         } catch {
-            if !pendingMove.hasUnresolvedMove {
+            if !pendingMove.hasUnresolvedMove && !pendingMove.submissionInFlight {
                 pendingMove.resolved(keepMoveID: nil)
             }
             syncActiveMove()
@@ -1155,7 +1273,7 @@ private struct AssistantHomeMoveSheet: View {
 
     @MainActor private func cancel(_ value: AssistantHomeValue) async {
         guard let moveID = activeMoveID(in: value) ?? pendingMove.moveID else { return }
-        pendingMove.stopReconciling()
+        pendingMove.stopBackgroundChecks()
         busy = true; commandFailed = false
         do {
             let cancelID = self.cancelID ?? ModelWriteRequests<CancelPayload>.freshID()
@@ -1183,14 +1301,14 @@ private struct AssistantHomeMoveSheet: View {
                     startPoll(value, moveID: moveID)
                 } else {
                     commandFailed = true
-                    if pendingMove.unknownMoveID == moveID { onRequestReconcile() }
+                    if pendingMove.unknownMoveID == moveID, !pendingMove.submissionInFlight { onRequestReconcile() }
                 }
                 syncActiveMove()
             case let .failure(error):
                 commandFailed = true
                 if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) {
                     self.cancelID = nil; cancelWrites.settled()
-                    if pendingMove.unknownMoveID == moveID { onRequestReconcile() }
+                    if pendingMove.unknownMoveID == moveID, !pendingMove.submissionInFlight { onRequestReconcile() }
                 }
             }
         } catch { commandFailed = true; self.cancelID = nil; cancelWrites.settled() }
@@ -1199,11 +1317,12 @@ private struct AssistantHomeMoveSheet: View {
 
     @MainActor private func finishIfReady(_ final: AgentHomeMoveProgress) async {
         guard final.state == .ready else { return }
+        let readSeq = pendingMove.beginRead()
         switch await actions.read() {
         case let .value(next):
+            guard pendingMove.applyRead(next.snapshot, sequence: readSeq) else { return }
             value = next; selectedHome = next.snapshot.placement.location
             selectedChoice = next.currentChoice; onValue(next)
-            pendingMove.observeAuthoritativeSnapshot(next.snapshot)
         case .unavailable, .failed: break
         }
     }
