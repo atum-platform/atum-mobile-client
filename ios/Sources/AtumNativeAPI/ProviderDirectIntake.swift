@@ -162,6 +162,26 @@ public enum ProviderIntakeCompletion: Equatable, Sendable {
     case ready(MatrixRoomID)
 }
 
+public struct ProviderIntakeRoomStartAttempt: Sendable {
+    let initiationID: NativeID
+    public private(set) var requestID: UUID
+    private var terminal = false
+
+    public init(initiationID: NativeID) throws {
+        guard let id = UUID(uuidString: initiationID.rawValue) else { throw ContractViolation.invalidValue }
+        self.initiationID = initiationID
+        requestID = id
+    }
+
+    public mutating func recordTerminalUnavailability() { terminal = true }
+
+    public mutating func userRetried() {
+        guard terminal else { return }
+        requestID = UUID()
+        terminal = false
+    }
+}
+
 public struct ProviderIntakeSession: Sendable, CustomDebugStringConvertible {
     let slug: String
     let locale: AppBotConsentLocale

@@ -85,8 +85,9 @@ final class ProviderDirectIntakeTests: XCTestCase {
                                                           locale: .vietnamese, resuming: recovered, isCurrent: { true })
         let sameReceipt = try requireReceipt(try await client.providerIntake(resumed, isCurrent: { true }))
         let chats = FixtureChatPort()
+        let roomStart = try ProviderIntakeRoomStartAttempt(initiationID: initiation)
         let room = try await client.redeemProviderIntake(
-            resumed, receipt: sameReceipt, app: moon, chats: chats, isCurrent: { true }
+            resumed, receipt: sameReceipt, app: moon, chats: chats, roomStart: roomStart, isCurrent: { true }
         )
         let replay = try await client.completeProviderIntake(resumed, receipt: sameReceipt, isCurrent: { true })
         await expectFailure(NativeDispatchBlocked()) {
@@ -216,6 +217,44 @@ final class ProviderDirectIntakeTests: XCTestCase {
                                                 locale: .vietnamese, isCurrent: { true })
         let evidence = try await fixture.evidence()
         XCTAssertFalse(evidence.requests.contains { $0.hasSuffix("/connect") || $0.hasSuffix("/bot/consent") })
+    }
+
+    func testRoomStartKeepsAmbiguousRequestIDAndRotatesOnlyAfterTerminalUnavailableAndUserRetry() async throws {
+        let fixture = try IntakeHTTPFixture(terminalStart: true)
+        defer { fixture.stop() }
+        let client = fixture.client
+        let catalog = try await client.apps()
+        let moon = try XCTUnwrap(catalog.apps.first { $0.app == "moon" })
+        let session = try await client.beginProviderIntake(app: moon, initiationID: fixture.initiation,
+                                                          locale: .vietnamese, isCurrent: { true })
+        let receipt = try requireReceipt(try await client.providerIntake(session, isCurrent: { true }))
+        let chats = FixtureChatPort()
+        var start = try ProviderIntakeRoomStartAttempt(initiationID: fixture.initiation)
+        func redeem() async throws -> MatrixRoomID {
+            try await client.redeemProviderIntake(session, receipt: receipt, app: moon,
+                                                  chats: chats, roomStart: start, isCurrent: { true })
+        }
+        await expectFailure(NativeDomainClientFailure.transportUnavailable) { try await redeem() }
+        let afterLoss = try await fixture.evidence()
+        XCTAssertEqual(afterLoss.start_requests, [fixture.initiation.rawValue])
+        start.userRetried()
+        await expectFailure(AppStartFailure.platformUnavailable(.botUnavailable)) { try await redeem() }
+        start.recordTerminalUnavailability()
+        let afterUnavailable = try await fixture.evidence()
+        XCTAssertEqual(afterUnavailable.start_requests, Array(repeating: fixture.initiation.rawValue, count: 2))
+        XCTAssertEqual(start.requestID.uuidString.lowercased(), fixture.initiation.rawValue)
+        XCTAssertEqual(chats.created, 0)
+
+        start.userRetried()
+        let replacement = start.requestID.uuidString.lowercased()
+        XCTAssertNotEqual(replacement, fixture.initiation.rawValue)
+        let room = try await redeem()
+        let completed = try await fixture.evidence()
+        XCTAssertEqual(completed.start_requests, [fixture.initiation.rawValue, fixture.initiation.rawValue,
+                                                  replacement, replacement])
+        XCTAssertEqual(completed.completion_attempts, 4)
+        XCTAssertEqual(room.rawValue, "!example:atumplatform.com")
+        XCTAssertEqual(completed.errors, [])
     }
 
     func testLegacyAnswersStayUnsentAfterCatalogOrAccountChangeBeforeFirstSendOr401Retry() async throws {
@@ -349,6 +388,7 @@ private final class IntakeHTTPFixture {
         let completion_attempts: Int
         let provider_backchannel: Int
         let legacy_posts: [String]
+        let start_requests: [String]
     }
 
     let initiation = try! NativeID("22222222-2222-4222-8222-222222222222")
@@ -356,9 +396,10 @@ private final class IntakeHTTPFixture {
     let ports: Ports
     let client: NativeDomainClient
 
-    init() throws {
+    init(terminalStart: Bool = false) throws {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = [Self.directory.appendingPathComponent("provider-direct-intake.py").path]
+        if terminalStart { process.arguments?.append("--terminal-start") }
         let stdout = Pipe()
         process.standardOutput = stdout
         try process.run()

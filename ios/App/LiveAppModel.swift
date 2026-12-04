@@ -260,6 +260,7 @@ final class LiveAppModel {
         var initiationID: NativeID?
         var providerIntakeStarted = false
         var providerIntakeSession: ProviderIntakeSession?
+        var providerRoomStart: ProviderIntakeRoomStartAttempt?
     }
     @ObservationIgnored private var appOnboardingAttempt: AppOnboardingAttempt?
     @ObservationIgnored private var appOnboardingTask: Task<Void, Never>?
@@ -3729,6 +3730,7 @@ final class LiveAppModel {
         if attempt.providerIntakeStarted {
             // A response may have been lost after the provider saved answers
             // or after Atum accepted a receipt. Resume this link from status.
+            appOnboardingAttempt?.providerRoomStart?.userRetried()
             appOnboarding?.phase = .providerConnecting
             appOnboardingTask = Task { @MainActor [weak self] in
                 await self?.runAppConnection(client: client, attemptID: attempt.id, acceptConsent: false)
@@ -4247,6 +4249,7 @@ final class LiveAppModel {
             appOnboardingAttempt?.gate = gate
             appOnboardingAttempt?.initiationID = nil
             appOnboardingAttempt?.providerIntakeSession = nil
+            appOnboardingAttempt?.providerRoomStart = nil
             appOnboardingAttempt?.providerIntakeStarted = false
             appOnboardingTask = nil
             appOnboarding?.phase = .consent
@@ -4319,12 +4322,22 @@ final class LiveAppModel {
             appOnboarding = presentation
             appOnboardingTask = nil
         case .complete(let receipt):
-            guard let attempt = appOnboardingAttempt, let matrix = liveMatrix else { throw AppOnboardingFlowFailure.stale }
+            guard let attempt = appOnboardingAttempt, let initiationID = attempt.initiationID,
+                  let matrix = liveMatrix else { throw AppOnboardingFlowFailure.stale }
             let chats = AppStartChatPort(model: self, session: matrix)
-            let roomID = try await client.redeemProviderIntake(
-                session, receipt: receipt, app: attempt.app,
-                chats: chats, isCurrent: isCurrent
-            )
+            let start = try attempt.providerRoomStart ?? ProviderIntakeRoomStartAttempt(initiationID: initiationID)
+            appOnboardingAttempt?.providerRoomStart = start
+            let roomID: MatrixRoomID
+            do {
+                roomID = try await client.redeemProviderIntake(
+                    session, receipt: receipt, app: attempt.app, chats: chats, roomStart: start, isCurrent: isCurrent
+                )
+            } catch let failure as AppStartFailure {
+                if case .platformUnavailable = failure, isCurrent() {
+                    appOnboardingAttempt?.providerRoomStart?.recordTerminalUnavailability()
+                }
+                throw failure
+            }
             guard isCurrent() else { throw AppOnboardingFlowFailure.stale }
             if !matrix.rooms.contains(where: { $0.roomID == roomID.rawValue }) {
                 guard await chats.open(roomID: roomID.rawValue), isCurrent() else {

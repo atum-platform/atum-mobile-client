@@ -676,18 +676,19 @@ public struct AgentsRead: Sendable {
     /// canonical room if needed, then the identical receipt goes back to Atum.
     public func redeemProviderIntake(_ session: ProviderIntakeSession, receipt: ProviderIntakeReceipt,
                                      app: AppDescriptor, chats: some AppBotChatPort,
+                                     roomStart: ProviderIntakeRoomStartAttempt,
                                      isCurrent: @escaping NativeDispatchGate) async throws -> MatrixRoomID {
         guard app.app == session.slug, app.appVersionID.rawValue == session.authority.binding.appVersionID.rawValue,
               app.intakeProfile == ProviderDirectIntake.profile, let bot = app.bot,
-              let requestID = UUID(uuidString: session.authority.binding.initiationID.rawValue) else {
+              roomStart.initiationID == session.authority.binding.initiationID else {
             throw NativeDomainClientFailure.invalidRequest
         }
         switch try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent) {
         case .ready(let room): return room
         case .roomPending:
             guard let started = try await AppBotRoomArbitration.resolve(
-                app: app, bot: bot, requestID: requestID, backend: self, chats: chats,
-                retryDelays: [.milliseconds(500), .seconds(2)], sleep: { try await Task.sleep(for: $0) },
+                app: app, bot: bot, requestID: roomStart.requestID, backend: self, chats: chats,
+                retryDelays: [], sleep: { _ in },
                 dispatchGate: isCurrent, requiresPlatform: true
             ), case .ready(let room) = try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent),
                 room.rawValue == started else { throw NativeDomainClientFailure.invalidResponse }

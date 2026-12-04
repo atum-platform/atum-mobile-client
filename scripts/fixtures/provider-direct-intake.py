@@ -3,6 +3,7 @@
 import datetime
 import json
 import socket
+import sys
 import threading
 import urllib.request
 import uuid
@@ -27,6 +28,7 @@ RECEIPT = WIRE["provider_complete"]["receipt"]
 ATUM = "/api/matrix/v1/apps"
 PROVIDER = "/api/atum/native-intake/v1"
 LOCALE = "vi"
+TERMINAL_START = "--terminal-start" in sys.argv
 FIELDS = WIRE["moon_form"]["fields"]
 NOVEL = WIRE["alternate_form"]
 
@@ -118,7 +120,8 @@ class Wire(BaseHTTPRequestHandler):
         if self.path == "/fixture/evidence":
             return self.reply(200, dict(errors=errors, requests=atum_requests, provider_requests=provider_requests,
                                         moon_writes=moon_writes, completion_attempts=completion_attempts,
-                                        provider_backchannel=backchannel_count, legacy_posts=legacy_posts))
+                                        provider_backchannel=backchannel_count, legacy_posts=legacy_posts,
+                                        start_requests=start_requests))
         if self.path in {"/api/platform/apps/intake/verify", "/api/platform/apps/intake/complete"}:
             return self.backchannel(body, auth, self.path.endswith("/complete"))
 
@@ -175,7 +178,15 @@ class Wire(BaseHTTPRequestHandler):
             return self.reply(200, dict(ready, app_version_id=version(slug), initiation_id=initiation))
         if path == "bot/start":
             assert self.command == "POST" and slug == "moon" and backchannel_count == 1
-            core = dict(requestId=INITIATION, appVersion=VERSION)
+            request_id = body["requestId"]
+            assert request_id == str(uuid.UUID(request_id))
+            start_requests.append(request_id)
+            if TERMINAL_START and request_id == INITIATION:
+                if len(start_requests) == 1:
+                    return self.lose_response()
+                return self.reply(200, dict(state="unavailable", reason="bot_unavailable"))
+            assert TERMINAL_START or request_id == INITIATION
+            core = dict(requestId=request_id, appVersion=VERSION)
             if body == core:
                 return self.reply(200, dict(state="create", botUserId=bot(slug)["user_id"]))
             assert body == dict(core, roomId=ROOM)
@@ -245,7 +256,7 @@ class Wire(BaseHTTPRequestHandler):
         if backchannel_count != 1:
             return self.reply(403, {"error": "intake_authority_invalid"})
         completion_attempts += 1
-        if completion_attempts == 1:
+        if completion_attempts == 1 and not TERMINAL_START:
             return self.lose_response()
         if not moon_room_bound:
             return self.reply(409, WIRE["room_pending"])
@@ -304,9 +315,9 @@ def current_initiation(slug):
     return PRELINKED if reads < 2 else RELINKED
 
 
-errors, atum_requests, provider_requests, legacy_posts = [], [], [], []
-moon_writes, completion_attempts, backchannel_count = 0, 0, 0
-moon_consent, moon_connecting, moon_linked = False, False, False
+errors, atum_requests, provider_requests, legacy_posts, start_requests = [], [], [], [], []
+moon_writes, completion_attempts, backchannel_count = 0, 0, int(TERMINAL_START)
+moon_consent, moon_connecting, moon_linked = TERMINAL_START, False, TERMINAL_START
 moon_waiting, moon_room_bound = False, False
 atum = ThreadingHTTPServer(("127.0.0.1", 0), Wire)
 provider = ThreadingHTTPServer(("127.0.0.1", 0), Wire)

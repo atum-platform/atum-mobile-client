@@ -198,10 +198,14 @@ The server resolves the receipt against the recorded provider completion,
 rechecks the current linked account, app version, initiation and consent, and
 returns `{profile,binding,room_id:"!intake:example.invalid"}` on HTTP 200.
 If redemption returns HTTP 409 with exactly `{"error":"room_pending"}`, the
-client completes the existing `POST /bot/start` canonical-room arbitration
-using the setup initiation UUID as `requestId`. It then retries the identical
-receipt in the same session. The confirmed room must match the arbitration
-result. Other refusals stop the attempt. This includes HTTP 403
+client completes the existing `POST /bot/start` canonical-room arbitration.
+The first Start request uses the setup initiation UUID as `requestId`.
+An ambiguous Start response keeps that UUID on user Retry. The platform
+records explicit `unavailable` as terminal for that UUID, so the next user
+Retry uses a fresh Start UUID. Both retries recover the receipt through
+provider status before proceeding. Once Start succeeds, the client retries
+the identical receipt. The confirmed room must match the arbitration result.
+Other refusals stop the attempt. This includes HTTP 403
 `{"error":"intake_authority_invalid"}` for a stale or unverified receipt.
 Identical redemptions return the same room while the binding remains current.
 A receipt can be replayed for 30 minutes after attestation. If the response is
@@ -226,7 +230,7 @@ content and telemetry.
 
 ## Local verification
 
-The focused Swift package run passed 188 tests. The byte-for-byte platform
+The focused Swift package run passed 189 tests. The byte-for-byte platform
 fixture has SHA-256 `f45860f75f9038e59c17ae637777ebc346706f5253b51fd4e668322e8df69edc`.
 
 ```sh
