@@ -204,10 +204,13 @@ struct AppRoot: View {
                                    retry: beginSignInAgain, signOut: beginStatusSignOut)
                 } else {
                     S6StatusScreen(design: design, kind: .cannotConnect,
-                                   busy: false,
+                                   busy: signInAttempt.isInProgress,
                                    retry: {
+                                       guard signInAttempt.begin() else { return }
                                        Task {
-                                           if await model.retryFromStatus() { beginStatusSignOut() }
+                                           let needsConfirmation = await model.retryFromStatus()
+                                           signInAttempt.finish(signInOutcome)
+                                           if needsConfirmation { beginStatusSignOut() }
                                        }
                                    },
                                    signOut: beginStatusSignOut)

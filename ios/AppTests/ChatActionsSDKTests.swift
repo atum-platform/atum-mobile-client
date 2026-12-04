@@ -6,6 +6,60 @@ import XCTest
 
 @MainActor
 final class ChatActionsSDKTests: XCTestCase {
+    func testRevocationSupersedesAnInFlightWakeBeforeAnyScopeHasApplied() async {
+        for fromServer in [false, true] {
+            let phases = LiveScenePhaseRelay()
+            let client = LifecycleFixtureClient(noHandle: .init())
+            let service = LifecycleFixtureService(noHandle: .init())
+            let entered = expectation(description: "The original scope read is suspended")
+            let restricted = expectation(description: "Revocation disables the queues")
+            let release = AsyncStream<Void>.makeStream()
+            let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: phases,
+                sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+                sendQueueWakeScope: { readsServer in
+                    guard readsServer else { return .rooms([]) }
+                    entered.fulfill()
+                    for await _ in release.stream { break }
+                    return .all
+                })
+            client.onWake = {
+                if client.wakes == [false] { restricted.fulfill() }
+            }
+            lifecycle.start()
+            let oldWake = lifecycle.wakeSendQueues(reason: "test")
+            await fulfillment(of: [entered], timeout: 2)
+            if fromServer { lifecycle.consentAnswerRead(allowed: false) }
+            else { lifecycle.reevaluateSendQueues(answerChanged: true) }
+            await fulfillment(of: [restricted], timeout: 2)
+            release.continuation.finish()
+            await oldWake.value
+            await lifecycle.waitForScheduledSDKActions()
+            XCTAssertEqual(client.wakes, [false])
+            client.onWake = nil
+            await lifecycle.stop()
+        }
+    }
+
+    func testRevocationDuringAnSDKWakeAppliesItsScopeAfterTheSDKReturns() async {
+        let client = LifecycleFixtureClient(noHandle: .init())
+        let service = LifecycleFixtureService(noHandle: .init())
+        let restricted = expectation(description: "The newer consent answer disables the queues")
+        let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: LiveScenePhaseRelay(),
+            sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+            sendQueueWakeScope: { $0 ? .all : .rooms([]) })
+        client.onWake = { [weak client, weak lifecycle] in
+            guard let client else { return }
+            if client.wakes == [true] { lifecycle?.consentAnswerRead(allowed: false) }
+            if client.wakes == [true, false] { restricted.fulfill() }
+        }
+        lifecycle.start()
+        await lifecycle.wakeSendQueues(reason: "test").value
+        await fulfillment(of: [restricted], timeout: 2)
+        await lifecycle.waitForScheduledSDKActions()
+        XCTAssertEqual(client.wakes, [true, false])
+        await lifecycle.stop()
+    }
+
     func testQueuedForegroundWorkRechecksTheSessionBeforeCallingMatrix() async {
         enum Scenario: CaseIterable { case current, roomScoped, expired, expiresDuringStart, retired }
         for scenario in Scenario.allCases {

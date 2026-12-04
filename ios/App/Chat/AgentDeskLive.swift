@@ -1,3 +1,4 @@
+import AtumChat
 import AtumNativeAPI
 import Foundation
 
@@ -27,12 +28,29 @@ extension LiveAppModel {
             catch NativeDomainClientFailure.cancelled { return .cancelled }
             catch { return .failed }
         }
-        actions.control = { control in await client.hostAgentControl(agent: principal, control, canSend: current) }
+        actions.control = AgentDeskActions.liveControl(client: client, agent: principal, current: current) { [weak self] in
+            await self?.aiConsentFreshAnswer() ?? .unreadable
+        }
         return actions.fenced(by: current)
     }
 }
 
 extension AgentDeskActions {
+    static func liveControl(client: NativeDomainClient, agent: NativeID,
+                            current: @escaping NativeDomainClient.DeskSendCheck,
+                            freshAnswer: @escaping @MainActor () async -> AIProviderConsentFreshAnswer)
+        -> @MainActor (HostAgentDesk.Control) async -> HostAgentDesk.ControlOutcome {
+        { control in
+            switch control {
+            case .resume, .routineOn:
+                guard await freshAnswer() == .allowed else { return .failed }
+            case .pause, .routineOff:
+                break
+            }
+            return await client.hostAgentControl(agent: agent, control, canSend: current)
+        }
+    }
+
     static func liveSchedule(client: NativeDomainClient, agent: NativeID,
                              current: @escaping NativeDomainClient.DeskSendCheck)
         -> @MainActor () async throws -> HostAgentDesk.Schedule? {

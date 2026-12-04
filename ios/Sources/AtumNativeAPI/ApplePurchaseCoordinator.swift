@@ -134,17 +134,11 @@ public extension ApplePurchaseStore {
         // Re-fetch after every account switch; don't strand token-bound transactions.
         if switchedAccount { tokens.removeAll() }
         guard accountID != nil, api != nil else { return }
-        let scope = generation
-        loadTask = Task { [weak self] in
-            guard let self else { return }
-            await self.load()
-            guard self.generation == scope, !Task.isCancelled else { return }
-            await self.replayUnfinished()
-        }
+        loadTask = Task { [weak self] in await self?.load() }
     }
 
     public func load() async {
-        guard let api, accountID != nil else { return }
+        guard !Task.isCancelled, let api, accountID != nil else { return }
         let scope = generation
         state = .loading; checkoutOpen = false; products = []
         do {
@@ -161,19 +155,28 @@ public extension ApplePurchaseStore {
                 acceptedEnvironment = nil; state = .unavailable; return
             }
             acceptedEnvironment = catalog.environment
-            guard catalog.checkoutOpen else { state = .closed; return }
-            let ids = Set(catalog.products.map(\.productId)).intersection(Self.productIDs)
-            guard !ids.isEmpty else { state = .unavailable; return }
-            let loaded = try await store.products(ids: ids)
-            guard isCurrent(scope) else { return }
-            guard Set(loaded.map(\.id)) == ids, loaded.count == ids.count,
-                  loaded.allSatisfy({ !$0.displayPrice.isEmpty }) else { state = .unavailable; return }
-            packs = catalog.products.filter { ids.contains($0.productId) }
-            products = loaded.sorted { $0.id < $1.id }; checkoutOpen = true; state = .ready
+            if catalog.checkoutOpen {
+                let ids = Set(catalog.products.map(\.productId)).intersection(Self.productIDs)
+                let loaded = ids.isEmpty ? [] : try await store.products(ids: ids)
+                guard isCurrent(scope) else { return }
+                if !ids.isEmpty, Set(loaded.map(\.id)) == ids, loaded.count == ids.count,
+                   loaded.allSatisfy({ !$0.displayPrice.isEmpty }) {
+                    packs = catalog.products.filter { ids.contains($0.productId) }
+                    products = loaded.sorted { $0.id < $1.id }; checkoutOpen = true; state = .ready
+                } else {
+                    state = .unavailable
+                }
+            } else {
+                state = .closed
+            }
         } catch {
             guard isCurrent(scope) else { return }
             state = .unavailable
         }
+        // A catalogue retry can establish the environment after an offline
+        // launch. Settling an existing purchase also works with checkout closed.
+        guard isCurrent(scope), acceptedEnvironment != nil else { return }
+        await replayUnfinished()
     }
 
     public func purchase(_ id: String, dispatchGate: NativeDispatchGate? = nil) async {

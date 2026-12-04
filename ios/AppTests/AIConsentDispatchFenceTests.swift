@@ -1,5 +1,6 @@
 @testable import AtumMobile
 import AtumChat
+@testable import AtumNativeAPI
 import XCTest
 
 /// R19 fix rounds (REL-B2, guideline 5.1.2(i)): the store asks the dispatch
@@ -12,6 +13,39 @@ final class AIConsentDispatchFenceTests: XCTestCase {
     private let room = "!room:example.test"
     private let own = "@me:example.test"
     private let agent = "@agent:example.test"
+
+    func testDeskRequiresAFreshAllowForEachControlThatEnablesWork() async throws {
+        var authorizations = 0
+        let client = NativeDomainClient(testAuthorization: { _ in
+            authorizations += 1
+            throw NativeDomainClientFailure.cancelled
+        }, protocolClasses: [])
+        let principal = try NativeID("01234567-89ab-4def-8123-456789abcdef")
+        var answer = AIProviderConsentFreshAnswer.allowed
+        var reads = 0
+        let control = AgentDeskActions.liveControl(client: client, agent: principal, current: { true }) {
+            reads += 1
+            return answer
+        }
+        let allowed = await control(.resume)
+        XCTAssertEqual(allowed, .cancelled)
+        XCTAssertEqual(authorizations, 1)
+
+        for refused: AIProviderConsentFreshAnswer in [.notAsked, .notAllowed, .unreadable] {
+            answer = refused
+            let resume = await control(.resume)
+            let enableRoutine = await control(.routineOn(job: "fixture"))
+            XCTAssertEqual(resume, .failed)
+            XCTAssertEqual(enableRoutine, .failed)
+        }
+        XCTAssertEqual(reads, 7)
+        XCTAssertEqual(authorizations, 1, "Refused controls never reach the client")
+
+        _ = await control(.pause)
+        _ = await control(.routineOff(job: "fixture"))
+        XCTAssertEqual(reads, 7)
+        XCTAssertEqual(authorizations, 3)
+    }
 
     func testARefusedSendReturnsToTheComposerAndNeverReachesTheSource() async {
         let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])

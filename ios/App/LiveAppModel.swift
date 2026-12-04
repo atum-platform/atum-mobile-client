@@ -1084,8 +1084,9 @@ final class LiveAppModel {
             await (domainRefreshForClient ?? current.domainRefresh)?.stopRefreshForLocalTeardown()
             await current.domainStore.stopBindingRefreshForLocalTeardown()
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
+            if usesLiveAccountCleanup { try await shareIntake.suspendIntake() }
+            guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
             let recoverySavePresent = try checkedReceipt()
-            if usesLiveAccountCleanup { try shareIntake.suspendIntake() }
             if preserveHistory {
                 _ = try strandedArchive.archive(revocations: oidcRevocations, expectedInstallation: current.installation)
                 try localSignOut?.archiveJournalAfterRecovery()
@@ -1217,7 +1218,7 @@ final class LiveAppModel {
             retireDisplayScopes(clear: true)
             if usesLiveAccountCleanup {
                 await withdrawContextlessDrive(reason: .signOut)
-                try shareIntake.suspendIntake()
+                try await shareIntake.suspendIntake()
             }
             _ = try strandedArchive.archive(revocations: oidcRevocations,
                                              expectedInstallation: installation)
@@ -2892,6 +2893,8 @@ final class LiveAppModel {
         async -> AssistantDefinitionSaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.assistant.id == agent.id else { return .failed }
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
         do {
             let write = try AgentDefinitionWrite(snapshot: snapshot, definition: definition)
             let value = try await client.writeAgentDefinition(assistantID: agent.id, value: write)
@@ -3405,7 +3408,7 @@ final class LiveAppModel {
     private func deleteAssistantRoutine(roomID: String, value: AgentRoutineAction)
         async -> AssistantRoutineMutationResult {
         guard value.operation == .delete else { return .failed }
-        return await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
+        return await mutateAssistantRoutine(roomID: roomID, requiresAIConsent: false) { client, assistantID in
             try await client.deleteAgentRoutine(assistantID: assistantID, value: value)
             return .delete(value.routineId)
         }
@@ -3415,9 +3418,14 @@ final class LiveAppModel {
 
     private func mutateAssistantRoutine(
         roomID: String,
+        requiresAIConsent: Bool = true,
         operation: (NativeDomainClient, NativeID) async throws -> RoutineCacheChange
     ) async -> AssistantRoutineMutationResult {
         guard let client = domainClient, let agent = agentForRoom(roomID) else { return .failed }
+        if requiresAIConsent {
+            guard await aiConsentFreshAnswer() == .allowed,
+                  domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+        }
         do {
             let change = try await operation(client, agent.id)
             let latest: AgentRoutinesSnapshot
@@ -3524,8 +3532,15 @@ final class LiveAppModel {
                     guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
                     provider = nil
                 case let .assistant(userID):
-                    switch try await matrix.voiceNoteConsent(room: room, assistantID: userID,
-                                                            confirmed: confirmed, isCurrent: isCurrent) {
+                    let consent = try await Self.assistantVoiceNoteConsent(admitsDispatch: {
+                        await self.aiConsentAdmitsDispatch(roomID: store.roomID, context: store.aiConsentContext)
+                    }, isCurrent: {
+                        isCurrent() && self.aiProviderConsent == .allowed
+                    }, load: { current in
+                        try await matrix.voiceNoteConsent(room: room, assistantID: userID,
+                                                          confirmed: confirmed, isCurrent: current)
+                    })
+                    switch consent {
                     case .unavailable: return .transcriptionUnavailable
                     case let .required(value): return .transcriptionRequired(value)
                     case let .allowed(value): provider = value
@@ -3540,6 +3555,15 @@ final class LiveAppModel {
         )
         store.voiceNoteEngine = engine
         return engine
+    }
+
+    static func assistantVoiceNoteConsent(
+        admitsDispatch: @MainActor () async -> Bool,
+        isCurrent: @MainActor () -> Bool,
+        load: @MainActor (@MainActor () -> Bool) async throws -> VoiceNoteTranscription.Decision
+    ) async throws -> VoiceNoteTranscription.Decision {
+        guard await admitsDispatch(), isCurrent() else { throw VoiceNoteMatrixError.unavailable }
+        return try await load(isCurrent)
     }
 
     private func voiceNoteDestination(for store: LiveConversationStore) -> VoiceNoteDestination? {
@@ -5906,7 +5930,7 @@ final class LiveAppModel {
         if let runtime = context?.runtime { await runtime.pause() }
         if let current = context { await withdrawDrive(current, reason: .forcedSessionEnd) }
         else { await withdrawContextlessDrive(reason: .forcedSessionEnd) }
-        try? shareIntake.suspendIntake()
+        try? await shareIntake.suspendIntake()
         context = nil
         domainClient = nil
         clearCompanyAccountScope()
@@ -6243,21 +6267,23 @@ final class LiveAppModel {
             let notice = rememberRetryWindow(Self.initialNotice(error) ?? .failed)
             if notice == .cancelled { LiveReporting.shared.signInCancelled() }
             else { LiveReporting.shared.signInFailed() }
-            // Browser cancellation happens before the SDK begins the exchange.
-            // Any uncertain journal or custody state still needs recovery.
-            if (error as? MASWebAuthFailure) == .cancelled, !custodyOwnsGrant, let unadmittedInstallation {
+            // Discovery and authorization can fail before custody owns a grant.
+            // Only a clean namespace can return directly to Welcome.
+            if !custodyOwnsGrant {
                 do {
-                    guard let sdkMatrixExchanges, try sdkMatrixExchanges.pending() == nil else {
+                    guard try sdkMatrixExchanges?.pending() == nil else {
                         throw MatrixCustodyFailure.recoveryRequired
                     }
-                    try unadmittedInstallation.reader.requireAbsent()
-                    try marker.remove(unadmittedInstallation.installation)
+                    if let unadmittedInstallation {
+                        try unadmittedInstallation.reader.requireAbsent()
+                        try marker.remove(unadmittedInstallation.installation)
+                    }
                     try requireCleanSignInNamespace()
                     launchFailureOutcome = nil
-                    stage = .signedOut(.cancelled)
+                    stage = .signedOut(notice)
                     return
                 } catch {
-                    LiveAuthDiagnostics.record(phase: "sdk_matrix_cancel_cleanup", error: error)
+                    LiveAuthDiagnostics.record(phase: "sdk_matrix_pre_custody_cleanup", error: error)
                 }
             }
             if !custodyOwnsGrant {
