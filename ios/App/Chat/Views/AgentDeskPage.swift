@@ -131,6 +131,7 @@ struct AgentDeskPage: View {
         .background(atum.color(.ground, scheme: scheme).opacity(0.001))
         .phoneScreenName(info.title)
         // A page pushed inside the panel: the system Back only (P6 rule).
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in model.setAIConsentAllowed(allowed) }
         .onChange(of: info.isMuted) { _, value in muted = value }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }

@@ -139,6 +139,9 @@ struct AssistantCard: View {
     @State private var confirmsRetire = false
     @State private var retiring = false
     @State private var retireFailed = false
+    /// Reference-backed mirror of `aiConsentAllowed` so in-flight async tasks
+    /// and retry loops read live revocation across `await` suspension points.
+    @State private var consentBox = ConsentBox()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The session is offline or in error: desktop's card caption
@@ -150,6 +153,13 @@ struct AssistantCard: View {
     @Environment(\.atumBetaFeatures) private var betaFeatures
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
+
+    @MainActor
+    private final class ConsentBox {
+        var allowed = true
+    }
+
+    private var currentAIConsentAllowed: Bool { aiConsentAllowed && consentBox.allowed }
 
     private enum Field: Hashable {
         case name, what, who, instructions
@@ -328,6 +338,18 @@ struct AssistantCard: View {
         } message: {
             Text(retireCopy.text(.agentRetireBody, name: displayName))
         }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            consentBox.allowed = allowed
+            if !allowed {
+                queued.removeAll()
+                focused = nil
+                editorFocus = nil
+                confirmsRetire = false
+                if aboutEditing != nil { aboutEditing = nil }
+                if modelPresented { modelPresented = false }
+                if destinationsPresented { destinationsPresented = false }
+            }
+        }
         .onChange(of: photoItem) { _, item in
             if let item { loadPhoto(item) }
         }
@@ -459,7 +481,7 @@ struct AssistantCard: View {
     @ViewBuilder private var avatarBlock: some View {
         let face = HomeAvatar(row: identity.homeRow(name: displayName), size: 88,
                               loadMatrixThumbnail: loadMatrixThumbnail)
-        if let avatar, !savingPhoto {
+        if let avatar, aiConsentAllowed, !savingPhoto {
             PhotosPicker(selection: $photoItem, matching: .images) {
                 face.overlay(alignment: .bottom) {
                     Text(copy.text(.avatarBand))
@@ -490,7 +512,7 @@ struct AssistantCard: View {
             // Its own target inside the header row (a list row runs every
             // default-style button it holds).
             .buttonStyle(.borderless)
-            .disabled(savingPhoto)
+            .disabled(savingPhoto || !aiConsentAllowed)
             .accessibilityIdentifier("assistant.card.photo.remove")
         }
         if photoFailed {
@@ -616,6 +638,7 @@ struct AssistantCard: View {
                     Button(copy.text(.retry)) { self.retry() }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.borderless)
+                        .disabled(!aiConsentAllowed)
                 }
             }
             .foregroundStyle(atum.color(.danger, scheme: scheme))
@@ -973,10 +996,12 @@ struct AssistantCard: View {
     @ViewBuilder private var modelRow: some View {
         if models != nil || modelDestinations != nil {
             Button {
+                guard currentAIConsentAllowed else { return }
                 if models != nil { modelPresented = true } else { destinationsPresented = true }
             } label: {
                 cardRow(label: AssistantCardStandaloneCopy.model(design), value: modelValue)
             }
+            .disabled(!aiConsentAllowed)
             .accessibilityIdentifier("assistant.card.model")
         }
     }
@@ -1031,11 +1056,14 @@ struct AssistantCard: View {
     @ViewBuilder private var petVisibleRow: some View {
         if let reader = companions.reader(identity.roomID), let shown = petVisibilityShown {
             VStack(alignment: .leading, spacing: kit.space(.s1)) {
-                Toggle(isOn: Binding(get: { shown }, set: { next in Task { await reader.setShown(next) } })) {
+                Toggle(isOn: Binding(get: { shown }, set: { next in
+                    guard currentAIConsentAllowed else { return }
+                    Task { await reader.setShown(next) }
+                })) {
                     Text(design.text(AgentPetCopyKey.visible.rawValue))
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                 }
-                .disabled(reader.requestedShown != nil)
+                .disabled(reader.requestedShown != nil || !aiConsentAllowed)
                 .accessibilityIdentifier("assistant.card.pet.visible")
                 if let failure = reader.writeFailure {
                     Text(design.text(AgentPetCopyKey.failure(failure).rawValue))
@@ -1234,7 +1262,7 @@ struct AssistantCard: View {
             Group {
                 if let handles {
                     AssistantHandleEditor(design: design, assistantName: displayName, actions: handles,
-                                          disabled: offline)
+                                          disabled: offline || !aiConsentAllowed)
                 } else {
                     handleRow
                 }
@@ -1258,6 +1286,7 @@ struct AssistantCard: View {
         if rows.contains(.retire), retire != nil {
             Section {
                 Button(role: .destructive) {
+                    guard currentAIConsentAllowed else { return }
                     retireFailed = false
                     confirmsRetire = true
                 } label: {
@@ -1271,7 +1300,7 @@ struct AssistantCard: View {
                     .foregroundStyle(atum.color(.danger, scheme: scheme))
                     .contentShape(Rectangle())
                 }
-                .disabled(retiring || offline)
+                .disabled(retiring || offline || !aiConsentAllowed)
                 .accessibilityIdentifier("assistant.card.retire")
                 .id(Self.retireRowID)
             } footer: {
@@ -1287,7 +1316,7 @@ struct AssistantCard: View {
     }
 
     private func retireNow() {
-        guard let retire, !retiring else { return }
+        guard currentAIConsentAllowed, let retire, !retiring else { return }
         retiring = true
         retireFailed = false
         Task { @MainActor in
@@ -1321,7 +1350,7 @@ struct AssistantCard: View {
     /// The band's Retry. A held conflict is an explicit choice to write the
     /// newer draft over the other device's version, so it rebases first.
     private func retry() {
-        guard let field = saveBand.retryField else { return }
+        guard currentAIConsentAllowed, let field = saveBand.retryField else { return }
         if let personaField = field.persona, saveBand.isHeld(field), let persona {
             setEdit(personaField) { $0.rebase(AssistantPersonaMerge.value(persona, personaField)) }
         }
@@ -1338,12 +1367,16 @@ struct AssistantCard: View {
     }
 
     private func enqueue(_ field: Field) {
-        guard aiConsentAllowed else { return }
+        guard currentAIConsentAllowed else { return }
         if !queued.contains(field) { queued.append(field) }
         guard !writing else { return }
         writing = true
         Task { @MainActor in
             while !queued.isEmpty {
+                guard currentAIConsentAllowed else {
+                    queued.removeAll()
+                    break
+                }
                 let next = queued.removeFirst()
                 await save(next)
             }
@@ -1352,7 +1385,7 @@ struct AssistantCard: View {
     }
 
     private func enqueueAllDirty() {
-        guard aiConsentAllowed else { return }
+        guard currentAIConsentAllowed else { return }
         if nameEdit.isDirty { enqueue(.name) }
         if whatEdit.isDirty { enqueue(.what) }
         if whoEdit.isDirty { enqueue(.who) }
@@ -1360,7 +1393,12 @@ struct AssistantCard: View {
     }
 
     @MainActor private func save(_ field: Field) async {
-        guard aiConsentAllowed, let base = conflict ?? snapshot else { return }
+        guard currentAIConsentAllowed else {
+            queued.removeAll()
+            saveBand.discard(field)
+            return
+        }
+        guard let base = conflict ?? snapshot else { return }
         if field == .name {
             await saveName(base)
         } else {
@@ -1384,6 +1422,10 @@ struct AssistantCard: View {
         guard value.unicodeScalars.count <= 40 else {
             nameRefusal = copy.text(.problemsTooLong)
             saveBand.settled(.name, note: nil)
+            return
+        }
+        guard currentAIConsentAllowed else {
+            saveBand.discard(.name)
             return
         }
         let result = await rename(base, value)
@@ -1427,6 +1469,10 @@ struct AssistantCard: View {
         var base = base
         var conflicts = 0
         while true {
+            guard currentAIConsentAllowed else {
+                saveBand.discard(field)
+                return
+            }
             guard var value = base.definition else { return }
             let outcome = AssistantPersonaMerge.prepare(
                 field: personaField, before: before, after: after, soul: value.soul,
@@ -1458,6 +1504,10 @@ struct AssistantCard: View {
                 // Desktop: after a second revision conflict the write is a failure.
                 guard conflicts < 2 else {
                     saveBand.failed(field, note: .failed)
+                    return
+                }
+                guard currentAIConsentAllowed else {
+                    saveBand.discard(field)
                     return
                 }
                 value.soul = soul
@@ -1530,7 +1580,10 @@ struct AssistantCard: View {
     // MARK: Photo and routines
 
     private func loadPhoto(_ item: PhotosPickerItem) {
-        guard let avatar else { return }
+        guard currentAIConsentAllowed, let avatar else {
+            photoItem = nil
+            return
+        }
         Task { @MainActor in
             photoFailed = false
             photoSaved = false
@@ -1538,6 +1591,10 @@ struct AssistantCard: View {
                   let prepared = try? AssistantAvatarPhoto.prepare(data) else {
                 photoItem = nil
                 photoFailed = true
+                return
+            }
+            guard currentAIConsentAllowed else {
+                photoItem = nil
                 return
             }
             let result = await avatar.save(prepared)
@@ -1550,7 +1607,7 @@ struct AssistantCard: View {
     }
 
     @MainActor private func savePhoto(_ image: AgentAvatarImage?) async {
-        guard let avatar else { return }
+        guard currentAIConsentAllowed, let avatar else { return }
         savingPhoto = true
         photoFailed = false
         photoSaved = false

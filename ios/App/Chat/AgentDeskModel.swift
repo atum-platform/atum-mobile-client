@@ -34,6 +34,9 @@ final class AgentDeskModel {
     private var scheduleState: ScheduleState = .unconfirmed
     /// A control is on its way to the host: every schedule switch waits.
     private(set) var controlPending = false
+    /// Live third-party AI consent gate synced from `AgentDeskPage`. Defaults to
+    /// `true` so standalone hosts and unit tests keep existing behavior.
+    private(set) var aiConsentAllowed = true
     /// The folder whose listing is shown (nil: the agent's home).
     private(set) var ownPath: String?
     private(set) var ownView: HostAgentDesk.Files?
@@ -46,6 +49,7 @@ final class AgentDeskModel {
     @ObservationIgnored private var ownCache: [String: HostAgentDesk.Files] = [:]
     @ObservationIgnored private var ownTask: Task<Void, Never>?
     @ObservationIgnored private var controlTask: Task<Void, Never>?
+    @ObservationIgnored private var waitingForControlRetry = false
     @ObservationIgnored private var scheduleTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
@@ -76,6 +80,15 @@ final class AgentDeskModel {
         load(ownPath)
     }
 
+    /// Updates live AI provider consent; revoking while sleeping for a cooldown
+    /// retry cancels the pending retry immediately so it cannot dispatch.
+    func setAIConsentAllowed(_ allowed: Bool) {
+        aiConsentAllowed = allowed
+        if !allowed, waitingForControlRetry {
+            controlTask?.cancel()
+        }
+    }
+
     /// The desk left the screen: nothing it started is sent any more, not even
     /// a control's delayed retry (desktop skips the retry after unmount).
     func disappear() {
@@ -84,6 +97,7 @@ final class AgentDeskModel {
         ownTask?.cancel()
         ownTask = nil
         ownTarget = ownPath
+        waitingForControlRetry = false
         if let controlTask {
             controlTask.cancel()
             self.controlTask = nil
@@ -187,7 +201,7 @@ final class AgentDeskModel {
     /// Optimistic: the switch moves at once and rolls back if the host refuses
     /// or changes nothing; a busy reply (the shared cooldown) is retried once.
     func run(_ control: HostAgentDesk.Control) {
-        guard !controlsDisabled, let send = actions.control, let before = jobs else { return }
+        guard aiConsentAllowed, !controlsDisabled, let send = actions.control, let before = jobs else { return }
         // An entry read from a previous schedule must not overwrite this control.
         scheduleTask?.cancel()
         problem = nil
@@ -197,6 +211,16 @@ final class AgentDeskModel {
             var retried = false
             while true {
                 guard !Task.isCancelled else { return }
+                if let model = self {
+                    guard model.aiConsentAllowed else {
+                        model.undo(control, before)
+                        model.controlPending = false
+                        model.controlTask = nil
+                        return
+                    }
+                } else {
+                    return
+                }
                 let outcome = await send(control)
                 guard !Task.isCancelled, let self else { return }
                 switch HostAgentDesk.resolve(outcome, for: control, retried: retried) {
@@ -217,8 +241,25 @@ final class AgentDeskModel {
                         self.undo(control, before)
                     }
                 case .retryAfterCooldown:
+                    guard self.aiConsentAllowed else {
+                        self.undo(control, before)
+                        self.controlPending = false
+                        self.controlTask = nil
+                        return
+                    }
                     retried = true
-                    do { try await Task.sleep(for: self.controlRetryDelay) } catch { return }
+                    self.waitingForControlRetry = true
+                    do {
+                        defer { self.waitingForControlRetry = false }
+                        try await Task.sleep(for: self.controlRetryDelay)
+                    } catch {
+                        if !self.aiConsentAllowed, self.controlTask != nil {
+                            self.undo(control, before)
+                            self.controlPending = false
+                            self.controlTask = nil
+                        }
+                        return
+                    }
                     continue
                 }
                 guard !Task.isCancelled else { return }

@@ -331,12 +331,19 @@ private struct AssistantRoutineEditor: View {
     @State private var deleteFailed = false
     @State private var deleteRequestID: NativeID?
     @State private var deleteRequestKey: String?
+    @State private var consentBox = ConsentBox()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private let requestLedger = RoutineRequestLedger()
+    private var currentAIConsentAllowed: Bool { aiConsentAllowed && consentBox.allowed }
+
+    @MainActor
+    private final class ConsentBox {
+        var allowed = true
+    }
 
     init(design: LiveDesign, actions: AssistantRoutineActions, routine: AgentRoutine?,
          seedInstruction: String? = nil,
@@ -449,9 +456,10 @@ private struct AssistantRoutineEditor: View {
                     }
                     .accessibilityIdentifier("assistant.routine.history")
                     Button(copy(.routineDelete, [.text(base.title)]), role: .destructive) {
+                        guard currentAIConsentAllowed else { return }
                         confirmsDelete = true
                     }
-                    .disabled(deleting || saving || running)
+                    .disabled(!aiConsentAllowed || deleting || saving || running)
                     .accessibilityIdentifier("assistant.routine.delete")
                 }
             }
@@ -471,6 +479,10 @@ private struct AssistantRoutineEditor: View {
             Button(design.text("src.matrix.chat-copy.copies.delete"), role: .destructive) { deleteRoutine() }
             Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
         } message: { Text(copy(.routineDeleteBody)) }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            consentBox.allowed = allowed
+            if !allowed { confirmsDelete = false }
+        }
         .onChange(of: draftToken) { _, _ in
             pendingSaveID = nil; pendingSaveKey = nil
             saveFailed = false; conflict = false; savedToken = nil
@@ -538,6 +550,7 @@ private struct AssistantRoutineEditor: View {
                         Button(design.text("desktop.atum.browser.reload")) { reloadDraft() }
                     }
                     Button(copy(.retry)) { save() }
+                        .disabled(!aiConsentAllowed || saving || running || deleting)
                 }
             }
             .accessibilityIdentifier("assistant.routine.conflict")
@@ -584,7 +597,7 @@ private struct AssistantRoutineEditor: View {
     }
 
     private func save(thenRun: Bool = false) {
-        guard aiConsentAllowed, let schedule else { return }
+        guard currentAIConsentAllowed, let schedule else { return }
         let operation = base == nil ? "create" : "update"
         let key = requestLedger.key(scope: actions.scope, operation: operation, fingerprint: draftToken)
         let requestID = pendingSaveID ?? requestLedger.requestID(for: key)
@@ -613,7 +626,7 @@ private struct AssistantRoutineEditor: View {
                 pendingSaveID = nil; pendingSaveKey = nil
                 if let current = base, let updated = snapshot.routines.first(where: { $0.id == current.id }) {
                     base = updated; savedToken = draftToken
-                    if thenRun { run(updated) }
+                    if thenRun, currentAIConsentAllowed { run(updated) }
                 } else { dismiss() }
             case let .conflict(latest):
                 if let current = base, let updated = latest?.routines.first(where: { $0.id == current.id }) {
@@ -627,7 +640,7 @@ private struct AssistantRoutineEditor: View {
     }
 
     private func run(_ routine: AgentRoutine) {
-        guard aiConsentAllowed else { return }
+        guard currentAIConsentAllowed else { return }
         let key = requestLedger.key(scope: actions.scope, operation: "run",
                                     fingerprint: "\(routine.id.rawValue):\(routine.revision)")
         let id = runRequestID ?? requestLedger.requestID(for: key)
@@ -652,7 +665,7 @@ private struct AssistantRoutineEditor: View {
     }
 
     private func deleteRoutine() {
-        guard let routine = base else { return }
+        guard currentAIConsentAllowed, let routine = base else { return }
         let key = requestLedger.key(scope: actions.scope, operation: "delete",
                                     fingerprint: "\(routine.id.rawValue):\(routine.revision)")
         let id = deleteRequestID ?? requestLedger.requestID(for: key)

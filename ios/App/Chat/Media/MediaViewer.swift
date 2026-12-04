@@ -21,20 +21,30 @@ struct MediaViewer: View {
     @State private var zoomScale = 1.0
     @State private var viewerHeight: CGFloat = 0
 
+    private var kit: AtumKit { design.kit }
+    private var showsFailureBanner: Bool {
+        failed && (imageData != nil || request.initialImageData != nil)
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
                 design.color("viewerGround", scheme: .dark).ignoresSafeArea()
                 content
-                if failed, imageData != nil || request.initialImageData != nil {
-                    failureOverlay
-                }
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { _, height in
                 viewerHeight = height
             }
             .overlay(alignment: .bottom) {
-                if controlsVisible { details }
+                if showsFailureBanner || controlsVisible {
+                    VStack(spacing: kit.space(.s3)) {
+                        if showsFailureBanner {
+                            failureBanner
+                                .padding(.bottom, controlsVisible ? 0 : kit.space(.s6))
+                        }
+                        if controlsVisible { details }
+                    }
+                }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(controlsVisible ? .visible : .hidden, for: .navigationBar)
@@ -154,11 +164,12 @@ struct MediaViewer: View {
         )
     }
 
-    private var failureOverlay: some View {
-        VStack(spacing: 8) {
-            Spacer()
+    private var failureBanner: some View {
+        VStack(spacing: kit.space(.s2)) {
             Text(copy(.mediaOriginalFailed))
                 .font(.footnote)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             Button(copy(.retry)) {
                 failed = false
                 Task { await load() }
@@ -167,9 +178,15 @@ struct MediaViewer: View {
             .buttonBorderShape(.capsule)
             .tint(design.color("viewerInk", scheme: .dark))
             .frame(minHeight: 44)
-            Spacer().frame(height: 150)
         }
         .foregroundStyle(design.color("viewerInk", scheme: .dark))
+        .padding(.horizontal, kit.space(.s4))
+        .padding(.vertical, kit.space(.s3))
+        .background(
+            RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous)
+                .fill(design.color("mediaScrim", scheme: .dark))
+        )
+        .padding(.horizontal, kit.space(.s4))
     }
 
     private func load() async {
