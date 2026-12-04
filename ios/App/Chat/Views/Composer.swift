@@ -389,9 +389,8 @@ struct ChatComposer: View {
                                               : design.color("ink", scheme: scheme).opacity(0.12))
                     }
                 }
-                // Match `stopButton`: keep the 36 pt circle fill and row height
-                // while expanding the hit target to >=44 pt each way.
-                .frame(width: target, height: circle)
+                // Match `addButton` / `VoiceNoteStartButton`: keep the 36x36 circle
+                // frame while expanding the hit target to >=44 pt each way.
                 .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
         .lookSendButtonStyle(accent, circle: circle, target: target)
@@ -628,7 +627,6 @@ struct ChatComposer: View {
                                            : design.color("soft", scheme: scheme))
                 .frame(width: circle, height: circle)
                 .background(Circle().fill(recording ? design.color("ink", scheme: scheme) : .clear))
-                .frame(width: target, height: circle)
                 .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
         .buttonStyle(.plain)
@@ -1333,11 +1331,7 @@ private struct LookSendButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background {
-                Circle()
-                    .fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill))
-                    .frame(width: circle, height: circle)
-            }
+            .background(Circle().fill(Color(lookHex: configuration.isPressed ? accent.pressedFill : accent.fill)))
             .contentShape(Rectangle().inset(by: -(target - circle) / 2))
     }
 }
