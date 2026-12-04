@@ -877,6 +877,7 @@ private struct ComposerModelChoiceButton: View {
         .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
             if !allowed {
                 presented = false
+                readLifetime.retire()
                 work?.retire()
                 work = nil
             }
@@ -913,7 +914,7 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private func read() async {
-        guard !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
+        guard aiConsentAllowed, !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
         defer { readLifetime.endLoad(token) }
         readsSettled = false
         if let actions, case let .value(value) = await actions.read(),
@@ -928,12 +929,18 @@ private struct ComposerModelChoiceButton: View {
             if case let .value(value) = result { adopt(destination: value) }
             destinationReadState = result.state
         }
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
+        guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
         // The Work selection answers ahead of the cloud choice (desktop #143).
         // A read only: the chip never writes a Work or cloud choice.
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
         await work?.reload()
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled else {
+            if !aiConsentAllowed {
+                work?.retire()
+                work = nil
+            }
+            return
+        }
         // Landed, read or failed: the hold ends either way (desktop: a failed
         // read, `null`, falls back as before).
         landWorkRead()

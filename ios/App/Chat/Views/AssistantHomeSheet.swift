@@ -70,12 +70,14 @@ struct AssistantHomeCardControl: View {
     @State private var value: AssistantHomeValue?
     @State private var condition: Condition = .loading
     @State private var showsSheet = false
+    @State private var sheetHasActiveMove = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
 
     private enum Condition: Equatable { case loading, ready, unavailable, failed }
     private var copy: AgentHomeCopy { AgentHomeCopy(design: design) }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var hasActiveMove: Bool { value?.snapshot.placement.activeMove != nil || sheetHasActiveMove }
 
     var body: some View {
         // The task and the sheet hang off the container, not off one row, so a
@@ -83,12 +85,19 @@ struct AssistantHomeCardControl: View {
         row
             .task { await load() }
             .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
-                if !allowed { showsSheet = false }
+                if !allowed, !hasActiveMove { showsSheet = false }
+            }
+            .onChange(of: showsSheet) { _, open in
+                if !open {
+                    sheetHasActiveMove = false
+                    Task { await load() }
+                }
             }
             .atumSheet(isPresented: $showsSheet) {
                 NavigationStack {
                     AssistantHomeMoveSheet(design: design, assistantName: assistantName,
-                                           actions: actions, initialValue: value) { next in
+                                           actions: actions, initialValue: value,
+                                           onActiveMoveChanged: { sheetHasActiveMove = $0 }) { next in
                         value = next
                         condition = .ready
                     }
@@ -98,7 +107,7 @@ struct AssistantHomeCardControl: View {
 
     private var row: some View {
         Button {
-            guard aiConsentAllowed, canOpen else { return }
+            guard canOpen else { return }
             showsSheet = true
         } label: {
             HStack(spacing: 8) {
@@ -143,7 +152,9 @@ struct AssistantHomeCardControl: View {
     /// Reachable when the platform advertises placement, and also while the assistant's
     /// Mac is not answering: the owner can still wait, move to the cloud knowingly, or cancel.
     private var canOpen: Bool {
-        guard aiConsentAllowed, let snapshot = value?.snapshot else { return false }
+        guard let snapshot = value?.snapshot else { return false }
+        if snapshot.placement.activeMove != nil || sheetHasActiveMove { return true }
+        guard aiConsentAllowed else { return false }
         return snapshot.moveCapability == .available || snapshot.waitsForHomeMac
     }
 
@@ -165,6 +176,7 @@ private struct AssistantHomeMoveSheet: View {
     let assistantName: String
     let actions: AssistantHomeActions
     let initialValue: AssistantHomeValue?
+    let onActiveMoveChanged: (Bool) -> Void
     let onValue: (AssistantHomeValue) -> Void
 
     @State private var value: AssistantHomeValue?
@@ -258,9 +270,13 @@ private struct AssistantHomeMoveSheet: View {
     }
 
     init(design: LiveDesign, assistantName: String, actions: AssistantHomeActions,
-         initialValue: AssistantHomeValue?, onValue: @escaping (AssistantHomeValue) -> Void) {
+         initialValue: AssistantHomeValue?,
+         onActiveMoveChanged: @escaping (Bool) -> Void = { _ in },
+         onValue: @escaping (AssistantHomeValue) -> Void) {
         self.design = design; self.assistantName = assistantName; self.actions = actions
-        self.initialValue = initialValue; self.onValue = onValue
+        self.initialValue = initialValue
+        self.onActiveMoveChanged = onActiveMoveChanged
+        self.onValue = onValue
         _value = State(initialValue: initialValue)
         _selectedHome = State(initialValue: initialValue?.snapshot.placement.location)
         _selectedChoice = State(initialValue: initialValue?.currentChoice)
@@ -268,6 +284,21 @@ private struct AssistantHomeMoveSheet: View {
 
     private var copy: AgentHomeCopy { AgentHomeCopy(design: design) }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? NativeDomainClientFailure) == .cancelled
+    }
+
+    private func activeMoveID(in value: AssistantHomeValue) -> NativeID? {
+        if let current = progress.progress {
+            return current.isTerminal ? nil : current.moveID
+        }
+        return value.snapshot.placement.activeMove?.moveID
+    }
+
+    private var hasActiveMove: Bool {
+        value.map { activeMoveID(in: $0) != nil } ?? false
+    }
 
     var body: some View {
         Group {
@@ -290,6 +321,9 @@ private struct AssistantHomeMoveSheet: View {
         .task { if value == nil { await load() } else { await loadCatalogForSelection() } }
         .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
             consentBox.setAllowed(allowed)
+        }
+        .onChange(of: hasActiveMove, initial: true) { _, active in
+            onActiveMoveChanged(active)
         }
         .onDisappear { pollTask?.cancel() }
     }
@@ -372,7 +406,7 @@ private struct AssistantHomeMoveSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!aiConsentAllowed || !destination.enabled || busy || progress.progress?.isTerminal == false)
+                .disabled(!aiConsentAllowed || !destination.enabled || busy || activeMoveID(in: value) != nil)
                 .accessibilityValue(selectedHome == destination.location ? copy.text(.selected) : "")
                 .accessibilityIdentifier("assistant.home.destination." + destination.location.destinationID)
             }
@@ -500,7 +534,7 @@ private struct AssistantHomeMoveSheet: View {
 
     @ViewBuilder private func actionSection(_ value: AssistantHomeValue) -> some View {
         Section {
-            if let current = progress.progress, !current.isTerminal {
+            if activeMoveID(in: value) != nil {
                 Button(copy.text(.cancelMove), role: .destructive) { Task { await cancel(value) } }
                     .disabled(busy)
                     .accessibilityIdentifier("assistant.home.cancel")
@@ -527,7 +561,7 @@ private struct AssistantHomeMoveSheet: View {
 
     private func canAdvanceMove(_ value: AssistantHomeValue) -> Bool {
         guard currentAIConsentAllowed, !busy, selectedChoice != nil,
-              progress.progress?.isTerminal != false else { return false }
+              activeMoveID(in: value) == nil else { return false }
         if let preflight {
             guard preflight.outcome == .ready else { return false }
             if case .disclosed = preflight.common.checkpointLoss { return acceptsCheckpointLoss }
@@ -640,11 +674,21 @@ private struct AssistantHomeMoveSheet: View {
                     }
                     modelSaveFailed = true
                     if case let .value(latest) = await actions.read() {
+                        guard box.allowed, box.generation == saveGeneration, !Task.isCancelled else {
+                            selectedChoice = self.value?.currentChoice
+                            modelSaveFailed = false
+                            return
+                        }
                         self.value = latest; selectedChoice = latest.currentChoice; onValue(latest)
+                    } else if !box.allowed || box.generation != saveGeneration || Task.isCancelled {
+                        selectedChoice = self.value?.currentChoice
+                        modelSaveFailed = false
+                        return
                     }
                 case let .failure(error):
-                    if !box.allowed || box.generation != saveGeneration || Task.isCancelled {
+                    if !box.allowed || box.generation != saveGeneration || Task.isCancelled || Self.isCancellation(error) {
                         selectedChoice = self.value?.currentChoice
+                        modelSaveFailed = false
                         modelWrites.settled()
                         return
                     }
@@ -653,10 +697,11 @@ private struct AssistantHomeMoveSheet: View {
                 }
             } catch {
                 modelWrites.settled()
-                if box.allowed, box.generation == saveGeneration, !Task.isCancelled {
-                    modelSaveFailed = true
-                } else {
+                if !box.allowed || box.generation != saveGeneration || Task.isCancelled || Self.isCancellation(error) {
                     selectedChoice = self.value?.currentChoice
+                    modelSaveFailed = false
+                } else {
+                    modelSaveFailed = true
                 }
             }
         }
@@ -742,7 +787,9 @@ private struct AssistantHomeMoveSheet: View {
                 guard consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled else { return }
                 preflight = result
             case let .failure(error):
-                if !consentBox.allowed || consentBox.generation != consentGeneration || Task.isCancelled {
+                if !consentBox.allowed || consentBox.generation != consentGeneration
+                    || Task.isCancelled || Self.isCancellation(error) {
+                    commandFailed = false
                     preflightWrites.settled()
                     return
                 }
@@ -751,7 +798,10 @@ private struct AssistantHomeMoveSheet: View {
             }
         } catch {
             preflightWrites.settled()
-            if consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled {
+            if !consentBox.allowed || consentBox.generation != consentGeneration
+                || Task.isCancelled || Self.isCancellation(error) {
+                commandFailed = false
+            } else {
                 commandFailed = true
             }
         }
@@ -802,8 +852,9 @@ private struct AssistantHomeMoveSheet: View {
                     commandFailed = true
                 }
             case let .failure(error):
-                if !consentBox.allowed || consentBox.generation != consentGeneration || Task.isCancelled {
-                    moveWrites.settled(); moveID = nil
+                if !consentBox.allowed || consentBox.generation != consentGeneration
+                    || Task.isCancelled || Self.isCancellation(error) {
+                    commandFailed = false; moveWrites.settled(); moveID = nil
                     return
                 }
                 commandFailed = true
@@ -811,7 +862,10 @@ private struct AssistantHomeMoveSheet: View {
             }
         } catch {
             moveWrites.settled()
-            if consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled {
+            if !consentBox.allowed || consentBox.generation != consentGeneration
+                || Task.isCancelled || Self.isCancellation(error) {
+                commandFailed = false; moveID = nil
+            } else {
                 commandFailed = true
             }
         }
@@ -845,7 +899,7 @@ private struct AssistantHomeMoveSheet: View {
     }
 
     @MainActor private func cancel(_ value: AssistantHomeValue) async {
-        guard let moveID = progress.progress?.moveID ?? moveID else { return }
+        guard let moveID = progress.progress?.moveID ?? self.moveID ?? value.snapshot.placement.activeMove?.moveID else { return }
         busy = true; commandFailed = false
         do {
             let cancelID = self.cancelID ?? ModelWriteRequests<CancelPayload>.freshID()

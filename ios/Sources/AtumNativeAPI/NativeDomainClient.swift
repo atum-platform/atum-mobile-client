@@ -1625,23 +1625,27 @@ public struct AgentsRead: Sendable {
     // same `input.idempotencyKey` (see `AgentHomeOwnerWrites`); neither is made
     // again until the owner starts another operation.
 
-    public func preflightAgentHomeMove(_ input: AgentHomePreflightInput, requestID: NativeID) async throws
+    public func preflightAgentHomeMove(_ input: AgentHomePreflightInput, requestID: NativeID,
+                                         isCurrent: NativeDispatchGate = { true }) async throws
         -> AgentHomeMovePreflight {
         let request = AgentHomePreflightRequest(
             meta: AgentHomeOwnerMeta(requestID: requestID), input: input
         )
         return try await agentHomeRequest(AgentHomeMovePreflight.self,
                                           agentPrincipal: input.agentPrincipal,
-                                          suffix: "owner/preflight", body: request)
+                                          suffix: "owner/preflight", body: request,
+                                          isCurrent: isCurrent)
     }
 
-    public func moveAgentHome(_ input: AgentHomeMoveInput, requestID: NativeID) async throws
+    public func moveAgentHome(_ input: AgentHomeMoveInput, requestID: NativeID,
+                              isCurrent: NativeDispatchGate = { true }) async throws
         -> AgentHomeMoveCommandResult {
         let request = AgentHomeMoveRequest(meta: AgentHomeOwnerMeta(requestID: requestID), input: input)
         return try await agentHomeRequest(AgentHomeMoveCommandResult.self,
                                           agentPrincipal: input.agentPrincipal,
                                           suffix: "owner/moves", body: request,
-                                          acceptedStatuses: [200, 202, 409])
+                                          acceptedStatuses: [200, 202, 409],
+                                          isCurrent: isCurrent)
     }
 
     public func cancelAgentHomeMove(_ input: AgentHomeCancelInput, requestID: NativeID) async throws
@@ -1664,14 +1668,16 @@ public struct AgentsRead: Sendable {
         return value
     }
 
-    public func writeAgentHomeModelChoice(_ input: AgentHomeModelChoiceInput, requestID: NativeID) async throws
+    public func writeAgentHomeModelChoice(_ input: AgentHomeModelChoiceInput, requestID: NativeID,
+                                          isCurrent: NativeDispatchGate = { true }) async throws
         -> AgentHomeModelChoiceResult {
         let request = AgentHomeModelChoiceWrite(meta: AgentHomeOwnerMeta(requestID: requestID),
                                                 input: input)
         return try await agentHomeRequest(AgentHomeModelChoiceResult.self,
                                           agentPrincipal: input.agentPrincipal,
                                           suffix: "owner/model-choice", body: request,
-                                          method: "PUT", acceptedStatuses: [200, 409])
+                                          method: "PUT", acceptedStatuses: [200, 409],
+                                          isCurrent: isCurrent)
     }
 
     /// `before` is an opaque server cursor. It is neither decoded nor rebuilt
@@ -1716,7 +1722,8 @@ public struct AgentsRead: Sendable {
 
     private func agentHomeRequest<T: Decodable, Body: Encodable>(
         _ type: T.Type, agentPrincipal: NativeID, suffix: String, body value: Body,
-        method: String = "POST", acceptedStatuses: Set<Int> = [200]
+        method: String = "POST", acceptedStatuses: Set<Int> = [200],
+        isCurrent: NativeDispatchGate = { true }
     ) async throws -> T {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
@@ -1728,7 +1735,8 @@ public struct AgentsRead: Sendable {
             maximumRequestBodyBytes: 65_536,
             maximumResponseBodyBytes: 262_144,
             extraHeaders: agentHomeHeaders,
-            acceptedStatuses: acceptedStatuses
+            acceptedStatuses: acceptedStatuses,
+            isCurrent: isCurrent
         )
         try validateAgentHomeWire(result.headers)
         return result.value
@@ -1764,7 +1772,8 @@ public struct AgentsRead: Sendable {
                                                   maximumResponseBodyBytes: Int = 262_144,
                                                   extraHeaders: [String: String] = [:],
                                                   acceptedStatuses: Set<Int> = [200],
-                                                  dispatchGate: NativeDispatchGate? = nil)
+                                                  dispatchGate: NativeDispatchGate? = nil,
+                                                  isCurrent: NativeDispatchGate = { true })
         async throws -> (value: T, headers: [String: String]) {
         let response = try await response(url: url, method: method, body: body,
                                           acceptsAssistantNameRefusal: acceptsAssistantNameRefusal,
@@ -1773,7 +1782,8 @@ public struct AgentsRead: Sendable {
                                           maximumResponseBodyBytes: maximumResponseBodyBytes,
                                           extraHeaders: extraHeaders,
                                           acceptedStatuses: acceptedStatuses,
-                                          dispatchGate: dispatchGate)
+                                          dispatchGate: dispatchGate,
+                                          isCurrent: isCurrent)
         return (try decode(type, data: response.body), response.headers)
     }
 
