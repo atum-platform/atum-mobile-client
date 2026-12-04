@@ -238,12 +238,13 @@ class TranscriptUITestCase: AtumUITestCase {
     /// XCTest's implicit scroll during tap can consume the tap or dismiss a
     /// sheet. Existence alone also includes controls outside the viewport.
     /// Pass `up: nil` to scroll toward the target's current position.
+    /// Pass `requireHittable: false` to inspect a disabled control.
     @MainActor
     func revealByScrolling(_ target: XCUIElement, in container: XCUIElement,
                            up: Bool? = true, maxSwipes: Int = 6, verticalInset: CGFloat = 0,
-                           above ceiling: XCUIElement? = nil) -> Bool {
+                           above ceiling: XCUIElement? = nil, requireHittable: Bool = true) -> Bool {
         func visible() -> Bool {
-            target.exists && target.isHittable && !target.frame.isEmpty
+            target.exists && (!requireHittable || target.isHittable) && !target.frame.isEmpty
                 && container.frame.insetBy(dx: 0, dy: verticalInset).contains(target.frame)
         }
         // `swipeUp()` starts at the container's centre. A form that runs under
@@ -259,7 +260,7 @@ class TranscriptUITestCase: AtumUITestCase {
                 return
             }
             let width = container.frame.width
-            let x = up ? width / 2 : width - 8
+            let x = up ? width / 2 : 8
             let start = container.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: x, dy: band * (up ? 0.8 : 0.5)))
             let distance = band * (up ? -0.5 : 0.45)
