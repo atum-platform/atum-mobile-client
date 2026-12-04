@@ -2628,11 +2628,39 @@ final class LiveAppModel {
             ),
             makeWorkSelection: { [weak self] in
                 guard let self, current() else { return nil }
-                let calls = WorkSelectionCalls(client: client, readsMachines: true, didSave: { [weak self] in
-                    guard current() else { return }
-                    self?.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
-                })
-                let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent.principal, calls: calls,
+                let principal = agent.principal
+                let calls = WorkSelectionCalls(
+                    read: { targetPrincipal, isCurrent in
+                        try await client.workSelection(agentPrincipal: targetPrincipal, isCurrent: isCurrent)
+                    },
+                    readEligibility: { targetPrincipal, isCurrent in
+                        try await client.workPlanEligibility(agentPrincipal: targetPrincipal, isCurrent: isCurrent)
+                    },
+                    write: { [weak self] targetPrincipal, selection, revision, isCurrent in
+                        guard let self, await self.aiConsentFreshAnswer() == .allowed, isCurrent() else {
+                            throw NativeDomainClientFailure.cancelled
+                        }
+                        let consentRevision = self.aiConsentRevision
+                        let result = try await client.setWorkSelection(
+                            agentPrincipal: targetPrincipal, selection: selection,
+                            expectedRevision: revision,
+                            isCurrent: { [weak self] in
+                                guard let self else { return false }
+                                return isCurrent()
+                                    && self.aiConsentRevision == consentRevision
+                                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                            }
+                        )
+                        if case .saved = result, current() {
+                            self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal)
+                        }
+                        return result
+                    },
+                    readMachines: { plan, isCurrent in
+                        try await client.workPlanMachines(plan: plan, isCurrent: isCurrent)
+                    }
+                )
+                let picker = PhoneModelPickerWorkSelection(agentPrincipal: principal, calls: calls,
                                                            isCurrent: current)
                 self.workModelPickers.add(picker)
                 return picker
@@ -2968,11 +2996,19 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.agentPrincipal == agent.principal else { return .failed }
         let current = modelPickerScope(client: client, roomID: roomID, principal: agent.principal)
+        guard await aiConsentFreshAnswer() == .allowed, current() else { return .failed }
+        let consentRevision = aiConsentRevision
+        let consentGatedSelection: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return selectionIsCurrent()
+                && self.aiConsentRevision == consentRevision
+                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+        }
         let result = await modelOfferState(for: agent.principal).save(
             from: snapshot, choice: .offer(model: model, effort: effort), requestID: requestID,
             refreshAfterSecondConflict: false,
             isCurrent: current, fetch: { try await client.managedModels(agentPrincipal: agent.principal) },
-            isSelectionCurrent: selectionIsCurrent
+            isSelectionCurrent: consentGatedSelection
         ) { fence, id, isCurrent in
             let write = try ManagedModelWrite(requestId: id, snapshot: fence, model: model, effort: effort)
             if let work {
@@ -3062,6 +3098,10 @@ final class LiveAppModel {
               input.agentPrincipal == agent.principal else {
             return .failure(NativeDomainClientFailure.invalidRequest)
         }
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
+            return .failure(NativeDomainClientFailure.cancelled)
+        }
         do {
             let result = try await client.preflightAgentHomeMove(input, requestID: requestID)
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal,
@@ -3078,6 +3118,10 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               input.agentPrincipal == agent.principal else {
             return .failure(NativeDomainClientFailure.invalidRequest)
+        }
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
+            return .failure(NativeDomainClientFailure.cancelled)
         }
         do {
             let result = try await client.moveAgentHome(input, requestID: requestID)
@@ -3137,6 +3181,10 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               input.agentPrincipal == agent.principal else {
             return .failure(NativeDomainClientFailure.invalidRequest)
+        }
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
+            return .failure(NativeDomainClientFailure.cancelled)
         }
         do {
             let result = try await client.writeAgentHomeModelChoice(input, requestID: requestID)
@@ -3231,9 +3279,15 @@ final class LiveAppModel {
     /// read. A sign-out, account switch or scope change mid-flight is "unavailable".
     private func confirmChatGPTTraining(client: NativeDomainClient, connectionID: String,
                                         isCurrent: @MainActor () -> Bool) async -> ChatGPTTrainingConfirmResult {
-        guard isCurrent() else { return .unavailable }
-        let result = await client.confirmChatGPTTraining(connectionID: connectionID, isCurrent: isCurrent)
-        guard isCurrent() else { return .unavailable }
+        guard isCurrent(), await aiConsentFreshAnswer() == .allowed, isCurrent() else { return .unavailable }
+        let consentRevision = aiConsentRevision
+        let result = await client.confirmChatGPTTraining(connectionID: connectionID) {
+            isCurrent()
+                && self.aiConsentRevision == consentRevision
+                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+        }
+        guard isCurrent(), aiConsentRevision == consentRevision,
+              AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return .unavailable }
         return result
     }
 
@@ -3300,10 +3354,18 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.agentPrincipal == agent.principal else { return .failed }
         let current = modelPickerScope(client: client, roomID: roomID, principal: agent.principal)
+        guard await aiConsentFreshAnswer() == .allowed, current() else { return .cancelled }
+        let consentRevision = aiConsentRevision
+        let consentGatedSelection: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return isSelectionCurrent()
+                && self.aiConsentRevision == consentRevision
+                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+        }
         let result = await modelDestinationState(for: agent.principal).save(
             from: snapshot, choice: choice, requestID: requestID, refreshAfterSecondConflict: true,
             isCurrent: current, fetch: { try await client.managedModelDestinations(agentPrincipal: agent.principal) },
-            isSelectionCurrent: isSelectionCurrent, revalidate: revalidate
+            isSelectionCurrent: consentGatedSelection, revalidate: revalidate
         ) { fence, id, isCurrent in
             try await write(client, agent.principal, fence, id, isCurrent)
         }
@@ -8986,7 +9048,12 @@ final class LiveAppModel {
     /// an assistant without Allow sleep). Coalesced to one pass per turn of
     /// the main actor.
     func aiConsentInputsChanged(answerChanged: Bool = false) {
-        if answerChanged { liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: true) }
+        if answerChanged {
+            if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
+                retireWorkModelPickers()
+            }
+            liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: true)
+        }
         guard aiConsentInputsTask == nil else { return }
         aiConsentInputsTask = Task { @MainActor [weak self] in
             await Task.yield()

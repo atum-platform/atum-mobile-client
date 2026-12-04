@@ -748,6 +748,7 @@ private struct ComposerModelChoiceButton: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
@@ -772,7 +773,10 @@ private struct ComposerModelChoiceButton: View {
             PhoneModelPickerProjection.chipEffort(shown, offer: snapshot))
         HStack(spacing: design.kit.space(.s2)) {
             if let warning { warningGlyph(warning) }
-            Button { presented = true } label: {
+            Button {
+                guard aiConsentAllowed else { return }
+                presented = true
+            } label: {
                 HStack(spacing: design.kit.space(.s2)) {
                     if warning != nil {
                         EmptyView() // the glyph is `warningGlyph`, outside this button
@@ -817,6 +821,7 @@ private struct ComposerModelChoiceButton: View {
                 .contentShape(RoundedRectangle(cornerRadius: design.kit.radius(.lg) - 2, style: .continuous)) // design-lint: allow: T3 rounded-xl (12 pt)
             }
             .buttonStyle(.plain)
+            .disabled(!aiConsentAllowed)
             .accessibilityLabel(warning.map { "\(label) · \($0)" } ?? label)
             // T3 reads the reasoning summary after the name (`ComposerModelControl.tsx:56-64`);
             // as the value, VoiceOver reads it in the same place.
@@ -869,6 +874,13 @@ private struct ComposerModelChoiceButton: View {
         }
         .task { if isVisible { await read() } }
         .onModelPickerRefresh(isVisible: isVisible && !presented) { await read() }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            if !allowed {
+                presented = false
+                work?.retire()
+                work = nil
+            }
+        }
         .onDisappear { readLifetime.retire() }
     }
 

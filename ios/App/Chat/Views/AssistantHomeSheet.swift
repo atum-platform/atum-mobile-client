@@ -71,6 +71,7 @@ struct AssistantHomeCardControl: View {
     @State private var condition: Condition = .loading
     @State private var showsSheet = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
 
     private enum Condition: Equatable { case loading, ready, unavailable, failed }
     private var copy: AgentHomeCopy { AgentHomeCopy(design: design) }
@@ -81,6 +82,9 @@ struct AssistantHomeCardControl: View {
         // row that swaps for the other never cancels the read or the sheet.
         row
             .task { await load() }
+            .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+                if !allowed { showsSheet = false }
+            }
             .atumSheet(isPresented: $showsSheet) {
                 NavigationStack {
                     AssistantHomeMoveSheet(design: design, assistantName: assistantName,
@@ -93,7 +97,10 @@ struct AssistantHomeCardControl: View {
     }
 
     private var row: some View {
-        Button { showsSheet = true } label: {
+        Button {
+            guard aiConsentAllowed, canOpen else { return }
+            showsSheet = true
+        } label: {
             HStack(spacing: 8) {
                 Text(copy.text(.livesOn))
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -136,7 +143,7 @@ struct AssistantHomeCardControl: View {
     /// Reachable when the platform advertises placement, and also while the assistant's
     /// Mac is not answering: the owner can still wait, move to the cloud knowingly, or cancel.
     private var canOpen: Bool {
-        guard let snapshot = value?.snapshot else { return false }
+        guard aiConsentAllowed, let snapshot = value?.snapshot else { return false }
         return snapshot.moveCapability == .available || snapshot.waitsForHomeMac
     }
 
@@ -183,8 +190,44 @@ private struct AssistantHomeMoveSheet: View {
     @State private var moveID: NativeID?
     @State private var cancelID: NativeID?
     @State private var pollTask: Task<Void, Never>?
+    @State private var consentBox = ConsentBox()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
+    @Environment(\.atumAllowAIProviderConsent) private var allowAIProviderConsent
+
+    private var currentAIConsentAllowed: Bool { aiConsentAllowed && consentBox.allowed }
+
+    @MainActor
+    private final class ConsentBox {
+        private(set) var allowed = true
+        private(set) var generation: UInt64 = 0
+        private var activeCancels: [UUID: () -> Void] = [:]
+
+        func setAllowed(_ next: Bool) {
+            if next != allowed || !next {
+                generation &+= 1
+            }
+            allowed = next
+            if !next {
+                let cancels = Array(activeCancels.values)
+                activeCancels.removeAll()
+                for cancel in cancels { cancel() }
+            }
+        }
+
+        func registerCancel(_ id: UUID, _ cancel: @escaping () -> Void) {
+            if !allowed {
+                cancel()
+                return
+            }
+            activeCancels[id] = cancel
+        }
+
+        func unregisterCancel(_ id: UUID) {
+            activeCancels.removeValue(forKey: id)
+        }
+    }
 
     /// Every field of each request that can differ between two attempts.
     private struct ModelPayload: Hashable, Sendable {
@@ -245,11 +288,19 @@ private struct AssistantHomeMoveSheet: View {
             }
         }
         .task { if value == nil { await load() } else { await loadCatalogForSelection() } }
+        .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
+            consentBox.setAllowed(allowed)
+        }
         .onDisappear { pollTask?.cancel() }
     }
 
     private func content(_ value: AssistantHomeValue) -> some View {
         List {
+            if !aiConsentAllowed {
+                Section {
+                    AIProviderConsentCard(design: design, placement: .chat, allow: allowAIProviderConsent)
+                }
+            }
             currentSummary(value)
             if value.snapshot.waitsForHomeMac { waitingSection(value) }
             destinationSection(value)
@@ -321,7 +372,7 @@ private struct AssistantHomeMoveSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!destination.enabled || busy || progress.progress?.isTerminal == false)
+                .disabled(!aiConsentAllowed || !destination.enabled || busy || progress.progress?.isTerminal == false)
                 .accessibilityValue(selectedHome == destination.location ? copy.text(.selected) : "")
                 .accessibilityIdentifier("assistant.home.destination." + destination.location.destinationID)
             }
@@ -345,7 +396,7 @@ private struct AssistantHomeMoveSheet: View {
                         .multilineTextAlignment(.trailing)
                     }
                 }
-                .disabled(selectedHome.deviceID != nil && catalog == nil)
+                .disabled(!aiConsentAllowed || (selectedHome.deviceID != nil && catalog == nil))
                 .accessibilityIdentifier("assistant.home.model")
                 if value.snapshot.waitsForHomeMac, selectedHome == value.snapshot.placement.location {
                     // The waiting note above says why; a stale catalog here is that same wait.
@@ -371,19 +422,30 @@ private struct AssistantHomeMoveSheet: View {
         }
     }
 
-    private func modelPicker(_ value: AssistantHomeValue, home: AgentHomeLocation) -> some View {
-        let rows = home == .cloud
-            ? AgentHomeModelRows.cloud(value.cloudModels, selected: selectedChoice, names: modelNames(value))
-            : catalog.map {
-                AgentHomeModelRows.mac($0, selected: selectedChoice, names: modelNames(value))
-            } ?? []
-        return PhoneModelPickerList(
-            design: design, matrixAccountID: actions.matrixAccountID,
-            destinationID: home.destinationID, rows: rows,
-            context: home == .cloud ? .cloudAssistant : .mac,
-            savingRowID: modelSavingRowID, saveFailed: modelSaveFailed
-        ) { row, _ in choose(row, home: home, value: value) }
-        .phoneScreenName(copy.text(.chooseModel))
+    @ViewBuilder private func modelPicker(_ value: AssistantHomeValue, home: AgentHomeLocation) -> some View {
+        if !aiConsentAllowed {
+            List {
+                Section {
+                    AIProviderConsentCard(design: design, placement: .chat, allow: allowAIProviderConsent)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(atum.color(.ground, scheme: scheme))
+            .phoneScreenName(copy.text(.chooseModel))
+        } else {
+            let rows = home == .cloud
+                ? AgentHomeModelRows.cloud(value.cloudModels, selected: selectedChoice, names: modelNames(value))
+                : catalog.map {
+                    AgentHomeModelRows.mac($0, selected: selectedChoice, names: modelNames(value))
+                } ?? []
+            PhoneModelPickerList(
+                design: design, matrixAccountID: actions.matrixAccountID,
+                destinationID: home.destinationID, rows: rows,
+                context: home == .cloud ? .cloudAssistant : .mac,
+                savingRowID: modelSavingRowID, saveFailed: modelSaveFailed
+            ) { row, _ in choose(row, home: home, value: value) }
+            .phoneScreenName(copy.text(.chooseModel))
+        }
     }
 
     private func modelNames(_ value: AssistantHomeValue) -> ManagedModelNames {
@@ -447,7 +509,7 @@ private struct AssistantHomeMoveSheet: View {
                     .disabled(busy)
                     .accessibilityIdentifier("assistant.home.retry")
             } else if selectedHome != value.snapshot.placement.location {
-                Button(moveButtonTitle) { Task { await advanceMove(value) } }
+                Button(moveButtonTitle) { startMoveAction(value) }
                     .disabled(!canAdvanceMove(value))
                     .accessibilityIdentifier("assistant.home.move")
             // No owner-signer availability branch remains: the phone's MAS
@@ -464,7 +526,7 @@ private struct AssistantHomeMoveSheet: View {
     }
 
     private func canAdvanceMove(_ value: AssistantHomeValue) -> Bool {
-        guard !busy, selectedChoice != nil,
+        guard currentAIConsentAllowed, !busy, selectedChoice != nil,
               progress.progress?.isTerminal != false else { return false }
         if let preflight {
             guard preflight.outcome == .ready else { return false }
@@ -497,6 +559,7 @@ private struct AssistantHomeMoveSheet: View {
 
     private func choose(_ row: PhoneModelPickerProjection.Row, home: AgentHomeLocation,
                         value: AssistantHomeValue) {
+        guard currentAIConsentAllowed else { return }
         let choice: AgentHomeModelChoice?
         if home == .cloud {
             guard let offer = value.cloudModels.models.first(where: { $0.alias == row.model }) else { return }
@@ -514,15 +577,27 @@ private struct AssistantHomeMoveSheet: View {
 
     private func saveCurrentModel(_ choice: AgentHomeModelChoice,
                                   value: AssistantHomeValue, rowID: String) {
-        guard modelSavingRowID == nil else { return }
+        guard currentAIConsentAllowed, modelSavingRowID == nil else { return }
         modelSavingRowID = rowID
         modelSaveFailed = false
+        let box = consentBox
+        let saveGeneration = box.generation
+        let cancelToken = UUID()
         let identity = modelWrites.begin(ModelPayload(
             choice: choice, revision: value.choiceRevision, home: value.snapshot.placement.location,
             homeID: value.snapshot.placement.homeID, epoch: value.snapshot.placement.homeEpoch,
             activeMoveID: value.snapshot.placement.activeMove?.moveID
         ))
-        Task { @MainActor in
+        let task = Task { @MainActor in
+            defer {
+                box.unregisterCancel(cancelToken)
+                if modelSavingRowID == rowID { modelSavingRowID = nil }
+            }
+            guard box.allowed, box.generation == saveGeneration, !Task.isCancelled else {
+                selectedChoice = self.value?.currentChoice
+                modelWrites.settled()
+                return
+            }
             do {
                 let input = try AgentHomeModelChoiceInput(
                     idempotencyKey: identity.idempotencyKey, agentPrincipal: value.snapshot.agentPrincipal,
@@ -534,7 +609,17 @@ private struct AssistantHomeMoveSheet: View {
                 )
                 switch await actions.writeModel(input, identity.requestID) {
                 case let .success(.receipt(receipt)):
+                    guard box.allowed, box.generation == saveGeneration, !Task.isCancelled else {
+                        selectedChoice = self.value?.currentChoice
+                        modelWrites.settled()
+                        return
+                    }
                     let application = await actions.application()
+                    guard box.allowed, box.generation == saveGeneration, !Task.isCancelled else {
+                        selectedChoice = self.value?.currentChoice
+                        modelWrites.settled()
+                        return
+                    }
                     let applicationMatches = application?.choiceRevision == receipt.choiceRevision
                         && application?.choice == receipt.choice
                     let next = AssistantHomeValue(
@@ -548,17 +633,34 @@ private struct AssistantHomeMoveSheet: View {
                     onValue(next)
                     modelWrites.settled()
                 case .success(.refused):
-                    modelSaveFailed = true; modelWrites.settled()
+                    modelWrites.settled()
+                    guard box.allowed, box.generation == saveGeneration, !Task.isCancelled else {
+                        selectedChoice = self.value?.currentChoice
+                        return
+                    }
+                    modelSaveFailed = true
                     if case let .value(latest) = await actions.read() {
                         self.value = latest; selectedChoice = latest.currentChoice; onValue(latest)
                     }
                 case let .failure(error):
+                    if !box.allowed || box.generation != saveGeneration || Task.isCancelled {
+                        selectedChoice = self.value?.currentChoice
+                        modelWrites.settled()
+                        return
+                    }
                     modelSaveFailed = true
                     if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) { modelWrites.settled() }
                 }
-            } catch { modelSaveFailed = true; modelWrites.settled() }
-            modelSavingRowID = nil
+            } catch {
+                modelWrites.settled()
+                if box.allowed, box.generation == saveGeneration, !Task.isCancelled {
+                    modelSaveFailed = true
+                } else {
+                    selectedChoice = self.value?.currentChoice
+                }
+            }
         }
+        box.registerCancel(cancelToken) { task.cancel() }
     }
 
     @MainActor private func load() async {
@@ -598,10 +700,28 @@ private struct AssistantHomeMoveSheet: View {
         }
     }
 
-    @MainActor private func advanceMove(_ value: AssistantHomeValue) async {
-        guard let target = selectedHome, let choice = selectedChoice else { return }
-        if let preflight, preflight.outcome == .ready { await commit(value, preflight: preflight); return }
-        busy = true; commandFailed = false
+    private func startMoveAction(_ value: AssistantHomeValue) {
+        guard currentAIConsentAllowed, !busy else { return }
+        let box = consentBox
+        let saveGeneration = box.generation
+        let cancelToken = UUID()
+        let task = Task { @MainActor in
+            defer { box.unregisterCancel(cancelToken) }
+            await advanceMove(value, consentGeneration: saveGeneration)
+        }
+        box.registerCancel(cancelToken) { task.cancel() }
+    }
+
+    @MainActor private func advanceMove(_ value: AssistantHomeValue,
+                                        consentGeneration: UInt64) async {
+        guard consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled,
+              let target = selectedHome, let choice = selectedChoice else { return }
+        if let preflight, preflight.outcome == .ready {
+            await commit(value, preflight: preflight, consentGeneration: consentGeneration)
+            return
+        }
+        busy = true; defer { busy = false }
+        commandFailed = false
         do {
             let catalogRevision: Int64 = target == .cloud ? 0 : (catalog?.catalogRevision ?? -1)
             let identity = preflightWrites.begin(PreflightPayload(
@@ -617,19 +737,33 @@ private struct AssistantHomeMoveSheet: View {
                 expectedActiveMoveID: value.snapshot.placement.activeMove?.moveID
             )
             switch await actions.preflight(input, identity.requestID) {
-            case let .success(result): preflight = result; preflightWrites.settled()
+            case let .success(result):
+                preflightWrites.settled()
+                guard consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled else { return }
+                preflight = result
             case let .failure(error):
+                if !consentBox.allowed || consentBox.generation != consentGeneration || Task.isCancelled {
+                    preflightWrites.settled()
+                    return
+                }
                 commandFailed = true
                 if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) { preflightWrites.settled() }
             }
-        } catch { commandFailed = true; preflightWrites.settled() }
-        busy = false
+        } catch {
+            preflightWrites.settled()
+            if consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled {
+                commandFailed = true
+            }
+        }
     }
 
     @MainActor private func commit(_ value: AssistantHomeValue,
-                                   preflight: AgentHomeMovePreflight) async {
-        guard let target = selectedHome, selectedChoice != nil else { return }
-        busy = true; commandFailed = false
+                                   preflight: AgentHomeMovePreflight,
+                                   consentGeneration: UInt64) async {
+        guard consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled,
+              let target = selectedHome, selectedChoice != nil else { return }
+        busy = true; defer { busy = false }
+        commandFailed = false
         do {
             let id = moveID ?? ModelWriteRequests<MovePayload>.freshID()
             moveID = id
@@ -652,20 +786,35 @@ private struct AssistantHomeMoveSheet: View {
             switch await actions.move(input, identity.requestID) {
             case let .success(.progress(next)):
                 _ = progress.receive(next); moveWrites.settled()
+                guard consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled else {
+                    if next.isTerminal { await finishIfReady(next) }
+                    return
+                }
                 if !next.isTerminal {
                     pollTask?.cancel()
                     pollTask = Task { @MainActor in await poll(value, moveID: id) }
                 }
                 else { await finishIfReady(next) }
             case .success(.refused):
-                commandFailed = true; moveWrites.settled(); self.preflight = nil
+                moveWrites.settled(); self.preflight = nil
                 acceptsCheckpointLoss = false; moveID = nil
+                if consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled {
+                    commandFailed = true
+                }
             case let .failure(error):
+                if !consentBox.allowed || consentBox.generation != consentGeneration || Task.isCancelled {
+                    moveWrites.settled(); moveID = nil
+                    return
+                }
                 commandFailed = true
                 if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) { moveWrites.settled(); moveID = nil }
             }
-        } catch { commandFailed = true; moveWrites.settled() }
-        busy = false
+        } catch {
+            moveWrites.settled()
+            if consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled {
+                commandFailed = true
+            }
+        }
     }
 
     /// Reads the move's progress on a backing-off cadence. A rate limit or a
