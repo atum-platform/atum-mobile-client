@@ -2488,7 +2488,17 @@ final class LiveAppModel {
     /// One observable companion reader per assistant, shared by the card and chat.
     func assistantPet(roomID: String) -> AgentPetReader? {
         guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
-        return assistantProjections.pet(for: binding.agent, client: binding.client, isCurrent: binding.isCurrent)
+        let scopeCurrent = binding.isCurrent
+        return assistantProjections.pet(for: binding.agent, client: binding.client, isCurrent: scopeCurrent) { [weak self] in
+            guard let self, await self.aiConsentFreshAnswer() == .allowed, scopeCurrent() else { return nil }
+            let consentRevision = self.aiConsentRevision
+            return { [weak self] in
+                guard let self else { return false }
+                return scopeCurrent()
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+        }
     }
 
     /// The loaded place for this assistant, suitable for the card, chat title and roster.
@@ -2773,12 +2783,20 @@ final class LiveAppModel {
     private func retireAssistant(roomID: String, assistantID: NativeID) async -> AssistantRetireResult {
         guard let current = context, !signOutInProgress, let client = domainClient, let agent = agentForRoom(roomID),
               agent.id == assistantID, !agent.isDefault else { return .failed }
+        let installation = current.installation
         guard await aiConsentFreshAnswer() == .allowed,
-              context?.installation == current.installation, !signOutInProgress,
+              context?.installation == installation, !signOutInProgress,
               domainClient === client, agentForRoom(roomID)?.id == assistantID else { return .failed }
+        let consentRevision = aiConsentRevision
         let oneToOne: Bool = (liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.memberCount ?? 3) <= 2
         do {
-            _ = try await client.retireAgent(assistantID: assistantID)
+            _ = try await client.retireAgent(assistantID: assistantID) { [weak self] in
+                guard let self else { return false }
+                return self.context?.installation == installation && !self.signOutInProgress
+                    && self.domainClient === client && self.agentForRoom(roomID)?.id == assistantID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
         } catch {
             LiveFlowLog.creation(.assistant, outcome: "retire_failed")
             return .failed
@@ -2837,7 +2855,13 @@ final class LiveAppModel {
                 guard await self.aiConsentFreshAnswer() == .allowed, self.domainClient === liveClient else {
                     throw NativeDomainClientFailure.cancelled
                 }
-                return try await liveClient.aliasClaim(input)
+                let consentRevision = self.aiConsentRevision
+                return try await liveClient.aliasClaim(input) { [weak self] in
+                    guard let self else { return false }
+                    return self.domainClient === liveClient
+                        && self.aiConsentRevision == consentRevision
+                        && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                }
             },
             rename: { [weak self] input in
                 guard let self else { throw NativeDomainClientFailure.cancelled }
@@ -2845,7 +2869,13 @@ final class LiveAppModel {
                 guard await self.aiConsentFreshAnswer() == .allowed, self.domainClient === liveClient else {
                     throw NativeDomainClientFailure.cancelled
                 }
-                return try await liveClient.aliasRename(input)
+                let consentRevision = self.aiConsentRevision
+                return try await liveClient.aliasRename(input) { [weak self] in
+                    guard let self else { return false }
+                    return self.domainClient === liveClient
+                        && self.aiConsentRevision == consentRevision
+                        && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                }
             }
         )
     }
@@ -2939,17 +2969,24 @@ final class LiveAppModel {
         async -> AssistantDefinitionSaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.assistant.id == agent.id else { return .failed }
+        let agentID = agent.id
         guard await aiConsentFreshAnswer() == .allowed,
-              domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             let write = try AgentDefinitionWrite(snapshot: snapshot, definition: definition)
-            let value = try await client.writeAgentDefinition(assistantID: agent.id, value: write)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let value = try await client.writeAgentDefinition(assistantID: agentID, value: write) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .saved(value)
         } catch let failure as NativeDomainClientFailure {
             guard case let .http(http) = failure, http.response.error == .conflict else { return .failed }
-            let latest = try? await client.agentDefinition(assistantID: agent.id)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let latest = try? await client.agentDefinition(assistantID: agentID)
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .conflict(latest)
         } catch {
             return .failed
@@ -2962,21 +2999,28 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.assistant.id == agent.id,
               let definition = snapshot.definition else { return .failed }
+        let agentID = agent.id
         guard await aiConsentFreshAnswer() == .allowed,
-              domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             let write = try AgentDefinitionWrite(snapshot: snapshot, displayName: name,
                                                  definition: definition)
-            let value = try await client.writeAgentDefinition(assistantID: agent.id, value: write)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let value = try await client.writeAgentDefinition(assistantID: agentID, value: write) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .renamed(value)
         } catch let failure as NativeDomainClientFailure {
             switch failure {
             case let .assistantName(reason):
                 return .refused(reason)
             case let .http(http) where http.response.error == .conflict:
-                let latest = try? await client.agentDefinition(assistantID: agent.id)
-                guard domainClient === client, agentForRoom(roomID)?.id == agent.id else {
+                let latest = try? await client.agentDefinition(assistantID: agentID)
+                guard domainClient === client, agentForRoom(roomID)?.id == agentID else {
                     return .failed
                 }
                 return .conflict(latest)
@@ -3438,14 +3482,22 @@ final class LiveAppModel {
     private func saveAssistantAvatar(roomID: String,
                                      image: AgentAvatarImage?) async -> AssistantAvatarSaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID) else { return .failed }
+        let agentID = agent.id
+        let agentPrincipal = agent.principal
         guard await aiConsentFreshAnswer() == .allowed,
-              domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             _ = try await client.writeAgentAvatar(
-                assistantID: agent.id,
-                value: AgentAvatarWrite(targetPrincipal: agent.principal, avatar: image)
-            )
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+                assistantID: agentID,
+                value: AgentAvatarWrite(targetPrincipal: agentPrincipal, avatar: image)
+            ) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             await refreshProduct()
             return .saved
         } catch {
@@ -3472,19 +3524,27 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.assistantID == agent.id,
               snapshot.assistantPrincipal == agent.principal else { return .failed }
+        let agentID = agent.id
+        let agentPrincipal = agent.principal
         guard await aiConsentFreshAnswer() == .allowed,
-              domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             let write = try AgentPresentationWrite(snapshot: snapshot, title: title, mark: mark)
-            let value = try await client.writeAgentPresentation(assistantID: agent.id, value: write)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id,
-                  value.assistantPrincipal == agent.principal else { return .failed }
+            let value = try await client.writeAgentPresentation(assistantID: agentID, value: write) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID,
+                  value.assistantPrincipal == agentPrincipal else { return .failed }
             await refreshProduct()
             return .saved(value)
         } catch let failure as NativeDomainClientFailure {
             guard case let .http(http) = failure, http.response.error == .conflict else { return .failed }
-            let latest = try? await client.agentPresentation(assistantID: agent.id)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let latest = try? await client.agentPresentation(assistantID: agentID)
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .conflict(latest)
         } catch {
             return .failed
@@ -3504,30 +3564,30 @@ final class LiveAppModel {
 
     private func createAssistantRoutine(roomID: String, value: AgentRoutineCreate)
         async -> AssistantRoutineMutationResult {
-        await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
-            .upsert(try await client.createAgentRoutine(assistantID: assistantID, value: value))
+        await mutateAssistantRoutine(roomID: roomID) { client, assistantID, isCurrent in
+            .upsert(try await client.createAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent))
         }
     }
 
     private func updateAssistantRoutine(roomID: String, value: AgentRoutineUpdate)
         async -> AssistantRoutineMutationResult {
-        await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
-            .upsert(try await client.updateAgentRoutine(assistantID: assistantID, value: value))
+        await mutateAssistantRoutine(roomID: roomID) { client, assistantID, isCurrent in
+            .upsert(try await client.updateAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent))
         }
     }
 
     private func runAssistantRoutine(roomID: String, value: AgentRoutineAction)
         async -> AssistantRoutineMutationResult {
         guard value.operation == .run else { return .failed }
-        return await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
-            .upsert(try await client.runAgentRoutine(assistantID: assistantID, value: value))
+        return await mutateAssistantRoutine(roomID: roomID) { client, assistantID, isCurrent in
+            .upsert(try await client.runAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent))
         }
     }
 
     private func deleteAssistantRoutine(roomID: String, value: AgentRoutineAction)
         async -> AssistantRoutineMutationResult {
         guard value.operation == .delete else { return .failed }
-        return await mutateAssistantRoutine(roomID: roomID, requiresAIConsent: false) { client, assistantID in
+        return await mutateAssistantRoutine(roomID: roomID, requiresAIConsent: false) { client, assistantID, _ in
             try await client.deleteAgentRoutine(assistantID: assistantID, value: value)
             return .delete(value.routineId)
         }
@@ -3538,15 +3598,29 @@ final class LiveAppModel {
     private func mutateAssistantRoutine(
         roomID: String,
         requiresAIConsent: Bool = true,
-        operation: (NativeDomainClient, NativeID) async throws -> RoutineCacheChange
+        operation: (NativeDomainClient, NativeID, @escaping NativeDispatchGate) async throws -> RoutineCacheChange
     ) async -> AssistantRoutineMutationResult {
         guard let client = domainClient, let agent = agentForRoom(roomID) else { return .failed }
+        let agentID = agent.id
+        let canDispatch: NativeDispatchGate
         if requiresAIConsent {
             guard await aiConsentFreshAnswer() == .allowed,
-                  domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+                  domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+            let consentRevision = aiConsentRevision
+            canDispatch = { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+        } else {
+            canDispatch = { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+            }
         }
         do {
-            let change = try await operation(client, agent.id)
+            let change = try await operation(client, agentID, canDispatch)
             let latest: AgentRoutinesSnapshot
             do {
                 latest = try await client.agentRoutines(assistantID: agent.id)

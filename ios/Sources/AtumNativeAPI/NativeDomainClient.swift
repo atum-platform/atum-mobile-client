@@ -737,8 +737,9 @@ public struct AgentsRead: Sendable {
 
     /// Gives an assistant without a handle its first one. The request ID
     /// makes a resend after a lost answer a replay, never a second claim.
-    public func aliasClaim(_ input: AgentAliasClaimRequest) async throws -> AgentAliasAssignment {
-        let assignment = try await aliasChange(input, url: Self.aliasClaimURL)
+    public func aliasClaim(_ input: AgentAliasClaimRequest,
+                           isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
+        let assignment = try await aliasChange(input, url: Self.aliasClaimURL, isCurrent: isCurrent)
         guard assignment.handle == input.handle, assignment.previous == nil else {
             throw NativeDomainClientFailure.invalidResponse
         }
@@ -747,33 +748,38 @@ public struct AgentsRead: Sendable {
 
     /// Changes an assistant's handle (once every 30 days; the old one stays
     /// held for 30 days). A refusal inside the wait is `limit` with its wait.
-    public func aliasRename(_ input: AgentAliasRenameRequest) async throws -> AgentAliasAssignment {
-        let assignment = try await aliasChange(input, url: Self.aliasRenameURL)
+    public func aliasRename(_ input: AgentAliasRenameRequest,
+                            isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
+        let assignment = try await aliasChange(input, url: Self.aliasRenameURL, isCurrent: isCurrent)
         guard assignment.handle == input.handle, assignment.previous == input.from else {
             throw NativeDomainClientFailure.invalidResponse
         }
         return assignment
     }
 
-    private func aliasChange<T: Encodable>(_ input: T, url: URL) async throws -> AgentAliasAssignment {
+    private func aliasChange<T: Encodable>(_ input: T, url: URL,
+                                           isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
         let body: Data
         do { body = try JSONEncoder().encode(input) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         return try await request(AgentAliasAssignment.self, url: url, method: "POST", body: body,
                                  acceptsAssistantNameRefusal: false,
-                                 maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096)
+                                 maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
+                                 isCurrent: isCurrent)
     }
 
     /// Retires one of the owner's assistants for good (desktop
     /// `retireAgent`, platform `DELETE agents/{id}`). The platform refuses
     /// the primary. Nothing is changed on the phone until this returns.
-    public func retireAgent(assistantID: NativeID) async throws -> AgentRetirement {
+    public func retireAgent(assistantID: NativeID,
+                            isCurrent: NativeDispatchGate = { true }) async throws -> AgentRetirement {
         guard let url = URL(string: Self.agentsURL.absoluteString + "/" + assistantID.rawValue) else {
             throw NativeDomainClientFailure.invalidRequest
         }
         let retired = try await request(AgentRetirement.self, url: url, method: "DELETE", body: Data(),
                                         acceptsAssistantNameRefusal: false,
-                                        maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 4_096)
+                                        maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 4_096,
+                                        isCurrent: isCurrent)
         guard retired.id == assistantID else { throw NativeDomainClientFailure.invalidResponse }
         return retired
     }
@@ -1164,21 +1170,24 @@ public struct AgentsRead: Sendable {
     }
 
     public func writeAgentDefinition(assistantID: NativeID,
-                                     value: AgentDefinitionWrite) async throws -> AgentDefinitionSnapshot {
+                                     value: AgentDefinitionWrite,
+                                     isCurrent: NativeDispatchGate = { true }) async throws -> AgentDefinitionSnapshot {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         let snapshot = try await request(AgentDefinitionSnapshot.self,
                                          url: try agentDefinitionURL(assistantID),
                                          method: "PUT", body: body,
-                                         acceptsAssistantNameRefusal: true)
+                                         acceptsAssistantNameRefusal: true,
+                                         isCurrent: isCurrent)
         guard snapshot.assistant.id == assistantID, snapshot.definition != nil
         else { throw NativeDomainClientFailure.invalidResponse }
         return snapshot
     }
 
     public func writeAgentAvatar(assistantID: NativeID,
-                                 value: AgentAvatarWrite) async throws -> AgentDefinitionSnapshot {
+                                 value: AgentAvatarWrite,
+                                 isCurrent: NativeDispatchGate = { true }) async throws -> AgentDefinitionSnapshot {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
@@ -1186,7 +1195,8 @@ public struct AgentsRead: Sendable {
                                          url: try agentURL(assistantID, suffix: "avatar"),
                                          method: "PUT", body: body,
                                          acceptsAssistantNameRefusal: false,
-                                         maximumRequestBodyBytes: 2_800_000)
+                                         maximumRequestBodyBytes: 2_800_000,
+                                         isCurrent: isCurrent)
         guard snapshot.assistant.id == assistantID,
               snapshot.assistant.principal == value.targetPrincipal else {
             throw NativeDomainClientFailure.invalidResponse
@@ -1204,7 +1214,8 @@ public struct AgentsRead: Sendable {
     }
 
     public func writeAgentPresentation(assistantID: NativeID,
-                                       value: AgentPresentationWrite) async throws -> AgentPresentationSnapshot {
+                                       value: AgentPresentationWrite,
+                                       isCurrent: NativeDispatchGate = { true }) async throws -> AgentPresentationSnapshot {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
@@ -1212,7 +1223,8 @@ public struct AgentsRead: Sendable {
                                          url: try agentURL(assistantID, suffix: "presentation"),
                                          method: "PUT", body: body,
                                          acceptsAssistantNameRefusal: false,
-                                         maximumRequestBodyBytes: 4_096)
+                                         maximumRequestBodyBytes: 4_096,
+                                         isCurrent: isCurrent)
         guard snapshot.assistantID == assistantID else {
             throw NativeDomainClientFailure.invalidResponse
         }
@@ -1229,13 +1241,15 @@ public struct AgentsRead: Sendable {
     /// write): revision-fenced, never replayed. A 409 is the platform's
     /// conflict; any other failure may still have landed, so the caller reads.
     public func writeAgentPet(assistantID: NativeID, agent: String,
-                              value: AgentPetWrite) async throws -> AgentPetSelection {
+                              value: AgentPetWrite,
+                              isCurrent: NativeDispatchGate = { true }) async throws -> AgentPetSelection {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         let saved = try await request(AgentPetSelection.self, url: try agentURL(assistantID, suffix: "pet"),
                                       method: "PUT", body: body, acceptsAssistantNameRefusal: false,
-                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096)
+                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
+                                      isCurrent: isCurrent)
         guard value.isAcknowledged(by: saved, agent: agent) else { throw NativeDomainClientFailure.invalidResponse }
         return saved
     }
@@ -1255,15 +1269,17 @@ public struct AgentsRead: Sendable {
     }
 
     public func createAgentRoutine(assistantID: NativeID,
-                                   value: AgentRoutineCreate) async throws -> AgentRoutine {
-        let result = try await agentRoutineMutation(assistantID: assistantID, value: value)
+                                   value: AgentRoutineCreate,
+                                   isCurrent: NativeDispatchGate = { true }) async throws -> AgentRoutine {
+        let result = try await agentRoutineMutation(assistantID: assistantID, value: value, isCurrent: isCurrent)
         guard case let .routine(routine) = result else { throw NativeDomainClientFailure.invalidResponse }
         return routine
     }
 
     public func updateAgentRoutine(assistantID: NativeID,
-                                   value: AgentRoutineUpdate) async throws -> AgentRoutine {
-        let result = try await agentRoutineMutation(assistantID: assistantID, value: value)
+                                   value: AgentRoutineUpdate,
+                                   isCurrent: NativeDispatchGate = { true }) async throws -> AgentRoutine {
+        let result = try await agentRoutineMutation(assistantID: assistantID, value: value, isCurrent: isCurrent)
         guard case let .routine(routine) = result, routine.id == value.routineId else {
             throw NativeDomainClientFailure.invalidResponse
         }
@@ -1271,9 +1287,10 @@ public struct AgentsRead: Sendable {
     }
 
     public func runAgentRoutine(assistantID: NativeID,
-                                value: AgentRoutineAction) async throws -> AgentRoutine {
+                                value: AgentRoutineAction,
+                                isCurrent: NativeDispatchGate = { true }) async throws -> AgentRoutine {
         guard value.operation == .run else { throw NativeDomainClientFailure.invalidRequest }
-        let result = try await agentRoutineMutation(assistantID: assistantID, value: value)
+        let result = try await agentRoutineMutation(assistantID: assistantID, value: value, isCurrent: isCurrent)
         guard case let .routine(routine) = result, routine.id == value.routineId else {
             throw NativeDomainClientFailure.invalidResponse
         }
@@ -1757,13 +1774,15 @@ public struct AgentsRead: Sendable {
                                        maximumRequestBodyBytes: Int = 262_144,
                                        maximumResponseBodyBytes: Int = 262_144,
                                        acceptedStatuses: Set<Int> = [200],
-                                       dispatchGate: NativeDispatchGate? = nil) async throws -> T {
+                                       dispatchGate: NativeDispatchGate? = nil,
+                                       isCurrent: NativeDispatchGate = { true }) async throws -> T {
         try await requestWithHeaders(type, url: url, method: method, body: body,
                                      acceptsAssistantNameRefusal: acceptsAssistantNameRefusal,
                                      maximumRequestBodyBytes: maximumRequestBodyBytes,
                                      maximumResponseBodyBytes: maximumResponseBodyBytes,
                                      acceptedStatuses: acceptedStatuses,
-                                     dispatchGate: dispatchGate).value
+                                     dispatchGate: dispatchGate,
+                                     isCurrent: isCurrent).value
     }
 
     private func requestWithHeaders<T: Decodable>(_ type: T.Type, url: URL, method: String, body: Data?,
@@ -1796,10 +1815,11 @@ public struct AgentsRead: Sendable {
                           reportsAuthenticationFailure: Bool = true,
                           retriesUnauthenticated: Bool = true,
                           dispatchGate: NativeDispatchGate? = nil,
-                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
+                          isCurrent: NativeDispatchGate = { true }) async throws -> NativeDomainHTTPResponse {
         do { try Task.checkCancellation() }
         catch { throw NativeDomainClientFailure.cancelled }
-        let firstToken = try await authorize(reportsAuthenticationFailure: reportsAuthenticationFailure)
+        let firstToken = try await authorize(reportsAuthenticationFailure: reportsAuthenticationFailure,
+                                             isCurrent: isCurrent)
         try requireActiveTask()
         let first = try await perform(url: url, token: firstToken, method: method, body: body,
                                       companyWire: companyWire,
@@ -1820,7 +1840,8 @@ public struct AgentsRead: Sendable {
         // single-flight rotation and persists the replacement before exposure.
         try requireActiveTask()
         let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken),
-                                                 reportsAuthenticationFailure: reportsAuthenticationFailure)
+                                                 reportsAuthenticationFailure: reportsAuthenticationFailure,
+                                                 isCurrent: isCurrent)
         try requireActiveTask()
         let second = try await perform(url: url, token: refreshedToken, method: method, body: body,
                                        companyWire: companyWire,
@@ -1835,7 +1856,7 @@ public struct AgentsRead: Sendable {
         let failure = NativeDomainClientFailure.http(
             try httpFailure(second, requiresClosedFields: companyWire != nil)
         )
-        if reportsAuthenticationFailure,
+        if reportsAuthenticationFailure, isCurrent(),
            case let .http(http) = failure, http.response.error == .unauthenticated {
             reportTerminalRejection(refreshedToken, error: failure)
         }
@@ -2115,14 +2136,16 @@ public struct AgentsRead: Sendable {
     }
 
     private func agentRoutineMutation<T: Encodable>(assistantID: NativeID,
-                                                     value: T) async throws -> AgentRoutineMutationResult {
+                                                     value: T,
+                                                     isCurrent: NativeDispatchGate = { true }) async throws -> AgentRoutineMutationResult {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         return try await request(AgentRoutineMutationResult.self,
                                  url: try agentURL(assistantID, suffix: "routines"),
                                  method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false)
+                                 acceptsAssistantNameRefusal: false,
+                                 isCurrent: isCurrent)
     }
 
     private func agentRoutineRunsURL(_ assistantID: NativeID, _ routineID: NativeID) throws -> URL {

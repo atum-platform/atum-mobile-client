@@ -200,8 +200,11 @@ private struct AssistantHomeMoveSheet: View {
     @State private var moveWrites = AgentHomeOwnerWrites<MovePayload>()
     @State private var cancelWrites = AgentHomeOwnerWrites<CancelPayload>()
     @State private var moveID: NativeID?
+    @State private var unknownMoveID: NativeID?
     @State private var cancelID: NativeID?
     @State private var pollTask: Task<Void, Never>?
+    @State private var reconcileTask: Task<Void, Never>?
+    @State private var reconciling = false
     @State private var consentBox = ConsentBox()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -293,11 +296,16 @@ private struct AssistantHomeMoveSheet: View {
         if let current = progress.progress {
             return current.isTerminal ? nil : current.moveID
         }
-        return value.snapshot.placement.activeMove?.moveID
+        return value.snapshot.placement.activeMove?.moveID ?? unknownMoveID
     }
 
     private var hasActiveMove: Bool {
-        value.map { activeMoveID(in: $0) != nil } ?? false
+        if unknownMoveID != nil { return true }
+        return value.map { activeMoveID(in: $0) != nil } ?? false
+    }
+
+    private func syncActiveMove() {
+        onActiveMoveChanged(hasActiveMove)
     }
 
     var body: some View {
@@ -321,11 +329,17 @@ private struct AssistantHomeMoveSheet: View {
         .task { if value == nil { await load() } else { await loadCatalogForSelection() } }
         .onChange(of: aiConsentAllowed, initial: true) { _, allowed in
             consentBox.setAllowed(allowed)
+            if allowed, let pending = unknownMoveID, let currentValue = value, !reconciling {
+                startReconcileCancelledMove(currentValue, moveID: pending)
+            }
         }
         .onChange(of: hasActiveMove, initial: true) { _, active in
             onActiveMoveChanged(active)
         }
-        .onDisappear { pollTask?.cancel() }
+        .onDisappear {
+            pollTask?.cancel(); pollTask = nil
+            reconcileTask?.cancel(); reconcileTask = nil
+        }
     }
 
     private func content(_ value: AssistantHomeValue) -> some View {
@@ -816,7 +830,6 @@ private struct AssistantHomeMoveSheet: View {
         commandFailed = false
         do {
             let id = moveID ?? ModelWriteRequests<MovePayload>.freshID()
-            moveID = id
             let acceptsLoss: Bool
             if case .disclosed = preflight.common.checkpointLoss { acceptsLoss = acceptsCheckpointLoss }
             else { acceptsLoss = false }
@@ -833,40 +846,110 @@ private struct AssistantHomeMoveSheet: View {
                 acceptedPreflight: accepted,
                 acceptCheckpointLoss: acceptsLoss
             )
+            moveID = id
+            unknownMoveID = id
+            onActiveMoveChanged(true)
             switch await actions.move(input, identity.requestID) {
             case let .success(.progress(next)):
+                unknownMoveID = nil
                 _ = progress.receive(next); moveWrites.settled()
-                guard consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled else {
-                    if next.isTerminal { await finishIfReady(next) }
-                    return
-                }
-                if !next.isTerminal {
+                if next.isTerminal {
+                    moveID = nil
+                    await finishIfReady(next)
+                } else {
                     pollTask?.cancel()
                     pollTask = Task { @MainActor in await poll(value, moveID: id) }
                 }
-                else { await finishIfReady(next) }
+                syncActiveMove()
             case .success(.refused):
+                unknownMoveID = nil
                 moveWrites.settled(); self.preflight = nil
                 acceptsCheckpointLoss = false; moveID = nil
                 if consentBox.allowed, consentBox.generation == consentGeneration, !Task.isCancelled {
                     commandFailed = true
                 }
+                syncActiveMove()
             case let .failure(error):
                 if !consentBox.allowed || consentBox.generation != consentGeneration
                     || Task.isCancelled || Self.isCancellation(error) {
-                    commandFailed = false; moveWrites.settled(); moveID = nil
+                    commandFailed = false
+                    startReconcileCancelledMove(value, moveID: id)
                     return
                 }
+                unknownMoveID = nil
                 commandFailed = true
                 if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) { moveWrites.settled(); moveID = nil }
+                syncActiveMove()
             }
         } catch {
-            moveWrites.settled()
+            unknownMoveID = nil; moveWrites.settled(); moveID = nil; syncActiveMove()
             if !consentBox.allowed || consentBox.generation != consentGeneration
                 || Task.isCancelled || Self.isCancellation(error) {
-                commandFailed = false; moveID = nil
+                commandFailed = false
             } else {
                 commandFailed = true
+            }
+        }
+    }
+
+    @MainActor private func startReconcileCancelledMove(_ value: AssistantHomeValue, moveID id: NativeID) {
+        reconcileTask?.cancel()
+        reconcileTask = Task { @MainActor in
+            await reconcileCancelledMove(value, moveID: id)
+        }
+    }
+
+    @MainActor private func reconcileCancelledMove(_ value: AssistantHomeValue, moveID id: NativeID) async {
+        guard unknownMoveID == id else { return }
+        reconciling = true
+        defer { reconciling = false }
+        switch await actions.progress(id) {
+        case let .success(next):
+            guard !Task.isCancelled, unknownMoveID == id else { return }
+            unknownMoveID = nil
+            _ = progress.receive(next)
+            moveWrites.settled()
+            if next.isTerminal {
+                moveID = nil
+                await finishIfReady(next)
+            } else {
+                pollTask?.cancel()
+                pollTask = Task { @MainActor in await poll(value, moveID: id) }
+            }
+            syncActiveMove()
+        case let .failure(error):
+            guard !Task.isCancelled, unknownMoveID == id else { return }
+            let progressConfirmedMissing: Bool
+            if case let .http(http) = error as? NativeDomainClientFailure,
+               http.response.error == .notFound {
+                progressConfirmedMissing = true
+            } else {
+                progressConfirmedMissing = false
+            }
+            switch await actions.read() {
+            case let .value(latest):
+                guard !Task.isCancelled, unknownMoveID == id else { return }
+                self.value = latest
+                if !aiConsentAllowed || latest.snapshot.placement.homeEpoch != value.snapshot.placement.homeEpoch {
+                    selectedHome = latest.snapshot.placement.location
+                    selectedChoice = latest.currentChoice
+                }
+                onValue(latest)
+                if let active = latest.snapshot.placement.activeMove {
+                    unknownMoveID = nil
+                    moveID = active.moveID
+                    moveWrites.settled()
+                    pollTask?.cancel()
+                    pollTask = Task { @MainActor in await poll(latest, moveID: active.moveID) }
+                } else if progressConfirmedMissing
+                    || latest.snapshot.placement.homeEpoch != value.snapshot.placement.homeEpoch {
+                    unknownMoveID = nil
+                    moveID = nil
+                    moveWrites.settled()
+                }
+                syncActiveMove()
+            case .unavailable, .failed:
+                syncActiveMove()
             }
         }
     }
@@ -899,7 +982,8 @@ private struct AssistantHomeMoveSheet: View {
     }
 
     @MainActor private func cancel(_ value: AssistantHomeValue) async {
-        guard let moveID = progress.progress?.moveID ?? self.moveID ?? value.snapshot.placement.activeMove?.moveID else { return }
+        guard let moveID = activeMoveID(in: value) ?? self.moveID else { return }
+        reconcileTask?.cancel(); reconcileTask = nil
         busy = true; commandFailed = false
         do {
             let cancelID = self.cancelID ?? ModelWriteRequests<CancelPayload>.freshID()
@@ -914,17 +998,31 @@ private struct AssistantHomeMoveSheet: View {
                                                  expectedActiveMoveID: moveID)
             switch await actions.cancel(input, identity.requestID) {
             case let .success(.progress(next)):
+                unknownMoveID = nil; moveWrites.settled()
                 _ = progress.receive(next); self.cancelID = nil; cancelWrites.settled()
-                if next.isTerminal { pollTask?.cancel(); pollTask = nil }
+                if next.isTerminal {
+                    self.moveID = nil
+                    pollTask?.cancel(); pollTask = nil
+                    await finishIfReady(next)
+                }
+                syncActiveMove()
             case let .success(.refused(refusal)):
                 self.cancelID = nil; cancelWrites.settled()
                 if refusal.reason == .committedEpochPreserved {
+                    unknownMoveID = nil; moveWrites.settled()
                     pollTask?.cancel()
                     pollTask = Task { @MainActor in await poll(value, moveID: moveID) }
-                } else { commandFailed = true }
+                } else {
+                    commandFailed = true
+                    if unknownMoveID == moveID { startReconcileCancelledMove(value, moveID: moveID) }
+                }
+                syncActiveMove()
             case let .failure(error):
                 commandFailed = true
-                if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) { self.cancelID = nil; cancelWrites.settled() }
+                if AgentHomeOwnerWriteIdentity.isFinalAnswer(error) {
+                    self.cancelID = nil; cancelWrites.settled()
+                    if unknownMoveID == moveID { startReconcileCancelledMove(value, moveID: moveID) }
+                }
             }
         } catch { commandFailed = true; self.cancelID = nil; cancelWrites.settled() }
         busy = false
@@ -941,9 +1039,11 @@ private struct AssistantHomeMoveSheet: View {
 
     private func resetMove() {
         pollTask?.cancel(); pollTask = nil
+        reconcileTask?.cancel(); reconcileTask = nil; unknownMoveID = nil
         preflight = nil; progress = AgentHomeProgressTracker(); acceptsCheckpointLoss = false
         commandFailed = false; preflightWrites.settled(); moveWrites.settled(); moveID = nil
         cancelWrites.settled(); cancelID = nil
+        syncActiveMove()
     }
 }
 
