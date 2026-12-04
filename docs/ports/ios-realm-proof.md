@@ -68,5 +68,10 @@ separate execution on the test phone.
 - All 84 focused macOS tests passed, covering realm configuration, MAS HTTP,
   Matrix custody, native auth contracts, OAuth revocation and sign-in.
 - Swift parsing, plist lint, the public source guard and its 27 fixture tests
-  passed. The generic iOS build was stopped while compiling the existing Textual
-  dependency. A completed device binary and installed receipt remain pending.
+  passed.
+- The resumed generic iOS build from `a03f0f2d` succeeded with reserved example
+  hosts, incremental compilation at `-Onone`, and `CODE_SIGNING_ALLOWED=NO`.
+  The app and both embedded extensions contain iPhoneOS arm64 executables.
+  All three built Info.plists contain `AtumRealmProof=YES` and identical proof
+  hosts. The app also contains `AtumCombinedSignIn=YES`. This is an unsigned
+  build receipt. The signed build and installed sign-in receipt remain pending.
