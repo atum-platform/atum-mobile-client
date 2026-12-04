@@ -106,4 +106,83 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertEqual(content.body, copy.invite)
         XCTAssertNotNil(copy.invite); XCTAssertNotNil(copy.unnamed); XCTAssertNotNil(copy.image)
     }
+
+    // MARK: Messaging slice 2: passive cold invitations
+
+    private func inviteItem(sender: String = "@mai:example.test", direct: Bool = true) -> NotificationItem {
+        NotificationItem(event: .invite(sender: sender), rawEvent: "not display input",
+            senderInfo: .init(displayName: "Mai", avatarUrl: "mxc://example.test/untrusted", isNameAmbiguous: false),
+            roomInfo: .init(displayName: "Book club", avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
+                joinedMembersCount: 3, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: true,
+                isDirect: direct, isSpace: false, isDm: direct), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
+    }
+
+    func testInviteNotificationIsPassiveAndSilent() throws {
+        let generic = NotificationService.genericContent(userInfo: payload, bundle: .init(for: Self.self))
+        XCTAssertNotNil(generic.sound, "the generic fallback keeps its sound")
+        let copy = NotificationService.copy(bundle: .init(for: Self.self))
+        for direct in [true, false] {
+            let status = NotificationStatus.event(item: inviteItem(direct: direct))
+            XCTAssertTrue(MatrixNotificationFetcher.isInvite(status))
+            let result = try MatrixNotificationFetcher.presentation(status, eventID: "$event", ownUserID: "me", copy: copy)
+            let content = NotificationService.content(result, generic: generic)
+            XCTAssertEqual(content.interruptionLevel, .passive, "direct: \(direct)")
+            XCTAssertNil(content.sound, "a cold invitation never buzzes")
+            XCTAssertEqual(content.body, copy.invite)
+            XCTAssertEqual(content.badge, generic.badge, "the badge still reconciles")
+            XCTAssertEqual(content.userInfo as NSDictionary, generic.userInfo as NSDictionary)
+        }
+    }
+
+    func testAcceptedChatMessagesKeepSoundAndActiveLevel() throws {
+        let generic = NotificationService.genericContent(userInfo: payload, bundle: .init(for: Self.self))
+        let event = FakeTimelineEvent(.messageLike(content: .roomMessage(
+            messageType: .text(content: .init(body: "Hello", formatted: nil)), inReplyToEventId: nil)))
+        XCTAssertFalse(MatrixNotificationFetcher.isInvite(.event(item: NotificationItem(
+            event: .timeline(event: event), rawEvent: "", senderInfo: .init(displayName: "Mai", avatarUrl: nil,
+                                                                            isNameAmbiguous: false),
+            roomInfo: inviteItem().roomInfo, isNoisy: true, hasMention: false, threadId: nil, actions: nil))))
+        let content = NotificationService.content(try project(event), generic: generic)
+        XCTAssertEqual(content.interruptionLevel, .active)
+        XCTAssertNotNil(content.sound)
+    }
+
+    func testBlockedInviterInviteIsSuppressedToBadgeOnly() throws {
+        let generic = NotificationService.genericContent(userInfo: payload, bundle: .init(for: Self.self))
+        let result = try MatrixNotificationFetcher.presentation(
+            .event(item: inviteItem(sender: "@spam:example.test")), eventID: "$event", ownUserID: "me",
+            copy: NotificationService.copy(bundle: .init(for: Self.self)),
+            ignoredUserIDs: RichPushPresentation.ignoredUserIDs(
+                accountDataJSON: #"{"ignored_users":{"@spam:example.test":{}}}"#))
+        XCTAssertEqual(result, .suppress)
+        let content = NotificationService.content(result, generic: generic)
+        XCTAssertEqual(content.body, ""); XCTAssertNil(content.sound); XCTAssertEqual(content.badge, 4)
+    }
+
+    func testCommunicationUpdateCannotMakeAPassiveInviteLoud() {
+        let quiet = UNMutableNotificationContent()
+        NotificationService.apply(.passive, to: quiet)
+        let loud = UNMutableNotificationContent()
+        loud.sound = .default; loud.interruptionLevel = .active
+        let kept = NotificationService.keepingInterruption(of: quiet, on: loud)
+        XCTAssertEqual(kept.interruptionLevel, .passive)
+        XCTAssertNil(kept.sound)
+
+        let message = UNMutableNotificationContent()
+        message.sound = .default
+        let untouched = NotificationService.keepingInterruption(of: message, on: loud)
+        XCTAssertNotNil(untouched.sound, "an accepted chat's alert keeps its sound")
+        XCTAssertEqual(untouched.interruptionLevel, .active)
+    }
+
+    func testInviteFaceNeverDownloadsTheInvitersRemoteAvatar() {
+        // `fetch` gates its SDK thumbnail reader on this: an invitation's face
+        // is an app-drawn or already-cached image, else the monogram.
+        XCTAssertFalse(MatrixNotificationFetcher.allowsRemoteFaceImage(.event(item: inviteItem())))
+        let event = FakeTimelineEvent(.messageLike(content: .roomMessage(
+            messageType: .text(content: .init(body: "Hello", formatted: nil)), inReplyToEventId: nil)))
+        XCTAssertTrue(MatrixNotificationFetcher.allowsRemoteFaceImage(.event(item: NotificationItem(
+            event: .timeline(event: event), rawEvent: "", senderInfo: inviteItem().senderInfo,
+            roomInfo: inviteItem().roomInfo, isNoisy: true, hasMention: false, threadId: nil, actions: nil))))
+    }
 }

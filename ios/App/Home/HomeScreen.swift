@@ -432,6 +432,10 @@ struct HomeActions {
     var blockablePeer: ((String) -> String?)?
     var blockedUserIDs: (() async -> Set<String>)?
     var setBlocked: ((String, Bool) async -> Bool)?
+    /// Messaging slice 2: tapping a request opens the safe invite preview,
+    /// never a join. Nil falls back to `joinInvitation` / `declineInvitation`
+    /// behind the same preview (`invitePreviewActions(for:)`).
+    var invitePreview: HomeInvitePreviewActions?
 
     init(openRoom: @escaping (String) -> Void,
          joinInvitation: ((String) async -> Bool)? = nil,
@@ -480,6 +484,29 @@ struct HomeActions {
     var hasCreationActions: Bool {
         addFriend != nil || newGroup != nil || newAssistant != nil
     }
+
+    /// The preview's operations for one request row. A host without the
+    /// session's preview read still gets the preview (seeded from the row,
+    /// no inviter known), with Accept and Decline mapped onto its join and
+    /// decline actions; nothing joins until Accept.
+    func invitePreviewActions(for row: HomeRow) -> HomeInvitePreviewActions? {
+        if let invitePreview { return invitePreview }
+        guard joinInvitation != nil || declineInvitation != nil else { return nil }
+        let join = joinInvitation
+        let decline = declineInvitation
+        let name = row.name
+        return HomeInvitePreviewActions(
+            load: { roomID in .success(InvitePreview.Details(roomID: roomID, roomName: name)) },
+            accept: { roomID in await join?(roomID) ?? false },
+            decline: { roomID in
+                guard let decline else { return false }
+                decline(roomID)
+                return true
+            },
+            // No inviter is known on this path, so the preview never offers it.
+            declineAndBlock: { _, _ in false }
+        )
+    }
 }
 
 /// S2's signed-in Home root. It renders only immutable presentation values;
@@ -525,6 +552,11 @@ struct HomeScreen: View {
     @State private var markedFirstHomeFrame = false
     @State private var scrollRequest = 0
     @State private var joiningRoomID: String?
+    /// Messaging slice 2: the open invite preview (a tapped request).
+    @State private var invitePreview: HomeInvitePreviewModel?
+    /// The Requests banner starts open so a new request is seen; the person
+    /// can fold it away for this Home.
+    @State private var requestsExpanded = true
     @State private var actionFailure = 0
     @State private var pendingDeleteRoomID: String?
     @State private var pendingExit: HomePendingExit?
@@ -616,6 +648,11 @@ struct HomeScreen: View {
                          },
                          close: { appCard = nil })
         }
+        .atumSheet(item: $invitePreview) { model in
+            HomeInvitePreviewSheet(design: design, model: model,
+                                   loadMatrixThumbnail: actions.loadMatrixThumbnail,
+                                   close: { invitePreview = nil })
+        }
         .atumSheet(isPresented: $founderDraftPresented) {
             if let draft = actions.founderDraft {
                 FounderDraftSheet(design: design, draft: draft) {
@@ -695,6 +732,7 @@ struct HomeScreen: View {
         .onChange(of: dismissPresentationRequest) { _, _ in
             pendingDeleteRoomID = nil
             startChatPresented = false
+            invitePreview = nil
             // A chat pushed from search keeps the search for Back; a routed chat
             // (a notification) returns to Chats, not to an old search.
             if searchPresented && !openingFromSearch { endSearch() }
@@ -726,7 +764,8 @@ struct HomeScreen: View {
             Text(exitText(exit.action, delete: "src.matrix.chat-copy.copies.deleteChatBody",
                           leave: "src.matrix.chat-copy.copies.leaveBody"))
         }
-        .onChange(of: pendingDeleteRoomID != nil || startChatPresented || founderDraftPresented, initial: true) { _, active in
+        .onChange(of: pendingDeleteRoomID != nil || startChatPresented || founderDraftPresented
+                  || invitePreview != nil, initial: true) { _, active in
             onPresentationChanged(active)
         }
         .onDisappear { onPresentationChanged(false) }
@@ -978,7 +1017,17 @@ struct HomeScreen: View {
     }
 
     private var assistantRows: [HomeRow] { filteredRows.filter { $0.kind.isAssistant } }
-    private var chatRows: [HomeRow] { filteredRows.filter { !$0.kind.isAssistant } }
+    /// Active chats only; invitations live in the Requests inbox above them
+    /// (Element X's separate invites). `RosterProjection` keeps the live
+    /// order apart too; this split also covers cached first-paint rows.
+    private var rosterSplit: (chats: [HomeRow], requests: [HomeRow]) {
+        RequestsInboxBanner.partition(filteredRows.filter { !$0.kind.isAssistant }, isRequest: \.isInvitation)
+    }
+    private var chatRows: [HomeRow] { rosterSplit.chats }
+    private var requestRows: [HomeRow] { rosterSplit.requests }
+    private var requestsBanner: RequestsInboxBanner {
+        RequestsInboxBanner(count: requestRows.count, isExpanded: requestsExpanded)
+    }
 
     /// An active agent whose room has not arrived yet. Its row appears once,
     /// requests a roster/sync refresh, and asks again on every foreground
@@ -1003,13 +1052,15 @@ struct HomeScreen: View {
                             .accessibilityHidden(searchPresented)
                     }
 
+                    requestsSection(now: clock.date, isTop: !presentation.showsNotificationPrompt)
                     section(copy(.assistants), id: "assistants", rows: assistantRows, now: clock.date,
-                            isTop: !presentation.showsNotificationPrompt)
+                            isTop: !presentation.showsNotificationPrompt && !requestsBanner.isVisible)
                     // Desktop parity: the roster labels its second block
                     // "Chats" too. Without it apps and people read as more
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
                     section(copy(.chats), id: "chats", rows: chatRows, now: clock.date,
-                            isTop: !presentation.showsNotificationPrompt && assistantRows.isEmpty)
+                            isTop: !presentation.showsNotificationPrompt && assistantRows.isEmpty
+                                && !requestsBanner.isVisible)
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -1072,20 +1123,87 @@ struct HomeScreen: View {
         }
     }
 
+    /// The collapsible Requests (N) inbox: invitations apart from the active
+    /// chats. Its header folds the rows; a tapped row opens the safe invite
+    /// preview (never a join).
+    @ViewBuilder
+    private func requestsSection(now: Date, isTop: Bool) -> some View {
+        let banner = requestsBanner
+        if banner.isVisible {
+            let title = RequestsInboxCopy.text(.requests, design: design)
+            Button {
+                requestsExpanded.toggle()
+            } label: {
+                HStack(spacing: atum.kit.space(.s2)) {
+                    Text(verbatim: title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    Text(verbatim: banner.countText)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(atum.color(.onInk, scheme: scheme))
+                        .padding(.horizontal, atum.kit.space(.s2))
+                        .background(atum.color(.ink, scheme: scheme), in: Capsule())
+                    Spacer(minLength: 0)
+                    Image(atum.symbol(banner.isExpanded ? .chevronDown : .chevronRight))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                }
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, isTop ? atum.kit.space(.s1) : atum.kit.space(.s3))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title), \(banner.countText)")
+            .accessibilityHint(RequestsInboxCopy.text(banner.isExpanded ? .requestsCollapse : .requestsExpand,
+                                                      design: design))
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("home.section.requests")
+            .id(isTop ? topID : "home.header.requests")
+            .listRowInsets(EdgeInsets(top: 0, leading: atum.kit.space(.s5), bottom: 0, trailing: atum.kit.space(.s5)))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .accessibilityHidden(searchPresented)
+            if banner.showsRows {
+                ForEach(requestRows) { row in
+                    rowButton(row, now: now)
+                }
+                .accessibilityHidden(searchPresented)
+            }
+        }
+    }
+
+    /// Opens the safe invite preview for a request row. Accept joins and
+    /// opens the chat only from the preview's own button.
+    private func openInvitePreview(_ row: HomeRow) {
+        guard invitePreview == nil, joiningRoomID == nil,
+              let base = actions.invitePreviewActions(for: row) else { return }
+        var wrapped = base
+        // The row behind the sheet shows the join atom while Accept runs.
+        wrapped.accept = { roomID in
+            joiningRoomID = roomID
+            let joined = await base.accept(roomID)
+            joiningRoomID = nil
+            if !joined { actionFailure &+= 1 }
+            return joined
+        }
+        let model = HomeInvitePreviewModel(seed: HomeInvitePreviewSeed(row: row), actions: wrapped)
+        model.onFinished = { outcome, details in
+            if outcome == .declinedAndBlocked, let inviterID = details?.inviterID {
+                blockedUserIDs.insert(inviterID)
+            }
+            invitePreview = nil
+        }
+        invitePreview = model
+    }
+
     private func rowButton(_ row: HomeRow, now: Date, fromSearch: Bool = false) -> some View {
         decoratedRow(Button {
             guard row.canOpen else { return }
-            if row.isInvitation, let joinInvitation = actions.joinInvitation {
-                guard joiningRoomID == nil else { return }
-                joiningRoomID = row.roomID
-                Task {
-                    let joined = await joinInvitation(row.roomID)
-                    joiningRoomID = nil
-                    if !joined {
-                        actionFailure &+= 1
-                        AccessibilityNotification.Announcement(copy(.errorGeneric)).post()
-                    }
-                }
+            if row.isInvitation {
+                // Never `join()` on tap (Messaging slice 2): preview first.
+                if fromSearch { recordOpenedFromSearch(row.roomID) }
+                openInvitePreview(row)
             } else if row.isFounderDraft {
                 founderDraftPresented = true
             } else {

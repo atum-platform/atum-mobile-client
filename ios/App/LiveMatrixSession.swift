@@ -135,11 +135,13 @@ struct LiveMatrixInvite: Equatable, Sendable {
     var roomType: String? = nil
     var avatarURL: String? = nil
     var isDirect: Bool = false
+    /// The inviter's own avatar from SDK member state, for the invite preview.
+    var inviterAvatarURL: String? = nil
 
     init(roomID: String, inviterID: String?, displayName: String? = nil,
          inviterDisplayName: String? = nil, latestTimestamp: UInt64? = nil,
          isEncrypted: Bool? = nil, roomType: String? = nil,
-         avatarURL: String? = nil, isDirect: Bool = false) {
+         avatarURL: String? = nil, isDirect: Bool = false, inviterAvatarURL: String? = nil) {
         self.roomID = roomID
         self.inviterID = inviterID
         self.displayName = displayName
@@ -149,6 +151,7 @@ struct LiveMatrixInvite: Equatable, Sendable {
         self.roomType = roomType
         self.avatarURL = avatarURL
         self.isDirect = isDirect
+        self.inviterAvatarURL = inviterAvatarURL
     }
 }
 
@@ -793,6 +796,37 @@ final class LiveMatrixSession {
             return true
         } catch {
             return false
+        }
+    }
+
+    /// The invite preview's read (Element X's invite screen): who invited
+    /// this account to which room, from the SDK's local room info and
+    /// stripped invite state. Never joins. A room the session cannot read
+    /// fails as `.unavailable` (shown with Retry, never as an empty preview);
+    /// one that is no longer an invitation fails as `.noLongerInvited`.
+    /// Attribution is the app model's (it knows the account's assistants).
+    func invitePreview(roomID: String) async -> InvitePreview.LoadResult {
+        do {
+            try runtime.requireCurrent()
+            guard let room = try runtime.client.getRoom(roomId: roomID) else { return .failure(.unavailable) }
+            let info = try await room.roomInfo()
+            try runtime.requireCurrent()
+            guard info.membership == .invited else { return .failure(.noLongerInvited) }
+            let listed = invites.first { $0.roomID == roomID }
+            let inviterID = info.inviter?.userId ?? listed?.inviterID
+            return .success(InvitePreview.Details(
+                roomID: roomID,
+                roomName: [info.displayName, info.rawName, listed?.displayName]
+                    .lazy.compactMap(MatrixPersonName.readableRoomName).first,
+                isDirect: info.isDirect,
+                inviterID: inviterID,
+                inviterName: info.inviter.flatMap { MatrixPersonName.name($0.displayName, userID: $0.userId) }
+                    ?? listed?.inviterDisplayName,
+                inviterAvatarURL: info.inviter?.avatarUrl ?? listed?.inviterAvatarURL,
+                roomAvatarURL: info.avatarUrl ?? listed?.avatarURL
+            ))
+        } catch {
+            return .failure(.unavailable)
         }
     }
 
@@ -2112,7 +2146,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             isEncrypted: encrypted(info.encryptionState),
             roomType: type,
             avatarURL: info.avatarUrl ?? (info.isDirect ? info.inviter?.avatarUrl : nil),
-            isDirect: info.isDirect
+            isDirect: info.isDirect,
+            inviterAvatarURL: info.inviter?.avatarUrl
         )
     }
 

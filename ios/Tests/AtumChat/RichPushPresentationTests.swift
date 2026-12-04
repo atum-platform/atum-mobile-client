@@ -60,4 +60,54 @@ final class RichPushPresentationTests: XCTestCase {
     func testOwnEventsAreSuppressed() {
         XCTAssertEqual(RichPushPresentation.map(item(.text("mine"), sender: "me"), ownUserID: "me", copy: copy), .suppress)
     }
+
+    // MARK: Messaging slice 2: passive cold invitations
+
+    func testInvitesArePassiveAndSilentInDirectAndGroupLayouts() throws {
+        for direct in [true, false] {
+            let value = try content(item(.invite, direct: direct))
+            XCTAssertEqual(value.interruption, .passive, "direct: \(direct)")
+            XCTAssertFalse(value.interruption.playsSound)
+            XCTAssertTrue(value.isInvite)
+            XCTAssertEqual(value.body, "Invited you to chat")
+        }
+    }
+
+    func testAcceptedChatMessagesStayActiveAndLoud() throws {
+        for kind in [RichPushItem.Kind.text("Hello"), .notice("Hi"), .emote("waves"), .image, .video,
+                     .audio, .file, .sticker, .location] {
+            for direct in [true, false] {
+                let value = try content(item(kind, direct: direct))
+                XCTAssertEqual(value.interruption, .active, "\(kind) direct: \(direct)")
+                XCTAssertTrue(value.interruption.playsSound)
+                XCTAssertFalse(value.isInvite)
+            }
+        }
+        XCTAssertEqual(RichPushPresentation.interruption(for: .invite), .passive)
+        XCTAssertEqual(RichPushPresentation.interruption(for: .text("x")), .active)
+    }
+
+    func testBlockedInvitersAreSuppressedLocally() {
+        let ignored: Set<String> = ["@spam-bot:example.test"]
+        XCTAssertEqual(RichPushPresentation.map(item(.invite, sender: "@spam-bot:example.test"),
+                                                ownUserID: "@me:example.test", copy: copy, ignoredUserIDs: ignored),
+                       .suppress)
+        guard case .content = RichPushPresentation.map(item(.invite), ownUserID: "@me:example.test", copy: copy,
+                                                       ignoredUserIDs: ignored)
+        else { return XCTFail("an invitation from someone not blocked still shows") }
+    }
+
+    func testIgnoredUserListParsesContentOrEventAndFailsClosedToEmpty() {
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(
+            accountDataJSON: #"{"ignored_users":{"@a:example.test":{},"@b:example.test":{}}}"#),
+            ["@a:example.test", "@b:example.test"])
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(
+            accountDataJSON: #"{"type":"m.ignored_user_list","content":{"ignored_users":{"@a:example.test":{}}}}"#),
+            ["@a:example.test"])
+        for raw in [nil, "", "not json", "[]", #"{"ignored_users":[]}"#, #"{"content":{}}"#] as [String?] {
+            XCTAssertEqual(RichPushPresentation.ignoredUserIDs(accountDataJSON: raw), [], raw ?? "nil")
+        }
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(
+            accountDataJSON: #"{"ignored_users":{"not-a-user":{},"@ok:example.test":{}}}"#), ["@ok:example.test"])
+    }
 }

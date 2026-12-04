@@ -43,8 +43,10 @@ final class S2PolicyTests: XCTestCase {
         XCTAssertEqual(projection.assistants.map(\.roomID), ["assistant-primary", "assistant-pinned", "assistant-2"],
                        "primary, then /agents order; a pin never moves an assistant (desktop roster-model)")
         XCTAssertEqual(projection.chats.map(\.roomID),
-                       ["founder", "pin-old", "pin-new", "moon", "andy", "recent", "invite"],
+                       ["founder", "pin-old", "pin-new", "moon", "andy", "recent"],
                        "Founder, pins, then one recency sort over chats and app chats (desktop sortConversations)")
+        XCTAssertEqual(projection.requests.map(\.roomID), ["invite"],
+                       "an invitation is a request, never an active chat (Messaging slice 2)")
         XCTAssertEqual(projection.chats[3].kind, .app(appID: "moon", reopensHiddenRoom: false))
     }
 
@@ -220,6 +222,7 @@ final class S2PolicyTests: XCTestCase {
             apps: [.init(id: "moon", rosterOrder: 0, conversationRoomID: "!invite")]
         ))
         XCTAssertTrue(invited.chats.isEmpty)
+        XCTAssertTrue(invited.requests.isEmpty, "an app bot's invitation waits for auto-accept, never a request")
     }
 
     func testPinLimitCountsDistinctJoinedFavouriteRoomsAndExcludesAlreadyPinnedOrHiddenTargets() {

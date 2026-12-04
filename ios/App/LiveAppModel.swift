@@ -2193,23 +2193,54 @@ final class LiveAppModel {
     }
 
     func declineInvitation(_ roomID: String) {
-        guard let liveMatrix,
-              productRooms().contains(where: { $0.id == roomID && $0.isInvitation }) else { return }
-        suppressedInvitationIDs.insert(roomID)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let succeeded = await liveMatrix.declineInvite(roomID: roomID)
-            // A replacement session will authoritatively republish invitations;
-            // keep the row suppressed until that publication resolves the
-            // unknown outcome instead of flashing it with a false error.
-            guard self.liveMatrix === liveMatrix else {
-                self.invitationDeclinesAwaitingReplacement.insert(roomID)
-                return
-            }
-            if !succeeded {
-                self.suppressedInvitationIDs.remove(roomID)
-                self.recordRoomActionFailure(roomID)
-            }
+            _ = await self?.declineInvitationAndWait(roomID, reportsFailure: true)
+        }
+    }
+
+    /// Declines an invitation (Matrix leave) and reports the outcome, for the
+    /// invite preview, which shows its own failure. With `blocking`, the
+    /// inviter is added to `m.ignored_user_list` first: blocking is
+    /// idempotent, so a retry after a failed leave never strands a half-done
+    /// "decline and block". The row is hidden while the leave runs.
+    @discardableResult
+    func declineInvitationAndWait(_ roomID: String, blocking inviterID: String? = nil,
+                                  reportsFailure: Bool = false) async -> Bool {
+        guard let liveMatrix,
+              productRooms().contains(where: { $0.id == roomID && $0.isInvitation }) else { return false }
+        if let inviterID {
+            guard await liveMatrix.setIgnored(userID: inviterID, ignored: true),
+                  self.liveMatrix === liveMatrix else { return false }
+        }
+        suppressedInvitationIDs.insert(roomID)
+        let succeeded = await liveMatrix.declineInvite(roomID: roomID)
+        // A replacement session will authoritatively republish invitations;
+        // keep the row suppressed until that publication resolves the
+        // unknown outcome instead of flashing it with a false error.
+        guard self.liveMatrix === liveMatrix else {
+            invitationDeclinesAwaitingReplacement.insert(roomID)
+            return true
+        }
+        if !succeeded {
+            suppressedInvitationIDs.remove(roomID)
+            if reportsFailure { recordRoomActionFailure(roomID) }
+        }
+        return succeeded
+    }
+
+    /// The invite preview's read, with the inviter's attribution: one of
+    /// this account's known assistants or bots (whose invitations are
+    /// normally accepted before they are listed), else Atum's assistant
+    /// account convention, else a person.
+    func invitePreview(_ roomID: String) async -> InvitePreview.LoadResult {
+        guard let liveMatrix else { return .failure(.unavailable) }
+        let result = await liveMatrix.invitePreview(roomID: roomID)
+        guard self.liveMatrix === liveMatrix else { return .failure(.unavailable) }
+        return result.map { details in
+            var details = details
+            details.attribution = InviterAttribution.classify(inviterID: details.inviterID,
+                                                              knownAssistantUserIDs: knownAgentAndBotUserIDs)
+            return details
         }
     }
 

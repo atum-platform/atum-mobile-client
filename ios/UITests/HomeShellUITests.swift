@@ -776,21 +776,33 @@ final class HomeShellUITests: TranscriptUITestCase {
         XCTAssertEqual(element(app, "home.scripted.destination.title").label, opened)
     }
 
+    /// Messaging slice 2: a request sits in the Requests inbox, and tapping it
+    /// opens the safe invite preview. Nothing joins until Accept.
     @MainActor
-    func testInvitationShowsJoinProgressThenPushes() {
+    func testInvitationOpensPreviewThenAcceptJoinsAndPushes() {
         let app = XCUIApplication()
         app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeInvite.rawValue)
             + ["-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "home.section.requests")
+            .firstMatch.waitForExistence(timeout: 15), "Requests inbox did not appear")
         let invite = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Đặng'")).firstMatch
         XCTAssertTrue(invite.waitForExistence(timeout: 15), "Invitation did not appear")
         XCTAssertTrue(invite.label.contains("Mời bạn trò chuyện"))
 
         invite.tap()
-        XCTAssertTrue(waitFor(0.8) { (invite.value as? String) == "joining" }, "Join atom state did not appear")
+        let sheet = app.descendants(matching: .any).matching(identifier: "home.invite.sheet").firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3), "Tapping a request must open the preview")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "home.scripted.destination")
+            .firstMatch.exists, "Tapping a request must not join or push")
+        let accept = app.buttons.matching(identifier: "home.invite.accept").firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons.matching(identifier: "home.invite.decline").firstMatch.exists)
+
+        accept.tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "home.scripted.destination")
-            .firstMatch.waitForExistence(timeout: 2), "Joined invitation did not push")
+            .firstMatch.waitForExistence(timeout: 4), "Accepted invitation did not push")
         XCTAssertFalse(app.buttons.matching(identifier: "phone.tab.chats").firstMatch.exists,
                        "Tab bar remains visible in the pushed destination")
     }

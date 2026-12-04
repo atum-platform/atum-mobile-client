@@ -916,8 +916,9 @@ struct AppRoot: View {
             : RosterProjection.project(snapshot.projectionInput)
         // A company channel opens from its company, not from the ordinary
         // chat list; the room itself stays in `productRooms()` so the
-        // existing chat can open it.
-        let ordered = (projection.assistants + projection.chats)
+        // existing chat can open it. Requests (invitations) follow the chats;
+        // Home draws them in their own inbox above Chats.
+        let ordered = (projection.assistants + projection.chats + projection.requests)
             .compactMap { roomsByID[$0.roomID] }
             .filter { room in
                 // A conversation (or a room that claims to be one) is never a Home row,
@@ -1265,6 +1266,14 @@ struct AppRoot: View {
         actions.blockablePeer = { model.blockablePeer(roomID: $0) }
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
+        // Messaging slice 2: the safe invite preview. Accept is the roster's
+        // open-and-route path (join, wait for the joined room, push it).
+        actions.invitePreview = HomeInvitePreviewActions(
+            load: { await model.invitePreview($0) },
+            accept: { await openRoomAndRoute($0) },
+            decline: { await model.declineInvitationAndWait($0) },
+            declineAndBlock: { await model.declineInvitationAndWait($0, blocking: $1) }
+        )
         // Home search's Channels, Messages and Files (desktop roster global search).
         if let matrix = model.liveMatrix {
             actions.globalSearch = HomeGlobalSearchActions(

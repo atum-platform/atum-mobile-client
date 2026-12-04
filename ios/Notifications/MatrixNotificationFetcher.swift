@@ -82,11 +82,24 @@ actor MatrixNotificationFetcher {
             ) {
                 result = .suppress
             } else {
-                result = try Self.presentation(status, eventID: eventID, ownUserID: session.userId, copy: copy)
+                // A cold invitation from someone this account blocked is dropped
+                // here too. `accountData` reads the SDK's local store (the same
+                // encrypted store and cross-process lock the fetch already
+                // holds), so no extra request and no second shared file.
+                let ignored = Self.isInvite(status)
+                    ? RichPushPresentation.ignoredUserIDs(
+                        accountDataJSON: try? await client.accountData(eventType: Self.ignoredUserListType))
+                    : []
+                result = try Self.presentation(status, eventID: eventID, ownUserID: session.userId, copy: copy,
+                                               ignoredUserIDs: ignored)
             }
             // The big image is best effort: any failure here keeps the rich text.
+            // A cold invitation never downloads the inviter's (untrusted) avatar:
+            // only an app-drawn face or an already-cached thumbnail is used.
+            let allowsRemoteImage = Self.allowsRemoteFaceImage(status)
             let face = await Self.face(status, result: result, roomID: roomID, ownUserID: session.userId,
                                        store: try? NotificationSharedStore()) { uri, side in
+                guard allowsRemoteImage else { throw FetchFailure.unavailable }
                 let source = try MediaSource.fromUrl(url: uri)
                 return try await client.getMediaThumbnail(mediaSource: source, width: UInt64(side), height: UInt64(side))
             }
@@ -166,8 +179,21 @@ actor MatrixNotificationFetcher {
         return TeamNotificationPolicy.Record.parse(raw, for: target)
     }
 
+    static let ignoredUserListType = "m.ignored_user_list"
+
+    /// The SDK notification item is a cold invitation (stripped invite state).
+    static func isInvite(_ status: NotificationStatus) -> Bool {
+        guard case let .event(item) = status, case .invite = item.event else { return false }
+        return true
+    }
+
+    /// A cold invitation's sender is not yet trusted: its face never fetches
+    /// a remote avatar (only an app-drawn face or a cached thumbnail).
+    static func allowsRemoteFaceImage(_ status: NotificationStatus) -> Bool { !isInvite(status) }
+
     static func presentation(_ status: NotificationStatus, eventID: String, ownUserID: String,
-                             copy: RichPushPresentation.Copy) throws -> RichPushPresentation.Result {
+                             copy: RichPushPresentation.Copy,
+                             ignoredUserIDs: Set<String> = []) throws -> RichPushPresentation.Result {
         switch status {
         case .eventFilteredOut, .eventRedacted: return .suppress
         case .eventNotFound: throw NotificationFallbackReason.eventNotFound
@@ -203,7 +229,8 @@ actor MatrixNotificationFetcher {
             }
             let result = RichPushPresentation.map(RichPushItem(senderID: sender,
                 senderName: item.senderInfo.displayName, roomName: item.roomInfo.displayName,
-                isDirect: item.roomInfo.isDirect, kind: kind), ownUserID: ownUserID, copy: copy)
+                isDirect: item.roomInfo.isDirect, kind: kind), ownUserID: ownUserID, copy: copy,
+                ignoredUserIDs: ignoredUserIDs)
             if case .generic = result { throw NotificationFallbackReason.presentationUnavailable }
             return result
         }
