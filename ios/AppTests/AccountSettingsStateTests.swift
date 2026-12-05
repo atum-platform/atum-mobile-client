@@ -497,6 +497,12 @@ final class AccountSettingsStateTests: XCTestCase {
             "src.matrix.drive-copy.matrixDriveCopy.comingSoonHelp",
             "src.matrix.drive-copy.matrixDriveCopy.status.ready",
             "src.matrix.drive-copy.matrixDriveCopy.empty",
+            // P0-iOS-A IgnoredPeopleList error / retry / unignore failure states.
+            "src.matrix.conversation-copy.copies.error",
+            "src.matrix.moderation-copy.copies.empty",
+            "src.matrix.moderation-copy.copies.unignore",
+            "src.matrix.security-copy.copies.error",
+            "src.matrix.security-copy.copies.retry",
         ]
         for locale in Self.locales {
             for key in keys + SettingsIndexCopyKey.all {
@@ -507,6 +513,22 @@ final class AccountSettingsStateTests: XCTestCase {
             XCTAssertTrue(try copy.text(key, locale: locale, arguments: [.text(sample)]).contains(sample),
                           "\(key) in \(locale)")
         }
+    }
+
+    /// Korean is not one of the export's five locales (`manifest.json`
+    /// `locales`, pinned by `scripts/import-design-exports`), so a Korean
+    /// device negotiates to English for every screen, the P0-iOS-A ignored
+    /// people and retry copy included. Adding `ko` is a catalog-wide export
+    /// change, not a per-key edit.
+    func testKoreanDeviceNegotiatesToTheEnglishExport() {
+        for identifier in ["ko", "ko-KR", "ko_KR"] {
+            XCTAssertEqual(LiveDesignLocaleSelection.selectedLocale(preferredLanguages: [identifier],
+                                                                    supported: Set(Self.locales)),
+                           "en", identifier)
+        }
+        XCTAssertEqual(LiveDesignLocaleSelection.selectedLocale(preferredLanguages: ["ko-KR", "ja-JP"],
+                                                                supported: Set(Self.locales)),
+                       "en", "the first preferred language wins, as on every other screen")
     }
 
     @MainActor
@@ -719,5 +741,86 @@ final class SettingsRouteTests: XCTestCase {
         XCTAssertEqual(router.settingsRoute, .index)
         XCTAssertNil(router.teamSpaceSettingsRequest)
         XCTAssertNil(router.pendingTeamSpaceSettings)
+    }
+}
+
+/// P0-iOS-A: `IgnoredPeopleLoad` / `IgnoredPeopleController` never collapse a
+/// failed read into an empty list and surface unignore failures cleanly.
+@MainActor
+final class IgnoredPeopleLoadTests: XCTestCase {
+    func testNilReadTransitionsToFailedNeverEmpty() async {
+        let controller = IgnoredPeopleController()
+        XCTAssertEqual(controller.loadState, .loading)
+
+        await controller.load(using: { nil })
+        XCTAssertEqual(controller.loadState, .failed)
+        XCTAssertNotEqual(controller.loadState, .loaded([]))
+    }
+
+    func testUnavailableReaderTransitionsToFailed() async {
+        let controller = IgnoredPeopleController()
+        await controller.load(using: nil)
+        XCTAssertEqual(controller.loadState, .failed)
+    }
+
+    func testConfirmedEmptyReadTransitionsToLoadedEmpty() async {
+        let controller = IgnoredPeopleController()
+        await controller.load(using: { [] })
+        XCTAssertEqual(controller.loadState, .loaded([]))
+    }
+
+    func testRetryTransitionsFailedToLoadingToLoaded() async {
+        let controller = IgnoredPeopleController()
+        await controller.load(using: { nil })
+        XCTAssertEqual(controller.loadState, .failed)
+
+        let expected = [
+            IgnoredPerson(userID: "@lan:atum.test", name: "Lan"),
+            IgnoredPerson(userID: "@minh:atum.test", name: nil),
+        ]
+
+        var observedMidFlightState: IgnoredPeopleLoad?
+        await controller.load(using: {
+            observedMidFlightState = controller.loadState
+            return expected
+        })
+
+        XCTAssertEqual(observedMidFlightState, .loading)
+        XCTAssertEqual(controller.loadState, .loaded(expected))
+    }
+
+    func testUnignoreFailurePreservesListAndSetsFlagThenSuccessRemovesAndClears() async {
+        let lan = IgnoredPerson(userID: "@lan:atum.test", name: "Lan")
+        let minh = IgnoredPerson(userID: "@minh:atum.test", name: "Minh")
+        let controller = IgnoredPeopleController()
+        await controller.load(using: { [lan, minh] })
+        XCTAssertEqual(controller.loadState, .loaded([lan, minh]))
+        XCTAssertFalse(controller.unignoreFailed)
+
+        var recordedCalls: [(String, Bool)] = []
+        let failedResult = await controller.unignore(lan, using: { userID, ignored in
+            recordedCalls.append((userID, ignored))
+            return false
+        })
+
+        XCTAssertFalse(failedResult)
+        XCTAssertNil(controller.workingUserID)
+        XCTAssertTrue(controller.unignoreFailed)
+        XCTAssertEqual(controller.loadState, .loaded([lan, minh]))
+
+        let succeededResult = await controller.unignore(lan, using: { userID, ignored in
+            recordedCalls.append((userID, ignored))
+            return true
+        })
+
+        XCTAssertTrue(succeededResult)
+        XCTAssertNil(controller.workingUserID)
+        XCTAssertFalse(controller.unignoreFailed)
+        XCTAssertEqual(controller.loadState, .loaded([minh]))
+        XCTAssertEqual(recordedCalls.count, 2)
+        XCTAssertEqual(recordedCalls[0].0, "@lan:atum.test")
+        XCTAssertFalse(recordedCalls[0].1)
+        XCTAssertEqual(recordedCalls[1].0, "@lan:atum.test")
+        XCTAssertFalse(recordedCalls[1].1)
     }
 }
