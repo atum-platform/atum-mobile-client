@@ -578,27 +578,10 @@ final class LiveAppModel {
     @ObservationIgnored private var retiredAssistantIDs = Set<NativeID>()
     private var hiddenRoomStore: LiveHiddenRoomStore?
     @ObservationIgnored private var loggedAgentRoomChoices = [String: String]()
-    @ObservationIgnored private var attemptedInvites = Set<String>()
-    /// Bounded retry gate for direct-room creation: clears immediately on
-    /// definite failures, reuses a known created room ID if sync lagged, and
-    /// bounds ambiguous post-dispatch transport outcomes by sync advance or
-    /// cooldown instead of latching permanently for the session.
-    @ObservationIgnored private let directCreationRetry = RoomCreationRetryController()
-    /// App-bot chats this session created (bot user ID to room ID), and the
-    /// bots it already tried to create one for. A retry reuses the room, and a
-    /// bot is never sent a second create while the first may still be landing.
-    @ObservationIgnored private var createdAppBotChats = [String: String]()
-    @ObservationIgnored private var attemptedAppBotChatTargets = Set<String>()
-    /// Retry gate for the platform-arbitrated bot create (`createPlainChat`),
-    /// keyed by bot user ID. An ambiguous create is remembered so a retry
-    /// observes sync for the room instead of dispatching a duplicate create.
-    @ObservationIgnored private let appBotCreationRetry = RoomCreationRetryController()
-    /// When this session last dispatched an arbitrated bot create (bot user
-    /// ID to wall-clock milliseconds), so recovery accepts only a room whose
-    /// `m.room.create` this account sent after that moment.
-    @ObservationIgnored private var appBotCreateStartedAt = [String: UInt64]()
-    /// Bounded retry gate for group creation keyed by group fingerprint.
-    @ObservationIgnored private let groupCreationRetry = RoomCreationRetryController()
+    /// Room creation retry gates, app-bot chat memory and invite-join
+    /// attempts for the signed-in account. Cleared together when a product
+    /// session begins and on every local sign-out path.
+    @ObservationIgnored private let roomCreation = RoomCreationSessionState()
     private var suppressedInvitationIDs = Set<String>()
     private var invitationDeclinesAwaitingReplacement = Set<String>()
     /// Verified invite-decline attempts in this session (roomID -> blocked
@@ -1134,6 +1117,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
+            roomCreation.clear()
             if usesLiveAccountCleanup { await clearAccountCaches(accountID: current.runtime.ticket.session.userID) }
             signOutInProgress = false
             signInRetryUntil = nil
@@ -1148,6 +1132,7 @@ final class LiveAppModel {
             // non-secret journal.
             ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
             clearChatListSnapshot()
+            roomCreation.clear()
             context = nil
             storeCommerce.reset()
             domainClient = nil
@@ -1639,7 +1624,7 @@ final class LiveAppModel {
         _ = await refreshAgentRoster(using: client)
         guard liveMatrix === session, domainClient === client, !signOutInProgress else { return }
         if let user = agent.matrixUser?.rawValue {
-            attemptedInvites.subtract(session.invites.filter { $0.inviterID == user }.map(\.roomID))
+            roomCreation.attemptedInvites.subtract(session.invites.filter { $0.inviterID == user }.map(\.roomID))
         }
         acceptKnownInvites(session.invites, session: session)
         let handles = assistantHandleActions(assistantID: agent.id)
@@ -1690,7 +1675,7 @@ final class LiveAppModel {
                         // may then classify it as human-owned; the exact
                         // lifecycle authority is allowed to reclaim only this
                         // room/inviter pair.
-                        attemptedInvites.insert(invite.roomID)
+                        roomCreation.attemptedInvites.insert(invite.roomID)
                         let joined = await session.acceptInvite(roomID: invite.roomID)
                         guard assistantLifecycleIsCurrent(requestID: requestID, client: client,
                                                           session: session, store: store,
@@ -1699,7 +1684,7 @@ final class LiveAppModel {
                         if joined {
                             didSubmitExactJoin = true
                         } else {
-                            attemptedInvites.remove(invite.roomID)
+                            roomCreation.attemptedInvites.remove(invite.roomID)
                         }
                     }
                     if let joinedRoomID = HomeAssistantLifecyclePolicy.joinedRoomID(
@@ -1875,11 +1860,11 @@ final class LiveAppModel {
         if let roomID = HomeAddFriendPolicy.existingRoomID(
             in: session.rooms, matrixUserID: key
         ) {
-            directCreationRetry.clear(key: key)
+            roomCreation.direct.clear(key: key)
             return .openRoom(roomID)
         }
 
-        guard let roomID = await directCreationRetry.run(
+        guard let roomID = await roomCreation.direct.run(
             key: key,
             uptime: { ProcessInfo.processInfo.systemUptime },
             currentRoomIDs: { session.knownRoomIDs() },
@@ -1952,7 +1937,7 @@ final class LiveAppModel {
 
         let fingerprint = HomeGroupPolicy.fingerprint(name: name, selected: selected)
         let participants = Set(targets.map(\.rawValue))
-        guard let roomID = await groupCreationRetry.run(
+        guard let roomID = await roomCreation.group.run(
             key: fingerprint,
             uptime: { ProcessInfo.processInfo.systemUptime },
             currentRoomIDs: { session.knownRoomIDs() },
@@ -4687,7 +4672,7 @@ final class LiveAppModel {
 
         func verifiedChat(appID: String, botUserID: String) async -> String? {
             // A room this session made counts once it shows in the room list.
-            if let made = model.createdAppBotChats[botUserID],
+            if let made = model.roomCreation.createdAppBotChats[botUserID],
                session.rooms.contains(where: { $0.roomID == made }) { return made }
             // Only an open, joined, plain one-to-one chat is offered: the
             // candidate choice already refuses encrypted, group and invited rooms.
@@ -4698,7 +4683,7 @@ final class LiveAppModel {
 
         func createPlainChat(botUserID: String) async -> String? {
             // A retry of this attempt names the room already made, not a second one.
-            if let made = model.createdAppBotChats[botUserID] { return made }
+            if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
             guard let bot = try? NativeMatrixUser(botUserID) else { return nil }
             // The same retry-safe gate as people DMs. A confirmed room ID is
             // returned at once (the platform registers it by ID; no sync wait).
@@ -4712,13 +4697,13 @@ final class LiveAppModel {
             // session AND its create event proves this account made it after
             // the attempt began; an older DM that syncs in late never does.
             let attemptRoom: @MainActor (Set<String>) -> String? = { baseline in
-                guard let startedAt = model.appBotCreateStartedAt[botUserID] else { return nil }
+                guard let startedAt = model.roomCreation.appBotCreateStartedAt[botUserID] else { return nil }
                 return HomeAddFriendPolicy.newPlainRoomID(
                     in: session.rooms, matrixUserID: botUserID, excluding: baseline,
                     createdBy: ownUserID, notBeforeMilliseconds: startedAt
                 )
             }
-            guard let roomID = await model.appBotCreationRetry.run(
+            guard let roomID = await model.roomCreation.appBot.run(
                 key: botUserID,
                 uptime: { ProcessInfo.processInfo.systemUptime },
                 currentRoomIDs: { session.knownRoomIDs() },
@@ -4727,7 +4712,7 @@ final class LiveAppModel {
                 isSessionCurrent: { model.liveMatrix === session },
                 // Always a new room: an older DM is never handed to arbitration.
                 create: {
-                    model.appBotCreateStartedAt[botUserID] = UInt64(Date().timeIntervalSince1970 * 1_000)
+                    model.roomCreation.appBotCreateStartedAt[botUserID] = UInt64(Date().timeIntervalSince1970 * 1_000)
                     return await session.createDirectRoom(inviting: bot, reuseExisting: false)
                 },
                 waitForRoom: { preferredRoomID, baseline in
@@ -4737,7 +4722,7 @@ final class LiveAppModel {
                     )
                 }
             ) else { return nil }
-            model.createdAppBotChats[botUserID] = roomID
+            model.roomCreation.createdAppBotChats[botUserID] = roomID
             return roomID
         }
 
@@ -4748,7 +4733,7 @@ final class LiveAppModel {
 
         func leave(roomID: String) async {
             _ = await session.leave(roomID: roomID)
-            model.createdAppBotChats = model.createdAppBotChats.filter { $0.value != roomID }
+            model.roomCreation.createdAppBotChats = model.roomCreation.createdAppBotChats.filter { $0.value != roomID }
         }
 
         func open(roomID: String) async -> Bool {
@@ -4761,8 +4746,8 @@ final class LiveAppModel {
         }
 
         func createChat(appID: String, botUserID: String) async -> String? {
-            if let made = model.createdAppBotChats[botUserID] { return made }
-            guard model.attemptedAppBotChatTargets.insert(botUserID).inserted else {
+            if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
+            guard model.roomCreation.attemptedAppBotChatTargets.insert(botUserID).inserted else {
                 // An earlier create may still be landing; observe sync, never re-issue.
                 return await model.waitForDirectRoom(with: botUserID, session: session)
             }
@@ -4770,7 +4755,7 @@ final class LiveAppModel {
                   let roomID = await session.createAppBotChat(appID: appID, bot: bot) else {
                 return await model.waitForDirectRoom(with: botUserID, session: session)
             }
-            model.createdAppBotChats[botUserID] = roomID
+            model.roomCreation.createdAppBotChats[botUserID] = roomID
             return roomID
         }
     }
@@ -6220,26 +6205,26 @@ final class LiveAppModel {
         for agent in agentsRead.value?.agents ?? [] {
             if let user = agent.matrixUser?.rawValue { known.insert(user) }
         }
-        for invite in invites where !attemptedInvites.contains(invite.roomID) {
+        for invite in invites where !roomCreation.attemptedInvites.contains(invite.roomID) {
             guard MobileInvitePolicy.shouldAutoAccept(inviterID: invite.inviterID,
                                                       knownAgentAndBotUserIDs: known,
                                                       roomType: invite.roomType) else {
                 // While /agents or /apps are still loading the inviter may be
                 // unknown only for now, so it is not marked as tried yet.
                 if agentsRead.value != nil, appsRead.value != nil {
-                    attemptedInvites.insert(invite.roomID)
+                    roomCreation.attemptedInvites.insert(invite.roomID)
                     LiveFlowLog.roster(.invite, outcome: "left_for_person", roomID: invite.roomID)
                 }
                 continue
             }
-            attemptedInvites.insert(invite.roomID)
+            roomCreation.attemptedInvites.insert(invite.roomID)
             Task { @MainActor [weak self, weak session] in
                 guard let session else { return }
                 let joined = await session.acceptInvite(roomID: invite.roomID)
                 guard let self, self.liveMatrix === session else { return }
                 LiveFlowLog.roster(.invite, outcome: joined ? "auto_joined" : "join_failed",
                                    roomID: invite.roomID)
-                if !joined { self.attemptedInvites.remove(invite.roomID) }
+                if !joined { self.roomCreation.attemptedInvites.remove(invite.roomID) }
             }
         }
     }
@@ -7607,13 +7592,7 @@ final class LiveAppModel {
         )
         lastLoggedRecoveryState = nil
         loggedAgentRoomChoices = [:]
-        attemptedInvites = []
-        directCreationRetry.reset()
-        createdAppBotChats = [:]
-        attemptedAppBotChatTargets = []
-        appBotCreationRetry.reset()
-        appBotCreateStartedAt = [:]
-        groupCreationRetry.reset()
+        roomCreation.clear()
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []
         inviteDeclineRetryInviters = [:]

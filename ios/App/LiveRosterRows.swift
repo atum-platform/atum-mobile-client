@@ -40,8 +40,12 @@ enum HomeAddFriendPolicy {
     /// `baseline` is every room ID the session knew before the attempt, but a
     /// room that pre-existed on the server can still sync in late, so the
     /// room's `m.room.create` must also prove it: sent by this account
-    /// (`creatorUserID`) no earlier than the attempt start minus
-    /// `creationClockSkew`. Missing create state, encrypted rooms and
+    /// (`creatorUserID`) at or after the attempt start, with no backward
+    /// allowance. A phone clock running ahead of the homeserver can therefore
+    /// miss its own room; the gate then creates again after the cooldown and
+    /// arbitration settles the extra room, which is safe, whereas admitting an
+    /// earlier room could hand arbitration (and its leave) an older
+    /// conversation. Missing create state, encrypted rooms and
     /// not-yet-known encryption are refused: the platform-arbitrated bot start
     /// only ever takes a plain room this attempt made, since arbitration may
     /// later leave it. The user may be known from the confirmed members or,
@@ -50,23 +54,18 @@ enum HomeAddFriendPolicy {
                                excluding baseline: Set<String>,
                                createdBy creatorUserID: String,
                                notBeforeMilliseconds attemptStart: UInt64) -> String? {
-        let earliest = attemptStart > creationClockSkewMilliseconds
-            ? attemptStart - creationClockSkewMilliseconds : 0
-        return rooms
+        rooms
             .filter {
                 !baseline.contains($0.roomID) && $0.isEncrypted == false
                     && $0.isDirect && $0.memberCount <= 2 && !TeamSpaceRoomType.isClaimed($0.roomType)
                     && ($0.memberUserIDs.contains(matrixUserID) || $0.sampledMemberUserIDs.contains(matrixUserID))
                     && $0.createSenderUserID == creatorUserID
-                    && $0.createdAtMilliseconds.map { $0 >= earliest } == true
+                    && $0.createdAtMilliseconds.map { $0 >= attemptStart } == true
             }
             .map(\.roomID)
             .min()
     }
 
-    /// Tolerated difference between the homeserver's `origin_server_ts` and
-    /// this phone's clock when proving a room was created by this attempt.
-    static let creationClockSkewMilliseconds: UInt64 = 120_000
 }
 
 struct HomeGroupCandidate: Identifiable, Equatable, Sendable {
@@ -552,6 +551,48 @@ final class RoomCreationRetryController {
                 return roomID
             }
         }
+    }
+}
+
+/// Room-creation and invite-join memory for one signed-in account: the
+/// retry gates for people DMs, groups and arbitrated app-bot chats, the bot
+/// chats this session made or tried to make, and the invites it tried to
+/// join. `LiveAppModel` clears it when a product session begins and on every
+/// local sign-out path, so nothing carries over to the next account.
+@MainActor
+final class RoomCreationSessionState {
+    var attemptedInvites = Set<String>()
+    /// Bounded retry gate for people DMs, keyed by user ID.
+    let direct = RoomCreationRetryController()
+    /// Bounded retry gate for groups, keyed by group fingerprint.
+    let group = RoomCreationRetryController()
+    /// Retry gate for the platform-arbitrated bot create (`createPlainChat`),
+    /// keyed by bot user ID.
+    let appBot = RoomCreationRetryController()
+    /// App-bot chats this session created (bot user ID to room ID), and the
+    /// bots it already tried to create one for. A retry reuses the room, and a
+    /// bot is never sent a second create while the first may still be landing.
+    var createdAppBotChats = [String: String]()
+    var attemptedAppBotChatTargets = Set<String>()
+    /// When this session last dispatched an arbitrated bot create (bot user ID
+    /// to wall-clock milliseconds), so recovery accepts only a room whose
+    /// `m.room.create` this account sent at or after that moment.
+    var appBotCreateStartedAt = [String: UInt64]()
+
+    var isEmpty: Bool {
+        attemptedInvites.isEmpty && direct.gate.entries.isEmpty && group.gate.entries.isEmpty
+            && appBot.gate.entries.isEmpty && createdAppBotChats.isEmpty
+            && attemptedAppBotChatTargets.isEmpty && appBotCreateStartedAt.isEmpty
+    }
+
+    func clear() {
+        attemptedInvites = []
+        direct.reset()
+        group.reset()
+        appBot.reset()
+        createdAppBotChats = [:]
+        attemptedAppBotChatTargets = []
+        appBotCreateStartedAt = [:]
     }
 }
 

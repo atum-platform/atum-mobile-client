@@ -1035,12 +1035,47 @@ final class RoomCreationRetryTests: XCTestCase {
                                         memberUserIDs: [bot])
         XCTAssertNil(botAttemptRoom(in: [noCreateState], excluding: []), "missing create state proves nothing")
 
-        let withinSkew = makeRoomRow(
-            roomID: "!skewed:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
-            createdBy: Self.me,
-            createdAt: Self.attemptStart - HomeAddFriendPolicy.creationClockSkewMilliseconds + 1
+        // R4: no backward allowance. Rooms made 30 s, 1 s or 1 ms before the
+        // attempt began are refused; one made at the start is accepted.
+        for offset: UInt64 in [30_000, 1_000, 1] {
+            let justBefore = makeRoomRow(
+                roomID: "!before-\(offset):atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
+                createdBy: Self.me, createdAt: Self.attemptStart - offset
+            )
+            XCTAssertNil(botAttemptRoom(in: [justBefore], excluding: []), "\(offset) ms before the attempt")
+        }
+        let atStart = makeRoomRow(
+            roomID: "!at-start:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
+            createdBy: Self.me, createdAt: Self.attemptStart
         )
-        XCTAssertEqual(botAttemptRoom(in: [oldBot, withinSkew], excluding: []), "!skewed:atum.test")
+        XCTAssertEqual(botAttemptRoom(in: [oldBot, atStart], excluding: []), "!at-start:atum.test")
+    }
+
+    // MARK: - R4: sign-out forgets every creation gate and bot-chat record
+
+    func testRoomCreationSessionStateClearForgetsEverything() async {
+        let state = RoomCreationSessionState()
+        state.attemptedInvites = ["!invite:atum.test"]
+        state.createdAppBotChats = [Self.bot: "!bot:atum.test"]
+        state.attemptedAppBotChatTargets = [Self.bot]
+        state.appBotCreateStartedAt = [Self.bot: Self.attemptStart]
+        for controller in [state.direct, state.group, state.appBot] {
+            _ = await controller.run(
+                key: "k",
+                uptime: { 0 },
+                currentRoomIDs: { [] },
+                existingRoom: { _ in nil },
+                containsRoom: { _ in false },
+                isSessionCurrent: { true },
+                create: { .ambiguousFailure },
+                waitForRoom: { _, _ in nil }
+            )
+            XCTAssertFalse(controller.gate.entries.isEmpty)
+        }
+        XCTAssertFalse(state.isEmpty)
+
+        state.clear()
+        XCTAssertTrue(state.isEmpty)
     }
 
     func testAppBotRetryWithLateSyncedOlderDMsCreatesFreshInsteadOfReturningThem() async {

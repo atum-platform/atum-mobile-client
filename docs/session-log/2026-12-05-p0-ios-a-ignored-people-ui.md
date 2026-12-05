@@ -81,3 +81,17 @@ Tests changed in `RoomCreationRetryTests`:
 - The bot-recovery tests now set create sender and timestamp.
 
 Verification (Step 5): no simulator runtime is installed, so the tests compiled but did not run. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings in the changed code. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` on a Mac with a simulator runtime. R3 was the final review round under the 3-round ceiling, so remaining non-P0/P1 feedback goes to the coordinator to adjudicate.
+
+## Step 6: Cross-family R4 review fixes (`Verdict: HOLD`, one P1 plus a sign-out gap)
+
+R4 (Sol) passed the group retry, private cancellation, attempt-token and locale checks. This round is past the 3-round ceiling, but the item was a genuine P1 (P0/P1 always block), so it was fixed:
+
+1. **App-bot recovery could still return an older DM.** The 2-minute backward clock-skew allowance admitted `!old-bot` made 30 s before the attempt. `creationClockSkewMilliseconds` is removed, and `HomeAddFriendPolicy.newPlainRoomID` now requires `createdAtMilliseconds >= attemptStart` with no backward allowance. A phone clock running ahead of the homeserver can miss its own room. The gate then creates again after the cooldown and arbitration settles the extra room, which is safe. An earlier room can no longer reach arbitration or its leave.
+2. **Sign-out left creation state in memory.** The seven fields now live in one `RoomCreationSessionState`: `attemptedInvites`, the `direct`, `group` and `appBot` retry gates, `createdAppBotChats`, `attemptedAppBotChatTargets` and `appBotCreateStartedAt`. `LiveAppModel` calls `roomCreation.clear()` in `beginProduct` and on both local sign-out paths: the successful `.signedOut` path and the `.rollbackIncomplete` path.
+
+Tests:
+- `testAppBotRecoveryRefusesALateSyncedPreexistingDM` now refuses rooms made 30 s, 1 s and 1 ms before the attempt, and accepts one made exactly at the start.
+- New: `testRoomCreationSessionStateClearForgetsEverything`.
+- Driving a full sign-out needs the `MatrixSecurityTests` fixtures. The wiring is the two direct `roomCreation.clear()` calls in those paths, verified by review.
+
+Verification (Step 6): no simulator runtime is installed, so the tests compiled but did not run. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings in the changed code. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` on a Mac with a simulator runtime.
