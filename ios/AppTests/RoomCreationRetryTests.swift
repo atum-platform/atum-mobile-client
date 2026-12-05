@@ -1548,18 +1548,29 @@ final class RoomCreationRetryTests: XCTestCase {
         var createRoomCalls = 0
         var recordWrites = 0
         var parksFirstRecordWrite = false
+        /// Parks after `createRoom` is dispatched, before the room is reported.
         var parksBeforeOnCreated = false
+        /// Parks in the `m.direct` write, after `onRoomCreated` fired.
+        var parksInDirectWrite = false
+        /// Results of successive record writes (true when both records were
+        /// written); once exhausted, writes succeed while the runtime is current.
+        var recordWriteResults: [Bool] = []
         var parkedRecords: CheckedContinuation<Void, Never>?
         var parkedCreate: CheckedContinuation<Void, Never>?
+        var parkedDirectWrite: CheckedContinuation<Void, Never>?
 
         init(roomID: String) { self.roomID = roomID }
 
         func createAppBotChat(onCreated: @MainActor (String) -> Void,
-                              onRecordsWritten: @MainActor (String) -> Void) async -> RoomCreationOutcome {
+                              onRecordsWritten: @MainActor (String) -> Void,
+                              onDispatchCreateRoom: @MainActor () -> Void = {}) async -> RoomCreationOutcome {
             createRoomCalls += 1
+            onDispatchCreateRoom()
             if parksBeforeOnCreated { await withCheckedContinuation { parkedCreate = $0 } }
             guard runtimeIsCurrent else { return .created(roomID) }
-            onCreated(roomID)
+            onCreated(roomID)  // `onRoomCreated`, before `m.direct` is written
+            if parksInDirectWrite { await withCheckedContinuation { parkedDirectWrite = $0 } }
+            onCreated(roomID)  // again once `createDirectRoom` returns (idempotent)
             if await writeAppBotChatRecords(roomID) { onRecordsWritten(roomID) }
             return .created(roomID)
         }
@@ -1570,6 +1581,7 @@ final class RoomCreationRetryTests: XCTestCase {
                 parksFirstRecordWrite = false
                 await withCheckedContinuation { parkedRecords = $0 }
             }
+            if !recordWriteResults.isEmpty { return recordWriteResults.removeFirst() && runtimeIsCurrent }
             return runtimeIsCurrent
         }
     }
@@ -1597,6 +1609,10 @@ final class RoomCreationRetryTests: XCTestCase {
             onRecordsWritten: { roomID in
                 guard model.liveMatrix === session else { return }
                 state.noteAppBotRecordsWritten(roomID, generation: generation)
+            },
+            onDispatchCreateRoom: {
+                guard model.liveMatrix === session else { return }
+                state.noteAppBotCreateDispatched(for: Self.bot, generation: generation)
             }
         )
         if model.liveMatrix === session {
@@ -1613,7 +1629,8 @@ final class RoomCreationRetryTests: XCTestCase {
                                     generation: UInt64) async -> String? {
         let needsRecordRepair = (
             state.createdAppBotChats[Self.bot] == roomID
-            || (state.attemptedAppBotChatTargets.contains(Self.bot) && model.pointers["app"] != roomID)
+            || state.attemptedAppBotChatTargets.contains(Self.bot)
+            || state.dispatchedAppBotChatTargets.contains(Self.bot)
         ) && !state.recordedAppBotChatRecords.contains(roomID)
         if needsRecordRepair, await session.writeAppBotChatRecords(roomID) {
             state.noteAppBotRecordsWritten(roomID, generation: generation)
@@ -1722,5 +1739,131 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertEqual(state.createdAppBotChats[Self.bot], "!room-b:atum.test")
         state.forgetAppBotRoom("!room-b:atum.test")
         XCTAssertTrue(state.recordedAppBotChatRecords.isEmpty, "forgetting a room forgets its records")
+    }
+
+    // MARK: - R12 P1: record repair across every window, eligible rooms only
+
+    /// Mirrors `AppStartChatPort.createChat`'s `repairObserved`: only a room
+    /// the `verifiedChat` selector would open is repaired, and its records are
+    /// written until they are recorded, whatever the pointer says.
+    private func repairObserved(_ state: RoomCreationSessionState, _ session: FakeBotChatSession,
+                                observed: String?, rooms: [LiveMatrixRoomRow],
+                                pointers: [String: String], generation: UInt64) async -> String? {
+        guard let observed,
+              let choice = LiveRosterRows.botChatChoice(forBot: Self.bot, appID: "app", rooms: rooms, invites: [],
+                                                        pointers: pointers, catalogBotUserIDs: [Self.bot]),
+              choice.action == .open, choice.roomID == observed else { return nil }
+        if !state.recordedAppBotChatRecords.contains(observed), await session.writeAppBotChatRecords(observed) {
+            state.noteAppBotRecordsWritten(observed, generation: generation)
+        }
+        return observed
+    }
+
+    private func botRoom(_ roomID: String, encrypted: Bool? = false,
+                         retired: Bool = false) -> LiveMatrixRoomRow {
+        var row = makeRoomRow(roomID: roomID, displayName: "Bot", isDirect: true, memberUserIDs: [Self.bot],
+                              isEncrypted: encrypted)
+        if retired { row.legacyAppBotMove = MobileLegacyAppBotMove(appID: "app", botUserID: Self.bot, movedAt: 1) }
+        return row
+    }
+
+    /// R12-1a: the first create dispatched `createRoom` and is parked either
+    /// before the room is reported or in the `m.direct` write after it was.
+    /// The room reaches sync and the retry's `existingChat` repairs both
+    /// records in either window.
+    func testExistingChatRepairsWhileTheFirstCreateIsParkedAroundOnCreated() async {
+        for parksBeforeReport in [true, false] {
+            let label = parksBeforeReport ? "before onCreated" : "in the m.direct write"
+            let state = RoomCreationSessionState()
+            let session = FakeBotChatSession(roomID: "!bot-room:atum.test")
+            if parksBeforeReport { session.parksBeforeOnCreated = true } else { session.parksInDirectWrite = true }
+            let model = FakeBotChatModel()
+            model.liveMatrix = session
+            let generation = state.generation
+
+            let first = Task { @MainActor in await self.legacyCreateChat(state, model, session, generation: generation) }
+            while session.parkedCreate == nil && session.parkedDirectWrite == nil { await Task.yield() }
+            XCTAssertTrue(state.dispatchedAppBotChatTargets.contains(Self.bot), label)
+            XCTAssertEqual(state.createdAppBotChats[Self.bot] == nil, parksBeforeReport, label)
+
+            let resolved = await legacyExistingChat(state, model, session, roomID: "!bot-room:atum.test",
+                                                    generation: generation)
+            XCTAssertEqual(resolved, "!bot-room:atum.test", label)
+            XCTAssertTrue(state.recordedAppBotChatRecords.contains("!bot-room:atum.test"), "\(label): repaired")
+            XCTAssertEqual(session.recordWrites, 1, label)
+
+            session.parkedCreate?.resume()
+            session.parkedDirectWrite?.resume()
+            _ = await first.value
+            XCTAssertEqual(session.createRoomCalls, 1, label)
+            XCTAssertEqual(state.createdAppBotChats[Self.bot], "!bot-room:atum.test", label)
+        }
+    }
+
+    /// R12-1b: the marker failed while the pointer was written, so the
+    /// pointer names the room but its records are not recorded. Both
+    /// `existingChat` and `repairObserved` still repair and complete them.
+    func testPartialRecordWriteIsRepairedEvenWhenThePointerNamesTheRoom() async {
+        let state = RoomCreationSessionState()
+        let session = FakeBotChatSession(roomID: "!bot-room:atum.test")
+        session.recordWriteResults = [false]  // marker failed, pointer written
+        let model = FakeBotChatModel()
+        model.liveMatrix = session
+        model.pointers["app"] = "!bot-room:atum.test"
+        let generation = state.generation
+
+        let created = await legacyCreateChat(state, model, session, generation: generation)
+        XCTAssertEqual(created, "!bot-room:atum.test")
+        XCTAssertFalse(state.recordedAppBotChatRecords.contains("!bot-room:atum.test"))
+
+        _ = await legacyExistingChat(state, model, session, roomID: "!bot-room:atum.test", generation: generation)
+        XCTAssertTrue(state.recordedAppBotChatRecords.contains("!bot-room:atum.test"), "existingChat repaired it")
+        XCTAssertEqual(session.recordWrites, 2)
+
+        // The same partial state reached through ambiguous recovery.
+        let recovery = RoomCreationSessionState()
+        let recoverySession = FakeBotChatSession(roomID: "!bot-room:atum.test")
+        let observed = await repairObserved(recovery, recoverySession, observed: "!bot-room:atum.test",
+                                            rooms: [botRoom("!bot-room:atum.test")],
+                                            pointers: ["app": "!bot-room:atum.test"],
+                                            generation: recovery.generation)
+        XCTAssertEqual(observed, "!bot-room:atum.test")
+        XCTAssertEqual(recoverySession.recordWrites, 1, "the pointer naming the room does not skip the repair")
+        XCTAssertTrue(recovery.recordedAppBotChatRecords.contains("!bot-room:atum.test"))
+    }
+
+    /// R12-2: during ambiguous recovery an encrypted or retired DM with the
+    /// bot is never accepted and never gets the bot's marker or pointer; a
+    /// joined, plain, eligible room is accepted and repaired.
+    func testAmbiguousRecoveryAcceptsOnlyAnEligibleBotRoom() async {
+        let state = RoomCreationSessionState()
+        let session = FakeBotChatSession(roomID: "!unused:atum.test")
+        let encrypted = botRoom("!encrypted:atum.test", encrypted: true)
+        let retired = botRoom("!retired:atum.test", retired: true)
+        let plain = botRoom("!plain:atum.test")
+
+        // The `waitForAppBotRoom` selector.
+        XCTAssertNil(LiveRosterRows.botChatChoice(forBot: Self.bot, appID: "app", rooms: [encrypted, retired],
+                                                  invites: [], pointers: [:], catalogBotUserIDs: [Self.bot]))
+        let choice = LiveRosterRows.botChatChoice(forBot: Self.bot, appID: "app",
+                                                  rooms: [encrypted, retired, plain],
+                                                  invites: [], pointers: [:], catalogBotUserIDs: [Self.bot])
+        XCTAssertEqual(choice?.roomID, "!plain:atum.test")
+        XCTAssertEqual(choice?.action, .open)
+
+        for rejected in [encrypted, retired] {
+            let result = await repairObserved(state, session, observed: rejected.roomID,
+                                              rooms: [encrypted, retired], pointers: [:],
+                                              generation: state.generation)
+            XCTAssertNil(result, rejected.roomID)
+        }
+        XCTAssertEqual(session.recordWrites, 0, "no marker or pointer for an ineligible room")
+
+        let accepted = await repairObserved(state, session, observed: "!plain:atum.test",
+                                            rooms: [encrypted, retired, plain], pointers: [:],
+                                            generation: state.generation)
+        XCTAssertEqual(accepted, "!plain:atum.test")
+        XCTAssertEqual(session.recordWrites, 1)
+        XCTAssertEqual(state.recordedAppBotChatRecords, ["!plain:atum.test"])
     }
 }

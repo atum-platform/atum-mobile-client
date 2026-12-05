@@ -508,12 +508,20 @@ final class LiveMatrixSession {
     ///
     /// `isCurrent` fences the caller that starts the attempt: once it reports
     /// false (or the task is cancelled), nothing further is dispatched.
+    ///
+    /// `onDispatchCreateRoom` runs right before `createRoom` is sent, and
+    /// `onRoomCreated` right after it returns (before `m.direct` is written),
+    /// so the caller learns of the room at the earliest moment it can exist.
     func createDirectRoom(inviting target: NativeMatrixUser,
                           reuseExisting: Bool = true,
-                          isCurrent: @escaping @MainActor () -> Bool = { true }) async -> RoomCreationOutcome {
+                          isCurrent: @escaping @MainActor () -> Bool = { true },
+                          onDispatchCreateRoom: (@MainActor () -> Void)? = nil,
+                          onRoomCreated: (@MainActor (String) -> Void)? = nil) async -> RoomCreationOutcome {
         let key = reuseExisting ? target.rawValue : target.rawValue + "\nfresh"
         return await directCreations.run(key: key, isCurrent: isCurrent) {
-            await self.runDirectRoomCreation(inviting: target, reuseExisting: reuseExisting, isCurrent: isCurrent)
+            await self.runDirectRoomCreation(inviting: target, reuseExisting: reuseExisting, isCurrent: isCurrent,
+                                             onDispatchCreateRoom: onDispatchCreateRoom,
+                                             onRoomCreated: onRoomCreated)
         }
     }
 
@@ -531,7 +539,9 @@ final class LiveMatrixSession {
     /// as `.stoppedBeforeDispatch`, so a live waiter can take over.
     private func runDirectRoomCreation(inviting target: NativeMatrixUser,
                                        reuseExisting: Bool,
-                                       isCurrent: @escaping @MainActor () -> Bool = { true })
+                                       isCurrent: @escaping @MainActor () -> Bool = { true },
+                                       onDispatchCreateRoom: (@MainActor () -> Void)? = nil,
+                                       onRoomCreated: (@MainActor (String) -> Void)? = nil)
         async -> RoomCreationFlightResolution {
         var dispatchedCreateRoom = false
         do {
@@ -539,7 +549,11 @@ final class LiveMatrixSession {
                 inviting: target,
                 reuseExisting: reuseExisting,
                 isCurrent: isCurrent,
-                onDispatchCreateRoom: { dispatchedCreateRoom = true }
+                onDispatchCreateRoom: {
+                    dispatchedCreateRoom = true
+                    onDispatchCreateRoom?()
+                },
+                onRoomCreated: onRoomCreated
             )
             return .settled(.created(roomID))
         } catch {
@@ -609,7 +623,8 @@ final class LiveMatrixSession {
                                          encrypted: Bool = false,
                                          reuseExisting: Bool = true,
                                          isCurrent: @escaping @MainActor () -> Bool = { true },
-                                         onDispatchCreateRoom: (() -> Void)? = nil) async throws -> String {
+                                         onDispatchCreateRoom: (() -> Void)? = nil,
+                                         onRoomCreated: (@MainActor (String) -> Void)? = nil) async throws -> String {
         guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         try runtime.requireCurrent()
         if reuseExisting {
@@ -627,6 +642,8 @@ final class LiveMatrixSession {
         onDispatchCreateRoom?()
         let roomID = try await runtime.client.createRoom(request: request)
         try runtime.requireCurrent()
+        // Report the room before `m.direct` is written (that write suspends).
+        onRoomCreated?(roomID)
         if !Task.isCancelled && isCurrent() {
             try? await rememberDirectRoom(roomID, for: target.rawValue, isCurrent: isCurrent)
         }
@@ -705,9 +722,14 @@ final class LiveMatrixSession {
     func createAppBotChat(appID: String, bot: NativeMatrixUser,
                           isCurrent: @escaping @MainActor () -> Bool = { true },
                           onCreated: (@MainActor (String) -> Void)? = nil,
-                          onRecordsWritten: (@MainActor (String) -> Void)? = nil) async -> RoomCreationOutcome {
+                          onRecordsWritten: (@MainActor (String) -> Void)? = nil,
+                          onDispatchCreateRoom: (@MainActor () -> Void)? = nil) async -> RoomCreationOutcome {
         guard !Task.isCancelled, isCurrent() else { return .definiteFailure }
-        let outcome = await createDirectRoom(inviting: bot, isCurrent: isCurrent)
+        // `onCreated` also runs as `onRoomCreated` the moment `createRoom`
+        // returns, and again below (idempotent) so a reused room is reported.
+        let outcome = await createDirectRoom(inviting: bot, isCurrent: isCurrent,
+                                             onDispatchCreateRoom: onDispatchCreateRoom,
+                                             onRoomCreated: onCreated)
         guard case let .created(roomID) = outcome else { return outcome }
         guard (try? runtime.requireCurrent()) != nil else { return outcome }
         onCreated?(roomID)

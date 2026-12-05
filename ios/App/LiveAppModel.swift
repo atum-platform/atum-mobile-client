@@ -2141,6 +2141,23 @@ final class LiveAppModel {
         return nil
     }
 
+    /// Waits for a joined, plain, non-retired one-to-one app-bot room to appear
+    /// in sync, using the same eligibility selector as `verifiedChat` (never
+    /// `HomeAddFriendPolicy`, which accepts encrypted or retired DMs).
+    private func waitForAppBotRoom(appID: String, botUserID: String,
+                                   session: LiveMatrixSession) async -> String? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            guard liveMatrix === session, !Task.isCancelled else { return nil }
+            if let choice = botChatChoice(forBot: botUserID, appID: appID),
+               choice.action == .open {
+                return choice.roomID
+            }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
+        }
+        return nil
+    }
+
     func scrollConversationToLatest() {
         conversation?.handle(.jumpTapped)
     }
@@ -4731,8 +4748,8 @@ final class LiveAppModel {
             // here so the early return never leaves it unrecognisable.
             let needsRecordRepair = (
                 model.roomCreation.createdAppBotChats[botUserID] == roomID
-                || (model.roomCreation.attemptedAppBotChatTargets.contains(botUserID)
-                    && model.appBotPointers[appID] != roomID)
+                || model.roomCreation.attemptedAppBotChatTargets.contains(botUserID)
+                || model.roomCreation.dispatchedAppBotChatTargets.contains(botUserID)
             ) && !model.roomCreation.recordedAppBotChatRecords.contains(roomID)
             if needsRecordRepair, let bot = try? NativeMatrixUser(botUserID) {
                 if await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot,
@@ -4839,12 +4856,15 @@ final class LiveAppModel {
                 }
                 return isCurrent ? made : nil
             }
-            // A room an ambiguous create may have made: once it shows in sync,
-            // write its records unless the pointer already names it.
+            // A room an ambiguous create may have made: once an eligible one
+            // (joined, plain, not retired) shows in sync, write both records
+            // until they are recorded, even if the pointer already names it
+            // (the marker may have failed while the pointer succeeded).
             let repairObserved: @MainActor (String?) async -> String? = { observed in
-                guard port.isCurrent, let observed else { return nil }
+                guard port.isCurrent, let observed,
+                      let choice = model.botChatChoice(forBot: botUserID, appID: appID),
+                      choice.action == .open, choice.roomID == observed else { return nil }
                 if !roomCreation.recordedAppBotChatRecords.contains(observed),
-                   model.appBotPointers[appID] != observed,
                    await session.writeAppBotChatRecords(roomID: observed, appID: appID, bot: bot,
                                                         isCurrent: { port.isCurrent }) {
                     roomCreation.noteAppBotRecordsWritten(observed, generation: creationGeneration)
@@ -4854,7 +4874,9 @@ final class LiveAppModel {
             if model.roomCreation.attemptedAppBotChatTargets.contains(botUserID) {
                 // An earlier create's outcome was ambiguous and may still be
                 // landing; observe sync, never re-issue.
-                return await repairObserved(await model.waitForDirectRoom(with: botUserID, session: session))
+                return await repairObserved(
+                    await model.waitForAppBotRoom(appID: appID, botUserID: botUserID, session: session)
+                )
             }
             let outcome = await session.createAppBotChat(
                 appID: appID, bot: bot, isCurrent: { port.isCurrent },
@@ -4868,6 +4890,10 @@ final class LiveAppModel {
                 onRecordsWritten: { roomID in
                     guard model.liveMatrix === session else { return }
                     roomCreation.noteAppBotRecordsWritten(roomID, generation: creationGeneration)
+                },
+                onDispatchCreateRoom: {
+                    guard model.liveMatrix === session else { return }
+                    roomCreation.noteAppBotCreateDispatched(for: botUserID, generation: creationGeneration)
                 }
             )
             // Created: remember it. Ambiguous: latch so a retry observes sync.
@@ -4882,7 +4908,9 @@ final class LiveAppModel {
                 return nil
             case .ambiguousFailure:
                 guard isCurrent else { return nil }
-                return await repairObserved(await model.waitForDirectRoom(with: botUserID, session: session))
+                return await repairObserved(
+                    await model.waitForAppBotRoom(appID: appID, botUserID: botUserID, session: session)
+                )
             }
         }
     }

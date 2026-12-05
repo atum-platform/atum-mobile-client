@@ -278,3 +278,28 @@ Verification:
 - `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
 - A throwaway Swift 6 probe compiled and passed (`ALL PASS`, deleted afterwards). It used the live `RoomCreationSessionState` with stand-ins for the runtime and the port.
 - `xcodebuild` was not run: 4.4 GiB was free, below the 6 GiB floor. `AppStart.swift` is untouched.
+
+## Step 14: Cross-family R12 review fixes (coordinator Round-13 ruling, two P1s)
+
+1. **R12-1a: no window where a dispatched or created room escapes repair.**
+   - `RoomCreationSessionState.dispatchedAppBotChatTargets` (generation-fenced through `noteAppBotCreateDispatched`, cleared by `clear()`, part of `isEmpty`) records bots whose legacy create reached `createRoom`.
+   - `createDirectRoom`, `runDirectRoomCreation` and `reuseOrCreateDirectRoom` thread `onDispatchCreateRoom` (run right before `createRoom`) and `onRoomCreated` (run right after it returns and the runtime check passes, before the `m.direct` write suspends).
+   - `createAppBotChat` passes its `onCreated` as `onRoomCreated`, and still calls `onCreated` after the create returns. That second call is idempotent, so a reused room is reported too.
+   - `createChat` notes the dispatch, but only for the current session.
+   - `existingChat` repairs records when the room is this session's created room, or when the bot is latched or dispatched, and the room isn't recorded.
+2. **R12-1b and R12-2: repair is driven by the recorded set, and only eligible rooms are repaired.**
+   - The `appBotPointers[appID] != roomID` skip is gone from `existingChat` and `repairObserved`. A marker failure with a successful pointer is repaired until the room is recorded.
+   - New `LiveAppModel.waitForAppBotRoom` waits on the `verifiedChat` selector (`botChatChoice`, action `.open`). It replaces both of `createChat`'s `waitForDirectRoom` calls, because `HomeAddFriendPolicy` accepts encrypted and retired DMs.
+   - `repairObserved` re-verifies that the observed room is the `.open` choice before writing anything.
+
+Tests:
+- The fake gains a dispatch callback, the two park points (before `onCreated`, and inside the `m.direct` write after it) and scripted record-write results. The `existingChat` copy matches the new rule.
+- New: `testExistingChatRepairsWhileTheFirstCreateIsParkedAroundOnCreated` (R12-1a, both windows).
+- New: `testPartialRecordWriteIsRepairedEvenWhenThePointerNamesTheRoom` (R12-1b).
+- New: `testAmbiguousRecoveryAcceptsOnlyAnEligibleBotRoom` (R12-2, through the real `LiveRosterRows.botChatChoice`).
+
+Verification:
+- `xcrun --no-cache swiftc -frontend -parse -swift-version 6` passed on the four changed Swift files.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
+- A throwaway Swift 6 probe compiled and passed (`ALL PASS`, deleted afterwards). It built `AtumNativeAPI`'s `MobileAppBotRooms.swift` and `MobileAppBotRoomAccountData.swift` unchanged, plus the live `RoomCreationSessionState` and `LiveRosterRows.botChatChoice` chain, and covered R12-1a (both windows), R12-1b and R12-2.
+- `xcodebuild` was not run: free space was 6.2 GiB at the start of the round and 5.4 GiB at verification, below the floor. `AppStart.swift` is untouched.

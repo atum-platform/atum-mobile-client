@@ -567,6 +567,11 @@ final class RoomCreationSessionState {
     /// written for one room never vouch for another room of the same bot. A
     /// bot chat room without them gets its records written on the next start.
     private(set) var recordedAppBotChatRecords = Set<String>()
+    /// Bots whose legacy (`createChat`) create reached `createRoom` in this
+    /// session. The room may exist before the create returns (or before it
+    /// is reported), so a room for such a bot that reaches sync still gets
+    /// its records repaired.
+    private(set) var dispatchedAppBotChatTargets = Set<String>()
     /// Bumped by every `clear()`. Work that awaited across a sign-out or a
     /// new product session compares the generation it started in before it
     /// writes anything back, so a stale call never refills the next
@@ -577,7 +582,14 @@ final class RoomCreationSessionState {
         attemptedInvites.isEmpty && direct.gate.entries.isEmpty && group.gate.entries.isEmpty
             && appBot.gate.entries.isEmpty && createdAppBotChats.isEmpty
             && attemptedAppBotChatTargets.isEmpty && confirmedCreatedAppBotRooms.isEmpty
-            && recordedAppBotChatRecords.isEmpty
+            && recordedAppBotChatRecords.isEmpty && dispatchedAppBotChatTargets.isEmpty
+    }
+
+    /// Notes that a legacy bot create dispatched `createRoom`, only within the
+    /// generation the caller started in.
+    func noteAppBotCreateDispatched(for botUserID: String, generation: UInt64) {
+        guard generation == self.generation else { return }
+        dispatchedAppBotChatTargets.insert(botUserID)
     }
 
     /// Notes that a bot chat room's records were written, only within the
@@ -638,6 +650,7 @@ final class RoomCreationSessionState {
         attemptedAppBotChatTargets = []
         confirmedCreatedAppBotRooms = []
         recordedAppBotChatRecords = []
+        dispatchedAppBotChatTargets = []
     }
 }
 
