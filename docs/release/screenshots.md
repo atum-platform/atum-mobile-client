@@ -29,7 +29,7 @@ Each locale produces six unscaled, full-screen 1320 × 2868 portrait PNGs under
 | `01-chats.png` | Chats roster with an assistant, people and a group |
 | `02-assistant-chat.png` | Atum chat with a formatted hiking plan |
 | `03-group-chat.png` | Existing group chat with two people, the viewer and Atum |
-| `04-routines.png` | Morning brief routine with its Pause action revealed |
+| `04-routines.png` | Localized assistant routines list |
 | `05-moon-chat.png` | Moon conversation with a weekly reflection |
 | `06-drive.png` | Drive Recents in icon view |
 

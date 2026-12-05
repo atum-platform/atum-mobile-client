@@ -3,9 +3,9 @@ import XCTest
 
 /// Run through scripts/app-store-shots.sh against a disposable iPhone simulator.
 final class AppStoreCaptureUITests: AtumUITestCase {
-    private static let locales: [String: (region: String, pause: String)] = [
-        "en": ("en_US", "Pause"), "vi": ("vi_VN", "Tạm dừng"), "ja": ("ja_JP", "一時停止"),
-        "zh-Hans": ("zh_CN", "暂停"), "zh-Hant": ("zh_TW", "暫停"),
+    private static let locales: [String: String] = [
+        "en": "en_US", "vi": "vi_VN", "ja": "ja_JP",
+        "zh-Hans": "zh_CN", "zh-Hant": "zh_TW",
     ]
 
     @MainActor
@@ -29,7 +29,6 @@ final class AppStoreCaptureUITests: AtumUITestCase {
 
     @MainActor
     func testRoutines() throws {
-        let language = try captureLanguage()
         let app = try launchCapture(.chatEmpty)
         let title = element(app, "chat.title")
         waitFor(title)
@@ -40,15 +39,13 @@ final class AppStoreCaptureUITests: AtumUITestCase {
         }
         waitFor(routines)
         routines.tap()
-        let rowID = "assistant.routine.22800000-0000-4000-8000-000000000003"
-        let row = element(app, rowID)
-        waitFor(row)
-        // Reveal the action with a partial swipe, leaving the routine enabled.
-        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5))
-        let end = row.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.5))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
-        let pause = try XCTUnwrap(Self.locales[language]?.pause)
-        waitFor(app.buttons[pause].firstMatch)
+        for id in [
+            "assistant.routine.22800000-0000-4000-8000-000000000003",
+            "assistant.routine.22800000-0000-4000-8000-000000000005",
+            "assistant.routine.22800000-0000-4000-8000-000000000006",
+        ] {
+            waitFor(element(app, id))
+        }
         capture("04-routines")
     }
 
@@ -84,11 +81,11 @@ final class AppStoreCaptureUITests: AtumUITestCase {
     @MainActor
     private func launchCapture(_ scenario: ScriptedScenario, extra: [String] = []) throws -> XCUIApplication {
         let language = try captureLanguage()
-        let locale = try XCTUnwrap(Self.locales[language], "Unsupported screenshot locale: \(language)")
+        let region = try XCTUnwrap(Self.locales[language], "Unsupported screenshot locale: \(language)")
         let app = XCUIApplication()
         app.launchArguments = AtumLaunchArguments.arguments(scenario: scenario)
             + [AtumLaunchArguments.scriptedAppStoreFlag, language, "-AtumScriptedBetaFeatures", "NO",
-               "-AppleLanguages", "(\(language))", "-AppleLocale", locale.region,
+               "-AppleLanguages", "(\(language))", "-AppleLocale", region,
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
                "-atum.appearance", "light"]
             + extra
