@@ -1,5 +1,6 @@
 @testable import AtumMobile
 import AtumChat
+import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 import XCTest
@@ -21,9 +22,12 @@ final class RoomCreationRetryTests: XCTestCase {
         memberUserIDs: [String] = [],
         memberCount: UInt64? = nil,
         sampled: [String] = [],
-        isEncrypted: Bool? = false
+        isEncrypted: Bool? = false,
+        membersConfirmed: Bool? = nil
     ) -> LiveMatrixRoomRow {
-        LiveMatrixRoomRow(
+        // In production `memberUserIDs` is filled only from a confirmed
+        // member list, so a row that names members is confirmed by default.
+        var row = LiveMatrixRoomRow(
             roomID: roomID,
             displayName: displayName,
             avatarURL: nil,
@@ -48,6 +52,8 @@ final class RoomCreationRetryTests: XCTestCase {
             roomType: nil,
             isEncrypted: isEncrypted
         )
+        row.membersConfirmed = membersConfirmed ?? !memberUserIDs.isEmpty
+        return row
     }
 
     // MARK: - RoomCreationFailureClassifier
@@ -518,30 +524,37 @@ final class RoomCreationRetryTests: XCTestCase {
     }
 
     func testGroupMatchAcceptsAnUnconfirmedSampleOnlyAsASubsetWithExactCount() {
+        // R7: an unconfirmed sample never matches; it can only hold the gate.
         let selected = Set((1...7).map { "@p\($0):atum.test" })
         let heroes = (1...5).map { "@p\($0):atum.test" }
-        let capped = makeRoomRow(
-            roomID: "!big:atum.test", displayName: "Team", isDirect: false,
-            memberUserIDs: heroes, memberCount: 8
-        )
-        XCTAssertTrue(HomeGroupPolicy.hasExactParticipants(capped, selected))
+        func candidate(_ row: LiveMatrixRoomRow) -> Bool {
+            HomeGroupPolicy.hasUnresolvedCandidate(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+        let capped = makeRoomRow(roomID: "!big:atum.test", displayName: "Team", isDirect: false,
+                                 memberCount: 8, sampled: heroes)
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(capped, selected))
+        XCTAssertNil(HomeGroupPolicy.matchingRoomID(in: [capped], named: "Team", participants: selected,
+                                                    excluding: []))
+        XCTAssertTrue(candidate(capped), "a subset sample with the exact count stays pending")
 
-        var confirmed = capped
-        confirmed.membersConfirmed = true
-        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(confirmed, selected),
+        let wrongCount = makeRoomRow(roomID: "!big2:atum.test", displayName: "Team", isDirect: false,
+                                     memberCount: 9, sampled: heroes)
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(wrongCount, selected))
+        XCTAssertFalse(candidate(wrongCount))
+
+        let stranger = makeRoomRow(roomID: "!big3:atum.test", displayName: "Team", isDirect: false,
+                                   memberCount: 8, sampled: Array(heroes.dropLast()) + ["@stranger:atum.test"])
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(stranger, selected))
+        XCTAssertFalse(candidate(stranger))
+
+        let confirmedSubset = makeRoomRow(roomID: "!big4:atum.test", displayName: "Team", isDirect: false,
+                                          memberUserIDs: heroes, memberCount: 8)
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(confirmedSubset, selected),
                        "A confirmed member list must equal the selection exactly")
 
-        let wrongCount = makeRoomRow(
-            roomID: "!big2:atum.test", displayName: "Team", isDirect: false,
-            memberUserIDs: heroes, memberCount: 9
-        )
-        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(wrongCount, selected))
-
-        let stranger = makeRoomRow(
-            roomID: "!big3:atum.test", displayName: "Team", isDirect: false,
-            memberUserIDs: Array(heroes.dropLast()) + ["@stranger:atum.test"], memberCount: 8
-        )
-        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(stranger, selected))
+        let confirmedExact = makeRoomRow(roomID: "!big5:atum.test", displayName: "Team", isDirect: false,
+                                         memberUserIDs: selected.sorted())
+        XCTAssertTrue(HomeGroupPolicy.hasExactParticipants(confirmedExact, selected))
     }
 
     func testConfirmedCreatedRoomIsNeverSwappedForAnotherMatchingRoom() {
@@ -831,27 +844,41 @@ final class RoomCreationRetryTests: XCTestCase {
     }
 
     func testGroupWithPartialSampleBelowFiveAndExactCountMatches() {
+        // R7: the partial sample keeps the room pending; it never matches.
         let selected = Set((1...5).map { "@p\($0):atum.test" })
+        func candidate(_ row: LiveMatrixRoomRow) -> Bool {
+            HomeGroupPolicy.hasUnresolvedCandidate(in: [row], named: "Team", participants: selected, excluding: [])
+        }
         let partial = makeRoomRow(
             roomID: "!new:atum.test", displayName: "Team", isDirect: false,
             memberCount: 6, sampled: ["@p1:atum.test", "@p2:atum.test", "@p3:atum.test"]
         )
-        XCTAssertEqual(HomeGroupPolicy.matchingRoomID(
-            in: [partial], named: "Team", participants: selected, excluding: []
-        ), "!new:atum.test")
+        XCTAssertNil(HomeGroupPolicy.matchingRoomID(in: [partial], named: "Team", participants: selected,
+                                                    excluding: []))
+        XCTAssertTrue(candidate(partial))
+        XCTAssertEqual(HomeGroupPolicy.unresolvedCandidateIDs(in: [partial], named: "Team", participants: selected,
+                                                              excluding: []), ["!new:atum.test"])
 
         let withStranger = makeRoomRow(
             roomID: "!other:atum.test", displayName: "Team", isDirect: false,
             memberCount: 6, sampled: ["@p1:atum.test", "@stranger:atum.test"]
         )
         XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(withStranger, selected))
+        XCTAssertFalse(candidate(withStranger))
         let noSample = makeRoomRow(roomID: "!blank:atum.test", displayName: "Team", isDirect: false, memberCount: 6)
         XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(noSample, selected))
+        XCTAssertTrue(candidate(noSample))
         let wrongCount = makeRoomRow(
             roomID: "!big:atum.test", displayName: "Team", isDirect: false,
             memberCount: 7, sampled: ["@p1:atum.test"]
         )
         XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(wrongCount, selected))
+        XCTAssertFalse(candidate(wrongCount))
+
+        let confirmed = makeRoomRow(roomID: "!new:atum.test", displayName: "Team", isDirect: false,
+                                    memberUserIDs: selected.sorted())
+        XCTAssertEqual(HomeGroupPolicy.matchingRoomID(in: [confirmed], named: "Team", participants: selected,
+                                                      excluding: []), "!new:atum.test")
     }
 
     func testAmbiguousGroupRetryReusesPartiallySyncedRoomInsteadOfCreatingAgain() async {
@@ -859,16 +886,21 @@ final class RoomCreationRetryTests: XCTestCase {
         let selected = Set((1...5).map { "@p\($0):atum.test" })
         let key = "Team\n" + selected.sorted().joined(separator: "\n")
         var rooms: [LiveMatrixRoomRow] = []
+        var now: TimeInterval = 10
         var createCalls = 0
 
         func attempt() async -> String? {
             await controller.run(
                 key: key,
-                uptime: { 10 },
+                uptime: { now },
                 currentRoomIDs: { Set(rooms.map(\.roomID)) },
                 existingRoom: { baseline in
                     HomeGroupPolicy.matchingRoomID(in: rooms, named: "Team", participants: selected,
                                                    excluding: baseline)
+                },
+                unresolvedCandidate: { baseline in
+                    HomeGroupPolicy.hasUnresolvedCandidate(in: rooms, named: "Team", participants: selected,
+                                                           excluding: baseline)
                 },
                 containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
                 isSessionCurrent: { true },
@@ -882,14 +914,118 @@ final class RoomCreationRetryTests: XCTestCase {
 
         let first = await attempt()
         XCTAssertNil(first)
-        // Sync advances and publishes the room with 3 of 5 invitees known.
+        // Sync publishes the room with 3 of 5 invitees known: pending, not matched.
         rooms.append(makeRoomRow(
             roomID: "!team:atum.test", displayName: "Team", isDirect: false,
             memberCount: 6, sampled: ["@p1:atum.test", "@p2:atum.test", "@p3:atum.test"]
         ))
-        let retry = await attempt()
-        XCTAssertEqual(retry, "!team:atum.test")
+        now = 40
+        let pending = await attempt()
+        XCTAssertNil(pending)
         XCTAssertEqual(createCalls, 1, "A partially synced group must not trigger a second createRoom")
+
+        // Its full membership is confirmed: the retry opens it.
+        rooms = [makeRoomRow(roomID: "!team:atum.test", displayName: "Team", isDirect: false,
+                             memberUserIDs: selected.sorted())]
+        let opened = await attempt()
+        XCTAssertEqual(opened, "!team:atum.test")
+        XCTAssertEqual(createCalls, 1)
+    }
+
+    /// R7: a `{Alice}` sample for `{Alice, Bob}` never matches. Confirmed as
+    /// `{Alice, Eve}` it is neither a match nor pending (so the cooldown may
+    /// allow a retry); confirmed as `{Alice, Bob}` it matches.
+    func testPartialAliceSampleNeverMatchesALateSyncedAliceEveGroup() {
+        let selected: Set<String> = ["@alice:atum.test", "@bob:atum.test"]
+        func match(_ row: LiveMatrixRoomRow) -> String? {
+            HomeGroupPolicy.matchingRoomID(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+        func pending(_ row: LiveMatrixRoomRow) -> Bool {
+            HomeGroupPolicy.hasUnresolvedCandidate(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+        let partial = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                  memberCount: 3, sampled: ["@alice:atum.test"], membersConfirmed: false)
+        XCTAssertNil(match(partial))
+        XCTAssertTrue(pending(partial))
+
+        let aliceEve = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                   memberUserIDs: ["@alice:atum.test", "@eve:atum.test"])
+        XCTAssertNil(match(aliceEve))
+        XCTAssertFalse(pending(aliceEve))
+
+        let aliceBob = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                   memberUserIDs: ["@alice:atum.test", "@bob:atum.test"])
+        XCTAssertEqual(match(aliceBob), "!r:atum.test")
+    }
+
+    // MARK: - R7 P1: bot chat records stop as soon as the caller is stale
+
+    /// Mirrors `LiveMatrixSession.AppBotChatRecords`: the caller fence runs
+    /// before and after each SDK call and throws `CancellationError`, which
+    /// `AppBotChatRecipe.finalize` never retries.
+    @MainActor private final class FencedBotChatWriter: AppBotChatWriter {
+        let isCurrent: @MainActor () -> Bool
+        var markerSDKCalls = 0
+        var pointerSDKCalls = 0
+        var failMarker = false
+        var parkMarker: CheckedContinuation<Void, Never>?
+        var parksMarker = false
+
+        init(isCurrent: @escaping @MainActor () -> Bool) { self.isCurrent = isCurrent }
+
+        private func requireCaller() throws {
+            guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+        }
+
+        func writeMarker(roomID: String, content: String) async throws {
+            try requireCaller()
+            markerSDKCalls += 1
+            if parksMarker { await withCheckedContinuation { parkMarker = $0 } }
+            try requireCaller()
+            if failMarker { throw LiveMatrixAdapterFailure.unavailable }
+        }
+
+        func writePointer(content: String) async throws {
+            try requireCaller()
+            pointerSDKCalls += 1
+            try requireCaller()
+        }
+    }
+
+    func testBotChatRecordsStopWhenTheGenerationClearsDuringTheMarkerWrite() async {
+        let state = RoomCreationSessionState()
+        let generation = state.generation
+        let writer = FencedBotChatWriter(isCurrent: { state.generation == generation })
+        writer.parksMarker = true
+        let finalize = Task { @MainActor in
+            await AppBotChatRecipe.finalize(roomID: "!bot:atum.test", appID: "app", botUserID: Self.bot,
+                                            writer: writer, sleep: { _ in }, log: { _ in })
+        }
+        while writer.parkMarker == nil { await Task.yield() }
+        state.clear()  // sign-out while the marker write is suspended
+        writer.parkMarker?.resume()
+        let outcome = await finalize.value
+        XCTAssertEqual(writer.markerSDKCalls, 1)
+        XCTAssertEqual(writer.pointerSDKCalls, 0, "no pointer write after the generation cleared")
+        XCTAssertFalse(outcome.pointerWritten)
+    }
+
+    func testBotChatRecordsStopWhenTheTaskIsCancelledDuringBackoff() async {
+        let writer = FencedBotChatWriter(isCurrent: { true })
+        writer.failMarker = true
+        var sleeping: CheckedContinuation<Void, Never>?
+        let finalize = Task { @MainActor in
+            await AppBotChatRecipe.finalize(
+                roomID: "!bot:atum.test", appID: "app", botUserID: Self.bot, writer: writer,
+                sleep: { _ in await withCheckedContinuation { sleeping = $0 } }, log: { _ in }
+            )
+        }
+        while sleeping == nil { await Task.yield() }
+        finalize.cancel()  // cancelled during the backoff pause
+        sleeping?.resume()
+        _ = await finalize.value
+        XCTAssertEqual(writer.markerSDKCalls, 1, "no marker retry reaches the SDK after cancellation")
+        XCTAssertEqual(writer.pointerSDKCalls, 0, "no pointer write after cancellation")
     }
 
     // MARK: - R2 P1: cancelling a private DM or group never dispatches
@@ -1128,9 +1264,16 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertNil(late)
         XCTAssertEqual(createCalls, 1, "an unresolved same-name, same-size group is never duplicated")
 
-        // Its members arrive: the retry opens it.
+        // A partial sample still does not open it (R7)...
         rooms = [makeRoomRow(roomID: "!team:atum.test", displayName: "Team", isDirect: false,
                              memberCount: 6, sampled: ["@p4:atum.test"])]
+        let partial = await attempt()
+        XCTAssertNil(partial)
+        XCTAssertEqual(createCalls, 1)
+
+        // ...its confirmed member list does.
+        rooms = [makeRoomRow(roomID: "!team:atum.test", displayName: "Team", isDirect: false,
+                             memberUserIDs: selected.sorted())]
         let opened = await attempt()
         XCTAssertEqual(opened, "!team:atum.test")
         XCTAssertEqual(createCalls, 1)

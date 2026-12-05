@@ -149,3 +149,29 @@ Probe: the standalone Swift probe (`make_probe.py` extracts the live `RoomCreati
 - Repro 3 (an ambiguous result during `await stop()`): 0 gate repopulation.
 
 Verification (Step 8): `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. The DerivedData was deleted with `shutil.rmtree`. `AppStart.swift` is unchanged versus `10a71382`. Next: run `AtumMobileTests` (scheme `AtumMobileStateTests`) on a simulator runtime, or on a Mac with an Apple Development identity.
+
+## Step 9: Cross-family R7 review fixes (coordinator Round-8 ruling, two P1s)
+
+1. **Every app-bot write and multi-step port call is fenced at dispatch and after each await.**
+   - `AppStartChatPort.isCurrent` now also requires `!Task.isCancelled`.
+   - `LiveMatrixSession.writeAppBotChatRecords`, `createAppBotChat` and `join(roomID:isCurrent:)` take an `isCurrent` fence (it defaults to true, so other callers are unchanged). `createAppBotChat` checks it before the create, before the records and before returning. `join` checks it on entry, before `joinRoomById` and after it.
+   - `AppBotChatRecords` stores the fence and throws `CancellationError` both immediately before and immediately after each SDK call (marker and pointer). `AppBotChatRecipe.finalize` therefore stops at once, with no retry and no pointer write, even after its backoff sleep swallowed a cancellation.
+   - The port passes `{ port.isCurrent }` into `join`, `writeAppBotChatRecords` and `createAppBotChat`. It checks it inside the `join` and `appears` closures, at dispatch in `createPlainChat`'s `create`, and before and after the `createChat` `waitForDirectRoom` fallback.
+2. **An unconfirmed partial group roster never matches, and unresolved candidates are resolved actively.**
+   - `HomeGroupPolicy.hasExactParticipants` now requires `membersConfirmed` and `Set(memberUserIDs) == participants`. A `{Alice}` sample can't tell `{Alice, Bob}` from `{Alice, Eve}`.
+   - New `unresolvedCandidateIDs` covers unconfirmed rooms with the same name and exact count and no known outsider; `hasUnresolvedCandidate` is built on it.
+   - `waitForGroup` is fenced by the creation generation, and requests full membership once per unresolved candidate (`session.members(roomID:enrichRoster:)`), so lazily loaded rooms resolve to a confirmed list.
+
+Tests:
+- Rewritten for the strict rule: the unconfirmed-sample, partial-sample and partially-synced retry tests, plus the final step of the R3 candidate test.
+- The test row helper now defaults `membersConfirmed` to `!memberUserIDs.isEmpty`, matching production, where `memberUserIDs` comes only from a confirmed list.
+- New: `testPartialAliceSampleNeverMatchesALateSyncedAliceEveGroup`.
+- New: `testBotChatRecordsStopWhenTheGenerationClearsDuringTheMarkerWrite` and `testBotChatRecordsStopWhenTheTaskIsCancelledDuringBackoff`. Both run the real `AppBotChatRecipe.finalize` with a writer that has the same fence.
+
+Verification:
+- `xcrun swiftc -frontend -parse` passed on all four changed Swift files.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
+- The standalone probe compiled and passed (`ALL PASS`, exit 0) with `swiftc -swift-version 6`. It extracts the live `LiveRosterRows` group policy and `RoomCreationSessionState`, and the unchanged `AppStart.swift` recipe.
+  - R7-1: `pointerCalls == 0` both under generation invalidation and under task cancellation during backoff, with no marker retry.
+  - R7-2: `{Alice}` stays pending and never matches; its membership is requested; confirmed `{Alice, Eve}` is neither matched nor pending, and a fresh group is created after the cooldown; confirmed `{Alice, Bob}` matches.
+- `xcodebuild build-for-testing` was **not** run. `/System/Volumes/Data` had 2.0 GiB free at the start of this round and 884 MiB at commit time, below the ruling's 6 GiB floor. The `LiveAppModel.swift` and `LiveMatrixSession.swift` edits are therefore syntax-checked and reviewed, not type-checked. A build is the next step once disk allows. `AppStart.swift` is untouched.

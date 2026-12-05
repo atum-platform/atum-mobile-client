@@ -1967,7 +1967,7 @@ final class LiveAppModel {
                 guard let self else { return nil }
                 return await self.waitForGroup(
                     named: name, participants: participants, preferredRoomID: preferredRoomID,
-                    excluding: baseline, session: session
+                    excluding: baseline, generation: generation, session: session
                 )
             }
         ) else { return .failed }
@@ -2064,21 +2064,39 @@ final class LiveAppModel {
     /// newer group with the same name is never opened in its place. Without
     /// one (an ambiguous create), matches a new room by name AND exact
     /// participants.
+    /// An unconfirmed candidate (right name and count, no known outsider) has
+    /// its full membership requested once, so a lazily loaded room resolves to
+    /// a confirmed member list instead of staying a candidate.
     private func waitForGroup(named name: String,
                               participants: Set<String>,
                               preferredRoomID: String? = nil,
                               excluding baseline: Set<String>,
+                              generation: UInt64,
                               session: LiveMatrixSession) async -> String? {
         let deadline = ProcessInfo.processInfo.systemUptime + 10
+        var syncedCandidates = Set<String>()
         while ProcessInfo.processInfo.systemUptime < deadline {
-            guard liveMatrix === session, !Task.isCancelled else { return nil }
+            guard liveMatrix === session, roomCreation.generation == generation, !Task.isCancelled else {
+                return nil
+            }
             if let preferredRoomID {
                 if session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
                     return preferredRoomID
                 }
             } else if let roomID = HomeGroupPolicy.matchingRoomID(
                 in: session.rooms, named: name, participants: participants, excluding: baseline
-            ) { return roomID }
+            ) {
+                return roomID
+            } else {
+                for candidateID in HomeGroupPolicy.unresolvedCandidateIDs(
+                    in: session.rooms, named: name, participants: participants, excluding: baseline
+                ) where syncedCandidates.insert(candidateID).inserted {
+                    _ = await session.members(roomID: candidateID, enrichRoster: true)
+                    guard liveMatrix === session, roomCreation.generation == generation, !Task.isCancelled else {
+                        return nil
+                    }
+                }
+            }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
         }
         return nil
@@ -4658,19 +4676,26 @@ final class LiveAppModel {
         let generation: UInt64
 
         private var isCurrent: Bool {
-            model.liveMatrix === session && model.roomCreation.generation == generation
+            !Task.isCancelled && model.liveMatrix === session && model.roomCreation.generation == generation
         }
 
         func existingChat(appID: String, botUserID: String) async -> String? {
             guard isCurrent else { return nil }
+            let port = self
             // The account pointer is read again first: a room another device
             // made and named counts even before it reaches this phone's list.
             await model.refreshAppBotPointer(appID: appID, botUserID: botUserID)
             guard isCurrent, let roomID = await AppBotChatResolver.resolve(
                 localChoice: model.botChatChoice(forBot: botUserID, appID: appID),
                 pointerRoomID: model.appBotPointers[appID],
-                join: { await session.join(roomID: $0) },
-                appears: { await model.waitForRoom($0, session: session) }
+                join: { roomID in
+                    guard port.isCurrent else { return false }
+                    return await session.join(roomID: roomID, isCurrent: { port.isCurrent })
+                },
+                appears: { roomID in
+                    guard port.isCurrent else { return false }
+                    return await model.waitForRoom(roomID, session: session)
+                }
             ), isCurrent else { return nil }
             if model.hiddenRooms.unhide(roomID: roomID) {
                 model.hiddenRoomStore?.save(model.hiddenRooms)
@@ -4713,7 +4738,10 @@ final class LiveAppModel {
                 containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
                 isSessionCurrent: { port.isCurrent },
                 // Always a new room: an older DM is never handed to arbitration.
-                create: { await session.createDirectRoom(inviting: bot, reuseExisting: false) },
+                create: {
+                    guard port.isCurrent else { return .definiteFailure }
+                    return await session.createDirectRoom(inviting: bot, reuseExisting: false)
+                },
                 waitForRoom: { preferredRoomID, _ in preferredRoomID }
             ) else { return nil }
             guard isCurrent, model.roomCreation.recordAppBotChat(
@@ -4724,7 +4752,9 @@ final class LiveAppModel {
 
         func writeChatRecords(roomID: String, appID: String, botUserID: String) async {
             guard isCurrent, let bot = try? NativeMatrixUser(botUserID) else { return }
-            await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot)
+            let port = self
+            await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot,
+                                                 isCurrent: { port.isCurrent })
         }
 
         /// Arbitration's leave of the losing room. Refused unless this port
@@ -4737,8 +4767,9 @@ final class LiveAppModel {
         }
 
         func open(roomID: String) async -> Bool {
+            let port = self
             guard isCurrent,
-                  await session.join(roomID: roomID), isCurrent,
+                  await session.join(roomID: roomID, isCurrent: { port.isCurrent }), isCurrent,
                   await model.waitForRoom(roomID, session: session), isCurrent else { return false }
             if model.hiddenRooms.unhide(roomID: roomID) {
                 model.hiddenRoomStore?.save(model.hiddenRooms)
@@ -4749,13 +4780,18 @@ final class LiveAppModel {
         func createChat(appID: String, botUserID: String) async -> String? {
             guard isCurrent else { return nil }
             if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
+            let port = self
             guard model.roomCreation.attemptedAppBotChatTargets.insert(botUserID).inserted else {
                 // An earlier create may still be landing; observe sync, never re-issue.
-                return await model.waitForDirectRoom(with: botUserID, session: session)
+                let observed = await model.waitForDirectRoom(with: botUserID, session: session)
+                return isCurrent ? observed : nil
             }
             guard let bot = try? NativeMatrixUser(botUserID),
-                  let roomID = await session.createAppBotChat(appID: appID, bot: bot) else {
-                return await model.waitForDirectRoom(with: botUserID, session: session)
+                  let roomID = await session.createAppBotChat(appID: appID, bot: bot,
+                                                              isCurrent: { port.isCurrent }) else {
+                guard isCurrent else { return nil }
+                let observed = await model.waitForDirectRoom(with: botUserID, session: session)
+                return isCurrent ? observed : nil
             }
             // A sign-out or a new session while the create and its records
             // were awaited: never cache a stale room for the next session.

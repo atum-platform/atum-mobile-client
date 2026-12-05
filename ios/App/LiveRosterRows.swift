@@ -284,35 +284,42 @@ enum HomeGroupPolicy {
         })?.roomID
     }
 
-    /// A new group (outside `baseline`) with this name and the exact member
-    /// count whose members are still unknown: it may be the attempt's room,
-    /// so a retry keeps observing instead of creating a second group.
+    /// New groups (outside `baseline`) with this name and the exact member
+    /// count whose member list is not confirmed yet and shows no one outside
+    /// the selection. Each may be the attempt's room, so a retry keeps
+    /// observing (and asks for its full membership) instead of creating a
+    /// second group. A known outsider or a wrong count rules a room out.
+    static func unresolvedCandidateIDs(
+        in rooms: [LiveMatrixRoomRow],
+        named name: String,
+        participants: Set<String>,
+        excluding baseline: Set<String>
+    ) -> [String] {
+        guard !participants.isEmpty else { return [] }
+        return rooms.filter {
+            !baseline.contains($0.roomID) && !$0.isDirect && $0.displayName == name
+                && $0.memberCount == UInt64(participants.count + 1) && !$0.membersConfirmed
+                && Set($0.memberUserIDs).union($0.sampledMemberUserIDs).isSubset(of: participants)
+        }.map(\.roomID)
+    }
+
     static func hasUnresolvedCandidate(
         in rooms: [LiveMatrixRoomRow],
         named name: String,
         participants: Set<String>,
         excluding baseline: Set<String>
     ) -> Bool {
-        rooms.contains {
-            !baseline.contains($0.roomID) && !$0.isDirect && $0.displayName == name
-                && $0.memberCount == UInt64(participants.count + 1) && !$0.membersConfirmed
-                && $0.memberUserIDs.isEmpty && $0.sampledMemberUserIDs.isEmpty
-        }
+        !unresolvedCandidateIDs(in: rooms, named: name, participants: participants, excluding: baseline).isEmpty
     }
 
-    /// The room's other joined/invited members are exactly `participants`.
-    /// `memberCount` includes this account. A confirmed member list must
-    /// equal the selection. While membership is still loading, the room
-    /// needs the exact member count and a non-empty sample of known members
-    /// (`memberUserIDs` plus `sampledMemberUserIDs`) with no one outside the
-    /// selection.
+    /// The room's other joined/invited members are exactly `participants`,
+    /// from a confirmed member list. `memberCount` includes this account. An
+    /// unconfirmed partial sample never matches: a sample of `{Alice}` cannot
+    /// tell `{Alice, Bob}` from `{Alice, Eve}`.
     static func hasExactParticipants(_ room: LiveMatrixRoomRow, _ participants: Set<String>) -> Bool {
-        guard !room.isDirect, !participants.isEmpty,
-              room.memberCount == UInt64(participants.count + 1) else { return false }
-        let members = Set(room.memberUserIDs)
-        if room.membersConfirmed { return members == participants }
-        let sample = members.union(room.sampledMemberUserIDs)
-        return !sample.isEmpty && sample.isSubset(of: participants)
+        !room.isDirect && !participants.isEmpty
+            && room.memberCount == UInt64(participants.count + 1)
+            && room.membersConfirmed && Set(room.memberUserIDs) == participants
     }
 }
 

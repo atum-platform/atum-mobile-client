@@ -633,18 +633,29 @@ final class LiveMatrixSession {
     /// room on another device but does not close it: only the platform's
     /// canonical-room arbitration will. Callers create at most once per bot and
     /// session.
-    func createAppBotChat(appID: String, bot: NativeMatrixUser) async -> String? {
-        guard case let .created(roomID) = await createDirectRoom(inviting: bot) else { return nil }
-        await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot)
-        return roomID
+    ///
+    /// `isCurrent` fences the caller: once it reports false (or the task is
+    /// cancelled) nothing further is dispatched and nil is returned.
+    func createAppBotChat(appID: String, bot: NativeMatrixUser,
+                          isCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
+        guard !Task.isCancelled, isCurrent(),
+              case let .created(roomID) = await createDirectRoom(inviting: bot),
+              !Task.isCancelled, isCurrent() else { return nil }
+        await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot, isCurrent: isCurrent)
+        return !Task.isCancelled && isCurrent() ? roomID : nil
     }
 
     /// The marker and pointer of a bot chat, with bounded retries. A record that
     /// still fails is logged (a closed code) and does not block the chat.
-    func writeAppBotChatRecords(roomID: String, appID: String, bot: NativeMatrixUser) async {
+    /// Once `isCurrent` reports false (or the task is cancelled), each writer
+    /// call throws `CancellationError`, which ends `AppBotChatRecipe.finalize`
+    /// at once: no retry and no pointer write.
+    func writeAppBotChatRecords(roomID: String, appID: String, bot: NativeMatrixUser,
+                                isCurrent: @escaping @MainActor () -> Bool = { true }) async {
+        guard !Task.isCancelled, isCurrent() else { return }
         _ = await AppBotChatRecipe.finalize(
             roomID: roomID, appID: appID, botUserID: bot.rawValue,
-            writer: AppBotChatRecords(session: self, appID: appID),
+            writer: AppBotChatRecords(session: self, appID: appID, isCurrent: isCurrent),
             log: { LiveFlowLog.botRoom(.pointer, outcome: $0, roomID: roomID) }
         )
     }
@@ -742,21 +753,33 @@ final class LiveMatrixSession {
     @MainActor private struct AppBotChatRecords: AppBotChatWriter {
         let session: LiveMatrixSession
         let appID: String
+        let isCurrent: @MainActor () -> Bool
+
+        /// Throws `CancellationError` (never retried by the recipe) when the
+        /// caller is no longer current or the task was cancelled.
+        private func requireCaller() throws {
+            guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+        }
 
         func writeMarker(roomID: String, content: String) async throws {
+            try requireCaller()
             try session.runtime.requireCurrent()
             guard let room = try session.runtime.client.getRoom(roomId: roomID) else {
                 throw LiveMatrixAdapterFailure.unavailable
             }
+            try requireCaller()
             _ = try await room.sendStateEventRaw(eventType: MobileAppBotRoomPolicy.markerEventType,
                                                  stateKey: "", content: content)
+            try requireCaller()
             try session.runtime.requireCurrent()
         }
 
         func writePointer(content: String) async throws {
+            try requireCaller()
             try session.runtime.requireCurrent()
             try await session.runtime.client.setAccountData(
                 eventType: MobileAppBotRoomPolicy.pointerEventType(appID: appID), content: content)
+            try requireCaller()
             try session.runtime.requireCurrent()
         }
     }
@@ -765,14 +788,18 @@ final class LiveMatrixSession {
     /// invitation when it is invited, else a join by room ID (a room another
     /// device made, named by the account pointer, that has not synced here yet).
     /// False when the person cannot join it, for example a room they left.
-    func join(roomID: String) async -> Bool {
+    /// `isCurrent` fences the caller: false (or a cancelled task) stops the
+    /// join before it is dispatched and reports failure.
+    func join(roomID: String, isCurrent: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        guard !Task.isCancelled, isCurrent() else { return false }
         if rooms.contains(where: { $0.roomID == roomID }) { return true }
         if await acceptInvite(roomID: roomID) { return true }
         do {
             try runtime.requireCurrent()
+            guard !Task.isCancelled, isCurrent() else { return false }
             _ = try await runtime.client.joinRoomById(roomId: roomID)
             try runtime.requireCurrent()
-            return true
+            return !Task.isCancelled && isCurrent()
         } catch {
             return false
         }
