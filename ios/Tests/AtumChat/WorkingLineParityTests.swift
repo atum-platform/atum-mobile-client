@@ -101,9 +101,18 @@ final class WorkingLineParityTests: XCTestCase {
             let retired = F.notice("retired", from: F.agent, "Waiting for your Mac.")
             let removed = ChatItem(id: "removed", kind: .placeholder(.redacted), sender: F.agent)
             let rows = Projection.rows([line(), status, retired, removed], context: context, typingNames: ["Atum"])
-            XCTAssertEqual(rows.map(\.id), ["status"], kind.rawValue)
-            XCTAssertEqual(TypingNames.presentation(kind: kind, names: ["Atum"]).line, .names(["Atum"]))
+            XCTAssertEqual(rows.map(\.id), ["status", Projection.typingRowID], kind.rawValue)
+            XCTAssertEqual(rows.last?.item.body, "")
         }
+    }
+
+    func testRetryHidesTheDotsWithoutDiscardingTheWorkingLine() {
+        let failure = F.echo("failed", delivery: .failed(isRecoverable: true))
+        let footer = Projection.rows([line(), failure], context: F.assistantRoom(), typingNames: ["Atum"]).last
+        XCTAssertEqual(footer?.id, Projection.typingRowID)
+        XCTAssertEqual(footer?.item.body, line().body)
+        XCTAssertEqual(footer?.showsTypingDots, false)
+        XCTAssertEqual(footer?.typingAccessibilityLine, TypingLine.nobody)
     }
 
     func testHumansAndCatalogBotsDoNotBecomeWorkingLinesByCopyOrMarker() {

@@ -47,6 +47,26 @@ final class GroupTranscriptSDKTests: XCTestCase {
         XCTAssertFalse(mapper.map(ordinary).item.isLegacyThreadResult)
     }
 
+    func testLearningSuppressionUsesTheOriginalEventAfterAnEdit() {
+        let learning = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Learn this","io.atum.work_request":{"intent":"learning"}}}"#
+        let question = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"A question","io.atum.work_request":{"intent":"question"}}}"#
+        let edited = content(summary: Summary(count: 1, latest: .pending), edited: true)
+        let mapper = mapper()
+        let hidden = mapper.map(event(id: "$learning", content: edited,
+                                      json: JSONProvider(latest: question, original: learning)))
+        XCTAssertEqual(hidden.item.kind, .roomState)
+        XCTAssertEqual(hidden.item.body, "")
+        XCTAssertNil(hidden.item.threadSummary)
+        XCTAssertNil(hidden.replyDetails)
+        XCTAssertFalse(hidden.isHiddenPlaintext)
+
+        let visible = mapper.map(event(id: "$question", content: edited,
+                                       json: JSONProvider(latest: learning, original: question)))
+        XCTAssertEqual(visible.item.kind, .message)
+        XCTAssertEqual(visible.item.body, "Text")
+        XCTAssertEqual(visible.item.threadSummary, .init(replyCount: 1, latest: nil))
+    }
+
     func testThreadUnreadUsesLatestReplyAndScopedOrLegacyReceipts() {
         let latest = CompanyThreadMessage(eventID: "$latest", senderID: replier, senderName: nil,
                                           isOwn: false, body: "", sentAt: 2_000)

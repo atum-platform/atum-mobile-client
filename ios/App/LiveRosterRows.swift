@@ -912,7 +912,8 @@ enum LiveRosterRows {
                     title: title,
                     detail: isFounder && room.latestText == nil ? input.founderSubtitle : room.latestText,
                     previewContent: previewContent,
-                    latestEventAt: room.latestTimestamp.map { Date(timeIntervalSince1970: Double($0) / 1_000) },
+                    latestEventAt: hasSemanticPreview(room.latestPreviewContent)
+                        ? room.latestTimestamp.map { Date(timeIntervalSince1970: Double($0) / 1_000) } : nil,
                     latestSenderName: room.latestSenderName,
                     latestIsOwn: room.latestIsOwn,
                     latestSendState: room.latestSendState,
@@ -1049,9 +1050,9 @@ enum LiveRosterRows {
                         ? backingRoom?.latestText
                         : appDescriptionOrSubtitle(app, locale: input.locale),
                     previewContent: preview,
-                    latestEventAt: backingRoom?.latestTimestamp.map {
+                    latestEventAt: hasSemanticPreview(roomPreview) ? backingRoom?.latestTimestamp.map {
                         Date(timeIntervalSince1970: Double($0) / 1_000)
-                    },
+                    } : nil,
                     latestWasDeliveryNotice: backingRoom?.latestWasDeliveryNotice ?? false,
                     avatar: productAvatar(for: app, locale: input.locale),
                     matrixAvatarURL: memberAvatarFallback(
@@ -1175,7 +1176,8 @@ enum LiveRosterRows {
             title: title,
             detail: detail,
             previewContent: preview,
-            latestEventAt: room.latestTimestamp.map { Date(timeIntervalSince1970: Double($0) / 1_000) },
+            latestEventAt: hasSemanticPreview(roomPreview)
+                ? room.latestTimestamp.map { Date(timeIntervalSince1970: Double($0) / 1_000) } : nil,
             latestSenderName: room.latestSenderName,
             latestIsOwn: room.latestIsOwn,
             latestSendState: room.latestSendState,

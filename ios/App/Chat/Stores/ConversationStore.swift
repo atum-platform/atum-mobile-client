@@ -236,8 +236,7 @@ final class LiveConversationStore: ConversationStore {
     private(set) var follow = FollowPolicy()
     private(set) var scrollRequest = ScrollRequest.initial
     private(set) var typingNames = [String]()
-    /// B11: people and group rooms show typing here, above the composer.
-    private(set) var typingLine = TypingLine.nobody
+    @ObservationIgnored private var typingParticipants = [TypingParticipant]()
     private(set) var pagination = PaginationState.idle(hitTimelineStart: false)
     private(set) var actions = ChatActions.none
     /// B20: the row "Sửa" loaded into the composer.
@@ -505,6 +504,7 @@ final class LiveConversationStore: ConversationStore {
     @ObservationIgnored private var identityAliases = [String: String]()
     @ObservationIgnored private var room: Room?
     @ObservationIgnored private var roomIsCurrent: (@MainActor () -> Bool)?
+    @ObservationIgnored private var roomMembershipHandle: TaskHandle?
     @ObservationIgnored private var encryptionRefresh: Task<Void, Never>?
     @ObservationIgnored var openTrace: ChatOpenTrace?
     private(set) var initialTimelineState = InitialChatTimelineState.waiting
@@ -600,11 +600,8 @@ final class LiveConversationStore: ConversationStore {
                 core.updateCompanyTurnScope(updated.context.companyTurnScope)
                 sync()
             }
-            if namesChanged, let typing = typing as? TypingController {
-                typing.updateLabel { userID, profile in
-                    MobileSenderLabelPolicy.label(senderID: userID, profileDisplayName: profile,
-                                                  knownNames: updated.knownNames)
-                }
+            if namesChanged || scopeChanged, let typing = typing as? TypingController {
+                typing.updateLabels(knownNames: updated.knownNames, agentUserIDs: updated.context.transientAgentUserIDs)
             }
             if scopeChanged || namesChanged { updateTimelinePresentation() }
             return false
@@ -616,7 +613,6 @@ final class LiveConversationStore: ConversationStore {
         if kind != updated.context.kind { hasTurnStopSnapshot = false }
         kind = updated.context.kind
         agentUserIDs = updated.context.agentUserIDs
-        typingChanged(typingNames)
         return true
     }
 
@@ -921,7 +917,7 @@ final class LiveConversationStore: ConversationStore {
     /// Opens the room's timeline on the current session. Called on open and
     /// after every session renewal; a previous timeline is closed first.
     func attach(room: Room, isCurrent: @escaping @MainActor () -> Bool = { true }) async {
-        guard !isClosed, !Task.isCancelled, isCurrent() else { return }
+        guard !isClosed, !Task.isCancelled, room.membership() == .joined, isCurrent() else { return }
         if initialTimelineState == .unavailable { initialTimelineState = .waiting }
         detach()
         self.room = room
@@ -947,6 +943,16 @@ final class LiveConversationStore: ConversationStore {
                                                                clock: clock)
             guard generation == self.generation, !isClosed, isCurrent(), !Task.isCancelled else {
                 controller.close()
+                return
+            }
+            roomMembershipHandle = room.subscribeToRoomInfoUpdates(listener: RoomMembershipLossListener {
+                [weak self] in
+                guard let self, self.generation == generation, !self.isClosed, room.membership() != .joined else { return }
+                self.detach()
+            })
+            guard room.membership() == .joined else {
+                controller.close()
+                detach()
                 return
             }
             startTyping(on: room)
@@ -1016,7 +1022,7 @@ final class LiveConversationStore: ConversationStore {
         await controller.start(settledSchedules: turnStop.settledSchedules,
                                awaitingInitialBatch: awaitingInitialBatch)
         guard generation == self.generation, !isClosed else { return }
-        if !core.typingNames.isEmpty { await controller.setTyping(core.typingNames) }
+        if !typingParticipants.isEmpty { await controller.setTyping(typingParticipants) }
     }
 
     /// The timeline cannot be opened (the room is missing on this session,
@@ -1174,9 +1180,9 @@ final class LiveConversationStore: ConversationStore {
         guard let makeTyping else { return }
         let controller = makeTyping(room)
         controller.setShareActivity(shareActivity)
-        controller.onTypingNamesChange = { [weak self] names in self?.typingChanged(names) }
+        controller.onParticipantsChange = { [weak self] participants in self?.typingChanged(participants) }
         typing = controller
-        if !controller.typingNames.isEmpty { typingChanged(controller.typingNames) }
+        if !controller.participants.isEmpty { typingChanged(controller.participants) }
         // B12: a new session's controller hears the draft only while the
         // person is still typing it; an untouched saved draft sends nothing.
         if DraftTypingReplay.replays(draft: draftValue, lastEditAt: lastDraftEditAt,
@@ -1187,38 +1193,39 @@ final class LiveConversationStore: ConversationStore {
 
     /// Typing out stops and the listener goes; the dots clear.
     private func stopTyping() {
-        guard let typing else { return }
-        self.typing = nil
-        typing.onTypingNamesChange = nil
-        typing.close()
-        if !typingNames.isEmpty { typingChanged([]) }
+        typing?.onParticipantsChange = nil
+        typing?.close()
+        typing = nil
+        typingChanged([])
     }
 
-    /// Whoever is typing (display names, my own user dropped). My assistant's
-    /// chat gets the working atom as the last row; every other chat, an app
-    /// bot's included, gets the line above the composer and no row
-    /// (`TypingNames.presentation`, desktop parity).
-    private func typingChanged(_ names: [String]) {
-        let presentation = TypingNames.presentation(kind: kind, names: names)
+    private func typingChanged(_ participants: [TypingParticipant]) {
+        let participants = roomIsCurrent?() == false ? [] : participants
+        guard participants != typingParticipants else { return }
+        typingParticipants = participants
+        let names = participants.compactMap(\.name)
         if names != typingNames { typingNames = names }
-        if presentation.line != typingLine { typingLine = presentation.line }
-        core.typingChanged(presentation.rowNames)
+        core.typingChanged(names, hasParticipants: !participants.isEmpty)
         sync()
-        if ProbeLog.isEnabled, !names.isEmpty, let tapID = lastTapID, !tapTypingShown {
+        if ProbeLog.isEnabled, !participants.isEmpty, let tapID = lastTapID, !tapTypingShown {
             tapTypingShown = true
             ProbeLog.mark(.typingShown, id: tapID)
         }
         guard let controller else { return }
-        let rowNames = presentation.rowNames
-        Task { await controller.setTyping(rowNames) }
+        Task { [weak self] in
+            guard let self, self.controller === controller, self.typingParticipants == participants else { return }
+            await controller.setTyping(participants)
+        }
     }
 
     /// Typing user IDs from a scripted source (the live source never sends
     /// them), named with the chat's own rule.
     private func sourceTypingChanged(_ userIDs: [String]) {
-        let knownNames = info.knownNames
-        typingChanged(TypingNames.displayNames(userIDs, ownUserID: info.context.ownUserID, kind: kind,
-                                               roomTitle: title, name: { knownNames[$0] }))
+        let others = TypingNames.others(userIDs, ownUserID: info.context.ownUserID,
+                                      isJoined: info.context.isJoined)
+        typingChanged(TypingNames.participants(others, kind: kind, roomTitle: title, name: { id in
+            MobileSenderLabelPolicy.label(senderID: id, profileDisplayName: nil, knownNames: info.knownNames)
+        }, isAgent: { info.context.transientAgentUserIDs.contains($0) }))
     }
 
     /// An out-of-order batch: rebuild the timeline, at most twice in a row.
@@ -1562,6 +1569,8 @@ final class LiveConversationStore: ConversationStore {
     }
 
     private func closeTimeline() {
+        roomMembershipHandle?.cancel()
+        roomMembershipHandle = nil
         searchPage?.cancel()
         searchPage = nil
         controller?.close()

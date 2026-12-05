@@ -3,107 +3,90 @@ import Foundation
 import MatrixRustSDK
 import Observation
 
-/// HC-3: the live "assistant at work" signal for Home's assistant rows. It
-/// listens to the typing notifications of my assistants' own rooms only
-/// (a handful of rooms) and publishes the rooms where the agent is typing,
-/// through the pure `RosterWorking` rule. Nothing is persisted: the set is
-/// empty after a cold launch until the agent's next typing notice arrives.
+/// Live-only typing for the joined rooms selected by `RosterTyping`.
 @MainActor
 @Observable
 final class HomeAssistantActivity {
-    /// The assistant rooms with a turn running now.
-    private(set) var workingRoomIDs = Set<String>()
+    private(set) var typingByRoom: [String: RosterTypingState] = [:]
 
-    @ObservationIgnored private var session: ObjectIdentifier?
-    @ObservationIgnored private var ownUserID = ""
-    @ObservationIgnored private var watched = [String: Watch]()
-    @ObservationIgnored private var typing = [String: [String]]()
-    @ObservationIgnored private var sequences = [String: UInt64]()
+    @ObservationIgnored private var scope: HomeAssistantActivityKey.Scope?
+    @ObservationIgnored private var watched: [String: Watch] = [:]
+    @ObservationIgnored private var ignoredUsers: TypingIgnoredUsers?
+    @ObservationIgnored private var ignoredUserIDs: Set<String>?
 
-    private final class Watch {
-        let handle: TaskHandle
-        let listener: HomeTypingListener
-        init(handle: TaskHandle, listener: HomeTypingListener) {
-            self.handle = handle
-            self.listener = listener
-        }
+    private struct Watch {
+        let kind: RoomKind
+        let observer: RoomTypingObserver
     }
 
-    /// Follows exactly these rooms of this session. A new session drops every
-    /// old subscription first; nil stops everything.
-    func watch(roomIDs: Set<String>, session matrix: LiveMatrixSession?) {
-        let identity = matrix.map { ObjectIdentifier($0) }
-        if identity != session {
+    func typing(for matrix: LiveMatrixSession?) -> [String: RosterTypingState] {
+        let snapshot = typingByRoom
+        guard let matrix, matrix.isReady, scope == .init(matrix) else { return [:] }
+        return snapshot
+    }
+
+    func watch(_ key: HomeAssistantActivityKey, session matrix: LiveMatrixSession?) {
+        guard key.scope == matrix.map({ .init($0) }) else { return }
+        if key.scope != scope {
             stopAll()
-            session = identity
+            scope = key.scope
         }
-        guard let matrix, matrix.isReady else {
+        guard let matrix, matrix.isReady, key.ready,
+              let scope, (try? matrix.runtime.requireCurrent()) != nil else {
             stopAll()
             return
         }
-        for roomID in watched.keys where !roomIDs.contains(roomID) {
-            watched.removeValue(forKey: roomID)?.handle.cancel()
-            typing.removeValue(forKey: roomID)
-            sequences.removeValue(forKey: roomID)
+
+        for (id, watch) in watched where key.rooms[id] != watch.kind {
+            watched.removeValue(forKey: id)
+            typingByRoom.removeValue(forKey: id)
         }
-        for roomID in roomIDs where watched[roomID] == nil {
-            guard let room = try? matrix.room(id: roomID) else { continue }
-            ownUserID = room.ownUserId()
-            let listener = HomeTypingListener { [weak self] sequence, userIDs in
-                Task { @MainActor in self?.receive(roomID: roomID, userIDs: userIDs, sequence: sequence) }
+        if ignoredUsers == nil, !key.rooms.isEmpty {
+            ignoredUsers = TypingIgnoredUsers(client: matrix.runtime.client) { [weak self, weak matrix] ids in
+                guard let self, let matrix, self.scope == scope, scope == .init(matrix) else { return }
+                self.ignoredUserIDs = ids
+                for watch in self.watched.values { watch.observer.updateIgnored(ids) }
             }
-            watched[roomID] = Watch(handle: room.subscribeToTypingNotifications(listener: listener),
-                                    listener: listener)
         }
-        publish()
+        for (id, kind) in key.rooms {
+            if let watch = watched[id] {
+                watch.observer.updateLabels(knownNames: key.knownNames, agentUserIDs: [])
+                continue
+            }
+            guard let room = try? matrix.room(id: id), room.membership() == .joined else { continue }
+            let observer = RoomTypingObserver(room: room, kind: kind, resolvesProfiles: kind == .group,
+                                              knownNames: key.knownNames) { [weak self, weak matrix] participants in
+                guard let self, let matrix, self.scope == scope, scope == .init(matrix) else { return }
+                let state = RosterTypingState(kind: kind, participants: participants)
+                if self.typingByRoom[id] != state { self.typingByRoom[id] = state }
+            }
+            watched[id] = Watch(kind: kind, observer: observer)
+            observer.updateIgnored(ignoredUserIDs)
+        }
     }
 
     func stopAll() {
-        for watch in watched.values { watch.handle.cancel() }
-        watched = [:]
-        typing = [:]
-        sequences = [:]
-        publish()
-    }
-
-    private func receive(roomID: String, userIDs: [String], sequence: UInt64) {
-        // Callbacks hop to the main actor in separate tasks: an older list
-        // never overwrites a newer one, and a room no longer watched is ignored.
-        guard watched[roomID] != nil, sequence > sequences[roomID, default: 0] else { return }
-        sequences[roomID] = sequence
-        typing[roomID] = userIDs
-        publish()
-    }
-
-    private func publish() {
-        let next = RosterWorking.rooms(typing: typing, ownUserID: ownUserID,
-                                       assistantRoomIDs: Set(watched.keys))
-        if next != workingRoomIDs { workingRoomIDs = next }
+        scope = nil
+        watched.removeAll()
+        typingByRoom.removeAll()
+        ignoredUsers = nil
+        ignoredUserIDs = nil
     }
 }
 
-private final class HomeTypingListener: TypingNotificationsListener, @unchecked Sendable {
-    private let lock = NSLock()
-    private var sequence: UInt64 = 0
-    private let deliver: @Sendable (UInt64, [String]) -> Void
-
-    init(deliver: @escaping @Sendable (UInt64, [String]) -> Void) {
-        self.deliver = deliver
-    }
-
-    func call(typingUserIds: [String]) {
-        lock.lock()
-        sequence &+= 1
-        let current = sequence
-        lock.unlock()
-        deliver(current, typingUserIds)
-    }
-}
-
-/// What `HomeAssistantActivity.watch` follows: re-run when the session, its
-/// readiness or the set of assistant rooms changes.
 struct HomeAssistantActivityKey: Hashable {
-    let session: ObjectIdentifier?
+    struct Scope: Hashable {
+        let session: ObjectIdentifier
+        let epoch: UInt64
+
+        @MainActor init(_ matrix: LiveMatrixSession) {
+            session = ObjectIdentifier(matrix)
+            epoch = matrix.sessionEpoch
+        }
+    }
+
+    let scope: Scope?
     let ready: Bool
-    let roomIDs: Set<String>
+    let rooms: [String: RoomKind]
+    let knownNames: [String: String]
 }

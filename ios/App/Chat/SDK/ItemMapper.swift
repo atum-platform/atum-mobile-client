@@ -95,8 +95,11 @@ final class ItemMapper {
         let content = Self.content(event.content)
         let relations = ChatItem.relations(event.content)
         let hiddenPlaintext = isHiddenPlaintext(event, content: content)
-        let media = hiddenPlaintext ? nil : ChatMedia.fromTimelineContent(event.content)
-        let kind: ChatItem.Kind = hiddenPlaintext ? .roomState : Self.presentationKind(content.kind, media: media)
+        let originalJSON = Self.originalOrLatestJson(for: event, isEdited: content.isEdited)
+        let hiddenWorkProtocol = WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
+        let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol
+        let media = hiddenFromTranscript ? nil : ChatMedia.fromTimelineContent(event.content)
+        let kind: ChatItem.Kind = hiddenFromTranscript ? .roomState : Self.presentationKind(content.kind, media: media)
         let sender = event.sender
         let sentEventID: String? = if case let .sent(eventId)? = event.localSendState { eventId } else { nil }
         let ref = ChatEventRef(event.eventOrTransactionId)
@@ -105,10 +108,9 @@ final class ItemMapper {
         // current binding, sender and audience before using it.
         let mayCarryMarkers = !event.isOwn
             && (room.context.companyTurnScope != nil || room.context.transientAgentUserIDs.contains(sender))
-        let markers = mayCarryMarkers && (kind == .notice || kind == .message) &&
-            !hiddenPlaintext
-            ? AtumTurnMarkers.parse(json: event.lazyProvider.latestJson(),
-                                    originalJSON: content.isEdited ? event.lazyProvider.debugInfo().originalJson : nil)
+        let markers = mayCarryMarkers && (kind == .notice || kind == .message)
+            ? AtumTurnMarkers.parse(json: content.isEdited ? event.lazyProvider.latestJson() : originalJSON,
+                                    originalJSON: content.isEdited ? originalJSON : nil)
             : AtumTurnMarkers()
         var item = ChatItem(
             // §2.3 rule 2, the one place a row's ID is chosen; the rule is
@@ -124,7 +126,7 @@ final class ItemMapper {
             timestamp: ChatItem.date(event.timestamp),
             delivery: ChatDelivery(event.localSendState, isRemote: event.isRemote),
             eventOrTransactionId: ref,
-            body: hiddenPlaintext ? "" : body(content, kind: kind, sender: sender),
+            body: hiddenFromTranscript ? "" : body(content, kind: kind, sender: sender),
             media: media,
             isEdited: content.isEdited,
             replyTo: relations.replyTo,
@@ -136,7 +138,7 @@ final class ItemMapper {
             appBotMeta: appBotMeta(event, kind: kind),
             botAPI: botAPIMessage(event, kind: kind),
             senderAvatarURI: ChatItem.senderAvatarURI(event.senderProfile),
-            privateCosGreeting: hiddenPlaintext || kind != .message ? nil
+            privateCosGreeting: kind != .message ? nil
                 : privateCosGreeting(event.content, body: content.body, sender: sender),
             redactedAsEndedTurn: kind == .placeholder(.redacted) && ClearedWorkingLine.matches(
                 json: event.lazyProvider.debugInfo().originalJson, originalSender: sender)
@@ -150,27 +152,30 @@ final class ItemMapper {
         // agent-turns/1.7: an agent's fallback notice, read from its original
         // content only (desktop `message.ts` `matrixSubscriptionFallback(original)`).
         // The projection folds it onto the answer it replies to.
-        if !event.isOwn, kind == .notice, !hiddenPlaintext,
+        if !event.isOwn, kind == .notice,
            room.context.transientAgentUserIDs.contains(sender) {
-            item.subscriptionFallback = ChatSubscriptionFallback.parse(
-                json: content.isEdited ? event.lazyProvider.debugInfo().originalJson : event.lazyProvider.latestJson())
+            item.subscriptionFallback = ChatSubscriptionFallback.parse(json: originalJSON)
         }
-        if room.context.showsGroupThreads, !hiddenPlaintext,
+        if room.context.showsGroupThreads, !hiddenFromTranscript,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {
                 item.threadSummary = threadSummary(message.threadSummary)
             } else {
-                let original = content.isEdited ? event.lazyProvider.debugInfo().originalJson : nil
                 item.isLegacyThreadResult = AtumTurnMarkers.isLegacyThreadResult(
-                    json: original ?? event.lazyProvider.latestJson())
+                    json: originalJSON ?? event.lazyProvider.latestJson())
             }
         }
         ChatActionEventFacts.apply(from: event, to: &item, plainRoom: room.isEncrypted == false)
         return MappedItem(item: item, uniqueID: uniqueID,
-                          replyDetails: hiddenPlaintext ? nil : replyDetails(event.content),
+                          replyDetails: hiddenFromTranscript ? nil : replyDetails(event.content),
                           isTokenParked: Self.isTokenParked(event.localSendState),
                           isHiddenPlaintext: hiddenPlaintext,
                           sendFailureClass: event.isOwn ? Self.sendFailureClass(event.localSendState) : nil)
+    }
+
+    /// Protocol metadata describes the sent event, even when an edit changes its body.
+    static func originalOrLatestJson(for event: EventTimelineItem, isEdited: Bool) -> String? {
+        isEdited ? event.lazyProvider.debugInfo().originalJson : event.lazyProvider.latestJson()
     }
 
     private func threadSummary(_ native: ThreadSummary?) -> ChatThreadSummary? {

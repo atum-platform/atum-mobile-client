@@ -6,6 +6,7 @@ public protocol ChatListPreviewRow {
     var id: String { get }
     var latestWasDeliveryNotice: Bool { get }
     var preview: RowPreview.Display { get set }
+    var latestEventAt: Date? { get set }
 }
 
 /// The last complete chat list the phone painted, kept on disk so a cold
@@ -181,10 +182,9 @@ public extension ChatListSnapshot {
             if let value = liveRow.mark { row.mark = value }
             if let value = liveRow.verification { row.verification = value }
             row.latestWasDeliveryNotice = liveRow.latestWasDeliveryNotice
-            if liveRow.hasSemanticPreview { row.preview = liveRow.preview }
-            if let value = liveRow.latestEventAt,
-               row.latestEventAt == nil || value > row.latestEventAt! {
-                row.latestEventAt = value
+            if liveRow.hasSemanticPreview {
+                row.preview = liveRow.preview
+                row.latestEventAt = liveRow.latestEventAt
             }
             row.unreadCount = liveRow.unreadCount
             row.notificationCount = liveRow.notificationCount
@@ -212,7 +212,7 @@ public extension ChatListSnapshot {
         return restoringDeliveryPreviews(in: live, cachedRows: { cached })
     }
 
-    /// A complete live roster owns all fields except this one preview fallback.
+    /// A complete live roster owns all fields except this preview and its time.
     /// Only consult the eligible cache if a displayed notice actually needs it.
     @inlinable
     static func restoringDeliveryPreviews<Row: ChatListPreviewRow>(in live: [Row], cachedRows: () -> [Room]) -> [Row] {
@@ -227,6 +227,7 @@ public extension ChatListSnapshot {
         for index in first..<live.endIndex where needsPreview(live[index]) {
             if let previous = cachedByID[live[index].id], previous.hasSemanticPreview {
                 rows[index].preview = previous.preview
+                rows[index].latestEventAt = previous.latestEventAt
             }
         }
         return rows

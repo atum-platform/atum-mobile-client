@@ -5797,7 +5797,7 @@ final class LiveAppModel {
                                           mediaComposer: mediaComposer,
                                           localMediaDraft: localMediaDraft,
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
-                                          makeTyping: Self.typingFactory(for: info))
+                                          makeTyping: typingFactory(for: info))
         store.onUnsentAfterClose = unsentRestorer(for: roomID)
         registerAIConsentFence(store, roomID: roomID)
         if let reply = unsentReplies.removeValue(forKey: roomID) {
@@ -5855,18 +5855,11 @@ final class LiveAppModel {
 
     /// B10–B12: WS3's `TypingController` on each session's room, naming
     /// typers with the chat's own label rule. Real signals only.
-    private static func typingFactory(for info: ConversationRoomInfo) -> ConversationTypingFactory {
-        let kind = info.context.kind
-        let title = info.title
-        let names = info.knownNames
-        let sharing = info.shareActivity
-        return { room in
-            let controller = TypingController(room: room, kind: kind, roomTitle: title,
-                                              shareActivity: sharing) { userID, profile in
-                MobileSenderLabelPolicy.label(senderID: userID, profileDisplayName: profile, knownNames: names)
-            }
-            controller.start()
-            return controller
+    private func typingFactory(for info: ConversationRoomInfo) -> ConversationTypingFactory {
+        return { [weak self] room in
+            TypingController(room: room, kind: info.context.kind, roomTitle: info.title,
+                             shareActivity: info.shareActivity, client: self?.liveMatrix?.runtime.client,
+                             knownNames: info.knownNames, agentUserIDs: info.context.transientAgentUserIDs)
         }
     }
 
@@ -5988,7 +5981,7 @@ final class LiveAppModel {
             }
             return false
         }
-        guard conversation.updateRoomInfo(info, makeTyping: Self.typingFactory(for: info)) else { return false }
+        guard conversation.updateRoomInfo(info, makeTyping: typingFactory(for: info)) else { return false }
         stopConversationAttach()
         attachConversation()
         return true
@@ -8689,7 +8682,7 @@ final class LiveAppModel {
 
     /// Server-authored names for the owner's agents (`/agents`) and catalog
     /// bots (`/apps`), keyed by Matrix user ID.
-    private var knownAgentAndBotNames: [String: String] {
+    var knownAgentAndBotNames: [String: String] {
         var names = [String: String]()
         for app in appsRead.value?.apps ?? [] {
             if let bot = app.bot {
