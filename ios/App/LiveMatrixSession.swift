@@ -2215,7 +2215,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         async let botData = appBotAccountDataIfChatCandidate(from: room, isChatCandidate: isChatCandidate)
         async let privateTitleData = try? await room.accountDataRaw(eventType: ChatPrivateTitle.eventType)
         async let tagData = info.isFavourite ? (try? await room.accountDataRaw(eventType: "m.tag")) : nil
-        let preview = await rosterPreview(from: await latest, room: room)
+        let preview = await rosterPreview(from: await latest, room: room,
+                                          isChatCandidate: isChatCandidate || info.isDirect || info.isDm)
         // A delivery-outcome notice is not something a person said. Keep the
         // row's last real message (the snapshot merge supplies it) instead of
         // letting the warning become the chat list's second line.
@@ -2336,14 +2337,18 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
     }
 
-    nonisolated private static func rosterPreview(from event: LatestEventValue, room: Room) async
+    nonisolated private static func rosterPreview(from event: LatestEventValue, room: Room,
+                                                  isChatCandidate: Bool) async
         -> RowPreview.LatestEvent {
         let latest = latestText(from: event)
-        guard latest.content == .redacted || latest.mayBeFallbackNotice else { return latest }
+        guard case let .remote(_, _, _, _, content) = event else { return latest }
+        let mayBeWorkProtocol: Bool = if case .text = latest.content {
+            isChatCandidate || latest.content == .text("\u{2063}") || isWorkLearningMessage(content)
+        } else { false }
+        guard latest.content == .redacted || latest.mayBeFallbackNotice || mayBeWorkProtocol else { return latest }
 
-        // LatestEventValue omits the raw redaction (or the notice's raw
-        // descriptor) and the earlier messages. Read the SDK's cached live
-        // timeline only for a redacted preview or an agent's empty notice.
+        // LatestEventValue omits raw redactions and custom content fields.
+        // Read one snapshot of the cached live timeline without paginating it.
         let configuration = TimelineConfiguration(
             focus: .live(hideThreadedEvents: false), filter: .all, internalIdPrefix: nil,
             dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
@@ -2365,6 +2370,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             guard event.isRemote else { return nil }
             let content = previewContent(from: event.content)
             guard content != .none else { return nil }
+            let originalJSON = ItemMapper.originalOrLatestJson(
+                for: event, isEdited: ItemMapper.content(event.content).isEdited)
             return .init(
                 preview: .init(text: text(from: event.content), content: content,
                     senderID: event.sender, senderName: senderName(from: event.senderProfile, userID: event.sender),
@@ -2372,10 +2379,18 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 redactedJSON: content == .redacted ? event.lazyProvider.debugInfo().originalJson : nil,
                 // agent-turns/1.7: the strict descriptor on someone else's empty notice.
                 fallbackNotice: !event.isOwn && isNotice(event.content) && content == .text("")
-                    && ChatSubscriptionFallback.parse(json: event.lazyProvider.latestJson()) != nil
+                    && ChatSubscriptionFallback.parse(json: originalJSON) != nil,
+                workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
             )
         }
         return latest.replacingClearedWorkingLine(in: recent)
+    }
+
+    nonisolated private static func isWorkLearningMessage(_ content: TimelineItemContent) -> Bool {
+        guard case let .msgLike(messageLike) = content,
+              case let .message(message) = messageLike.kind,
+              case .other("io.atum.work_learning", _) = message.msgType else { return false }
+        return true
     }
 
     /// The sender's own name, or nil: never their Matrix ID or its opaque localpart.
