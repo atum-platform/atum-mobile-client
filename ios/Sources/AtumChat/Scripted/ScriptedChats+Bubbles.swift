@@ -6,6 +6,10 @@ extension ScriptedChats {
     static let bubblesLongID = "chat.bubbles.long"
     /// Quân's long message in `chat.bubbles-group`.
     static let bubblesGroupLongID = "chat.bubbles-group.long"
+    /// v1.0.1 group typing in `chat.bubbles-group`: four members type from
+    /// 1 s, so the footer shows three faces, "Quân, Huy +2" and the "many"
+    /// sentence. Off by default, so the App Store capture stays as it was.
+    static let groupTypingFlag = "-AtumUITestGroupTyping"
 
     /// Bubble width, tight hug and the long-message fold (owner, 2026-11-11),
     /// in my assistant's chat: short lines both ways, my wrapped question, a
@@ -50,7 +54,9 @@ extension ScriptedChats {
         writer.add(from: Cast.me, at: env.ago(minutes: 19), body: "👍")
         var items = writer.items
         rename(&items, long.id, to: bubblesGroupLongID)
-        return ScriptedScript(name: name, title: "Nhóm thử", context: context, initial: items,
+        let steps = ProcessInfo.processInfo.arguments.contains(groupTypingFlag)
+            ? [ScriptedStep(at: 1, .typing([Cast.quan, Cast.huy, Cast.minh, Cast.hoa]))] : []
+        return ScriptedScript(name: name, title: "Nhóm thử", context: context, initial: items, steps: steps,
                               replies: ScriptedReplies(sender: Cast.quan, seenAfter: 1.5), names: Cast.names)
     }
 

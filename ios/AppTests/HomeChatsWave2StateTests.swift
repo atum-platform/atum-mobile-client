@@ -12,22 +12,50 @@ final class HomeChatsWave2StateTests: XCTestCase {
         HomeRow(id: "!moon", kind: .app, name: "Moon"),
     ]
 
-    func testOnlyAssistantRowsShowTheWorkingAtom() {
-        let live = HomeRow.applyingLive(rows, workingRoomIDs: ["!atum", "!lan", "!moon"], memberCounts: [:])
+    private var rosterTyping: [String: RosterTypingState] {
+        Dictionary(uniqueKeysWithValues: rows.compactMap { row in
+            let typer = TypingParticipant(id: "@typer:atum.test", name: "Lan")
+            return RosterTypingState(kind: row.kind.roomKind, participants: [typer]).map { (row.roomID, $0) }
+        })
+    }
+
+    func testAllRosterKindsReceiveTypingAndOnlyAssistantsWork() {
+        let live = HomeRow.applyingLive(rows, typingByRoom: rosterTyping, memberCounts: [:])
+        XCTAssertEqual(live.compactMap(\.typing).count, rows.count)
         XCTAssertEqual(live.filter(\.isWorking).map(\.id), ["!atum"])
     }
 
+    func testRosterTimeUsesTheMessageEvenWhileTyping() {
+        var rows = HomeRow.applyingLive(self.rows, typingByRoom: rosterTyping, memberCounts: [:])
+        for index in rows.indices {
+            rows[index].latestEventAt = Date(timeIntervalSince1970: 10)
+            XCTAssertFalse(rows[index].showsRosterTime())
+            rows[index].preview = .init(prefix: .none, value: .text("Hello"), sendState: .sent)
+            XCTAssertTrue(rows[index].showsRosterTime())
+        }
+        rows[1].handle = "lan_test"
+        XCTAssertFalse(rows[1].showsRosterTime(searching: true))
+        rows[0].isWaitingForRoom = true
+        rows[3].awaitsStart = true
+        XCTAssertFalse(rows[0].showsRosterTime())
+        XCTAssertFalse(rows[3].showsRosterTime())
+        let founder = HomeRow(id: "!founder", kind: .person, name: "Founder",
+                              latestEventAt: Date(timeIntervalSince1970: 10), isFounder: true)
+        XCTAssertFalse(founder.showsRosterTime())
+    }
+
     func testMemberCountsReachGroupsOnly() {
-        let live = HomeRow.applyingLive(rows, workingRoomIDs: [], memberCounts: ["!team": 4, "!lan": 2])
+        let live = HomeRow.applyingLive(rows, memberCounts: ["!team": 4, "!lan": 2])
         XCTAssertEqual(live.first { $0.id == "!team" }?.memberCount, 4)
         XCTAssertNil(live.first { $0.id == "!lan" }?.memberCount)
     }
 
     /// A cold launch paints the cached list: the working state is never in it.
     func testTheWorkingStateIsNeverCached() {
-        let live = HomeRow.applyingLive(rows, workingRoomIDs: ["!atum"], memberCounts: ["!team": 4])
+        let live = HomeRow.applyingLive(rows, typingByRoom: rosterTyping, memberCounts: ["!team": 4])
         let restored = live.map { HomeRow(snapshot: $0.snapshotRow) }
         XCTAssertFalse(restored.contains(where: \.isWorking))
+        XCTAssertTrue(restored.allSatisfy { $0.typing == nil })
         XCTAssertTrue(restored.allSatisfy { $0.memberCount == nil })
     }
 
@@ -45,21 +73,23 @@ final class HomeChatsWave2StateTests: XCTestCase {
         XCTAssertFalse(restored.isLowPriority)
     }
 
-    func testSuppressedNoticeBorrowsOnlyItsPreview() {
+    func testSuppressedNoticeBorrowsItsPreviewAndTime() {
         var notice = rows[3]
         notice.latestWasDeliveryNotice = true
         notice.isLowPriority = true
         var cached = notice.snapshotRow
         cached.preview = .init(prefix: .sender("Bot"), value: .text("Previous answer"), sendState: .sent)
+        cached.latestEventAt = Date(timeIntervalSince1970: 10)
         cached.name = "Old name"
         var expected = notice
         expected.preview = cached.preview
+        expected.latestEventAt = cached.latestEventAt
         XCTAssertEqual(ChatListSnapshot.restoringDeliveryPreviews(in: [notice], cachedRows: { [cached] }), [expected])
     }
 
     func testTheWorkingAtomClearsWhenTypingStops() {
-        let working = HomeRow.applyingLive(rows, workingRoomIDs: ["!atum"], memberCounts: [:])
-        let idle = HomeRow.applyingLive(working, workingRoomIDs: [], memberCounts: ["!team": 3])
+        let working = HomeRow.applyingLive(rows, typingByRoom: rosterTyping, memberCounts: [:])
+        let idle = HomeRow.applyingLive(working, memberCounts: ["!team": 3])
         XCTAssertFalse(idle.contains(where: \.isWorking))
     }
 
@@ -102,9 +132,11 @@ final class HomeChatsWave2StateTests: XCTestCase {
         await store.attach(source: cachedSource(cold))
         for _ in 0..<100 where store.snapshot.rows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(store.snapshot.rows.first?.item.kind, .notice)
-        for _ in 0..<200 where store.typingLine != .names(["Luna"]) { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(store.typingLine, .names(["Luna"]), "cold identity initially uses the person typing line")
-        XCTAssertFalse(store.snapshot.rows.contains { $0.id == Projection.typingRowID })
+        for _ in 0..<200 where store.snapshot.rows.last?.id != Projection.typingRowID {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.snapshot.rows.last?.typingParticipants.map(\.name), ["Luna"])
+        XCTAssertEqual(store.snapshot.rows.last?.showsTypingDots, true)
         XCTAssertTrue(store.updateRoomInfo(info(ready)), "the app must reattach/remap on directory arrival")
         XCTAssertEqual(store.kind, .assistant)
         XCTAssertEqual(store.agentUserIDs, [agent])
@@ -121,7 +153,8 @@ final class HomeChatsWave2StateTests: XCTestCase {
         }
         XCTAssertEqual(displayedContent.map(\.id), [Projection.typingRowID])
         XCTAssertEqual(store.snapshot.rows.last?.item.body, "Đang chạy tác vụ…")
-        XCTAssertEqual(store.typingLine, .nobody, "assistant typing leaves the composer and uses the atom footer")
+        XCTAssertEqual(store.snapshot.rows.last?.showsTypingDots, true,
+                       "assistant typing draws the dots bubble above its working line")
         XCTAssertFalse(store.updateRoomInfo(info(ready)), "unchanged room publications must not reopen the timeline")
         XCTAssertEqual(store.draft, "Keep my draft")
     }
@@ -365,7 +398,7 @@ final class PersonHandleBindingTests: XCTestCase {
         ]
         let partners = ["!lan": "@lan:atum.test", "!founder": "@self:atum.test",
                         "!team": "@lan:atum.test", "!atum": "@lan:atum.test"]
-        let live = HomeRow.applyingLive(rows, workingRoomIDs: [], memberCounts: [:], partners: partners,
+        let live = HomeRow.applyingLive(rows, memberCounts: [:], partners: partners,
                                         handle: { self.handles[$0] })
         XCTAssertEqual(live.first { $0.id == "!lan" }?.handle, "lannguyen")
         XCTAssertEqual(live.first { $0.id == "!lan" }?.partnerUserID, "@lan:atum.test")

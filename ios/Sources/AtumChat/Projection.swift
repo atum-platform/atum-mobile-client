@@ -74,11 +74,27 @@ public struct ChatRow: Identifiable, Equatable, Hashable, Sendable {
     /// profile their messages carry (`Delivery.readers`). Set with a `.seen`
     /// mark; empty otherwise.
     public var readers: [ChatReader]
+    /// Live SDK identities in typing order. Names and avatars are display-safe.
+    public var typingParticipants: [TypingParticipant]
+    /// A working line may stay visible during a retry with its dots hidden.
+    public var showsTypingDots: Bool
+
+    public var typingAccessibilityLine: TypingLine {
+        guard showsTypingDots, case let .typing(names) = item.kind else { return .nobody }
+        if typingParticipants.count > names.count { return .many }
+        return TypingNames.line(names)
+    }
+
+    public var typingCompactNames: String {
+        guard showsTypingDots, case let .typing(names) = item.kind else { return "" }
+        return TypingNames.compactVisibleNames(names)
+    }
 
     public init(item: ChatItem, showsSender: Bool = false, showsQuote: Bool = false,
                 delivery: DeliveryMark = .none, isLatest: Bool = false, showsNoAnswer: Bool = false,
                 grouping: RowGrouping = .none, replyDetails: ChatReplyDetails? = nil,
-                readers: [ChatReader] = []) {
+                readers: [ChatReader] = [], typingParticipants: [TypingParticipant] = [],
+                showsTypingDots: Bool = false) {
         self.item = item
         self.showsSender = showsSender
         self.showsQuote = showsQuote
@@ -88,6 +104,8 @@ public struct ChatRow: Identifiable, Equatable, Hashable, Sendable {
         self.grouping = grouping
         self.replyDetails = replyDetails
         self.readers = readers
+        self.typingParticipants = typingParticipants
+        self.showsTypingDots = showsTypingDots
     }
 
     public var id: String { item.id }
@@ -122,11 +140,13 @@ public enum Projection {
 
     public static func snapshot(buffer: TimelineBuffer, change: SnapshotChange, generation: UInt64,
                                 context: RoomContext, typingNames: [String] = [],
+                                typingParticipants: [TypingParticipant] = [],
                                 isLoadingEarlier: Bool = false,
                                 replyDetails: [String: ChatReplyDetails] = [:],
                                 options: ProjectionOptions = .s1a, now: Date? = nil,
                                 calendar: Calendar = .current) -> Snapshot {
         Snapshot(rows: rows(buffer.items, context: context, typingNames: typingNames,
+                            typingParticipants: typingParticipants,
                             isLoadingEarlier: isLoadingEarlier, replyDetails: replyDetails,
                             options: options, now: now, calendar: calendar),
                  change: change, generation: generation)
@@ -136,8 +156,7 @@ public enum Projection {
     ///   no visible event row (B14); the read marker when it would be the
     ///   last row (B15); virtual items `options` turns off; room-state
     ///   events, always; a second item with an ID already shown.
-    /// - Added: the loading row (first) and one assistant working footer
-    ///   (last), carrying the live line when present or the typing atom alone.
+    /// - Added: the loading row (first) and one typing/working footer (last).
     /// - Per row: the sender line (B16: on a sender change in S1a, at the
     ///   start of a run with `groupsRuns`), the quote flag judged after hiding
     ///   (B21), the delivery mark (B7: S1a, or Seen with `marksSeen`;
@@ -145,21 +164,22 @@ public enum Projection {
     ///   and `now`), the run layout (B16, `ChatRow.grouping`, always) and the
     ///   quote details (B21, `ChatRow.replyDetails`, from `replyDetails` by
     ///   item ID).
-    /// `typingNames` are display names already filtered by `TypingNames`
-    /// (my own user dropped) and split by `TypingNames.presentation`
-    /// (people rooms pass none); they are shown as given.
+    /// `typingNames` and participants are prepared by the room observer.
     public static func rows(_ items: [ChatItem], context: RoomContext, typingNames: [String] = [],
+                            typingParticipants: [TypingParticipant] = [],
                             isLoadingEarlier: Bool = false,
                             replyDetails: [String: ChatReplyDetails] = [:],
                             options: ProjectionOptions = .s1a, now: Date? = nil,
                             calendar: Calendar = .current) -> [ChatRow] {
         var companyTurns = CompanyTurnMemory()
         return projectedRows(companyTurns.prepare(items, context: context, now: now).items,
-                             context: context, typingNames: typingNames, isLoadingEarlier: isLoadingEarlier,
+                             context: context, typingNames: typingNames, typingParticipants: typingParticipants,
+                             isLoadingEarlier: isLoadingEarlier,
                              replyDetails: replyDetails, options: options, now: now, calendar: calendar).rows
     }
 
     fileprivate static func projectedRows(_ items: [ChatItem], context: RoomContext, typingNames: [String],
+                                          typingParticipants: [TypingParticipant],
                                           isLoadingEarlier: Bool, replyDetails: [String: ChatReplyDetails],
                                           options: ProjectionOptions, now: Date?, calendar: Calendar,
                                           settledSchedules: Set<ChatScheduleExecution> = [])
@@ -216,7 +236,10 @@ public enum Projection {
         // B10: a real typing signal is the room saying an answer is coming;
         // the quiet line waits until it ends, never sits beside the dots.
         let personalAssistant = context.kind == .assistant && !context.companyView
-        let noAnswerID: String? = if personalAssistant, typingNames.isEmpty, working == nil,
+        let retryActive: Bool = if let latestIndex, visible[latestIndex].isOwn,
+                                   case .failed = visible[latestIndex].delivery { true } else { false }
+        let hasActivity = working != nil || !typingNames.isEmpty || !typingParticipants.isEmpty
+        let noAnswerID: String? = if context.isJoined, personalAssistant, !hasActivity,
                                     let after = options.noAnswerAfter, let now {
             Delivery.noAnswerItemID(items, context: context, now: now, after: after)
         } else {
@@ -268,8 +291,11 @@ public enum Projection {
         }
         // Desktop's loadingIndicator: one stable synthetic row, never the
         // progress event itself (no quote, delivery, or edited mark).
-        if working != nil || (personalAssistant && !typingNames.isEmpty) {
-            var footer = ChatItem(id: typingRowID, kind: .typing(names: typingNames), body: working?.body ?? "",
+        let showsDots = !retryActive && noAnswerID == nil
+        if context.isJoined, working != nil || (hasActivity && showsDots) {
+            let participants = showsDots ? typingParticipants : []
+            let names = participants.isEmpty && showsDots ? typingNames : participants.compactMap(\.name)
+            var footer = ChatItem(id: typingRowID, kind: .typing(names: names), body: working?.body ?? "",
                                   progress: working?.progress)
             footer.companyTurn = working?.companyTurn
             if let working, footer.progress?.isScheduled == true {
@@ -286,7 +312,7 @@ public enum Projection {
                     footer.progress?.schedule = nil
                 }
             }
-            rows.append(ChatRow(item: footer))
+            rows.append(ChatRow(item: footer, typingParticipants: participants, showsTypingDots: showsDots))
         }
         return (Grouping.apply(to: rows, context: context, groupsRuns: options.groupsRuns, calendar: calendar),
                 working.flatMap(TransientLines.scheduleExpiry))
@@ -366,6 +392,7 @@ public struct TimelineProjector: Sendable {
     public var options: ProjectionOptions
     public var calendar: Calendar
     public var typingNames: [String] = []
+    public var typingParticipants: [TypingParticipant] = []
     public var settledSchedules = Set<ChatScheduleExecution>()
     public var isLoadingEarlier = false
     /// B21 quote details by item ID, from the source's batches
@@ -396,10 +423,12 @@ public struct TimelineProjector: Sendable {
         sequence &+= 1
         let company = companyTurns.prepare(buffer.items, context: context, now: now)
         let (rows, scheduleExpires) = Projection.projectedRows(
-            company.items, context: context, typingNames: typingNames, isLoadingEarlier: isLoadingEarlier,
+            company.items, context: context, typingNames: typingNames, typingParticipants: typingParticipants,
+            isLoadingEarlier: isLoadingEarlier,
             replyDetails: replyDetails, options: options, now: now, calendar: calendar,
             settledSchedules: settledSchedules)
-        let deadline: Date? = if typingNames.isEmpty, let after = options.noAnswerAfter {
+        let deadline: Date? = if context.isJoined, rows.last?.id != Projection.typingRowID,
+                                 let after = options.noAnswerAfter {
             Delivery.noAnswerDeadline(buffer.items, context: context, now: now, after: after)
         } else {
             nil

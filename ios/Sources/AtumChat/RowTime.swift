@@ -3,6 +3,20 @@ import Foundation
 /// The semantic time label for a Home row (S2 §3.2.2). The view formats these
 /// cases with exported copy and Foundation formatters in the app locale.
 public enum RowTime {
+    /// A roster timestamp dates a real message. Typing and assistant status
+    /// overlays leave the underlying message's timestamp eligible.
+    public static func showsRosterTime(latestEventAt: Date?, preview: RowPreview.Value,
+                                       showsHandle: Bool = false, isWaitingForRoom: Bool = false,
+                                       awaitsStart: Bool = false) -> Bool {
+        guard latestEventAt != nil, !showsHandle, !isWaitingForRoom, !awaitsStart else { return false }
+        switch preview {
+        case .empty, .invitation: return false
+        case let .text(text), let .appNotice(text):
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        default: return true
+        }
+    }
+
     public enum Display: Equatable, Sendable {
         case justNow
         case relative(value: Int, unit: RelativeUnit)

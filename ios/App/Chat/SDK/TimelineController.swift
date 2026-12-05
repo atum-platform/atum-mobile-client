@@ -100,9 +100,10 @@ actor TimelinePipeline {
         return next
     }
 
-    func setTyping(_ names: [String], now: Date) -> TimelinePublication? {
-        guard projector.typingNames != names else { return nil }
+    func setTyping(_ names: [String], participants: [TypingParticipant] = [], now: Date) -> TimelinePublication? {
+        guard projector.typingNames != names || projector.typingParticipants != participants else { return nil }
         projector.typingNames = names
+        projector.typingParticipants = participants
         return publication(projector.project(now: now))
     }
 
@@ -400,9 +401,10 @@ final class TimelineController {
         try await live.clearUnreadFlag()
     }
 
-    func setTyping(_ names: [String]) async {
+    func setTyping(_ participants: [TypingParticipant]) async {
         await projectInOrder { controller in
-            controller.publish(await controller.pipeline.setTyping(names, now: controller.clock()))
+            controller.publish(await controller.pipeline.setTyping(participants.compactMap(\.name),
+                                                                   participants: participants, now: controller.clock()))
         }
     }
 

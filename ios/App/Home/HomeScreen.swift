@@ -73,9 +73,9 @@ struct HomeRow: Identifiable, Equatable {
     /// The exact account-marked Founder room. Only this row uses the local
     /// approved raven; every other person keeps the ordinary human avatar.
     var isFounder: Bool
-    /// HC-3: my assistant is at work here right now (`RosterWorking`). Live
-    /// only: never written to the cold-launch snapshot, so no stale atom.
-    var isWorking = false
+    /// Live only. A nil value means the roster row is idle.
+    var typing: RosterTypingState?
+    var isWorking: Bool { kind.isAssistant && typing != nil }
     /// A group's joined-and-invited members, for Start chat's "N members"
     /// caption. Live only, like `isWorking`.
     var memberCount: Int?
@@ -129,16 +129,25 @@ struct HomeRow: Identifiable, Equatable {
     var badge: Badge { Badge.mark(for: badgeInput) }
     var isInvitation: Bool { kind == .invitation }
 
+    func showsRosterTime(searching: Bool = false) -> Bool {
+        let showsHandle = kind == .person && !isFounder
+            && PersonHandleText.chatRow(handle, name: name, hasMessages: preview.value != .empty,
+                                        searching: searching) != nil
+        return RowTime.showsRosterTime(latestEventAt: latestEventAt, preview: preview.value,
+                                       showsHandle: showsHandle, isWaitingForRoom: isWaitingForRoom,
+                                       awaitsStart: awaitsStart)
+    }
+
     /// Applies the session's live-only facts to rows that may have come from
-    /// the cached chat list (HC-3, HC-5). Only assistant rows ever work.
-    static func applyingLive(_ rows: [HomeRow], workingRoomIDs: Set<String>,
+    /// the cached chat list (HC-3, HC-5).
+    static func applyingLive(_ rows: [HomeRow], typingByRoom: [String: RosterTypingState] = [:],
                              memberCounts: [String: Int],
                              partners: [String: String] = [:],
                              handle: (String) -> String? = { _ in nil }) -> [HomeRow] {
-        guard !workingRoomIDs.isEmpty || !memberCounts.isEmpty || !partners.isEmpty else { return rows }
         return rows.map { row in
             var row = row
-            row.isWorking = row.kind.isAssistant && workingRoomIDs.contains(row.roomID)
+            row.typing = row.canOpen && !row.isInvitation && !row.isWaitingForRoom && !row.awaitsStart
+                ? typingByRoom[row.roomID] : nil
             if row.kind == .group { row.memberCount = memberCounts[row.roomID] }
             // The Founder's row carries the app's own identity line instead.
             if row.kind == .person, !row.isFounder, let partner = partners[row.roomID] {
@@ -2866,7 +2875,7 @@ private struct HomeRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(.isButton)
-        .modifier(HomeJoiningDebugValue(isJoining: isJoining))
+        .modifier(HomeRowDebugValue(isJoining: isJoining, isTyping: shownTyping != nil, showsTime: showsTime))
         .agentPlaceRead(roomID: row.kind.isAssistant ? row.roomID : nil)
     }
 
@@ -2891,6 +2900,10 @@ private struct HomeRowView: View {
         return HomeTimeText.text(date: date, now: now, design: design)
     }
 
+    /// Telegram's two lines, as desktop's roster draws them (#227, #245,
+    /// #250): the name and its seal, then the time of the shown message;
+    /// under them, the typing dots or the preview, then the muted bell, the
+    /// badge and, for an assistant, where it works, flush under the time.
     private var compactLayout: some View {
         HStack(spacing: 12) {
             // The chat list's rows draw Atum's logo inset, as the desktop's
@@ -2903,42 +2916,25 @@ private struct HomeRowView: View {
                         .font(nameFont)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(1)
-                    if let place {
-                        AgentPlaceGlyph(place: place, design: design)
-                    }
                     if row.verification != nil {
                         AppSeal(tier: row.verification)
-                            .accessibilityHidden(true)
-                    }
-                    if row.isMuted {
-                        Image(atum.symbol(.bellOff))
-                            .font(.footnote)
-                            .foregroundStyle(atum.color(.muted, scheme: scheme))
                             .accessibilityHidden(true)
                     }
                     Spacer(minLength: 8)
                     timeOrJoining
                 }
                 HStack(spacing: 6) {
-                    if row.isWaitingForRoom {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .accessibilityHidden(true)
-                    } else if handleLine == nil {
-                        sendStateGlyph
-                    }
-                    Text(verbatim: previewText.isEmpty ? " " : previewText)
-                        .font(.subheadline)
-                        .foregroundStyle(atum.color(.muted, scheme: scheme))
-                        .lineLimit(1)
+                    secondLine(lineLimit: 1)
                     Spacer(minLength: 8)
-                    HomeBadgeView(design: design, badge: row.badge, pinned: row.isPinned)
+                    trailingMarks
                 }
             }
             .alignmentGuide(.listRowSeparatorLeading) { dimension in dimension[.leading] }
         }
     }
 
+    /// The same order at accessibility sizes, stacked so nothing clips: the
+    /// name, the typing dots or the preview, then the time and the marks.
     private var accessibleLayout: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
@@ -2949,9 +2945,6 @@ private struct HomeRowView: View {
                         .font(nameFont)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .lineLimit(2)
-                    if let place {
-                        AgentPlaceGlyph(place: place, design: design)
-                    }
                     if row.verification != nil {
                         AppSeal(tier: row.verification)
                             .accessibilityHidden(true)
@@ -2959,29 +2952,53 @@ private struct HomeRowView: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if row.isWaitingForRoom {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityHidden(true)
-                } else if handleLine == nil {
-                    sendStateGlyph
-                }
-                Text(verbatim: previewText.isEmpty ? " " : previewText)
-                    .font(.subheadline)
-                    .foregroundStyle(atum.color(.muted, scheme: scheme))
-                    .lineLimit(2)
+                secondLine(lineLimit: 2)
             }
             HStack(spacing: 8) {
                 timeOrJoining
-                if row.isMuted {
-                    Image(atum.symbol(.bellOff))
-                        .font(.footnote)
-                        .foregroundStyle(atum.color(.muted, scheme: scheme))
-                }
-                HomeBadgeView(design: design, badge: row.badge, pinned: row.isPinned)
+                trailingMarks
             }
         }
     }
+
+    /// Desktop `RosterTypingIndicator` in place of the preview and its send
+    /// state while someone types (never while searching); else the preview.
+    @ViewBuilder private func secondLine(lineLimit: Int) -> some View {
+        if let typing = shownTyping {
+            RosterTypingIndicator(design: design, typing: typing, lineLimit: lineLimit)
+        } else {
+            if row.isWaitingForRoom {
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityHidden(true)
+            } else if handleLine == nil {
+                sendStateGlyph
+            }
+            Text(verbatim: previewText.isEmpty ? " " : previewText)
+                .font(.subheadline)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .lineLimit(lineLimit)
+        }
+    }
+
+    /// The muted bell, the badge, then an assistant's place in a badge-wide
+    /// slot whose trailing edge meets the time's above it.
+    @ViewBuilder private var trailingMarks: some View {
+        if row.isMuted {
+            Image(atum.symbol(.bellOff))
+                .font(.footnote)
+                .foregroundStyle(atum.color(.muted, scheme: scheme))
+                .accessibilityHidden(true)
+        }
+        HomeBadgeView(design: design, badge: row.badge, pinned: row.isPinned)
+        if let place {
+            AgentPlaceGlyph(place: place, design: design)
+                .frame(minWidth: Self.placeSlot, alignment: .trailing)
+        }
+    }
+
+    /// The badge pill's own minimum width.
+    private static let placeSlot: CGFloat = 20
 
     @ViewBuilder private var sendStateGlyph: some View {
         switch row.preview.sendState {
@@ -3000,15 +3017,16 @@ private struct HomeRowView: View {
         }
     }
 
+    /// Joining shows Atum's atom; otherwise the time of the shown message,
+    /// only while it dates one (`HomeRow.showsRosterTime`). Typing never
+    /// takes the time's place.
     @ViewBuilder private var timeOrJoining: some View {
-        if isJoining || showsWorking {
-            // Joining, or my assistant at work (HC-3, desktop `RosterWorking`):
-            // Atum's atom in the time's place.
+        if isJoining {
             AtomWait()
                 .frame(width: 14, height: 14)
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .accessibilityHidden(true)
-        } else {
+        } else if showsTime {
             Text(verbatim: timeText)
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(timeColor)
@@ -3016,9 +3034,22 @@ private struct HomeRowView: View {
         }
     }
 
-    /// Desktop shows no atom while searching: the list then finds, it does
+    private var showsTime: Bool { !timeText.isEmpty && row.showsRosterTime(searching: isSearching) }
+
+    /// Desktop shows no typing while searching: the list then finds, it does
     /// not report.
-    private var showsWorking: Bool { row.isWorking && !isSearching }
+    private var shownTyping: RosterTypingState? { isSearching ? nil : row.typing }
+
+    /// Desktop `roomTyping`: a 1:1 chat, an app bot or an assistant says the
+    /// row's own name is typing; a group names its typers with the
+    /// one/some/many copy, and "many" while their names are still loading.
+    private var typingLabel: String? {
+        guard let typing = shownTyping else { return nil }
+        guard row.kind == .group else {
+            return ChatCopy.text(design, ChatCopy.Key.typingOne, [.text(row.name)])
+        }
+        return TypingCopyText.text(typing.names.isEmpty ? .many : TypingNames.line(typing.names), design: design)
+    }
 
     /// Times are ink-3 whatever the row's state (FlowPhone); the badge and
     /// the name's weight carry unread.
@@ -3052,26 +3083,34 @@ private struct HomeRowView: View {
         }
         if row.isMuted { parts.append(design.text(HomeCopyKey.muted.rawValue)) }
         if row.isPinned { parts.append(design.text(HomeCopyKey.pinned.rawValue)) }
-        switch handleLine == nil ? row.preview.sendState : .sent {
-        case .sending: parts.append(design.text(HomeCopyKey.pending.rawValue))
-        case .cannotBeSent: parts.append(design.text(HomeCopyKey.notSent.rawValue))
-        case .sent: break
+        if let typingLabel {
+            // The dots replace the preview and its send state on screen.
+            parts.append(typingLabel)
+        } else {
+            switch handleLine == nil ? row.preview.sendState : .sent {
+            case .sending: parts.append(design.text(HomeCopyKey.pending.rawValue))
+            case .cannotBeSent: parts.append(design.text(HomeCopyKey.notSent.rawValue))
+            case .sent: break
+            }
+            if !previewText.isEmpty { parts.append(previewText) }
         }
-        if !previewText.isEmpty { parts.append(previewText) }
         if isJoining { parts.append(design.text(HomeCopyKey.loading.rawValue)) }
-        else if showsWorking {
-            parts.append(design.text(HomeCopyKey.working.rawValue, arguments: [.text(row.name)]))
-        } else if !timeText.isEmpty { parts.append(timeText) }
+        else if showsTime { parts.append(timeText) }
         return parts.joined(separator: ", ")
     }
 }
 
-private struct HomeJoiningDebugValue: ViewModifier {
+/// Debug-only row facts for UI tests: "joining", "typing" and "time",
+/// joined with ";" (empty when none applies).
+private struct HomeRowDebugValue: ViewModifier {
     let isJoining: Bool
+    let isTyping: Bool
+    let showsTime: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
         #if DEBUG
-        content.accessibilityValue(isJoining ? "joining" : "")
+        content.accessibilityValue([isJoining ? "joining" : nil, isTyping ? "typing" : nil, showsTime ? "time" : nil]
+            .compactMap { $0 }.joined(separator: ";"))
         #else
         content
         #endif
@@ -3665,8 +3704,6 @@ private enum HomeCopyKey: String {
     case allow = "src.matrix.mobile-copy.mobilePhoneCopy.allow"
     case notNow = "src.matrix.mobile-copy.mobilePhoneCopy.notNow"
     case cancel = "src.matrix.chat-copy.copies.cancel"
-    /// HC-3: "Lan is working", spoken in the time's place.
-    case working = "src.matrix.working-copy.copies.working"
 }
 
 private enum StartChatCopyKey: String {

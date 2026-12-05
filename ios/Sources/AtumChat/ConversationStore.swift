@@ -79,10 +79,10 @@ public struct ScrollRequest: Equatable, Hashable, Sendable {
 /// SDK's, or the scripted one in UI tests), so a chat no longer depends on
 /// the roster rows. Frozen in S0 and amended once by the coordinator at the
 /// end of S1's first lane day (2026-10-11: the edit and reply controls,
-/// `parsedBody(for:)`, `typingLine`); frozen again until wave 2.
+/// `parsedBody(for:)`); frozen again until wave 2.
 ///
 /// The view reads `snapshot`, `follow`, `scrollRequest`, `draft`,
-/// `typingLine`, `editTarget`, `replyTarget` and `actions`; it sends
+/// `editTarget`, `replyTarget` and `actions`; it sends
 /// geometry, phase and visibility in through `handle(_:)` and
 /// `bottomVisible`, and never diffs arrays itself. The connection glyph
 /// (B30) is not the store's: the chat screen reads it from the environment
@@ -108,13 +108,8 @@ public protocol ConversationStore: AnyObject {
     /// The latest command for the transcript.
     var scrollRequest: ScrollRequest { get }
     /// Display names of whoever is typing, my own user dropped (B10, B11).
-    /// In agent and bot rooms the projection shows them as the last row; in
-    /// people and group rooms they show as `typingLine` instead (§2.7,
-    /// `TypingNames.presentation`).
+    /// The transcript footer carries the corresponding live participants.
     var typingNames: [String] { get }
-    /// B11: the quiet line above the composer in people and group rooms;
-    /// `.nobody` in agent and bot rooms (contract amendment, S1 day 1).
-    var typingLine: TypingLine { get }
     var pagination: PaginationState { get }
     /// Kept per room while the app runs (B25).
     var draft: String { get set }

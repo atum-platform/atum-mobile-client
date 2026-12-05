@@ -130,6 +130,7 @@ public struct ConversationCore: Sendable {
     public private(set) var projected: ProjectedTimeline?
     public private(set) var pagination = PaginationState.idle(hitTimelineStart: false)
     public private(set) var typingNames = [String]()
+    private var typingIsActive = false
     public private(set) var bottomVisible = false
     /// A timeline is open on the current session. False before the first
     /// one and while the session is renewed.
@@ -474,7 +475,11 @@ public struct ConversationCore: Sendable {
     /// The rows on screen stay (`SessionHandover`).
     public mutating func detached() {
         if isAttached || handoverRows == nil { handoverRows = displayRows }
+        handoverRows?.removeAll { $0.id == Projection.typingRowID }
+        mergedRows?.removeAll { $0.id == Projection.typingRowID }
+        projected?.snapshot.rows.removeAll { $0.id == Projection.typingRowID }
         isAttached = false
+        typingChanged([])
         pageInFlight = nil
         requeueIndex = 0
         // Nothing is acknowledged while no timeline is attached (B13).
@@ -548,8 +553,10 @@ public struct ConversationCore: Sendable {
     }
 
     /// Whoever is typing, my own user already dropped (B10, B11).
-    public mutating func typingChanged(_ names: [String]) {
-        let appeared = typingNames.isEmpty && !names.isEmpty
+    public mutating func typingChanged(_ names: [String], hasParticipants: Bool = false) {
+        let active = hasParticipants || !names.isEmpty
+        let appeared = !typingIsActive && active
+        typingIsActive = active
         typingNames = names
         if appeared { apply(follow.handle(.typingShown)) }
     }

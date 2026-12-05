@@ -76,11 +76,14 @@ public enum RowPreview {
             /// accepted its raw content): never a row in the chat, so never the
             /// roster's second line either.
             let fallbackNotice: Bool
+            let workProtocolHidden: Bool
 
-            public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false) {
+            public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false,
+                        workProtocolHidden: Bool = false) {
                 self.preview = preview
                 self.redactedJSON = redactedJSON
                 self.fallbackNotice = fallbackNotice
+                self.workProtocolHidden = workProtocolHidden
             }
 
             var clearedWorkingLine: Bool {
@@ -89,7 +92,7 @@ public enum RowPreview {
             }
 
             /// Hidden from the transcript: the roster steps back past it.
-            var hiddenFromTranscript: Bool { clearedWorkingLine || fallbackNotice }
+            var hiddenFromTranscript: Bool { clearedWorkingLine || fallbackNotice || workProtocolHidden }
         }
 
         /// Someone else's notice with an empty body: only the cached timeline's
@@ -121,12 +124,11 @@ public enum RowPreview {
 
         /// Match the SDK's summary against its cached timeline before walking
         /// back. An ordinary deletion or a missing redaction keeps its preview.
-        /// A fallback notice (agent-turns/1.7) is hidden from the transcript
-        /// too, so the roster steps back past it the same way.
+        /// Hidden fallback notices and learning events use the same walkback.
         public func replacingClearedWorkingLine(in cached: [Candidate]) -> Self {
-            guard content == .redacted || mayBeFallbackNotice, let index = cached.lastIndex(where: {
+            guard let index = cached.lastIndex(where: {
                 $0.preview.content == content && $0.preview.timestamp == timestamp
-                    && $0.preview.senderID == senderID
+                    && $0.preview.senderID == senderID && $0.preview.isOwn == isOwn
             }), cached[index].hiddenFromTranscript else { return self }
 
             for candidate in cached[..<index].reversed() where !candidate.hiddenFromTranscript {

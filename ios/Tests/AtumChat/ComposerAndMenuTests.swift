@@ -218,13 +218,11 @@ final class ComposerRulesTests: XCTestCase {
         XCTAssertEqual(ComposerRules.typingCopy(.many, locale: vi), .many)
     }
 
-    func testTheLineFollowsTheTypingNamesRule() {
-        let four = ["Lan", "Minh", "Hoa", "Huy"]
-        XCTAssertEqual(ComposerRules.typingCopy(TypingNames.presentation(kind: .group, names: four).line,
-                                                locale: Locale(identifier: "vi")), .many)
-        XCTAssertNil(ComposerRules.typingCopy(TypingNames.presentation(kind: .assistant, names: ["Atum"]).line,
-                                              locale: Locale(identifier: "vi")),
-                     "agents show dots as the last row, never the line")
+    func testTheComposerLineIsQuietForAllRoomKinds() {
+        for kind in RoomKind.allCases {
+            let line = TypingNames.presentation(kind: kind, names: ["Lan", "Minh", "Hoa", "Huy"]).line
+            XCTAssertNil(ComposerRules.typingCopy(line, locale: Locale(identifier: "vi")))
+        }
     }
 }
 

@@ -19,7 +19,7 @@ final class TypingTests: XCTestCase {
         XCTAssertEqual(TypingNames.others([F.friend, "", F.other, F.friend], ownUserID: F.me), [F.friend, F.other])
     }
 
-    func testATyperWithoutAUsableNameIsLeftOffThePeopleLine() {
+    func testATyperWithoutAUsableNameIsLeftOutOfDisplayNames() {
         for kind in [RoomKind.person, .group] {
             let shown = TypingNames.displayNames([F.friend, "@nameless:example.test", F.other], ownUserID: F.me,
                                                  kind: kind, roomTitle: "Nhóm", name: { self.names[$0] })
@@ -34,16 +34,8 @@ final class TypingTests: XCTestCase {
             let names = TypingNames.displayNames([F.agent], ownUserID: F.me, kind: kind, roomTitle: "Moon",
                                                  name: { _ in nil })
             XCTAssertEqual(names, ["Moon"], "\(kind): before the profile lookup lands")
-            // Desktop: my assistant's chat shows the working row, an app's
-            // chat the line above the composer, both under the room's title.
             let presentation = TypingNames.presentation(kind: kind, names: names)
-            if kind == .assistant {
-                let rows = Projection.rows([F.text("a", from: F.agent)], context: F.assistantRoom(),
-                                           typingNames: presentation.rowNames)
-                XCTAssertEqual(rows.last?.item.kind, .typing(names: ["Moon"]), "\(kind)")
-            } else {
-                XCTAssertEqual(presentation, TypingPresentation(rowNames: [], line: .names(["Moon"])), "\(kind)")
-            }
+            XCTAssertEqual(presentation, TypingPresentation(rowNames: ["Moon"], line: .nobody), "\(kind)")
             XCTAssertEqual(TypingNames.displayNames([F.agent, "@helper:example.test"], ownUserID: F.me, kind: kind,
                                                     roomTitle: "Moon", name: { _ in nil }), ["Moon"],
                            "\(kind): the title once")
@@ -56,35 +48,48 @@ final class TypingTests: XCTestCase {
         }
     }
 
-    func testPeopleLineNamesUpToThreeThenSaysMany() {
+    func testAccessibilityLineNamesUpToThreeThenSaysMany() {
         XCTAssertEqual(TypingNames.line([]), .nobody)
         XCTAssertEqual(TypingNames.line(["A"]), .names(["A"]))
         XCTAssertEqual(TypingNames.line(["A", "B", "C"]), .names(["A", "B", "C"]))
         XCTAssertEqual(TypingNames.line(["A", "B", "C", "D"]), .many)
     }
 
-    /// Desktop `src/matrix/app.tsx`: `{!room.assistant && <MatrixTypingLine/>}`
-    /// and `MatrixAgentWorking` only in the assistant's chat.
-    func testOnlyMyAssistantGetsTheRowEveryOtherChatGetsTheLine() {
-        let presentation = TypingNames.presentation(kind: .assistant, names: ["Atum"])
-        XCTAssertEqual(presentation, TypingPresentation(rowNames: ["Atum"], line: .nobody))
-        XCTAssertEqual(TypingNames.presentation(kind: .appBot, names: ["Moon"]),
-                       TypingPresentation(rowNames: [], line: .names(["Moon"])), "an app bot's chat")
-        for kind in [RoomKind.person, .group] {
+    func testEveryRoomKindRoutesNamesToTheFooter() {
+        for kind in RoomKind.allCases {
             let presentation = TypingNames.presentation(kind: kind, names: ["Minh Anh"])
-            XCTAssertEqual(presentation, TypingPresentation(rowNames: [], line: .names(["Minh Anh"])), "\(kind)")
+            XCTAssertEqual(presentation, TypingPresentation(rowNames: ["Minh Anh"], line: .nobody), "\(kind)")
         }
-        XCTAssertEqual(TypingNames.presentation(kind: .group, names: ["A", "B", "C", "D"]).line, .many)
     }
 
-    func testPeopleRoomsNeverGetATypingRowInTheTranscript() {
-        let items = [F.text("a", from: F.friend)]
-        let presentation = TypingNames.presentation(kind: .person, names: ["Minh Anh"])
-        let rows = Projection.rows(items, context: F.personRoom(), typingNames: presentation.rowNames)
-        XCTAssertFalse(rows.contains { if case .typing = $0.item.kind { true } else { false } })
-        let agentRows = Projection.rows(items, context: F.assistantRoom(),
-                                        typingNames: TypingNames.presentation(kind: .assistant, names: ["Atum"]).rowNames)
-        XCTAssertEqual(agentRows.last?.item.kind, .typing(names: ["Atum"]))
+    func testCompactVisibleNamesUsesOneSlotForOverflow() {
+        for count in 0...3 {
+            let names = Array(["A", "B", "C"].prefix(count))
+            XCTAssertEqual(TypingNames.compactVisibleNames(names), names.joined(separator: ", "))
+        }
+        XCTAssertEqual(TypingNames.compactVisibleNames(["A", "B", "C", "D"]), "A, B +2")
+        XCTAssertEqual(TypingNames.compactVisibleNames(["A", "B", "C"], maxVisible: 2), "A +2")
+    }
+
+    func testIncomingMessageClearsOnlyItsSenderAndAFreshTypingListCanRestoreThem() {
+        var activity = RoomTypingActivity()
+        activity.replace([F.friend, F.other], ownUserID: F.me, isJoined: true)
+        activity.messageReceived(from: F.friend)
+        XCTAssertEqual(activity.visibleUserIDs(ignoredUserIDs: [], isJoined: true), [F.other])
+        activity.messageReceived(from: F.other)
+        XCTAssertTrue(activity.visibleUserIDs(ignoredUserIDs: [], isJoined: true).isEmpty)
+        activity.replace([F.friend], ownUserID: F.me, isJoined: true)
+        XCTAssertEqual(activity.visibleUserIDs(ignoredUserIDs: [], isJoined: true), [F.friend])
+    }
+
+    func testRoomTypingGatesSelfIgnoredAndUnjoined() {
+        var activity = RoomTypingActivity()
+        activity.replace([F.me, F.friend, F.other], ownUserID: F.me, isJoined: true)
+        XCTAssertEqual(activity.visibleUserIDs(ignoredUserIDs: [F.friend], isJoined: true), [F.other])
+        XCTAssertTrue(activity.visibleUserIDs(ignoredUserIDs: nil, isJoined: true).isEmpty)
+        XCTAssertTrue(activity.visibleUserIDs(ignoredUserIDs: [], isJoined: false).isEmpty)
+        activity.replace([F.friend], ownUserID: F.me, isJoined: false)
+        XCTAssertTrue(activity.visibleUserIDs(ignoredUserIDs: [], isJoined: true).isEmpty)
     }
 
     // MARK: TypingNoticePolicy
@@ -137,5 +142,47 @@ final class TypingTests: XCTestCase {
         XCTAssertEqual(policy.tick(now: 8), .stopped)
         XCTAssertNil(policy.pauseDeadline)
         XCTAssertEqual(policy.tick(now: 20), .none)
+    }
+}
+
+/// Desktop's `@keyframes atum-typing-dot`: 1.2 s, 160 ms stagger, resting
+/// at 0.34 and peaking at 30 % of the cycle.
+final class TypingDotsMotionTests: XCTestCase {
+    private func assertFrame(_ frame: TypingDotsMotion.Frame, _ expected: TypingDotsMotion.Frame,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(frame.opacity, expected.opacity, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(frame.offsetY, expected.offsetY, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(frame.scale, expected.scale, accuracy: 0.0001, file: file, line: line)
+    }
+
+    func testFirstDotRestsAtTheCycleEdgesAndPeaksAtThirtyPercent() {
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 0), .resting)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 0.36), .peak)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 0.72), .resting)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 1.0), .resting)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 1.2 + 0.36), .peak)
+    }
+
+    func testLaterDotsTrailBy160Milliseconds() {
+        assertFrame(TypingDotsMotion.frame(index: 1, at: 0.36 + 0.16), .peak)
+        assertFrame(TypingDotsMotion.frame(index: 2, at: 0.36 + 0.32), .peak)
+        // Before its delay the third dot is still at rest, as CSS draws it.
+        assertFrame(TypingDotsMotion.frame(index: 2, at: 0.1), .resting)
+    }
+
+    func testRiseIsEasedAndBounded() {
+        let quarter = TypingDotsMotion.frame(index: 0, at: 0.09)
+        XCTAssertGreaterThan(quarter.opacity, TypingDotsMotion.Frame.resting.opacity)
+        XCTAssertLessThan(quarter.opacity, 0.34 + (0.95 - 0.34) / 2, "ease-in starts slowly")
+        for step in 0..<240 {
+            let frame = TypingDotsMotion.frame(index: step % 3, at: Double(step) * 0.01)
+            XCTAssertTrue((0.34...0.95).contains(frame.opacity))
+            XCTAssertTrue((-2...0).contains(frame.offsetY))
+            XCTAssertTrue((0.92...1).contains(frame.scale))
+        }
+    }
+
+    func testReducedMotionHoldsStillAtDesktopOpacity() {
+        assertFrame(.reducedMotion, TypingDotsMotion.Frame(opacity: 0.68, offsetY: 0, scale: 1))
     }
 }

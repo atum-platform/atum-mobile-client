@@ -874,12 +874,31 @@ struct ScriptedHomeHost: View {
         ))
     }
 
-    /// HC-3 captures: `-AtumDebugWorking` shows the first assistant at work,
-    /// as a typing agent does live (`HomeAssistantActivity`).
+    /// HC-3 and v1.0.1 roster typing captures: `-AtumDebugWorking` shows the
+    /// first assistant at work, the first person typing and two people typing
+    /// in the first group, as live typing does (`HomeAssistantActivity`).
     static func workingRows(_ rows: [HomeRow]) -> [HomeRow] {
-        guard ProcessInfo.processInfo.arguments.contains("-AtumDebugWorking"),
-              let first = rows.first(where: \.kind.isAssistant) else { return rows }
-        return HomeRow.applyingLive(rows, workingRoomIDs: [first.roomID], memberCounts: [:])
+        guard ProcessInfo.processInfo.arguments.contains("-AtumDebugWorking") else { return rows }
+        func participant(_ userID: String, agent: Bool = false) -> TypingParticipant {
+            TypingParticipant(id: userID, name: ScriptedCast.names[userID], isAgent: agent)
+        }
+        var typing = [String: RosterTypingState]()
+        if let assistant = rows.first(where: \.kind.isAssistant) {
+            typing[assistant.roomID] = RosterTypingState(kind: .assistant, participants: [
+                TypingParticipant(id: ScriptedCast.atum, name: assistant.name, isAgent: true)
+            ])
+        }
+        if let person = rows.first(where: { $0.kind == .person && !$0.isFounder }) {
+            typing[person.roomID] = RosterTypingState(kind: .person, participants: [
+                participant(person.partnerUserID ?? ScriptedCast.hoa)
+            ])
+        }
+        if let group = rows.first(where: { $0.kind == .group }) {
+            typing[group.roomID] = RosterTypingState(kind: .group, participants: [
+                participant(ScriptedCast.minh), participant(ScriptedCast.hoa)
+            ])
+        }
+        return HomeRow.applyingLive(rows, typingByRoom: typing, memberCounts: [:])
     }
 
     static func homeRows(_ roster: ScriptedRoster, productRows: [LiveProductRoom]) -> [HomeRow] {
@@ -888,7 +907,7 @@ struct ScriptedHomeHost: View {
         let partners = roster.rooms.reduce(into: [String: String]()) {
             if $1.isDirect, $1.members.count == 1 { $0[$1.roomID] = $1.members[0] }
         }
-        return HomeRow.applyingLive(rows, workingRoomIDs: [], memberCounts: [:], partners: partners,
+        return HomeRow.applyingLive(rows, memberCounts: [:], partners: partners,
                                     handle: { ScriptedHandles.byUser[$0] })
     }
 
