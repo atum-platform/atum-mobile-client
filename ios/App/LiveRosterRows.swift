@@ -1068,7 +1068,7 @@ enum LiveRosterRows {
                     isMuted: backingRoom?.isMuted ?? false,
                     canOpen: true,
                     awaitsStart: awaitsStart,
-                    usesLiveRosterPreview: true, isRetainedRosterPreview: backingRoom?.isRetainedPreview == true
+                    usesLiveRosterPreview: backingRoom != nil, isRetainedRosterPreview: backingRoom?.isRetainedPreview == true
                 ))
             }
         }

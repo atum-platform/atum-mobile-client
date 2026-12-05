@@ -12,6 +12,21 @@ December 6, 2026. `REQ-2026-12-05-02` is implemented locally for iOS v1.0.1 from
 
 ## Verification
 
-- `swift test --package-path ios` passed 1,111 tests with zero failures, including 20 new cases.
+- `swift test --package-path ios` passed 2,661 tests with zero failures. The AtumChat target accounted for 1,111 tests.
 - Default and Swift 6 `xcrun swiftc -parse` passed on all changed Swift files. Design lint reported zero new findings. `git diff --check` passed.
 - Local verification used the pinned SDK binding signatures and SwiftPM. App-target build and joined-room checks with the SDK, including a legacy redaction after limited sync and an encrypted history backfill, belong to iOS verification.
+
+## Neon round 1 follow-up
+
+- Room mutations are acknowledged only in a publication that includes the joined row and its resolved preview. Timeline registration initializes an empty window when the SDK omits an initial reset. A pagination status that reaches room start before the first diff survives that diff.
+- An unresolved legacy redaction evicts the room's retained preview and lets normal resolution and backfill run. The adapter records an event ID only when the redaction identifies it.
+- The adapter reads room-start and redaction metadata across the window, then decodes preview candidates newest first. It skips older payloads once each candidate category is satisfied, while keeping the existing SDK order, ignore rules, backing edit IDs, and local echo precedence.
+- Transient pagination failures become eligible again when sync enters `.running`. Successful pages still count toward the three-page budget for the same timeline. Backfill waits for queue admission and publication through asynchronous continuations.
+- App Bot shortcut rows without a loaded Matrix room preserve the disk preview during partial hydration. A suppressed delivery-notice tail preserves the cache-restoration flag when no preview entry is available.
+
+### Follow-up verification
+
+- `swift test --package-path ios` exited 0 with 2,665 passing tests and zero failures across five targets. AtumChat ran 1,115 tests, including four added regression cases for eviction, delivery notices, newest-first selection, and pagination recovery.
+- Default and Swift 6 `xcrun swiftc -parse` both exited 0 on the four modified Swift files.
+- `python3 scripts/design_lint.py` exited 0 with zero new findings. `git diff --check` exited 0 with no errors.
+- The local handoff uses `bash scripts/pre-push-public d7435dff7acb5e4d214b01129e2bccc78c14ba15 HEAD` on the committed candidate. The app target and device scenarios remain for iOS verification.

@@ -79,6 +79,7 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
 
     mutating func applyRosterPreview(_ result: RosterPreview.Resolution) {
         setRosterPreview(result.preview, retained: result.isRetained)
+        latestWasDeliveryNotice = result.latestWasDeliveryNotice
     }
 
     mutating func setRosterPreview(_ preview: RowPreview.LatestEvent, retained: Bool = false) {
@@ -2307,6 +2308,7 @@ final class LiveMatrixSession {
             try runtime.requireCurrent()
             switch state {
             case .running:
+                roomListener?.syncResumed()
                 if error == .offline || error == .startupFailed {
                     error = nil
                     // Network is back: `SessionLifecycle` wakes the send
@@ -2417,12 +2419,13 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     private var active = true
     private var readTasks = [UUID: Task<Void, Never>]()
     private var awaitingMutation = Set<String>()
-    private var acknowledged = Set<String>()
+    private var readyToAcknowledge = Set<String>()
     private var delivery: Task<Void, Never>?
     private var lastRows = [LiveMatrixRoomRow]()
     private var lastInvites = [LiveMatrixInvite]()
     private var previews = RosterPreview()
     private var backfill = RosterPreviewBackfill()
+    private var backfillRecoveryGeneration: UInt64 = 0
     private var backfillTimer: DispatchWorkItem?
     private var backfillTasks: [RosterPreviewBackfill.Attempt: Task<Void, Never>] = [:]
     private var previewWatches: [String: PreviewWatch] = [:]
@@ -2493,6 +2496,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                     self.removePreview(for: id)
                 }
                 self.awaitingMutation.formIntersection(live)
+                self.readyToAcknowledge.formIntersection(live)
                 self.readAndPublish(touched)
                 self.scheduleBackfill()
             } catch {
@@ -2510,7 +2514,10 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     func refreshRoom(_ roomID: String, acknowledgesMutation: Bool = false) {
         queue.async { [weak self] in
             guard let self, self.active, self.rooms[roomID] != nil else { return }
-            if acknowledgesMutation { self.awaitingMutation.insert(roomID) }
+            if acknowledgesMutation {
+                self.awaitingMutation.insert(roomID)
+                self.readyToAcknowledge.remove(roomID)
+            }
             self.readAndPublish([roomID])
         }
     }
@@ -2555,8 +2562,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 self.readTasks[batch] = nil
                 for (id, token, value) in reads where self.fence.finish(id, token: token, value: value) {
                     if case .joined? = value {
+                        if self.awaitingMutation.contains(id) { self.readyToAcknowledge.insert(id) }
                         self.resolvePreview(for: id)
-                        if self.awaitingMutation.remove(id) != nil { self.acknowledged.insert(id) }
                     } else if case .excluded? = value {
                         self.removePreview(for: id)
                     }
@@ -2573,8 +2580,17 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         queue.async { [weak self] in
             guard let self, self.active else { return }
             self.previews.updateIgnored(ids)
-            for id in self.previewWatches.keys { self.resolvePreview(for: id) }
+            for id in Array(self.previewWatches.keys) { self.resolvePreview(for: id) }
             self.publish()
+            self.scheduleBackfill()
+        }
+    }
+
+    func syncResumed() {
+        queue.async { [weak self] in
+            guard let self, self.active else { return }
+            self.backfillRecoveryGeneration &+= 1
+            self.backfill.retryFailed(now: Self.monotonicMilliseconds)
             self.scheduleBackfill()
         }
     }
@@ -2631,7 +2647,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 listener: RosterRedactionListener(room: room) { [weak self] target in
                     self?.queue.async { [weak self] in
                         guard let self, self.active, self.previewWatches[id]?.id == watchID else { return }
-                        self.previews.recordRedactions([target], in: id)
+                        if let target { self.previews.recordRedactions([target], in: id) }
+                        else { self.previews.evictRetained(for: id) }
                         self.resolvePreview(for: id)
                         self.publish()
                         self.scheduleBackfill()
@@ -2673,7 +2690,9 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 watch.setup = nil
                 watch.timeline = timeline
                 watch.handles = installedHandles
-                if timeline == nil { watch.window = .init() }
+                if watch.window == nil {
+                    watch.window = .init(reachesStart: observer.snapshot()?.hitStart == true)
+                }
                 self.timelineChanged(roomID, id: id, isOpen: isOpen)
             }
         }
@@ -2720,6 +2739,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     private func removePreview(for id: String) {
         previews.removeRoom(id)
+        readyToAcknowledge.remove(id)
         previewWatches[id] = nil
         resolutions[id] = nil
         backfill.reset(roomID: id)
@@ -2754,30 +2774,61 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             let generation = watch.generation
             backfillTasks[attempt] = Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
+                var failedAtRecoveryGeneration: UInt64?
                 defer {
+                    let failure = failedAtRecoveryGeneration
                     self.queue.async {
                         self.backfillTasks[attempt] = nil
-                        self.backfill.finish(attempt)
+                        if let failure {
+                            self.backfill.fail(attempt)
+                            // The transport may have recovered while the failed call was unwinding.
+                            if failure != self.backfillRecoveryGeneration {
+                                self.backfill.retryFailed(now: Self.monotonicMilliseconds)
+                            }
+                        } else {
+                            self.backfill.finish(attempt)
+                        }
                         self.scheduleBackfill()
                     }
                 }
-                while !Task.isCancelled, self.queue.sync(execute: {
-                    room.membership() == .joined && observer.snapshot()?.generation == generation
-                        && self.backfill.beginPage(attempt)
-                }) {
-                    guard let hitStart = try? await timeline.paginateBackwards(
-                        numEvents: RosterPreviewBackfill.pageSize), !Task.isCancelled else { return }
+                while !Task.isCancelled {
+                    let recoveryGeneration = await withCheckedContinuation { (continuation: CheckedContinuation<UInt64?, Never>) in
+                        self.queue.async {
+                            guard room.membership() == .joined, observer.snapshot()?.generation == generation,
+                                  self.backfill.beginPage(attempt) else {
+                                continuation.resume(returning: nil)
+                                return
+                            }
+                            continuation.resume(returning: self.backfillRecoveryGeneration)
+                        }
+                    }
+                    guard let recoveryGeneration, !Task.isCancelled else { return }
+                    let hitStart: Bool
+                    do {
+                        hitStart = try await timeline.paginateBackwards(numEvents: RosterPreviewBackfill.pageSize)
+                    } catch {
+                        if !Task.isCancelled { failedAtRecoveryGeneration = recoveryGeneration }
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
                     // A fresh initial reset reads the SDK snapshot even when its
                     // ongoing diff stream has yet to deliver the page's items.
                     let items = await RosterTimelineSnapshot.read(timeline)
-                    self.queue.sync {
-                        guard self.backfill.isCurrent(attempt), room.membership() == .joined,
-                              let watch = self.previewWatches[id], watch.observer === observer,
-                              observer.snapshot()?.generation == generation else { return }
-                        if hitStart { observer.markStart(generation: generation) }
-                        watch.window = Self.rosterPreview(from: items, hitStart: hitStart)
-                        self.resolvePreview(for: id)
-                        self.publish()
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        self.queue.async {
+                            defer { continuation.resume() }
+                            guard self.backfill.isCurrent(attempt), room.membership() == .joined,
+                                  let watch = self.previewWatches[id], watch.observer === observer,
+                                  let snapshot = observer.snapshot(), snapshot.generation == generation else { return }
+                            if hitStart { observer.markStart(generation: generation) }
+                            if let items {
+                                watch.window = Self.rosterPreview(from: items, hitStart: hitStart || snapshot.hitStart)
+                            } else if hitStart {
+                                watch.window?.reachesStart = true
+                            }
+                            self.resolvePreview(for: id)
+                            self.publish()
+                        }
                     }
                     if hitStart { return }
                 }
@@ -2792,29 +2843,34 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
         var rows = [LiveMatrixRoomRow]()
         var invites = [LiveMatrixInvite]()
+        var acknowledgments = Set<String>()
         for id in roomIDs {
             switch fence.values[id] {
             case var .joined(row):
                 guard let result = resolutions[id] else { continue }
                 row.applyRosterPreview(result)
                 rows.append(row)
+                // A successful read can precede the room's first timeline snapshot.
+                if readyToAcknowledge.remove(id) != nil {
+                    awaitingMutation.remove(id)
+                    acknowledgments.insert(id)
+                }
             case let .invited(invite): invites.append(invite)
             case .excluded, nil: break
             }
         }
-        guard publication == 0 || rows != lastRows || invites != lastInvites || !acknowledged.isEmpty
+        guard publication == 0 || rows != lastRows || invites != lastInvites || !acknowledgments.isEmpty
         else { return }
         lastRows = rows
         lastInvites = invites
         publication &+= 1
         let publication = publication
-        let acknowledgments = acknowledged
-        acknowledged.removeAll()
+        let acknowledgedRoomIDs = acknowledgments
         let previous = delivery
         delivery = Task { @MainActor [weak session, sessionEpoch, rows, invites] in
             await previous?.value
             guard !Task.isCancelled else { return }
-            session?.publishRooms(rows, invites: invites, acknowledgedRoomIDs: acknowledgments,
+            session?.publishRooms(rows, invites: invites, acknowledgedRoomIDs: acknowledgedRoomIDs,
                                   publication: publication, sessionEpoch: sessionEpoch)
         }
     }
@@ -2869,8 +2925,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                     else { return nil }
                     async let timeline = try? room.timelineWithConfiguration(configuration: rosterTimelineConfiguration)
                     var row = await Self.row(from: room, info: info)
-                    let window = if let timeline = await timeline {
-                        await rosterPreview(from: RosterTimelineSnapshot.read(timeline))
+                    let window = if let timeline = await timeline, let items = await RosterTimelineSnapshot.read(timeline) {
+                        rosterPreview(from: items)
                     } else {
                         RosterPreview.Window()
                     }
@@ -3027,46 +3083,59 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     nonisolated fileprivate static func rosterPreview(from items: [TimelineItem],
                                                       hitStart: Bool = false) -> RosterPreview.Window {
-        var window = RosterPreview.Window(reachesStart: hitStart)
+        var reachesStart = hitStart
+        var redactedIDs = Set<String>()
+        var events = [EventTimelineItem]()
+        // Redaction targets and room start can occur anywhere in the window.
+        // Only redactions need raw JSON during this metadata pass.
         for item in items {
             guard let event = item.asEvent() else { continue }
             if case .state(stateKey: "", content: .roomCreate) = event.content {
-                window.reachesStart = true
+                reachesStart = true
             }
-            let eventID: String? = if case let .eventId(id) = event.eventOrTransactionId {
-                id
-            } else if case let .sent(id)? = event.localSendState {
-                id
-            } else {
-                nil
-            }
-            let content = previewContent(from: event.content)
             if event.eventTypeRaw == "m.room.redaction",
                let target = RosterPreview.redactionTarget(json: event.lazyProvider.debugInfo().originalJson) {
-                window.redactedIDs.insert(target)
+                redactedIDs.insert(target)
             }
-            guard content != .none else { continue }
+            guard case let .msgLike(message) = event.content else { continue }
+            if case .redacted = message.kind {
+                // The item's own ID invalidates a retained version even if it included an edit.
+                redactedIDs.formUnion(RosterPreview.backingEventIDs(
+                    originalID: rosterEventID(event), latestEditJSON: nil))
+            } else {
+                events.append(event)
+            }
+        }
+        return RosterPreview.Window(events: events, redactedIDs: redactedIDs, reachesStart: reachesStart,
+                                    isLocalEcho: { !$0.isRemote }) { event in
+            let content = previewContent(from: event.content)
+            guard content != .none else { return nil }
 
             let edited = ItemMapper.content(event.content).isEdited
-            let debug = edited || content == .redacted ? event.lazyProvider.debugInfo() : nil
+            let debug = edited ? event.lazyProvider.debugInfo() : nil
             let originalJSON = if let debug { debug.originalJson } else { event.lazyProvider.latestJson() }
             let sendState: RowPreview.SendState = switch event.localSendState {
             case .notSentYet: .sending
             case .sendingFailed: .cannotBeSent
             case .sent, nil: .sent
             }
-            window.candidates.append(.init(
+            return .init(
                 preview: .init(text: text(from: event.content), content: content,
                     senderID: event.sender, senderName: senderName(from: event.senderProfile, userID: event.sender),
                     isOwn: event.isOwn, isNotice: isNotice(event.content),
                     sendState: sendState, timestamp: UInt64(event.timestamp)),
                 originalJSON: originalJSON,
-                backingEventIDs: RosterPreview.backingEventIDs(originalID: eventID,
+                backingEventIDs: RosterPreview.backingEventIDs(originalID: rosterEventID(event),
                                                                latestEditJSON: debug?.latestEditJson),
                 isLocalEcho: !event.isRemote
-            ))
+            )
         }
-        return window
+    }
+
+    nonisolated private static func rosterEventID(_ event: EventTimelineItem) -> String? {
+        if case let .eventId(id) = event.eventOrTransactionId { return id }
+        if case let .sent(id)? = event.localSendState { return id }
+        return nil
     }
 
     /// The sender's own name, or nil: never their Matrix ID or its opaque localpart.
@@ -3115,31 +3184,31 @@ private final class RosterTimelineObserver: TimelineListener, PaginationStatusLi
     }
 
     private let lock = NSLock()
-    private var value: Snapshot?
+    private var value = Snapshot()
+    private var receivedInitial = false
     private var closed = false
     private let changed: @Sendable () -> Void
 
     init(changed: @escaping @Sendable () -> Void) { self.changed = changed }
 
-    func snapshot() -> Snapshot? { lock.withLock { value } }
+    func snapshot() -> Snapshot? { lock.withLock { closed ? nil : value } }
 
     func close() {
         lock.withLock {
             closed = true
-            value = nil
+            value = Snapshot()
         }
     }
 
     func markStart(generation: UInt64) {
-        lock.withLock { if value?.generation == generation { value?.hitStart = true } }
+        lock.withLock { if !closed, value.generation == generation { value.hitStart = true } }
     }
 
     func onUpdate(diff: [TimelineDiff]) {
         let applied = lock.withLock {
             guard !closed else { return false }
-            let receivedInitial = value != nil
-            var snapshot = value ?? Snapshot()
-            value = nil
+            var snapshot = value
+            value = Snapshot()
             for update in diff {
                 switch update {
                 case let .append(values): snapshot.items.append(contentsOf: values)
@@ -3152,13 +3221,16 @@ private final class RosterTimelineObserver: TimelineListener, PaginationStatusLi
                 case let .remove(index): snapshot.items.remove(at: Int(index))
                 case let .truncate(length): snapshot.items.removeLast(snapshot.items.count - Int(length))
                 case .clear, .reset:
-                    if receivedInitial { snapshot.generation &+= 1 }
-                    snapshot.hitStart = false
+                    if receivedInitial {
+                        snapshot.generation &+= 1
+                        snapshot.hitStart = false
+                    }
                     if case let .reset(items) = update { snapshot.items = items }
                     else { snapshot.items.removeAll() }
                 }
             }
             value = snapshot
+            receivedInitial = true
             return true
         }
         if applied { changed() }
@@ -3166,21 +3238,26 @@ private final class RosterTimelineObserver: TimelineListener, PaginationStatusLi
 
     func onUpdate(status: PaginationStatus) {
         guard case let .idle(hitStart) = status, hitStart else { return }
-        lock.withLock { value?.hitStart = true }
-        changed()
+        let reachedStart = lock.withLock {
+            guard !closed, !value.hitStart else { return false }
+            value.hitStart = true
+            return true
+        }
+        if reachedStart { changed() }
     }
 }
 
 private final class RosterRedactionListener: RoomMessageLikeEventsListener {
     private let room: Room
-    private let onTarget: @Sendable (String) -> Void
+    private let onTarget: @Sendable (String?) -> Void
 
-    init(room: Room, onTarget: @escaping @Sendable (String) -> Void) {
+    init(room: Room, onTarget: @escaping @Sendable (String?) -> Void) {
         self.room = room
         self.onTarget = onTarget
     }
 
     func onEvent(event: RoomMessageLikeEvent) {
+        guard room.membership() == .joined else { return }
         if let target = RosterPreview.redactionTarget(json: event.contentJson, contentOnly: true) {
             onTarget(target)
             return
@@ -3188,10 +3265,14 @@ private final class RosterRedactionListener: RoomMessageLikeEventsListener {
         // In older room versions the target is outside content. The SDK's
         // typed event loader preserves it even if the timeline lost its target.
         Task { [weak self] in
-            guard let self, room.membership() == .joined,
-                  let redaction = try? await room.loadOrFetchEvent(eventId: event.eventId),
-                  case let .messageLike(.roomRedaction(target?, _))? = try? redaction.content() else { return }
-            onTarget(target)
+            guard let self else { return }
+            let redaction = try? await room.loadOrFetchEvent(eventId: event.eventId)
+            guard room.membership() == .joined else { return }
+            if let redaction, case let .messageLike(.roomRedaction(target, _))? = try? redaction.content() {
+                onTarget(target)
+            } else {
+                onTarget(nil)
+            }
         }
     }
 }
@@ -3203,13 +3284,13 @@ private final class RosterTimelineSnapshot: TimelineListener {
         self.continuation = continuation
     }
 
-    static func read(_ timeline: Timeline) async -> [TimelineItem] {
+    static func read(_ timeline: Timeline) async -> [TimelineItem]? {
         let (stream, continuation) = AsyncStream<[TimelineItem]>.makeStream()
         let handle = await timeline.addListener(listener: RosterTimelineSnapshot(continuation: continuation))
         defer { handle.cancel() }
-        // The pinned SDK delivers its initial reset before returning the handle.
+        // Use the initial reset when the SDK delivers one during registration.
         continuation.finish()
-        return await stream.first(where: { _ in true }) ?? []
+        return await stream.first(where: { _ in true })
     }
 
     func onUpdate(diff: [TimelineDiff]) {

@@ -17,22 +17,60 @@ public struct RosterPreview {
 
     /// One contiguous loaded timeline, in SDK order, with its oldest event first.
     public struct Window: Sendable {
-        public var candidates: [RowPreview.LatestEvent.Candidate]
-        public var redactedIDs: Set<String>
+        public let redactedIDs: Set<String>
         public var reachesStart: Bool
+        fileprivate let select: @Sendable (Set<String>, Set<String>) -> Selection
 
         public init(candidates: [RowPreview.LatestEvent.Candidate] = [],
                     redactedIDs: Set<String> = [], reachesStart: Bool = false) {
-            self.candidates = candidates
+            let observed = candidates.reduce(into: redactedIDs) { ids, candidate in
+                if candidate.preview.content == .redacted { ids.formUnion(candidate.entry.backingEventIDs) }
+            }
+            self.init(events: candidates, redactedIDs: observed, reachesStart: reachesStart,
+                      isLocalEcho: { $0.isLocalEcho }, candidate: { $0 })
+        }
+
+        /// Defer decoding candidate payloads until selection needs them. The
+        /// caller supplies redaction metadata from the entire loaded window.
+        public init<Event: Sendable>(events: [Event], redactedIDs: Set<String>, reachesStart: Bool,
+                                     isLocalEcho: @escaping @Sendable (Event) -> Bool,
+                                     candidate: @escaping @Sendable (Event) -> RowPreview.LatestEvent.Candidate?) {
             self.redactedIDs = redactedIDs
             self.reachesStart = reachesStart
+            select = { ignored, redactions in
+                var selection = Selection()
+                for event in events.reversed() {
+                    let local = isLocalEcho(event)
+                    if local ? selection.localEcho != nil : selection.remote != nil { continue }
+                    guard let item = candidate(event), !item.hiddenFromTranscript,
+                          !(item.preview.senderID.map(ignored.contains) ?? false),
+                          item.entry.backingEventIDs.isDisjoint(with: redactions) else { continue }
+                    if item.preview.isDisplayable {
+                        if local { selection.localEcho = item.entry }
+                        else { selection.remote = item.entry }
+                        if selection.localEcho != nil, selection.remote != nil { break }
+                    } else if case let .text(body) = item.preview.content,
+                              RowPreview.suppressesPreview(body: body, isOwn: item.preview.isOwn,
+                                                           isNotice: item.preview.isNotice) {
+                        selection.hasDeliveryNotice = true
+                    }
+                }
+                return selection
+            }
         }
+    }
+
+    fileprivate struct Selection {
+        var remote: Entry?
+        var localEcho: Entry?
+        var hasDeliveryNotice = false
     }
 
     public struct Resolution: Equatable {
         public let entry: Entry?
         public let isRetained: Bool
         public let needsBackfill: Bool
+        public var latestWasDeliveryNotice = false
         public var preview: RowPreview.LatestEvent { entry?.preview ?? .init() }
     }
 
@@ -58,6 +96,8 @@ public struct RosterPreview {
     /// A preview already painted from the SDK cache during this session's startup.
     public func retainedEntry(for roomID: String) -> Entry? { retained[roomID] }
 
+    public mutating func evictRetained(for roomID: String) { retained[roomID] = nil }
+
     public mutating func restoreStartupEntry(_ entry: Entry, for roomID: String) {
         guard retained[roomID] == nil, !entry.backingEventIDs.isEmpty, !isIgnored(entry),
               entry.backingEventIDs.isDisjoint(with: redactions[roomID] ?? []) else { return }
@@ -77,29 +117,19 @@ public struct RosterPreview {
             removeRoom(roomID)
             return .init(entry: nil, isRetained: false, needsBackfill: false)
         }
-        func redactedIDs(in window: Window) -> Set<String> {
-            window.candidates.reduce(into: window.redactedIDs) { ids, candidate in
-                if candidate.preview.content == .redacted { ids.formUnion(candidate.entry.backingEventIDs) }
-            }
-        }
-        let observed = redactedIDs(in: window).union(openWindow.map(redactedIDs(in:)) ?? [])
+        let observed = window.redactedIDs.union(openWindow?.redactedIDs ?? [])
         recordRedactions(observed, in: roomID)
         let redactedIDs = redactions[roomID] ?? []
-        func latest(in window: Window, local: Bool) -> Entry? {
-            window.candidates.reversed().first { candidate in
-                candidate.isLocalEcho == local && candidate.isDisplayable && !isIgnored(candidate.entry)
-                    && candidate.entry.backingEventIDs.isDisjoint(with: redactedIDs)
-            }?.entry
-        }
-        func latest(local: Bool) -> Entry? {
-            let roster = latest(in: window, local: local)
-            if let openWindow, let opened = latest(in: openWindow, local: local),
+        let roster = window.select(ignored, redactedIDs)
+        let open = openWindow?.select(ignored, redactedIDs)
+        func latest(_ roster: Entry?, _ open: Entry?) -> Entry? {
+            if let opened = open,
                (opened.timestamp ?? 0) >= (roster?.timestamp ?? 0) {
                 return opened
             }
             return roster
         }
-        let live = latest(local: false)
+        let live = latest(roster.remote, open?.remote)
         let reachesStart = window.reachesStart || openWindow?.reachesStart == true
         if let live, !live.backingEventIDs.isEmpty {
             retained[roomID] = live
@@ -107,13 +137,15 @@ public struct RosterPreview {
             retained[roomID] = nil
         }
 
-        if let localEcho = latest(local: true), (localEcho.timestamp ?? 0) >= (live?.timestamp ?? 0) {
+        if let localEcho = latest(roster.localEcho, open?.localEcho), (localEcho.timestamp ?? 0) >= (live?.timestamp ?? 0) {
             return .init(entry: localEcho, isRetained: false, needsBackfill: false)
         }
         if let live { return .init(entry: live, isRetained: false, needsBackfill: false) }
         let remembered = retained[roomID]
         return .init(entry: remembered, isRetained: remembered != nil,
-                     needsBackfill: remembered == nil && !reachesStart)
+                     needsBackfill: remembered == nil && !reachesStart,
+                     latestWasDeliveryNotice: remembered == nil
+                        && (roster.hasDeliveryNotice || open?.hasDeliveryNotice == true))
     }
 
     private func isIgnored(_ entry: Entry) -> Bool {
@@ -165,8 +197,10 @@ public struct RosterPreviewBackfill {
     private var sequence: UInt64 = 0
     private var pending: [String: UInt64] = [:]
     private var attempted: Set<String> = []
+    private var failed: Set<String> = []
+    private var pages: [String: Int] = [:]
     private var current: [String: Attempt] = [:]
-    private var running: [Attempt: Int] = [:]
+    private var running: Set<Attempt> = []
 
     public init() {}
 
@@ -174,6 +208,7 @@ public struct RosterPreviewBackfill {
         guard needsBackfill else {
             pending[roomID] = nil
             current[roomID] = nil
+            if failed.remove(roomID) != nil { attempted.remove(roomID) }
             return
         }
         if pending[roomID] == nil, !attempted.contains(roomID) {
@@ -184,18 +219,21 @@ public struct RosterPreviewBackfill {
     public mutating func reset(roomID: String) {
         update(roomID: roomID, needsBackfill: false, now: 0)
         attempted.remove(roomID)
+        pages[roomID] = nil
     }
 
     public mutating func deactivate() {
         pending.removeAll()
         attempted.removeAll()
+        failed.removeAll()
+        pages.removeAll()
         current.removeAll()
         // In-flight SDK calls still own their slots until they finish.
     }
 
     private var nextRoom: (key: String, value: UInt64)? {
         guard running.count < Self.concurrentRooms else { return nil }
-        let busy = Set(running.keys.map(\.roomID))
+        let busy = Set(running.map(\.roomID))
         return pending.filter { !busy.contains($0.key) }.min {
             ($0.value, $0.key) < ($1.value, $1.key)
         }
@@ -210,20 +248,39 @@ public struct RosterPreviewBackfill {
         pending[roomID] = nil
         attempted.insert(roomID)
         current[roomID] = attempt
-        running[attempt] = 0
+        running.insert(attempt)
         return attempt
     }
 
     public func isCurrent(_ attempt: Attempt) -> Bool { current[attempt.roomID] == attempt }
 
     public mutating func beginPage(_ attempt: Attempt) -> Bool {
-        guard isCurrent(attempt), let pages = running[attempt], pages < Self.pagesPerTimeline else { return false }
-        running[attempt] = pages + 1
+        let count = pages[attempt.roomID, default: 0]
+        guard isCurrent(attempt), count < Self.pagesPerTimeline else { return false }
+        pages[attempt.roomID] = count + 1
         return true
     }
 
     public mutating func finish(_ attempt: Attempt) {
-        running[attempt] = nil
+        running.remove(attempt)
         if isCurrent(attempt) { current[attempt.roomID] = nil }
+    }
+
+    /// A thrown pagination call did not consume a successful page.
+    public mutating func fail(_ attempt: Attempt) {
+        if isCurrent(attempt) {
+            let id = attempt.roomID
+            pages[id] = max(0, pages[id, default: 0] - 1)
+            failed.insert(id)
+        }
+        finish(attempt)
+    }
+
+    public mutating func retryFailed(now: UInt64) {
+        for id in failed {
+            attempted.remove(id)
+            update(roomID: id, needsBackfill: true, now: now)
+        }
+        failed.removeAll()
     }
 }

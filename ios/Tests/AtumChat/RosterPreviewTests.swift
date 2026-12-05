@@ -70,6 +70,51 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertFalse(truncated.needsBackfill)
     }
 
+    func testSuppressedDeliveryTailWithoutAnEntryPreservesTheCacheRestorationFlag() {
+        var policy = RosterPreview()
+        let notice = message("$notice", "Contact support@atumplatform.com", notice: true)
+        let empty = message("$empty", " ")
+        let tail = Array(repeating: [notice, empty], count: 20).flatMap { $0 }
+        let result = policy.resolve(roomID: room, joined: true, window: .init(candidates: tail))
+        XCTAssertNil(result.entry)
+        XCTAssertTrue(result.latestWasDeliveryNotice)
+        XCTAssertTrue(result.needsBackfill)
+
+        let answer = message("$answer")
+        let resolved = policy.resolve(roomID: room, joined: true, window: .init(candidates: [answer] + tail))
+        XCTAssertEqual(resolved.entry, answer.entry)
+        XCTAssertFalse(resolved.latestWasDeliveryNotice)
+        let retained = policy.resolve(roomID: room, joined: true, window: .init(candidates: tail))
+        XCTAssertEqual(retained.entry, answer.entry)
+        XCTAssertFalse(retained.latestWasDeliveryNotice)
+    }
+
+    func testNewestFirstSelectionMatchesTheFullWindowAndSkipsOlderPayloads() {
+        let oldest = message("$oldest", time: 200)
+        let answer = message("$answer", time: 20)
+        let ignored = message("$ignored", time: 30, sender: "@ignored:example.test")
+        let edited = message("$edited", time: 40, editJSON: #"{"event_id":"$edit"}"#)
+        let redacted = Candidate(preview: .init(content: .redacted), originalJSON: nil, backingEventIDs: ["$edit"])
+        let local = Candidate(preview: .init(content: .text("Pending"), sendState: .sending, timestamp: 50),
+                              originalJSON: nil, backingEventIDs: [], isLocalEcho: true)
+        // SDK order chooses the candidate in each category before comparing
+        // timestamps, even if the pending local echo appears earlier.
+        let events = [oldest, redacted, local, answer, ignored, edited]
+        let eager = RosterPreview.Window(candidates: events)
+        let lazy = RosterPreview.Window(events: events, redactedIDs: ["$edit"], reachesStart: false,
+                                        isLocalEcho: { $0.isLocalEcho }) { item in
+            XCTAssertNotEqual(item.entry, oldest.entry, "Older remote payloads should not be decoded")
+            return item
+        }
+        var policy = RosterPreview()
+        policy.updateIgnored(["@ignored:example.test"])
+        var reference = policy
+        let result = policy.resolve(roomID: room, joined: true, window: lazy)
+        XCTAssertEqual(result, reference.resolve(roomID: room, joined: true, window: eager))
+        XCTAssertEqual(result.entry, local.entry)
+        XCTAssertEqual(policy.retainedEntry(for: room), answer.entry)
+    }
+
     func testStartupPreviewSurvivesTheFirstLimitedSyncWithoutOverridingLiveState() {
         let cached = message("$cached")
         let live = message("$live", time: 20)
@@ -150,6 +195,25 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertNil(RosterPreview.redactionTarget(json: #"{"type":"m.room.message","content":{"redacts":"$a"}}"#))
         XCTAssertNil(RosterPreview.redactionTarget(json: #"{"redacts":42}"#, contentOnly: true))
         XCTAssertEqual(RosterPreview.backingEventIDs(originalID: "$original", latestEditJSON: "invalid"), ["$original"])
+    }
+
+    func testUnresolvedRedactionEvictsOnlyThatRoomsRetainedEntry() {
+        var policy = RosterPreview()
+        let otherRoom = "!other:example.test"
+        let answer = message("$answer")
+        let window = RosterPreview.Window(candidates: [answer])
+        _ = policy.resolve(roomID: room, joined: true, window: window)
+        _ = policy.resolve(roomID: otherRoom, joined: true, window: window)
+        policy.recordRedactions(["$known"], in: room)
+
+        policy.evictRetained(for: room)
+        let evicted = policy.resolve(roomID: room, joined: true, window: .init())
+        XCTAssertNil(evicted.entry)
+        XCTAssertTrue(evicted.needsBackfill)
+        XCTAssertEqual(policy.retainedEntry(for: otherRoom), answer.entry)
+        XCTAssertNil(policy.resolve(roomID: room, joined: true,
+                                   window: .init(candidates: [message("$known")])).entry)
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: window).entry, answer.entry)
     }
 
     func testRedactedTimelineItemMatchesBackingEditAndPreservesUnrelatedRooms() {
@@ -246,6 +310,34 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertTrue(backfill.beginPage(next))
     }
 
+    func testSyncRecoveryRetriesFailedPageAndPreservesTheCompletedPageCap() throws {
+        var backfill = RosterPreviewBackfill()
+        for id in ["a", "b"] { backfill.update(roomID: id, needsBackfill: true, now: 0) }
+        let failed = try XCTUnwrap(backfill.start(now: 150))
+        let exhausted = try XCTUnwrap(backfill.start(now: 150))
+        XCTAssertEqual(failed.roomID, "a")
+        XCTAssertEqual(exhausted.roomID, "b")
+        for _ in 0..<3 { XCTAssertTrue(backfill.beginPage(exhausted)) }
+        backfill.finish(exhausted)
+
+        XCTAssertTrue(backfill.beginPage(failed)) // completed
+        XCTAssertTrue(backfill.beginPage(failed)) // threw
+        backfill.fail(failed)
+        backfill.update(roomID: "a", needsBackfill: true, now: 160)
+        XCTAssertNil(backfill.start(now: 1000))
+        backfill.retryFailed(now: 1000)
+        XCTAssertNil(backfill.start(now: 1149))
+        let retry = try XCTUnwrap(backfill.start(now: 1150))
+        XCTAssertEqual(retry.roomID, "a")
+        XCTAssertNotEqual(retry, failed)
+        XCTAssertTrue(backfill.beginPage(retry))
+        XCTAssertTrue(backfill.beginPage(retry))
+        XCTAssertFalse(backfill.beginPage(retry))
+        backfill.finish(retry)
+        backfill.retryFailed(now: 1200)
+        XCTAssertNil(backfill.start(now: 2000))
+    }
+
     func testTimelineResetFencesResultsAndHoldsTheRoomSlotUntilCancellationFinishes() throws {
         var backfill = RosterPreviewBackfill()
         backfill.update(roomID: "a", needsBackfill: true, now: 0)
@@ -256,7 +348,7 @@ final class RosterPreviewBackfillTests: XCTestCase {
         XCTAssertFalse(backfill.isCurrent(old))
         XCTAssertFalse(backfill.beginPage(old))
         XCTAssertNil(backfill.start(now: 301))
-        backfill.finish(old)
+        backfill.fail(old)
         XCTAssertNotNil(backfill.start(now: 301))
     }
 
