@@ -11,8 +11,8 @@ enum HomeAddFriendResult: Equatable, Sendable {
     case startFailed
 }
 
-/// Pure input and reuse rules for Add friend. The directory accepts one exact
-/// public handle, and an existing direct conversation always wins over room
+/// Pure input and reuse rules for Add friend. The directory accepts exact
+/// handles and emails, and an existing direct conversation always wins over room
 /// creation so the phone cannot fork someone's chat merely because it was
 /// started on another device.
 enum HomeAddFriendPolicy {
@@ -20,6 +20,10 @@ enum HomeAddFriendPolicy {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if value.first == "@" { value.removeFirst() }
         return try? NativeHandle(value)
+    }
+
+    static func email(_ raw: String) -> String? {
+        NativeEmailAddress.normalized(raw)
     }
 
     static func existingRoomID(in rooms: [LiveMatrixRoomRow], matrixUserID: String) -> String? {
@@ -46,13 +50,25 @@ struct HomeGroupCandidate: Identifiable, Equatable, Sendable {
     var handle: String? = nil
 }
 
-/// Exact human alias assignments are additive to the native directory, as on desktop.
+/// Exact email matches stand alone. Public handle assignments add to the directory.
 enum HomePeopleSearch {
     @MainActor static func search(
         _ query: String, ownUserID: String, excluded: Set<String>,
         lookup: (NativeHandle) async throws -> AliasLookupResponse?,
+        emailSearch: (String) async throws -> AliasSearchResponse?,
         directory: (String) async -> [HomeGroupCandidate]?
     ) async -> [HomeGroupCandidate]? {
+        if let email = HomeAddFriendPolicy.email(query) {
+            guard let match = try? await emailSearch(email), !Task.isCancelled else { return nil }
+            guard let userID = match.matrixUser?.rawValue,
+                  userID != ownUserID, !excluded.contains(userID) else { return [] }
+            let profile = await directory(userID)?.first { $0.id == userID }
+            guard !Task.isCancelled else { return nil }
+            if let profile { return [profile] }
+            let name = PeopleNameWords.person(nil, userID: userID)
+            return [HomeGroupCandidate(id: userID, name: name, kind: .person)]
+        }
+
         var term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if term.first == "@" { term.removeFirst() }
         guard term.count >= 2, term.count <= 200 else { return [] }

@@ -62,6 +62,7 @@ public struct AgentsRead: Sendable {
     private static let walletProjectionVersion = "1.4"
     private static let walletHistoryURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/wallet/history")!
     private static let aliasLookupURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/aliases/lookup")!
+    private static let aliasSearchURL = baseURL.appendingPathComponent("aliases/search")
     private static let aliasCheckURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/aliases/check")!
     private static let aliasContactsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/aliases/contacts")!
     private static let aliasCurrentURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/aliases/current")!
@@ -912,6 +913,17 @@ public struct AgentsRead: Sendable {
             guard returned == handle else { throw NativeDomainClientFailure.invalidResponse }
         }
         return response
+    }
+
+    /// Resolves one exact email through the authenticated alias directory.
+    public func aliasSearch(email: String) async throws -> AliasSearchResponse {
+        guard let email = NativeEmailAddress.normalized(email) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        let body = try JSONEncoder().encode(["email": email])
+        return try await request(AliasSearchResponse.self, url: Self.aliasSearchURL, method: "POST", body: body,
+                                 acceptsAssistantNameRefusal: false,
+                                 maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096)
     }
 
     /// Whether `handle` could be this assistant's (desktop's handle editor
@@ -2427,7 +2439,7 @@ public struct AgentsRead: Sendable {
         let allowedPaths = [MASHTTP.domainMeURL.path, Self.agentsURL.path, Self.agentLifecycleURL.path,
                             Self.appsURL.path, Self.lookGalleryURL.path, Self.officialAccountsURL.path,
                             Self.storeCatalogURL.path,
-                            Self.walletURL.path, Self.walletHistoryURL.path, Self.aliasLookupURL.path,
+                            Self.walletURL.path, Self.walletHistoryURL.path, Self.aliasLookupURL.path, Self.aliasSearchURL.path,
                             Self.aliasCheckURL.path, Self.aliasCurrentURL.path, Self.aliasContactsURL.path,
                             Self.aliasClaimURL.path, Self.aliasRenameURL.path,
                             Self.assistantURL.path, Self.cloudDisclosureURL.path, CloudTurnStop.path,

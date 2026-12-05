@@ -1822,8 +1822,7 @@ final class LiveAppModel {
         assistantLifecycleStore = nil
     }
 
-    /// Exact human alias assignments add people even when the native directory
-    /// cannot see them yet, matching desktop's additive public-handle search.
+    /// Find people by exact email, public handle, or Matrix directory name.
     func searchPeople(_ query: String) async -> [HomeGroupCandidate]? {
         guard let session = liveMatrix,
               let ownUserID = context?.runtime.ticket.session.userID else { return nil }
@@ -1832,6 +1831,7 @@ final class LiveAppModel {
             + (appsRead.value?.apps.compactMap { $0.bot?.userID.rawValue } ?? []))
         let people = await HomePeopleSearch.search(query, ownUserID: ownUserID, excluded: nonPeople,
             lookup: { handle in try await client?.aliasLookup(handle: handle) },
+            emailSearch: { email in try await client?.aliasSearch(email: email) },
             directory: { term in await session.searchPeople(term) })
         guard liveMatrix === session, domainClient === client, !Task.isCancelled else { return nil }
         guard let people else { return nil }
