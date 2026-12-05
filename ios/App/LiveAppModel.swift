@@ -579,19 +579,18 @@ final class LiveAppModel {
     private var hiddenRoomStore: LiveHiddenRoomStore?
     @ObservationIgnored private var loggedAgentRoomChoices = [String: String]()
     @ObservationIgnored private var attemptedInvites = Set<String>()
-    /// A target gets at most one Matrix create attempt in this live session.
-    /// A retry after an ambiguous transport outcome only observes sync, so a
-    /// double tap or timeout cannot fork a second direct room.
-    @ObservationIgnored private var attemptedDirectTargets = Set<String>()
+    /// Bounded retry gate for direct-room creation: clears immediately on
+    /// definite failures, reuses a known created room ID if sync lagged, and
+    /// bounds ambiguous post-dispatch transport outcomes by sync advance or
+    /// cooldown instead of latching permanently for the session.
+    @ObservationIgnored private let directCreationRetry = RoomCreationRetryController()
     /// App-bot chats this session created (bot user ID to room ID), and the
     /// bots it already tried to create one for. A retry reuses the room, and a
     /// bot is never sent a second create while the first may still be landing.
     @ObservationIgnored private var createdAppBotChats = [String: String]()
     @ObservationIgnored private var attemptedAppBotChatTargets = Set<String>()
-    /// The room IDs visible before each group operation. A retry after an
-    /// ambiguous response watches for a matching new room and never creates
-    /// again during this live session.
-    @ObservationIgnored private var attemptedGroupBaselines = [String: Set<String>]()
+    /// Bounded retry gate for group creation keyed by group fingerprint.
+    @ObservationIgnored private let groupCreationRetry = RoomCreationRetryController()
     private var suppressedInvitationIDs = Set<String>()
     private var invitationDeclinesAwaitingReplacement = Set<String>()
     /// Verified invite-decline attempts in this session (roomID -> blocked
@@ -1864,32 +1863,33 @@ final class LiveAppModel {
     }
 
     private func openDirectPerson(_ target: NativeMatrixUser, session: LiveMatrixSession) async -> HomeAddFriendResult {
+        let key = target.rawValue
         if let roomID = HomeAddFriendPolicy.existingRoomID(
-            in: session.rooms, matrixUserID: target.rawValue
+            in: session.rooms, matrixUserID: key
         ) {
+            directCreationRetry.clear(key: key)
             return .openRoom(roomID)
         }
 
-        guard attemptedDirectTargets.insert(target.rawValue).inserted else {
-            if let roomID = await waitForDirectRoom(with: target.rawValue, session: session) {
-                return .openRoom(roomID)
+        guard let roomID = await directCreationRetry.run(
+            key: key,
+            uptime: { ProcessInfo.processInfo.systemUptime },
+            roomPublication: { session.roomPublication },
+            currentRoomIDs: { Set(session.rooms.map(\.roomID)) },
+            existingRoom: { _ in
+                HomeAddFriendPolicy.existingRoomID(in: session.rooms, matrixUserID: key)
+            },
+            containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
+            isSessionCurrent: { [weak self] in self?.liveMatrix === session },
+            create: { await session.createDirectRoom(inviting: target) },
+            waitForRoom: { [weak self] preferredRoomID, _ in
+                guard let self else { return nil }
+                return await self.waitForDirectRoom(
+                    with: key, preferredRoomID: preferredRoomID, session: session
+                )
             }
-            return .startFailed
-        }
-
-        if let roomID = await session.createDirectRoom(inviting: target) {
-            guard let published = await waitForDirectRoom(
-                with: target.rawValue, preferredRoomID: roomID, session: session
-            ) else { return .startFailed }
-            return .openRoom(published)
-        }
-
-        // The request may have reached the homeserver before transport failed.
-        // Observe sync, but never issue a second create in this live session.
-        if let roomID = await waitForDirectRoom(with: target.rawValue, session: session) {
-            return .openRoom(roomID)
-        }
-        return .startFailed
+        ) else { return .startFailed }
+        return .openRoom(roomID)
     }
 
     func lookupGroupPerson(_ rawHandle: String) async -> HomeGroupLookupResult {
@@ -1944,24 +1944,25 @@ final class LiveAppModel {
         guard targets.allSatisfy({ $0.rawValue != ownUserID }) else { return .failed }
 
         let fingerprint = HomeGroupPolicy.fingerprint(name: name, selected: selected)
-        let baseline: Set<String>
-        if let existing = attemptedGroupBaselines[fingerprint] {
-            baseline = existing
-        } else {
-            baseline = Set(session.rooms.map(\.roomID))
-            attemptedGroupBaselines[fingerprint] = baseline
-            if let roomID = await session.createGroup(name: name, inviting: targets) {
-                if let published = await waitForGroup(
-                    named: name, preferredRoomID: roomID, excluding: baseline, session: session
-                ) { return .openRoom(published) }
-                return .failed
+        guard let roomID = await groupCreationRetry.run(
+            key: fingerprint,
+            uptime: { ProcessInfo.processInfo.systemUptime },
+            roomPublication: { session.roomPublication },
+            currentRoomIDs: { Set(session.rooms.map(\.roomID)) },
+            existingRoom: { baseline in
+                HomeGroupPolicy.matchingRoomID(in: session.rooms, named: name, excluding: baseline)
+            },
+            containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
+            isSessionCurrent: { [weak self] in self?.liveMatrix === session },
+            create: { await session.createGroup(name: name, inviting: targets) },
+            waitForRoom: { [weak self] preferredRoomID, baseline in
+                guard let self else { return nil }
+                return await self.waitForGroup(
+                    named: name, preferredRoomID: preferredRoomID, excluding: baseline, session: session
+                )
             }
-        }
-
-        if let roomID = await waitForGroup(named: name, excluding: baseline, session: session) {
-            return .openRoom(roomID)
-        }
-        return .failed
+        ) else { return .failed }
+        return .openRoom(roomID)
     }
 
     // MARK: ML5 trust UI hooks (coordinator integrates and gates the release)
@@ -2061,9 +2062,9 @@ final class LiveAppModel {
                session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
                 return preferredRoomID
             }
-            if let room = session.rooms.first(where: {
-                !baseline.contains($0.roomID) && !$0.isDirect && $0.displayName == name
-            }) { return room.roomID }
+            if let roomID = HomeGroupPolicy.matchingRoomID(
+                in: session.rooms, named: name, excluding: baseline
+            ) { return roomID }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
         }
         return nil
@@ -4669,7 +4670,7 @@ final class LiveAppModel {
             // A retry of this attempt names the room already made, not a second one.
             if let made = model.createdAppBotChats[botUserID] { return made }
             guard let bot = try? NativeMatrixUser(botUserID),
-                  let roomID = await session.createDirectRoom(inviting: bot) else { return nil }
+                  case let .created(roomID) = await session.createDirectRoom(inviting: bot) else { return nil }
             model.createdAppBotChats[botUserID] = roomID
             return roomID
         }
@@ -7541,10 +7542,10 @@ final class LiveAppModel {
         lastLoggedRecoveryState = nil
         loggedAgentRoomChoices = [:]
         attemptedInvites = []
-        attemptedDirectTargets = []
+        directCreationRetry.reset()
         createdAppBotChats = [:]
         attemptedAppBotChatTargets = []
-        attemptedGroupBaselines = [:]
+        groupCreationRetry.reset()
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []
         inviteDeclineRetryInviters = [:]

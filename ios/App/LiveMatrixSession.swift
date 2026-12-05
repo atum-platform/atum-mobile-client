@@ -165,6 +165,80 @@ struct LiveMatrixMemberRow: Equatable, Identifiable, Sendable {
     var id: String { userID }
 }
 
+/// Classified outcome of a Matrix direct-room or group creation attempt.
+/// Separates confirmed creation, definite refusal/pre-dispatch failure (safe to
+/// retry immediately), and post-dispatch ambiguous transport outcomes (which
+/// need bounded sync observation before retrying so a duplicate room is not
+/// forked).
+enum RoomCreationOutcome: Equatable, Sendable {
+    case created(String)
+    case definiteFailure
+    case ambiguousFailure
+
+    var roomID: String? {
+        if case let .created(roomID) = self { return roomID }
+        return nil
+    }
+}
+
+/// Pure classifier separating pre-dispatch or homeserver-refused creation
+/// errors from ambiguous post-dispatch transport failures.
+enum RoomCreationFailureClassifier {
+    /// Returns `true` whenever `createRoom` was never dispatched (pre-dispatch
+    /// guard/sync/read failure or cancellation) OR when a dispatched `createRoom`
+    /// returned a definite homeserver/adapter/security refusal. Returns `false`
+    /// only for post-dispatch ambiguous transport errors (`ClientError.Generic`
+    /// or unknown timeout/error).
+    static func isDefinite(_ error: Error, dispatchedCreateRoom: Bool) -> Bool {
+        if !dispatchedCreateRoom { return true }
+        if case .MatrixApi = error as? ClientError { return true }
+        if error is MatrixSecurityFailure || error is LiveMatrixAdapterFailure { return true }
+        return false
+    }
+
+    static func outcome(for error: Error, dispatchedCreateRoom: Bool) -> RoomCreationOutcome {
+        isDefinite(error, dispatchedCreateRoom: dispatchedCreateRoom) ? .definiteFailure : .ambiguousFailure
+    }
+}
+
+/// Single-flight deduplicator for in-flight room creation attempts. Overlapping
+/// callers share one task while it runs, and the entry is cleared as soon as
+/// the task settles so failed tasks are never permanently cached.
+@MainActor
+final class RoomCreationSingleFlight<Key: Hashable & Sendable> {
+    private struct Attempt {
+        let id: UUID
+        let task: Task<RoomCreationOutcome, Never>
+    }
+
+    private var inFlight: [Key: Attempt] = [:]
+
+    var activeCount: Int { inFlight.count }
+
+    func run(
+        key: Key,
+        operation: @escaping @MainActor () async -> RoomCreationOutcome
+    ) async -> RoomCreationOutcome {
+        if let pending = inFlight[key] {
+            return await pending.task.value
+        }
+        let attemptID = UUID()
+        let task = Task<RoomCreationOutcome, Never> { @MainActor [weak self] in
+            let outcome = await operation()
+            if self?.inFlight[key]?.id == attemptID {
+                self?.inFlight[key] = nil
+            }
+            return outcome
+        }
+        inFlight[key] = Attempt(id: attemptID, task: task)
+        return await task.value
+    }
+
+    func reset() {
+        inFlight.removeAll()
+    }
+}
+
 enum LiveMatrixSessionError: Equatable, Sendable {
     case currentSessionInvalid
     case startupFailed
@@ -264,8 +338,9 @@ final class LiveMatrixSession {
     private var roomListMaximum: UInt32?
     private var publishedRoomIDs: Set<String>?
     private var requestedRoomPages = 1
-    private var directCreations: [String: Task<String?, Never>] = [:]
-    private var privateDirectCreations: [NativeMatrixUser: Task<String, Error>] = [:]
+    private let directCreations = RoomCreationSingleFlight<String>()
+    private let groupCreations = RoomCreationSingleFlight<String>()
+    private var privateDirectCreations: [NativeMatrixUser: PrivateDirectCreation] = [:]
     private var privateGroupCreations: [UUID: PrivateGroupCreation] = [:]
     private var maximumMediaUploadSizeTask: Task<UInt64?, Never>?
     @ObservationIgnored private var personalChatClaimChecks = PersonalChatClaimChecks()
@@ -350,13 +425,35 @@ final class LiveMatrixSession {
     /// Matrix create/invite; Home still waits for the room-list echo before it
     /// opens anything. `m.direct` is presentation metadata only, written best
     /// effort after creation and never used as membership authority.
-    func createDirectRoom(inviting target: NativeMatrixUser) async -> String? {
-        if let pending = directCreations[target.rawValue] { return await pending.value }
-        let task = Task { try? await self.reuseOrCreateDirectRoom(inviting: target) }
-        directCreations[target.rawValue] = task
-        // Retain the outcome for this session: an ambiguous create failure must
-        // never become a second create when a picker is tapped again.
-        return await task.value
+    ///
+    /// Deduplicates overlapping callers while in flight and clears the entry
+    /// once settled so a failed attempt is never permanently cached.
+    func createDirectRoom(inviting target: NativeMatrixUser) async -> RoomCreationOutcome {
+        await directCreations.run(key: target.rawValue) { [weak self] in
+            guard let self else { return .definiteFailure }
+            return await self.runDirectRoomCreation(inviting: target)
+        }
+    }
+
+    private func runDirectRoomCreation(inviting target: NativeMatrixUser) async -> RoomCreationOutcome {
+        var dispatchedCreateRoom = false
+        do {
+            let roomID = try await reuseOrCreateDirectRoom(
+                inviting: target,
+                onDispatchCreateRoom: { dispatchedCreateRoom = true }
+            )
+            return .created(roomID)
+        } catch {
+            return RoomCreationFailureClassifier.outcome(
+                for: error,
+                dispatchedCreateRoom: dispatchedCreateRoom
+            )
+        }
+    }
+
+    private struct PrivateDirectCreation {
+        let id: UUID
+        let task: Task<String, Error>
     }
 
     /// An explicit Private selection can reuse a private DM with this person.
@@ -366,20 +463,38 @@ final class LiveMatrixSession {
         guard let target = targets.first else { throw MatrixSecurityFailure.notHuman }
         try await requirePrivateCreation()
         let task: Task<String, Error>
-        let ownsAttempt = privateDirectCreations[target] == nil
         if let existing = privateDirectCreations[target] {
-            task = existing
+            task = existing.task
         } else {
-            task = Task { try await self.reuseOrCreateDirectRoom(inviting: target, encrypted: true) }
-            privateDirectCreations[target] = task
+            let attemptID = UUID()
+            task = Task { @MainActor [weak self] in
+                guard let self else { throw MatrixSecurityFailure.sessionUnavailable }
+                var dispatchedCreateRoom = false
+                do {
+                    return try await self.reuseOrCreateDirectRoom(
+                        inviting: target,
+                        encrypted: true,
+                        onDispatchCreateRoom: { dispatchedCreateRoom = true }
+                    )
+                } catch {
+                    // Clear pre-dispatch and definite homeserver refusals so
+                    // retries are not permanently latched; retain only
+                    // ambiguous post-dispatch outcomes to prevent duplicating
+                    // an encrypted room.
+                    if RoomCreationFailureClassifier.isDefinite(
+                        error, dispatchedCreateRoom: dispatchedCreateRoom
+                    ), self.privateDirectCreations[target]?.id == attemptID {
+                        self.privateDirectCreations[target] = nil
+                    }
+                    throw error
+                }
+            }
+            privateDirectCreations[target] = PrivateDirectCreation(id: attemptID, task: task)
         }
         let roomID: String
         do {
             roomID = try await task.value
         } catch let error as MatrixSecurityFailure {
-            // A guard refusal happened before dispatch. Only an ambiguous SDK
-            // result retains the task to prevent a duplicate create.
-            if ownsAttempt { privateDirectCreations[target] = nil }
             throw error
         } catch {
             throw MatrixSecurityFailure.roomUnavailable
@@ -389,7 +504,8 @@ final class LiveMatrixSession {
     }
 
     private func reuseOrCreateDirectRoom(inviting target: NativeMatrixUser,
-                                         encrypted: Bool = false) async throws -> String {
+                                         encrypted: Bool = false,
+                                         onDispatchCreateRoom: (() -> Void)? = nil) async throws -> String {
         try runtime.requireCurrent()
         // m.direct is a candidate index, never membership authority.
         let raw: String?
@@ -432,9 +548,11 @@ final class LiveMatrixSession {
             return existing
         }
         if encrypted { try await requirePrivateCreation() }
-        let roomID = try await runtime.client.createRoom(request: PrivatePeopleChat.parameters(
+        let request = PrivatePeopleChat.parameters(
             name: nil, isDirect: true, targets: [target], encrypted: encrypted
-        ))
+        )
+        onDispatchCreateRoom?()
+        let roomID = try await runtime.client.createRoom(request: request)
         try runtime.requireCurrent()
         try? await rememberDirectRoom(roomID, for: target.rawValue)
         if encrypted { try runtime.requireCurrent() }
@@ -451,7 +569,7 @@ final class LiveMatrixSession {
     /// canonical-room arbitration will. Callers create at most once per bot and
     /// session.
     func createAppBotChat(appID: String, bot: NativeMatrixUser) async -> String? {
-        guard let roomID = await createDirectRoom(inviting: bot) else { return nil }
+        guard case let .created(roomID) = await createDirectRoom(inviting: bot) else { return nil }
         await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot)
         return roomID
     }
@@ -599,23 +717,41 @@ final class LiveMatrixSession {
     /// this path until a non-Mac join authority is available; callers expose
     /// only candidates they can complete. Like desktop 0.20, the room is
     /// private, plain and shares earlier history with people added later.
-    func createGroup(name: String, inviting targets: [NativeMatrixUser]) async -> String? {
+    ///
+    /// Deduplicates overlapping callers by group fingerprint while in flight
+    /// and clears the entry once settled so failed tasks are never cached.
+    func createGroup(name: String, inviting targets: [NativeMatrixUser]) async -> RoomCreationOutcome {
         guard !name.isEmpty, name.unicodeScalars.count <= 200,
               targets.count <= HomeGroupPolicy.maximumInvites,
-              Set(targets.map(\.rawValue)).count == targets.count else { return nil }
+              Set(targets.map(\.rawValue)).count == targets.count else { return .definiteFailure }
+        let key = name + "\n" + targets.map(\.rawValue).sorted().joined(separator: "\n")
+        return await groupCreations.run(key: key) { [weak self] in
+            guard let self else { return .definiteFailure }
+            return await self.runGroupCreation(name: name, inviting: targets)
+        }
+    }
+
+    private func runGroupCreation(name: String, inviting targets: [NativeMatrixUser]) async -> RoomCreationOutcome {
+        var dispatchedCreateRoom = false
         do {
             try runtime.requireCurrent()
-            let roomID = try await runtime.client.createRoom(request: PrivatePeopleChat.parameters(
+            let request = PrivatePeopleChat.parameters(
                 name: name, isDirect: false, targets: targets
-            ))
+            )
+            dispatchedCreateRoom = true
+            let roomID = try await runtime.client.createRoom(request: request)
             try runtime.requireCurrent()
-            return roomID
+            return .created(roomID)
         } catch {
-            return nil
+            return RoomCreationFailureClassifier.outcome(
+                for: error,
+                dispatchedCreateRoom: dispatchedCreateRoom
+            )
         }
     }
 
     private struct PrivateGroupCreation {
+        let id: UUID
         let name: String
         let targets: Set<NativeMatrixUser>
         let task: Task<String, Error>
@@ -633,26 +769,40 @@ final class LiveMatrixSession {
         let targets = try PrivatePeopleChat.people(lookups, ownUserID: runtime.ticket.session.userID)
         try await requirePrivateCreation()
         let task: Task<String, Error>
-        let ownsAttempt = privateGroupCreations[requestID] == nil
         if let existing = privateGroupCreations[requestID] {
             guard existing.name == name, existing.targets == Set(targets) else {
                 throw MatrixSecurityFailure.invalidParticipants
             }
             task = existing.task
         } else {
-            task = Task { [runtime] in
-                try await self.requirePrivateCreation()
-                return try await runtime.client.createRoom(request: PrivatePeopleChat.parameters(
-                    name: name, isDirect: false, targets: targets, encrypted: true
-                ))
+            let attemptID = UUID()
+            task = Task { @MainActor [weak self, runtime] in
+                guard let self else { throw MatrixSecurityFailure.sessionUnavailable }
+                var dispatchedCreateRoom = false
+                do {
+                    try await self.requirePrivateCreation()
+                    let request = PrivatePeopleChat.parameters(
+                        name: name, isDirect: false, targets: targets, encrypted: true
+                    )
+                    dispatchedCreateRoom = true
+                    return try await runtime.client.createRoom(request: request)
+                } catch {
+                    if RoomCreationFailureClassifier.isDefinite(
+                        error, dispatchedCreateRoom: dispatchedCreateRoom
+                    ), self.privateGroupCreations[requestID]?.id == attemptID {
+                        self.privateGroupCreations[requestID] = nil
+                    }
+                    throw error
+                }
             }
-            privateGroupCreations[requestID] = PrivateGroupCreation(name: name, targets: Set(targets), task: task)
+            privateGroupCreations[requestID] = PrivateGroupCreation(
+                id: attemptID, name: name, targets: Set(targets), task: task
+            )
         }
         let roomID: String
         do {
             roomID = try await task.value
         } catch let error as MatrixSecurityFailure {
-            if ownsAttempt { privateGroupCreations[requestID] = nil }
             throw error
         } catch {
             throw MatrixSecurityFailure.roomUnavailable
@@ -1908,7 +2058,7 @@ final class LiveMatrixSession {
     }
 }
 
-private enum LiveMatrixAdapterFailure: Error {
+enum LiveMatrixAdapterFailure: Error {
     case unavailable
 }
 

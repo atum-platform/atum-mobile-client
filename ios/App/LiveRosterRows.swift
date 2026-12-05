@@ -268,6 +268,184 @@ enum HomeGroupPolicy {
     static func fingerprint(name: String, selected: [HomeGroupCandidate]) -> String {
         name + "\n" + selected.map(\.id).sorted().joined(separator: "\n")
     }
+
+    static func matchingRoomID(
+        in rooms: [LiveMatrixRoomRow],
+        named name: String,
+        excluding baseline: Set<String>
+    ) -> String? {
+        rooms.first(where: {
+            !baseline.contains($0.roomID) && !$0.isDirect && $0.displayName == name
+        })?.roomID
+    }
+}
+
+/// Bounded retry policy for Matrix direct-room and group creation.
+/// Replaces permanent session-wide latches so definite failures retry
+/// immediately, confirmed-but-unsynced rooms reuse their known room ID without
+/// creating duplicates, and ambiguous post-dispatch transport failures observe
+/// sync for a bounded window before expiring.
+struct RoomCreationRetryGate: Equatable, Sendable {
+    static let ambiguousCooldown: TimeInterval = 15
+
+    struct PendingAmbiguousCreate: Equatable, Sendable {
+        let baseline: Set<String>
+        let failedAt: TimeInterval
+        let roomPublication: UInt64
+    }
+
+    enum Entry: Equatable, Sendable {
+        case created(roomID: String, baseline: Set<String>)
+        case ambiguous(PendingAmbiguousCreate)
+    }
+
+    enum Decision: Equatable, Sendable {
+        case openExisting(String)
+        case create
+        case awaitCreated(roomID: String, baseline: Set<String>)
+        case observeAmbiguous(baseline: Set<String>)
+    }
+
+    private(set) var entries: [String: Entry] = [:]
+
+    /// Evaluates whether a retry for `key` should open a synced room, await a
+    /// known created room ID, observe sync for a still-active ambiguous create,
+    /// or issue a fresh creation attempt.
+    ///
+    /// Always checks whether sync already delivered the room BEFORE expiring an
+    /// ambiguous guard on `roomPublication` advance or `ambiguousCooldown`.
+    mutating func nextAction(
+        for key: String,
+        uptime: TimeInterval,
+        roomPublication: UInt64,
+        existingRoom: (_ baseline: Set<String>) -> String?,
+        containsRoom: (_ roomID: String) -> Bool
+    ) -> Decision {
+        guard let entry = entries[key] else { return .create }
+        switch entry {
+        case let .created(roomID, baseline):
+            if containsRoom(roomID) {
+                entries[key] = nil
+                return .openExisting(roomID)
+            }
+            if let matched = existingRoom(baseline) {
+                entries[key] = nil
+                return .openExisting(matched)
+            }
+            return .awaitCreated(roomID: roomID, baseline: baseline)
+        case let .ambiguous(pending):
+            if let matched = existingRoom(pending.baseline) {
+                entries[key] = nil
+                return .openExisting(matched)
+            }
+            if roomPublication > pending.roomPublication
+                || uptime - pending.failedAt >= Self.ambiguousCooldown {
+                entries[key] = nil
+                return .create
+            }
+            return .observeAmbiguous(baseline: pending.baseline)
+        }
+    }
+
+    mutating func recordCreatedAwaitingSync(
+        key: String,
+        roomID: String,
+        baseline: Set<String>
+    ) {
+        entries[key] = .created(roomID: roomID, baseline: baseline)
+    }
+
+    mutating func recordAmbiguousFailure(
+        key: String,
+        baseline: Set<String>,
+        failedAt: TimeInterval,
+        roomPublication: UInt64
+    ) {
+        entries[key] = .ambiguous(PendingAmbiguousCreate(
+            baseline: baseline,
+            failedAt: failedAt,
+            roomPublication: roomPublication
+        ))
+    }
+
+    mutating func clear(key: String) {
+        entries[key] = nil
+    }
+
+    mutating func reset() {
+        entries.removeAll()
+    }
+}
+
+/// Shared orchestration between `RoomCreationRetryGate`, a room-creation
+/// operation returning `RoomCreationOutcome`, and sync observation.
+@MainActor
+final class RoomCreationRetryController {
+    private(set) var gate = RoomCreationRetryGate()
+
+    func clear(key: String) {
+        gate.clear(key: key)
+    }
+
+    func reset() {
+        gate.reset()
+    }
+
+    func run(
+        key: String,
+        uptime: @escaping @MainActor () -> TimeInterval,
+        roomPublication: @escaping @MainActor () -> UInt64,
+        currentRoomIDs: @escaping @MainActor () -> Set<String>,
+        existingRoom: @escaping @MainActor (_ baseline: Set<String>) -> String?,
+        containsRoom: @escaping @MainActor (_ roomID: String) -> Bool,
+        isSessionCurrent: @escaping @MainActor () -> Bool,
+        create: @escaping @MainActor () async -> RoomCreationOutcome,
+        waitForRoom: @escaping @MainActor (_ preferredRoomID: String?, _ baseline: Set<String>) async -> String?
+    ) async -> String? {
+        let decision = gate.nextAction(
+            for: key,
+            uptime: uptime(),
+            roomPublication: roomPublication(),
+            existingRoom: existingRoom,
+            containsRoom: containsRoom
+        )
+        switch decision {
+        case let .openExisting(roomID):
+            return roomID
+        case let .awaitCreated(roomID, baseline):
+            guard let published = await waitForRoom(roomID, baseline) else { return nil }
+            if isSessionCurrent() { gate.clear(key: key) }
+            return published
+        case let .observeAmbiguous(baseline):
+            guard let roomID = await waitForRoom(nil, baseline) else { return nil }
+            if isSessionCurrent() { gate.clear(key: key) }
+            return roomID
+        case .create:
+            let baseline = currentRoomIDs()
+            switch await create() {
+            case let .created(roomID):
+                guard isSessionCurrent() else { return nil }
+                gate.recordCreatedAwaitingSync(key: key, roomID: roomID, baseline: baseline)
+                guard let published = await waitForRoom(roomID, baseline) else { return nil }
+                if isSessionCurrent() { gate.clear(key: key) }
+                return published
+            case .definiteFailure:
+                if isSessionCurrent() { gate.clear(key: key) }
+                return nil
+            case .ambiguousFailure:
+                guard isSessionCurrent() else { return nil }
+                gate.recordAmbiguousFailure(
+                    key: key,
+                    baseline: baseline,
+                    failedAt: uptime(),
+                    roomPublication: roomPublication()
+                )
+                guard let roomID = await waitForRoom(nil, baseline) else { return nil }
+                if isSessionCurrent() { gate.clear(key: key) }
+                return roomID
+            }
+        }
+    }
 }
 
 /// The chat list's rows from plain values (revamp plan §4.2 items 1–2): the
