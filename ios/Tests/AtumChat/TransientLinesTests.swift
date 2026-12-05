@@ -206,6 +206,10 @@ final class TransientLinesTests: XCTestCase {
         XCTAssertEqual(idle.map(\.id), ["q", "i", Projection.typingRowID], "the line shows while typing pauses too")
         let typingOnly = Projection.rows([own()], context: F.assistantRoom(), typingNames: ["Atum"], options: .s1)
         XCTAssertEqual(typingOnly.map(\.id), ["q", Projection.typingRowID], "no line yet: the atom alone")
+        var unjoined = F.assistantRoom()
+        unjoined.isJoined = false
+        let unavailable = Projection.rows(items, context: unjoined, typingNames: ["Atum"], options: .s1)
+        XCTAssertEqual(unavailable.map(\.id), ["q", "i"])
     }
 
     func testDesktopStatusLineWaitsAreRetiredWorkingText() {

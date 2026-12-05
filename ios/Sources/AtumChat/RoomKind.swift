@@ -46,6 +46,7 @@ public struct RoomContext: Equatable, Sendable {
     public var showsGroupThreads = false
 
     public var kind: RoomKind
+    public var isJoined: Bool
     /// This account's Matrix user ID.
     public var ownUserID: String
     /// The room's selected agent or bot users: their text replies are results
@@ -99,8 +100,9 @@ public struct RoomContext: Equatable, Sendable {
 
     public init(kind: RoomKind, ownUserID: String, agentUserIDs: Set<String> = [],
                 isCompanyPrivateCos: Bool = false, knownAgentUserIDs: Set<String>? = nil,
-                workingLineSenderID: String? = nil) {
+                workingLineSenderID: String? = nil, isJoined: Bool = true) {
         self.kind = kind
+        self.isJoined = isJoined
         self.ownUserID = ownUserID
         self.agentUserIDs = agentUserIDs
         self.isCompanyPrivateCos = isCompanyPrivateCos

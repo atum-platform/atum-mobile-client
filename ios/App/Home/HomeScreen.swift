@@ -73,9 +73,9 @@ struct HomeRow: Identifiable, Equatable {
     /// The exact account-marked Founder room. Only this row uses the local
     /// approved raven; every other person keeps the ordinary human avatar.
     var isFounder: Bool
-    /// HC-3: my assistant is at work here right now (`RosterWorking`). Live
-    /// only: never written to the cold-launch snapshot, so no stale atom.
-    var isWorking = false
+    /// Live only. A nil value means the roster row is idle.
+    var typing: RosterTypingState?
+    var isWorking: Bool { kind.isAssistant && typing != nil }
     /// A group's joined-and-invited members, for Start chat's "N members"
     /// caption. Live only, like `isWorking`.
     var memberCount: Int?
@@ -129,16 +129,25 @@ struct HomeRow: Identifiable, Equatable {
     var badge: Badge { Badge.mark(for: badgeInput) }
     var isInvitation: Bool { kind == .invitation }
 
+    func showsRosterTime(searching: Bool = false) -> Bool {
+        let showsHandle = kind == .person && !isFounder
+            && PersonHandleText.chatRow(handle, name: name, hasMessages: preview.value != .empty,
+                                        searching: searching) != nil
+        return RowTime.showsRosterTime(latestEventAt: latestEventAt, preview: preview.value,
+                                       showsHandle: showsHandle, isWaitingForRoom: isWaitingForRoom,
+                                       awaitsStart: awaitsStart)
+    }
+
     /// Applies the session's live-only facts to rows that may have come from
-    /// the cached chat list (HC-3, HC-5). Only assistant rows ever work.
-    static func applyingLive(_ rows: [HomeRow], workingRoomIDs: Set<String>,
+    /// the cached chat list (HC-3, HC-5).
+    static func applyingLive(_ rows: [HomeRow], typingByRoom: [String: RosterTypingState] = [:],
                              memberCounts: [String: Int],
                              partners: [String: String] = [:],
                              handle: (String) -> String? = { _ in nil }) -> [HomeRow] {
-        guard !workingRoomIDs.isEmpty || !memberCounts.isEmpty || !partners.isEmpty else { return rows }
         return rows.map { row in
             var row = row
-            row.isWorking = row.kind.isAssistant && workingRoomIDs.contains(row.roomID)
+            row.typing = row.canOpen && !row.isInvitation && !row.isWaitingForRoom && !row.awaitsStart
+                ? typingByRoom[row.roomID] : nil
             if row.kind == .group { row.memberCount = memberCounts[row.roomID] }
             // The Founder's row carries the app's own identity line instead.
             if row.kind == .person, !row.isFounder, let partner = partners[row.roomID] {

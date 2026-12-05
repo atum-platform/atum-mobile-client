@@ -1211,7 +1211,7 @@ final class LiveMatrixSession {
                 lostMembership = true
                 return nil
             }
-            let handle = room.subscribeToRoomInfoUpdates(listener: CompanySearchMembershipListener(onChange: onChange))
+            let handle = room.subscribeToRoomInfoUpdates(listener: RoomMembershipLossListener(onChange: onChange))
             // Close the gap between projecting the page and subscribing.
             if room.membership() != .joined { lostMembership = true }
             return handle
@@ -1946,7 +1946,7 @@ private final class LiveRoomListStateObserver: RoomListServiceStateListener, @un
     }
 }
 
-private final class CompanySearchMembershipListener: RoomInfoListener {
+final class RoomMembershipLossListener: RoomInfoListener {
     private let onChange: @MainActor @Sendable () -> Void
 
     init(onChange: @escaping @MainActor @Sendable () -> Void) { self.onChange = onChange }

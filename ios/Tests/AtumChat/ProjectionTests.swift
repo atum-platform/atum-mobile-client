@@ -251,6 +251,43 @@ final class ProjectionTests: XCTestCase {
 
     // MARK: Synthetic rows and markers
 
+    func testEveryJoinedRoomProjectsTheSameTypingFooter() {
+        let participants = [
+            TypingParticipant(id: F.friend, name: "Minh Anh", avatarURI: "mxc://example.test/avatar"),
+            TypingParticipant(id: F.agent, name: "Atum", isAgent: true),
+        ]
+        var company = RoomContext(kind: .group, ownUserID: F.me)
+        company.companyTurnScope = .channel(threadRoot: nil, binding: nil)
+        let contexts = RoomKind.allCases.map { RoomContext(kind: $0, ownUserID: F.me) } + [company]
+        for context in contexts {
+            let footer = Projection.rows([], context: context, typingParticipants: participants).last
+            XCTAssertEqual(footer?.accessibilityID, AccessibilityID.rowTyping)
+            XCTAssertEqual(footer?.typingParticipants, participants)
+            XCTAssertEqual(footer?.typingCompactNames, "Minh Anh, Atum")
+            XCTAssertEqual(footer?.typingAccessibilityLine, .names(["Minh Anh", "Atum"]))
+        }
+    }
+
+    func testUnnamedParticipantKeepsDotsWithoutPublishingAMatrixID() {
+        let rows = Projection.rows([], context: F.groupWithApp(),
+                                   typingParticipants: [.init(id: F.friend, name: nil)])
+        XCTAssertEqual(rows.last?.item.kind, .typing(names: []))
+        XCTAssertEqual(rows.last?.typingCompactNames, "")
+        XCTAssertEqual(rows.last?.typingAccessibilityLine, .many)
+    }
+
+    func testTypingIsSuppressedForUnjoinedRoomsAndTheLatestFailedSend() {
+        let unjoined = RoomContext(kind: .person, ownUserID: F.me, isJoined: false)
+        XCTAssertTrue(Projection.rows([], context: unjoined, typingNames: ["Lan"]).isEmpty)
+        let failure = F.echo("failed", delivery: .failed(isRecoverable: true))
+        let context = F.personRoom()
+        let failed = Projection.rows([failure], context: context, typingNames: ["Lan"])
+        XCTAssertEqual(failed.map(\.id), [failure.id])
+        let newer = Projection.rows([failure, F.text("answer", from: F.friend)],
+                                    context: context, typingNames: ["Lan"])
+        XCTAssertEqual(newer.last?.id, Projection.typingRowID)
+    }
+
     func testTypingIsTheLastRowAndLoadingTheFirst() {
         let rows = Projection.rows([F.mine("q")], context: F.assistantRoom(), typingNames: ["Atum"],
                                    isLoadingEarlier: true)

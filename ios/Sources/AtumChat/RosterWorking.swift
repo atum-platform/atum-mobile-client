@@ -1,33 +1,53 @@
 import Foundation
 
-/// HC-3: where Home shows an assistant at work (desktop `roster-working.ts`
-/// `matrixWorkingRooms`, `roster-conversations.tsx` `RosterWorking`): Atum's
-/// atom in the time's place while a turn runs.
-///
-/// The desktop reads its own agent runtime. The phone has only the room's real
-/// signals, so a turn counts as running while someone other than me is typing
-/// in my assistant's own room (the agent's typing notice, which the cloud
-/// runtime refreshes for the whole turn). Typing is ephemeral: nothing is
-/// stored, so a cold launch never paints a stale atom, and the atom clears as
-/// soon as the agent's typing lapses at the turn's end.
-///
-/// Display only, never authority: it decides no stop, send or read.
-public enum RosterWorking {
-    /// The assistant rooms with a turn running now.
-    ///
-    /// - Parameters:
-    ///   - typing: the typing user IDs last reported for each watched room.
-    ///   - ownUserID: this account; my own typing never counts.
-    ///   - assistantRoomIDs: my assistants' own rooms. Any other room (people,
-    ///     groups, app bots) never shows the atom from this signal.
-    public static func rooms(typing: [String: [String]], ownUserID: String,
-                             assistantRoomIDs: Set<String>) -> Set<String> {
-        var result = Set<String>()
-        for (roomID, userIDs) in typing where assistantRoomIDs.contains(roomID) {
-            if !TypingNames.others(userIDs, ownUserID: ownUserID).isEmpty {
-                result.insert(roomID)
-            }
+/// Roster typing exists only while at least one other user is typing.
+public struct RosterTypingState: Equatable, Sendable {
+    public let names: [String]
+    public let compactNames: String?
+
+    public init?(kind: RoomKind, participants: [TypingParticipant]) {
+        guard !participants.isEmpty else { return nil }
+        names = participants.compactMap(\.name)
+        compactNames = kind == .group && !names.isEmpty
+            ? TypingNames.compactVisibleNames(names, maxVisible: 2)
+            : nil
+    }
+}
+
+public enum RosterTyping {
+    public static let recentChatLimit = 32
+
+    public struct Room: Equatable, Sendable {
+        public let id: String
+        public let kind: RoomKind
+        public let latestEventAt: Date?
+        public let isJoined: Bool
+
+        public init(id: String, kind: RoomKind, latestEventAt: Date?, isJoined: Bool) {
+            self.id = id
+            self.kind = kind
+            self.latestEventAt = latestEventAt
+            self.isJoined = isJoined
         }
-        return result
+    }
+
+    /// All joined assistants and a bounded recency window across other chats.
+    /// A room without a message sorts after dated rooms.
+    public static func watchedRooms(_ rooms: [Room]) -> [String: RoomKind] {
+        let joined = rooms.filter(\.isJoined).sorted {
+            let lhs = $0.latestEventAt ?? .distantPast
+            let rhs = $1.latestEventAt ?? .distantPast
+            return lhs == rhs ? $0.id < $1.id : lhs > rhs
+        }
+        var watched = [String: RoomKind]()
+        var recentCount = 0
+        for room in joined where watched[room.id] == nil {
+            if room.kind != .assistant {
+                guard recentCount < recentChatLimit else { continue }
+                recentCount += 1
+            }
+            watched[room.id] = room.kind
+        }
+        return watched
     }
 }

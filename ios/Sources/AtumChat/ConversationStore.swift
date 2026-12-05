@@ -108,12 +108,9 @@ public protocol ConversationStore: AnyObject {
     /// The latest command for the transcript.
     var scrollRequest: ScrollRequest { get }
     /// Display names of whoever is typing, my own user dropped (B10, B11).
-    /// In agent and bot rooms the projection shows them as the last row; in
-    /// people and group rooms they show as `typingLine` instead (§2.7,
-    /// `TypingNames.presentation`).
+    /// The transcript footer carries the corresponding live participants.
     var typingNames: [String] { get }
-    /// B11: the quiet line above the composer in people and group rooms;
-    /// `.nobody` in agent and bot rooms (contract amendment, S1 day 1).
+    /// Compatibility hook for the composer. Live typing uses the footer.
     var typingLine: TypingLine { get }
     var pagination: PaginationState { get }
     /// Kept per room while the app runs (B25).

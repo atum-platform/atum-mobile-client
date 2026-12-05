@@ -879,7 +879,9 @@ struct ScriptedHomeHost: View {
     static func workingRows(_ rows: [HomeRow]) -> [HomeRow] {
         guard ProcessInfo.processInfo.arguments.contains("-AtumDebugWorking"),
               let first = rows.first(where: \.kind.isAssistant) else { return rows }
-        return HomeRow.applyingLive(rows, workingRoomIDs: [first.roomID], memberCounts: [:])
+        let participant = TypingParticipant(id: ScriptedCast.atum, name: first.name, isAgent: true)
+        let typing = RosterTypingState(kind: .assistant, participants: [participant])
+        return HomeRow.applyingLive(rows, typingByRoom: [first.roomID: typing].compactMapValues { $0 }, memberCounts: [:])
     }
 
     static func homeRows(_ roster: ScriptedRoster, productRows: [LiveProductRoom]) -> [HomeRow] {
@@ -888,7 +890,7 @@ struct ScriptedHomeHost: View {
         let partners = roster.rooms.reduce(into: [String: String]()) {
             if $1.isDirect, $1.members.count == 1 { $0[$1.roomID] = $1.members[0] }
         }
-        return HomeRow.applyingLive(rows, workingRoomIDs: [], memberCounts: [:], partners: partners,
+        return HomeRow.applyingLive(rows, memberCounts: [:], partners: partners,
                                     handle: { ScriptedHandles.byUser[$0] })
     }
 

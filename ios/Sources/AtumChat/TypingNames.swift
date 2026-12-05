@@ -7,37 +7,46 @@ public enum TypingNames {
     /// The others typing, in the SDK's order. My own user is dropped (the
     /// bindings do not say whether the SDK already drops it), and so are
     /// empty and repeated IDs.
-    public static func others(_ typingUserIDs: [String], ownUserID: String) -> [String] {
+    public static func others(_ typingUserIDs: [String], ownUserID: String,
+                              ignoredUserIDs: Set<String> = [], isJoined: Bool = true) -> [String] {
+        guard isJoined else { return [] }
         var seen = Set<String>()
         return typingUserIDs.filter { userID in
-            !userID.isEmpty && userID != ownUserID && seen.insert(userID).inserted
+            !userID.isEmpty && userID != ownUserID && !ignoredUserIDs.contains(userID)
+                && seen.insert(userID).inserted
         }
     }
 
-    /// Display names for the typing row and the people line, in the SDK's
+    /// Display names for the typing footer, in the SDK's
     /// order. `name` returns the name the chat already shows for that sender
     /// (the app applies `MobileSenderLabelPolicy`, which never shows a raw
     /// Matrix ID), or nil while it has none.
     ///
-    /// A typer with no usable name:
-    /// - in an agent or bot room shows as the room's title (once), so a real
-    ///   `m.typing` from the agent always shows the dots (B10), also before a
-    ///   profile lookup lands;
-    /// - in a people or group room is left out of the line (never a raw ID).
     public static func displayNames(_ typingUserIDs: [String], ownUserID: String, kind: RoomKind,
                                     roomTitle: String?, name: (String) -> String?) -> [String] {
+        participants(others(typingUserIDs, ownUserID: ownUserID), kind: kind,
+                     roomTitle: roomTitle, name: name).compactMap(\.name)
+    }
+
+    /// Keeps unnamed typers in the activity signal while their profiles load.
+    public static func participants(_ userIDs: [String], kind: RoomKind, roomTitle: String?,
+                                    name: (String) -> String?, avatarURI: (String) -> String? = { _ in nil },
+                                    isAgent: (String) -> Bool = { _ in false }) -> [TypingParticipant] {
         let fallback = unnamedTyperName(kind: kind, roomTitle: roomTitle)
-        var names: [String] = []
         var usedFallback = false
-        for userID in others(typingUserIDs, ownUserID: ownUserID) {
+        return userIDs.map { userID in
+            let displayName: String?
             if let value = name(userID), !value.isEmpty {
-                names.append(value)
+                displayName = value
             } else if let fallback, !usedFallback {
                 usedFallback = true
-                names.append(fallback)
+                displayName = fallback
+            } else {
+                displayName = nil
             }
+            return TypingParticipant(id: userID, name: displayName, avatarURI: avatarURI(userID),
+                                     isAgent: isAgent(userID))
         }
-        return names
     }
 
     /// What an unnamed typer shows as: the room's title in agent and bot
@@ -62,26 +71,58 @@ public enum TypingNames {
         }
     }
 
-    /// Where typing shows in this room, as desktop draws it
-    /// (`src/matrix/app.tsx` `MatrixTypingLine`, rendered `!room.assistant`):
-    /// my assistant's chat gets the working atom as the transcript's last row
-    /// (`MatrixAgentWorking`); every other chat, an app bot's included, gets
-    /// one quiet line above the composer ("Moon đang soạn tin…") and no row.
-    /// The projection shows a typing row for any non-empty `rowNames`, so
-    /// those rooms must pass it an empty list.
-    public static func presentation(kind: RoomKind, names: [String]) -> TypingPresentation {
-        switch kind {
-        case .assistant:
-            return TypingPresentation(rowNames: names, line: .nobody)
-        case .appBot, .person, .group:
-            return TypingPresentation(rowNames: [], line: line(names))
-        }
+    /// Desktop reserves the last visible slot for the overflow count.
+    public static func compactVisibleNames(_ names: [String], maxVisible: Int = 3) -> String {
+        let maxVisible = max(1, maxVisible)
+        guard names.count > maxVisible else { return names.joined(separator: ", ") }
+        let shown = max(1, maxVisible - 1)
+        return "\(names.prefix(shown).joined(separator: ", ")) +\(names.count - shown)"
+    }
+
+    /// Every room puts its typing indicator in the transcript footer.
+    public static func presentation(kind _: RoomKind, names: [String]) -> TypingPresentation {
+        TypingPresentation(rowNames: names, line: .nobody)
     }
 }
 
-/// The quiet people line above the composer (B11). Formatting is the view's:
-/// "{names} đang soạn tin…" and "Nhiều người đang soạn tin…" come from the
-/// exported copy, never from Swift.
+public struct TypingParticipant: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    /// A display-safe label, or nil while unavailable. The ID is for identity only.
+    public let name: String?
+    public let avatarURI: String?
+    public let isAgent: Bool
+
+    public init(id: String, name: String?, avatarURI: String? = nil, isAgent: Bool = false) {
+        self.id = id
+        self.name = name
+        self.avatarURI = avatarURI
+        self.isAgent = isAgent
+    }
+}
+
+/// Ephemeral room activity shared by the transcript and roster observers.
+public struct RoomTypingActivity: Equatable, Sendable {
+    public private(set) var userIDs: [String] = []
+
+    public init() {}
+
+    public mutating func replace(_ userIDs: [String], ownUserID: String, ignoredUserIDs: Set<String> = [],
+                                 isJoined: Bool) {
+        self.userIDs = TypingNames.others(userIDs, ownUserID: ownUserID, ignoredUserIDs: ignoredUserIDs,
+                                        isJoined: isJoined)
+    }
+
+    public mutating func messageReceived(from sender: String) {
+        userIDs.removeAll { $0 == sender }
+    }
+
+    public func visibleUserIDs(ignoredUserIDs: Set<String>?, isJoined: Bool) -> [String] {
+        guard isJoined, let ignoredUserIDs else { return [] }
+        return userIDs.filter { !ignoredUserIDs.contains($0) }
+    }
+}
+
+/// Localized typing copy continues to use the existing one/some/many cases.
 public enum TypingLine: Equatable, Hashable, Sendable {
     case nobody
     /// One to three names, in the SDK's order.

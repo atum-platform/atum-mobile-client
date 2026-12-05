@@ -98,6 +98,7 @@ final class ChatListSnapshotTests: XCTestCase {
         live.avatarSHA256 = nil
         live.avatarCandidates = []
         live.preview = .init(prefix: .none, value: .empty, sendState: .sent)
+        live.latestEventAt = cached.latestEventAt?.addingTimeInterval(60)
         live.unreadCount = 4
         live.notificationCount = 4
 
@@ -107,6 +108,7 @@ final class ChatListSnapshotTests: XCTestCase {
         XCTAssertEqual(merged[0].kind, .assistant, "a partial classification never demotes a cached row")
         XCTAssertEqual(merged[0].avatarURL, "https://cdn.atum.test/axe.png")
         XCTAssertEqual(merged[0].preview.value, .text("Last real answer"))
+        XCTAssertEqual(merged[0].latestEventAt, cached.latestEventAt)
         XCTAssertEqual(merged[0].unreadCount, 4, "live counts still move")
     }
 
@@ -137,14 +139,25 @@ final class ChatListSnapshotTests: XCTestCase {
                                                liveIsAuthoritative: true), [])
     }
 
+    func testLiveStandInDoesNotInheritThePreviousPreviewTime() {
+        let cached = row("founder", preview: "Last real answer", founder: true)
+        var live = row("founder", preview: "Atum founder", founder: true)
+        live.latestEventAt = nil
+        let merged = ChatListSnapshot.merged(cached: [cached], live: [live], liveIsAuthoritative: false)
+        XCTAssertEqual(merged[0].preview.value, live.preview.value)
+        XCTAssertNil(merged[0].latestEventAt)
+    }
+
     func testAuthoritativeMergeKeepsTheLastRealPreviewForADeliveryNotice() {
         let cached = row("demoza", kind: .app, preview: "Here is your reading")
         var live = cached
         live.latestWasDeliveryNotice = true
+        live.latestEventAt = cached.latestEventAt?.addingTimeInterval(60)
         live.preview = .init(prefix: .none, value: .empty, sendState: .sent)
         let kept = ChatListSnapshot.merged(cached: [cached], live: [live],
                                            liveIsAuthoritative: true)
         XCTAssertEqual(kept[0].preview.value, .text("Here is your reading"))
+        XCTAssertEqual(kept[0].latestEventAt, cached.latestEventAt)
         XCTAssertTrue(kept[0].latestWasDeliveryNotice)
 
         // A genuinely empty room gets no borrowed line.
@@ -165,7 +178,7 @@ final class ChatListSnapshotTests: XCTestCase {
         XCTAssertTrue(merged[0].isFounder)
     }
 
-    func testDeliveryNoticeUsesTheFirstCachedMatchAndChangesOnlyThePreview() {
+    func testDeliveryNoticeUsesTheFirstCachedPreviewWithItsTime() {
         var notice = row("bot", kind: .app, unread: 4)
         notice.latestWasDeliveryNotice = true
         let empty = row("bot", kind: .app)

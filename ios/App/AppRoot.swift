@@ -433,6 +433,20 @@ struct AppRoot: View {
         legalLinks.open(url.absoluteString)
     }
 
+    private func homeActivityKey(rows: [HomeRow]) -> HomeAssistantActivityKey {
+        let matrix = model.liveMatrix
+        let joinedIDs = Set((matrix?.rooms ?? []).map(\.roomID))
+        let candidates = rows.filter { $0.canOpen && !$0.isInvitation && !$0.isWaitingForRoom && !$0.awaitsStart }
+            .map { row in
+                RosterTyping.Room(id: row.roomID, kind: row.kind.roomKind, latestEventAt: row.latestEventAt,
+                                  isJoined: joinedIDs.contains(row.roomID)
+                                      || (row.kind.isAssistant && matrix?.roomMembership(row.roomID) == .joined))
+            }
+        return HomeAssistantActivityKey(scope: matrix.map { .init($0) }, ready: matrix?.isReady == true,
+                                        rooms: RosterTyping.watchedRooms(candidates),
+                                        knownNames: model.knownAgentAndBotNames)
+    }
+
     private func beginStatusSignOut() {
         guard !signInAttempt.isInProgress, !model.signOutInProgress else { return }
         if model.statusRequiresRecoverySave {
@@ -468,6 +482,7 @@ struct AppRoot: View {
         }
         let home = homePresentation(from: presentation, extraRoom: founderDraft,
                                     snapshot: rosterSnapshot, companySignals: companySignals)
+        let activityKey = homeActivityKey(rows: home.rows)
         let snapshotScope = model.chatListSnapshotScope
         // Settings > Assistants lists the assistants Home lists, in Home's order.
         let accountPresentation = accountPresentation(
@@ -506,15 +521,6 @@ struct AppRoot: View {
                                                       authoritative: model.chatListIsAuthoritative,
                                                       rows: home.rows), initial: true) { _, publication in
                     model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows)
-                }
-                .task(id: HomeAssistantActivityKey(
-                    session: model.liveMatrix.map { ObjectIdentifier($0) },
-                    ready: model.liveMatrix?.isReady == true,
-                    roomIDs: Set(home.rows.filter { $0.kind.isAssistant && $0.canOpen }.map(\.roomID))
-                )) {
-                    assistantActivity.watch(
-                        roomIDs: Set(home.rows.filter { $0.kind.isAssistant && $0.canOpen }.map(\.roomID)),
-                        session: model.liveMatrix)
                 }
                 .navigationDestination(for: String.self) { roomID in
                     chatHost(account, roomID: roomID)
@@ -723,6 +729,11 @@ struct AppRoot: View {
         // W4-AK2: the place icon beside each assistant's name and its chat companion.
         .environment(\.assistantPlaces, model.assistantPlaceReads)
         .environment(\.assistantCompanions, model.assistantCompanionReads.opening { [router] in router.openStore(shelf: $0) })
+        .task(id: activityKey) {
+            guard !Task.isCancelled else { return }
+            assistantActivity.watch(activityKey, session: model.liveMatrix)
+        }
+        .onDisappear { assistantActivity.stopAll() }
         .task(id: rosterSnapshot) {
             rosterStore.apply(rosterSnapshot)
             validatePendingPush()
@@ -989,7 +1000,7 @@ struct AppRoot: View {
         var home = HomePresentation(
             state: state,
             rows: HomeRow.applyingLive(listed,
-                                       workingRoomIDs: assistantActivity.workingRoomIDs,
+                                       typingByRoom: assistantActivity.typing(for: model.liveMatrix),
                                        memberCounts: memberCounts,
                                        partners: partners,
                                        handle: { model.handle(for: $0) }),

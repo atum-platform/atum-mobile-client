@@ -532,19 +532,18 @@ final class ScriptedTests: XCTestCase {
         XCTAssertEqual(paginate.olderPages.count, 5)
     }
 
-    func testPeopleChatShowsTypingAsALineAndNoNamesOnTheirBubbles() throws {
+    func testPeopleChatShowsTypingAsAFooterAndNoNamesOnTheirBubbles() throws {
         let people = try script(ScriptedScenario.chatPeople.rawValue)
         XCTAssertEqual(people.context.kind, .person)
         let rows = ScriptedScenarios.rows(people, after: 4, environment: env)
-        XCTAssertFalse(rows.contains { if case .typing = $0.item.kind { true } else { false } },
-                       "people typing is the line above the composer")
+        XCTAssertEqual(rows.last?.item.kind, .typing(names: ["Minh Anh"]))
         var player = player(people)
         var mirror = Mirror()
         mirror.take(player.open())
         mirror.take(player.advance(to: 4))
         let names = TypingNames.displayNames(mirror.typing, ownUserID: people.context.ownUserID, kind: .person,
                                              roomTitle: people.title, name: people.name(for:))
-        XCTAssertEqual(TypingNames.presentation(kind: .person, names: names).line, .names(["Minh Anh"]))
+        XCTAssertEqual(TypingNames.presentation(kind: .person, names: names).line, .nobody)
         let items = people.initial
         XCTAssertTrue(items.contains { $0.isEdited && !$0.isOwn }, "a person's edit")
         XCTAssertTrue(items.contains { $0.replyTo != nil && !$0.isOwn }, "a person's reply")

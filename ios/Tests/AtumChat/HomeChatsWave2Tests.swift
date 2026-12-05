@@ -3,28 +3,52 @@ import XCTest
 
 /// Wave 2 HC-3, HC-4 and HC-5 pure rules.
 final class HomeChatsWave2Tests: XCTestCase {
-    // MARK: HC-3 RosterWorking
-
-    func testAnAssistantRoomWorksWhileTheAgentTypes() {
-        let working = RosterWorking.rooms(typing: ["!a": ["@agent:x"], "!b": []],
-                                          ownUserID: "@me:x", assistantRoomIDs: ["!a", "!b"])
-        XCTAssertEqual(working, ["!a"])
+    func testRosterTypingNamesAreVisibleOnlyForGroupRows() {
+        let typers = ["Lan", "Minh", "An"].map { TypingParticipant(id: $0, name: $0) }
+        for kind in RoomKind.allCases {
+            let state = RosterTypingState(kind: kind, participants: typers)
+            XCTAssertEqual(state?.names, ["Lan", "Minh", "An"])
+            XCTAssertEqual(state?.compactNames, kind == .group ? "Lan +2" : nil)
+        }
+        XCTAssertNotNil(RosterTypingState(kind: .group, participants: [.init(id: "unknown", name: nil)]))
+        XCTAssertNil(RosterTypingState(kind: .assistant, participants: []))
     }
 
-    func testMyOwnTypingNeverCountsAsWork() {
-        let working = RosterWorking.rooms(typing: ["!a": ["@me:x", ""]],
-                                          ownUserID: "@me:x", assistantRoomIDs: ["!a"])
-        XCTAssertTrue(working.isEmpty)
+    func testRosterTypingWatchesAllJoinedAssistantsAndOnlyTheMostRecentOtherRooms() {
+        let chats: [RosterTyping.Room] = (0..<40).map { index in
+            let kinds: [RoomKind] = [.person, .group, .appBot]
+            return .init(id: "chat-\(index)", kind: kinds[index % kinds.count],
+                         latestEventAt: Date(timeIntervalSince1970: Double(index)), isJoined: true)
+        }
+        let extra: [RosterTyping.Room] = [
+            .init(id: "agent", kind: .assistant, latestEventAt: nil, isJoined: true),
+            .init(id: "another-agent", kind: .assistant, latestEventAt: nil, isJoined: true),
+            .init(id: "invited-agent", kind: .assistant, latestEventAt: nil, isJoined: false),
+            .init(id: "no-messages", kind: .person, latestEventAt: nil, isJoined: true),
+            .init(id: "invited-group", kind: .group, latestEventAt: .distantFuture, isJoined: false),
+        ]
+        let watched = RosterTyping.watchedRooms(chats + extra)
+        XCTAssertEqual(Set(watched.keys), Set(chats.dropFirst(8).map(\.id) + ["agent", "another-agent"]))
+        XCTAssertEqual(Set(watched.values), Set(RoomKind.allCases))
+        let promoted = RosterTyping.Room(id: "chat-0", kind: .person,
+                                         latestEventAt: .distantFuture, isJoined: true)
+        let rebalanced = RosterTyping.watchedRooms(Array(chats.dropFirst()) + extra + [promoted])
+        XCTAssertEqual(rebalanced.count, watched.count)
+        XCTAssertEqual(rebalanced["chat-0"], .person)
+        XCTAssertNil(rebalanced["chat-8"])
     }
 
-    func testOnlyAssistantRoomsEverWork() {
-        let working = RosterWorking.rooms(typing: ["!person": ["@lan:x"], "!a": ["@agent:x"]],
-                                          ownUserID: "@me:x", assistantRoomIDs: ["!a"])
-        XCTAssertEqual(working, ["!a"])
-    }
-
-    func testNoTypingReadMeansNoAtom() {
-        XCTAssertTrue(RosterWorking.rooms(typing: [:], ownUserID: "@me:x", assistantRoomIDs: ["!a"]).isEmpty)
+    func testRosterTimeRequiresAMessageAndRejectsStandIns() {
+        let date = Date(timeIntervalSince1970: 10)
+        XCTAssertTrue(RowTime.showsRosterTime(latestEventAt: date, preview: .text("Hello")))
+        XCTAssertTrue(RowTime.showsRosterTime(latestEventAt: date, preview: .photo))
+        XCTAssertFalse(RowTime.showsRosterTime(latestEventAt: nil, preview: .text("Hello")))
+        XCTAssertFalse(RowTime.showsRosterTime(latestEventAt: date, preview: .empty))
+        XCTAssertFalse(RowTime.showsRosterTime(latestEventAt: date, preview: .invitation))
+        XCTAssertTrue(RowTime.showsRosterTime(latestEventAt: date, preview: .appNotice("A bot's message")))
+        XCTAssertFalse(RowTime.showsRosterTime(latestEventAt: date, preview: .text("Hello"), showsHandle: true))
+        XCTAssertFalse(RowTime.showsRosterTime(latestEventAt: date, preview: .text("Hello"), isWaitingForRoom: true))
+        XCTAssertFalse(RowTime.showsRosterTime(latestEventAt: date, preview: .text("Hello"), awaitsStart: true))
     }
 
     // MARK: HC-4 EmptyChatPolicy
