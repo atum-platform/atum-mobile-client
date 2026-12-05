@@ -1195,18 +1195,44 @@ struct ScriptedChatHost: View {
         enabled: Bool = true,
         notifications: Bool = true,
         revision: Int64 = 1,
-        nextRunOffset: TimeInterval = 3_600
+        nextRunAt: Date? = nil
     ) -> AgentRoutine {
         let scheduleObject = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(schedule))
         let value: [String: Any] = [
             "id": id, "title": title, "instruction": instruction,
             "schedule": scheduleObject, "timezone": timezone, "enabled": enabled,
             "notifications": notifications, "revision": revision,
-            "nextRunAt": enabled ? Int64(Date().addingTimeInterval(nextRunOffset).timeIntervalSince1970 * 1_000) : NSNull(),
+            "nextRunAt": enabled ? Int64((nextRunAt ?? Date().addingTimeInterval(3_600)).timeIntervalSince1970 * 1_000) : NSNull(),
             "lastRun": NSNull(),
         ]
         let data = try! JSONSerialization.data(withJSONObject: value)
         return try! NativeAPI.decode(AgentRoutine.self, from: data)
+    }
+
+    private static func nextScheduledRun(
+        for schedule: AgentRoutineSchedule,
+        timezone: String,
+        now: Date = Date()
+    ) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: timezone) ?? .current
+        switch schedule {
+        case let .daily(hour, minute):
+            let matching = DateComponents(hour: hour, minute: minute, second: 0)
+            return calendar.nextDate(after: now, matching: matching, matchingPolicy: .nextTime)
+                ?? now.addingTimeInterval(3_600)
+        case let .weekly(hour, minute, weekdays):
+            // AgentRoutineSchedule weekdays run 1 (Monday) ... 7 (Sunday);
+            // Gregorian Calendar.weekday runs 1 (Sunday), 2 (Monday) ... 7 (Saturday).
+            let candidates = weekdays.compactMap { day -> Date? in
+                let gregorianWeekday = (day % 7) + 1
+                let matching = DateComponents(hour: hour, minute: minute, second: 0, weekday: gregorianWeekday)
+                return calendar.nextDate(after: now, matching: matching, matchingPolicy: .nextTime)
+            }
+            return candidates.min() ?? now.addingTimeInterval(86_400)
+        default:
+            return now.addingTimeInterval(3_600)
+        }
     }
 
     private static func appStoreGroupTopic(locale: String) -> String {
@@ -1252,24 +1278,26 @@ struct ScriptedChatHost: View {
             eveningTitle = "Evening wrap-up"
             eveningInstruction = "List open follow-ups before wrapping up the day."
         }
+        let morningSchedule: AgentRoutineSchedule = .daily(hour: 8, minute: 30)
+        let weeklySchedule: AgentRoutineSchedule = .weekly(hour: 9, minute: 0, weekdays: [1])
         return [
             routine(
                 id: "22800000-0000-4000-8000-000000000003",
                 title: AssistantRoutinePolishCopy.text(.routineSuggestBrief, locale: locale),
                 instruction: AssistantRoutinePolishCopy.text(.routineSuggestBriefInstruction, locale: locale),
-                schedule: .daily(hour: 8, minute: 30),
+                schedule: morningSchedule,
                 timezone: zone,
                 enabled: true,
-                nextRunOffset: 3_600
+                nextRunAt: nextScheduledRun(for: morningSchedule, timezone: zone)
             ),
             routine(
                 id: "22800000-0000-4000-8000-000000000005",
                 title: weeklyTitle,
                 instruction: weeklyInstruction,
-                schedule: .weekly(hour: 9, minute: 0, weekdays: [1]),
+                schedule: weeklySchedule,
                 timezone: zone,
                 enabled: true,
-                nextRunOffset: 86_400
+                nextRunAt: nextScheduledRun(for: weeklySchedule, timezone: zone)
             ),
             routine(
                 id: "22800000-0000-4000-8000-000000000006",
