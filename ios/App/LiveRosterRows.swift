@@ -286,9 +286,11 @@ enum HomeGroupPolicy {
 
     /// New groups (outside `baseline`) with this name and the exact member
     /// count whose member list is not confirmed yet and shows no one outside
-    /// the selection. Each may be the attempt's room, so a retry keeps
-    /// observing (and asks for its full membership) instead of creating a
-    /// second group. A known outsider or a wrong count rules a room out.
+    /// the selection, or is confirmed but not current (a roster retained by
+    /// `retainConfirmedMembers` that may be stale). Each may be the attempt's
+    /// room, so a retry keeps observing (and asks for its full membership)
+    /// instead of creating a second group. A known outsider in an unconfirmed
+    /// sample, or a wrong count, rules a room out.
     static func unresolvedCandidateIDs(
         in rooms: [LiveMatrixRoomRow],
         named name: String,
@@ -297,9 +299,10 @@ enum HomeGroupPolicy {
     ) -> [String] {
         guard !participants.isEmpty else { return [] }
         return rooms.filter {
-            !baseline.contains($0.roomID) && !$0.isDirect && $0.displayName == name
-                && $0.memberCount == UInt64(participants.count + 1) && !$0.membersConfirmed
-                && Set($0.memberUserIDs).union($0.sampledMemberUserIDs).isSubset(of: participants)
+            guard !baseline.contains($0.roomID), !$0.isDirect, $0.displayName == name,
+                  $0.memberCount == UInt64(participants.count + 1) else { return false }
+            if $0.membersConfirmed { return !$0.membersCurrent }
+            return Set($0.memberUserIDs).union($0.sampledMemberUserIDs).isSubset(of: participants)
         }.map(\.roomID)
     }
 
@@ -313,13 +316,14 @@ enum HomeGroupPolicy {
     }
 
     /// The room's other joined/invited members are exactly `participants`,
-    /// from a confirmed member list. `memberCount` includes this account. An
-    /// unconfirmed partial sample never matches: a sample of `{Alice}` cannot
-    /// tell `{Alice, Bob}` from `{Alice, Eve}`.
+    /// from a confirmed and current member list. `memberCount` includes this
+    /// account. An unconfirmed partial sample never matches (a sample of
+    /// `{Alice}` cannot tell `{Alice, Bob}` from `{Alice, Eve}`), and neither
+    /// does a retained roster that is no longer current.
     static func hasExactParticipants(_ room: LiveMatrixRoomRow, _ participants: Set<String>) -> Bool {
         !room.isDirect && !participants.isEmpty
             && room.memberCount == UInt64(participants.count + 1)
-            && room.membersConfirmed && Set(room.memberUserIDs) == participants
+            && room.membersConfirmed && room.membersCurrent && Set(room.memberUserIDs) == participants
     }
 }
 

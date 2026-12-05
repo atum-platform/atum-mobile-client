@@ -468,11 +468,15 @@ final class LiveMatrixSession {
     /// `reuseExisting: false` skips the reuse lookup and always creates a new
     /// room: the platform-arbitrated bot start asks for a room this device
     /// makes, never an older DM that arbitration might later leave.
+    ///
+    /// `isCurrent` fences the caller that starts the attempt: once it reports
+    /// false (or the task is cancelled), nothing further is dispatched.
     func createDirectRoom(inviting target: NativeMatrixUser,
-                          reuseExisting: Bool = true) async -> RoomCreationOutcome {
+                          reuseExisting: Bool = true,
+                          isCurrent: @escaping @MainActor () -> Bool = { true }) async -> RoomCreationOutcome {
         let key = reuseExisting ? target.rawValue : target.rawValue + "\nfresh"
         return await directCreations.run(key: key) {
-            await self.runDirectRoomCreation(inviting: target, reuseExisting: reuseExisting)
+            await self.runDirectRoomCreation(inviting: target, reuseExisting: reuseExisting, isCurrent: isCurrent)
         }
     }
 
@@ -487,12 +491,14 @@ final class LiveMatrixSession {
     }
 
     private func runDirectRoomCreation(inviting target: NativeMatrixUser,
-                                       reuseExisting: Bool) async -> RoomCreationOutcome {
+                                       reuseExisting: Bool,
+                                       isCurrent: @escaping @MainActor () -> Bool = { true }) async -> RoomCreationOutcome {
         var dispatchedCreateRoom = false
         do {
             let roomID = try await reuseOrCreateDirectRoom(
                 inviting: target,
                 reuseExisting: reuseExisting,
+                isCurrent: isCurrent,
                 onDispatchCreateRoom: { dispatchedCreateRoom = true }
             )
             return .created(roomID)
@@ -561,21 +567,28 @@ final class LiveMatrixSession {
     private func reuseOrCreateDirectRoom(inviting target: NativeMatrixUser,
                                          encrypted: Bool = false,
                                          reuseExisting: Bool = true,
+                                         isCurrent: @escaping @MainActor () -> Bool = { true },
                                          onDispatchCreateRoom: (() -> Void)? = nil) async throws -> String {
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         try runtime.requireCurrent()
-        if reuseExisting, let reused = try await reusableDirectRoom(with: target, encrypted: encrypted) {
-            return reused
+        if reuseExisting {
+            let reused = try await reusableDirectRoom(with: target, encrypted: encrypted)
+            guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+            if let reused { return reused }
         }
         if encrypted { try await requirePrivateCreation() }
         let request = PrivatePeopleChat.parameters(
             name: nil, isDirect: true, targets: [target], encrypted: encrypted
         )
-        // An already-cancelled caller never sends the create (or its invites).
+        // An already-cancelled or stale caller never sends the create (or its invites).
         try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
         onDispatchCreateRoom?()
         let roomID = try await runtime.client.createRoom(request: request)
         try runtime.requireCurrent()
-        try? await rememberDirectRoom(roomID, for: target.rawValue)
+        if !Task.isCancelled && isCurrent() {
+            try? await rememberDirectRoom(roomID, for: target.rawValue, isCurrent: isCurrent)
+        }
         if encrypted { try runtime.requireCurrent() }
         return roomID
     }
@@ -639,7 +652,7 @@ final class LiveMatrixSession {
     func createAppBotChat(appID: String, bot: NativeMatrixUser,
                           isCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
         guard !Task.isCancelled, isCurrent(),
-              case let .created(roomID) = await createDirectRoom(inviting: bot),
+              case let .created(roomID) = await createDirectRoom(inviting: bot, isCurrent: isCurrent),
               !Task.isCancelled, isCurrent() else { return nil }
         await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot, isCurrent: isCurrent)
         return !Task.isCancelled && isCurrent() ? roomID : nil
@@ -761,15 +774,24 @@ final class LiveMatrixSession {
             guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         }
 
+        /// An SDK error that arrives after the caller went stale is reported
+        /// as `CancellationError` too, so the recipe neither backs off nor
+        /// retries nor moves on to the pointer.
         func writeMarker(roomID: String, content: String) async throws {
             try requireCaller()
             try session.runtime.requireCurrent()
             guard let room = try session.runtime.client.getRoom(roomId: roomID) else {
+                try requireCaller()
                 throw LiveMatrixAdapterFailure.unavailable
             }
             try requireCaller()
-            _ = try await room.sendStateEventRaw(eventType: MobileAppBotRoomPolicy.markerEventType,
-                                                 stateKey: "", content: content)
+            do {
+                _ = try await room.sendStateEventRaw(eventType: MobileAppBotRoomPolicy.markerEventType,
+                                                     stateKey: "", content: content)
+            } catch {
+                try requireCaller()
+                throw error
+            }
             try requireCaller()
             try session.runtime.requireCurrent()
         }
@@ -777,8 +799,13 @@ final class LiveMatrixSession {
         func writePointer(content: String) async throws {
             try requireCaller()
             try session.runtime.requireCurrent()
-            try await session.runtime.client.setAccountData(
-                eventType: MobileAppBotRoomPolicy.pointerEventType(appID: appID), content: content)
+            do {
+                try await session.runtime.client.setAccountData(
+                    eventType: MobileAppBotRoomPolicy.pointerEventType(appID: appID), content: content)
+            } catch {
+                try requireCaller()
+                throw error
+            }
             try requireCaller()
             try session.runtime.requireCurrent()
         }
@@ -793,7 +820,7 @@ final class LiveMatrixSession {
     func join(roomID: String, isCurrent: @escaping @MainActor () -> Bool = { true }) async -> Bool {
         guard !Task.isCancelled, isCurrent() else { return false }
         if rooms.contains(where: { $0.roomID == roomID }) { return true }
-        if await acceptInvite(roomID: roomID) { return true }
+        if await acceptInvite(roomID: roomID) { return !Task.isCancelled && isCurrent() }
         do {
             try runtime.requireCurrent()
             guard !Task.isCancelled, isCurrent() else { return false }
@@ -918,8 +945,11 @@ final class LiveMatrixSession {
         }
     }
 
-    private func rememberDirectRoom(_ roomID: String, for userID: String) async throws {
+    private func rememberDirectRoom(_ roomID: String, for userID: String,
+                                    isCurrent: @escaping @MainActor () -> Bool = { true }) async throws {
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         let raw = try await runtime.client.accountData(eventType: "m.direct") ?? "{}"
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         guard raw.utf8.count <= 262_144,
               let data = raw.data(using: .utf8),
               var direct = try? JSONDecoder().decode([String: [String]].self, from: data)
@@ -929,6 +959,7 @@ final class LiveMatrixSession {
         guard encoded.count <= 262_144, let content = String(data: encoded, encoding: .utf8)
         else { throw LiveMatrixAdapterFailure.unavailable }
         try runtime.requireCurrent()
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         try await runtime.client.setAccountData(eventType: "m.direct", content: content)
         try runtime.requireCurrent()
     }

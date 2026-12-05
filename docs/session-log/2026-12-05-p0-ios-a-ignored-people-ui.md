@@ -175,3 +175,36 @@ Verification:
   - R7-1: `pointerCalls == 0` both under generation invalidation and under task cancellation during backoff, with no marker retry.
   - R7-2: `{Alice}` stays pending and never matches; its membership is requested; confirmed `{Alice, Eve}` is neither matched nor pending, and a fresh group is created after the cooldown; confirmed `{Alice, Bob}` matches.
 - `xcodebuild build-for-testing` was **not** run. `/System/Volumes/Data` had 2.0 GiB free at the start of this round and 884 MiB at commit time, below the ruling's 6 GiB floor. The `LiveAppModel.swift` and `LiveMatrixSession.swift` edits are therefore syntax-checked and reviewed, not type-checked. A build is the next step once disk allows. `AppStart.swift` is untouched.
+
+## Step 10: Cross-family R8 review fixes (coordinator Round-9 ruling, four P1s)
+
+1. **An SDK error after the caller went stale becomes `CancellationError`.** `AppBotChatRecords.writeMarker` checks the caller fence before throwing for a missing room, and wraps `sendStateEventRaw` in `do`/`catch { try requireCaller(); throw error }`. `writePointer` wraps `setAccountData` the same way. A transport error that arrives after cancellation or a generation clear therefore ends `AppBotChatRecipe.finalize` with no backoff sleep, no retry, no pointer write and nothing logged.
+2. **The direct-room create path is fenced end to end.**
+   - `createDirectRoom`, `runDirectRoomCreation`, `reuseOrCreateDirectRoom` and `rememberDirectRoom` take `isCurrent`; the default is true, so other callers are unchanged.
+   - `reuseOrCreateDirectRoom` throws `CancellationError` at entry, after the reuse lookup and right before dispatch, and writes `m.direct` only while still current. `rememberDirectRoom` checks at entry, after the account-data read and before the write.
+   - `join` reports an accepted invite only while current.
+   - The fence is passed from `createAppBotChat`, from the port's `createPlainChat` (`port.isCurrent`), and from the people-DM gate (session identity plus creation generation).
+3. **Start-task and attempt ownership.**
+   - A new `appOnboardingTaskID` identifies the Bot API direct-start task. It is cleared in `cancelAppOnboarding`, `completeAppOnboarding` and `failAppOnboarding`, and wherever `appOnboardingTask` is replaced.
+   - `AppStartChatPort` gains an optional `isAttemptCurrent`, which is part of `isCurrent`. `beginBotAPIDirectChat` mints a task ID and passes `appOnboardingTaskID == taskID`. Its success and generic-failure paths act only while the task is not cancelled, still owns `appOnboardingTaskID`, and the session and account generation are unchanged.
+   - `runGuestStart` passes `isCurrentAppAttempt(attemptID, client:)`.
+4. **A retained, stale roster never matches.**
+   - `hasExactParticipants` also requires `membersCurrent`.
+   - `unresolvedCandidateIDs` includes a confirmed-but-not-current room (a roster kept by `retainConfirmedMembers`) as well as unconfirmed subset samples, so `waitForGroup` enriches it rather than matching or ignoring it.
+
+Tests:
+- `makeRoomRow` gains `membersCurrent`, defaulting to the confirmed state.
+- The fenced test writer now follows the production `do`/`catch` ordering.
+- New: `testSDKErrorAfterInvalidationDuringMarkerStopsTheRecipe` (1 marker attempt, 0 pointer attempts, 0 sleeps, nothing logged).
+- New: `testSDKErrorAfterInvalidationDuringPointerStopsTheRecipe`.
+- New: `testRetainedStaleRosterNeverMatchesAndStaysACandidate`, which uses the real `retainConfirmedMembers`.
+
+Verification:
+- `xcrun --no-cache swiftc -frontend -parse` passed on all four changed Swift files.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
+- The standalone Swift 6 probe compiled and passed (`ALL PASS`, exit 0). It extracts the live `RoomCreationSessionState`, group policy and `retainConfirmedMembers`, and the unchanged `AppBotChatRecipe`.
+  - R8-1 marker: `markerAttempts 1, pointerAttempts 0, sleepCalls 0, pointerCalls 0, logged []`.
+  - R8-1 pointer: `pointerAttempts 1, sleepCalls 0, pointerCalls 1, logged []`.
+  - R8-4: retained `[Alice, Bob]` (confirmed, not current) does not match and stays a candidate; refreshed `[Alice, Eve]` is neither matched nor pending; refreshed `[Alice, Bob]` matches.
+- The probe files were deleted afterwards.
+- `xcodebuild` was **not** run: `/System/Volumes/Data` had 3.0 GiB free, below the 6 GiB floor. The `LiveAppModel.swift` and `LiveMatrixSession.swift` changes are syntax-checked and reviewed, not type-checked. `AppStart.swift` is untouched.

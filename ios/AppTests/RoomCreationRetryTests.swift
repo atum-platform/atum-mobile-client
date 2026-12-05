@@ -23,7 +23,8 @@ final class RoomCreationRetryTests: XCTestCase {
         memberCount: UInt64? = nil,
         sampled: [String] = [],
         isEncrypted: Bool? = false,
-        membersConfirmed: Bool? = nil
+        membersConfirmed: Bool? = nil,
+        membersCurrent: Bool? = nil
     ) -> LiveMatrixRoomRow {
         // In production `memberUserIDs` is filled only from a confirmed
         // member list, so a row that names members is confirmed by default.
@@ -52,7 +53,11 @@ final class RoomCreationRetryTests: XCTestCase {
             roomType: nil,
             isEncrypted: isEncrypted
         )
-        row.membersConfirmed = membersConfirmed ?? !memberUserIDs.isEmpty
+        let isConfirmed = membersConfirmed ?? !memberUserIDs.isEmpty
+        row.membersConfirmed = isConfirmed
+        // A confirmed test row is current unless a test covers a stale,
+        // retained roster explicitly.
+        row.membersCurrent = membersCurrent ?? isConfirmed
         return row
     }
 
@@ -968,8 +973,13 @@ final class RoomCreationRetryTests: XCTestCase {
         var markerSDKCalls = 0
         var pointerSDKCalls = 0
         var failMarker = false
-        var parkMarker: CheckedContinuation<Void, Never>?
+        var failPointer = false
         var parksMarker = false
+        var parksPointer = false
+        var parkMarker: CheckedContinuation<Void, Never>?
+        var parkPointer: CheckedContinuation<Void, Never>?
+        var sleepCalls = 0
+        var logged: [String] = []
 
         init(isCurrent: @escaping @MainActor () -> Bool) { self.isCurrent = isCurrent }
 
@@ -977,19 +987,123 @@ final class RoomCreationRetryTests: XCTestCase {
             guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         }
 
+        /// Same ordering as `AppBotChatRecords.writeMarker`.
         func writeMarker(roomID: String, content: String) async throws {
             try requireCaller()
-            markerSDKCalls += 1
-            if parksMarker { await withCheckedContinuation { parkMarker = $0 } }
             try requireCaller()
-            if failMarker { throw LiveMatrixAdapterFailure.unavailable }
+            do {
+                markerSDKCalls += 1
+                if parksMarker { await withCheckedContinuation { parkMarker = $0 } }
+                if failMarker { throw LiveMatrixAdapterFailure.unavailable }
+            } catch {
+                try requireCaller()
+                throw error
+            }
+            try requireCaller()
         }
 
+        /// Same ordering as `AppBotChatRecords.writePointer`.
         func writePointer(content: String) async throws {
             try requireCaller()
-            pointerSDKCalls += 1
+            do {
+                pointerSDKCalls += 1
+                if parksPointer { await withCheckedContinuation { parkPointer = $0 } }
+                if failPointer { throw LiveMatrixAdapterFailure.unavailable }
+            } catch {
+                try requireCaller()
+                throw error
+            }
             try requireCaller()
         }
+    }
+
+    /// R8: an ordinary SDK error that arrives after the generation cleared
+    /// (during a suspended marker write) ends the recipe at once: no backoff,
+    /// no retry, no pointer, nothing logged.
+    func testSDKErrorAfterInvalidationDuringMarkerStopsTheRecipe() async {
+        let state = RoomCreationSessionState()
+        let generation = state.generation
+        let writer = FencedBotChatWriter(isCurrent: { state.generation == generation })
+        writer.parksMarker = true
+        writer.failMarker = true
+        let finalize = Task { @MainActor in
+            await AppBotChatRecipe.finalize(roomID: "!bot:atum.test", appID: "app", botUserID: Self.bot,
+                                            writer: writer, sleep: { _ in writer.sleepCalls += 1 },
+                                            log: { writer.logged.append($0) })
+        }
+        while writer.parkMarker == nil { await Task.yield() }
+        state.clear()
+        writer.parkMarker?.resume()
+        let outcome = await finalize.value
+        XCTAssertEqual(outcome.markerAttempts, 1)
+        XCTAssertEqual(outcome.pointerAttempts, 0)
+        XCTAssertEqual(writer.sleepCalls, 0)
+        XCTAssertEqual(writer.logged, [])
+        XCTAssertEqual(writer.pointerSDKCalls, 0)
+    }
+
+    /// R8: the same for an SDK error in a suspended pointer write.
+    func testSDKErrorAfterInvalidationDuringPointerStopsTheRecipe() async {
+        let state = RoomCreationSessionState()
+        let generation = state.generation
+        let writer = FencedBotChatWriter(isCurrent: { state.generation == generation })
+        writer.parksPointer = true
+        writer.failPointer = true
+        let finalize = Task { @MainActor in
+            await AppBotChatRecipe.finalize(roomID: "!bot:atum.test", appID: "app", botUserID: Self.bot,
+                                            writer: writer, sleep: { _ in writer.sleepCalls += 1 },
+                                            log: { writer.logged.append($0) })
+        }
+        while writer.parkPointer == nil { await Task.yield() }
+        state.clear()
+        writer.parkPointer?.resume()
+        let outcome = await finalize.value
+        XCTAssertTrue(outcome.markerWritten)
+        XCTAssertEqual(outcome.pointerAttempts, 1)
+        XCTAssertEqual(writer.pointerSDKCalls, 1, "no pointer retry")
+        XCTAssertEqual(writer.sleepCalls, 0)
+        XCTAssertEqual(writer.logged, [])
+    }
+
+    // MARK: - R8 P1: a retained (stale) roster never matches as exact
+
+    /// A row whose roster `retainConfirmedMembers` kept (`[Alice, Bob]`)
+    /// while Bob was swapped for Eve is confirmed but not current: it never
+    /// matches, it stays a candidate for enrichment, and after a refresh it
+    /// is judged on the current list.
+    func testRetainedStaleRosterNeverMatchesAndStaysACandidate() {
+        let selected: Set<String> = ["@alice:atum.test", "@bob:atum.test"]
+        func match(_ row: LiveMatrixRoomRow) -> String? {
+            HomeGroupPolicy.matchingRoomID(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+        func candidates(_ row: LiveMatrixRoomRow) -> [String] {
+            HomeGroupPolicy.unresolvedCandidateIDs(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+        func pending(_ row: LiveMatrixRoomRow) -> Bool {
+            HomeGroupPolicy.hasUnresolvedCandidate(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+
+        // Production path: an unconfirmed fresh row retains the previous roster.
+        let previous = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                   memberUserIDs: ["@alice:atum.test", "@bob:atum.test"])
+        var retained = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                   memberCount: 3, membersConfirmed: false)
+        retained.retainConfirmedMembers(from: previous)
+        XCTAssertTrue(retained.membersConfirmed)
+        XCTAssertFalse(retained.membersCurrent)
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(retained, selected))
+        XCTAssertNil(match(retained))
+        XCTAssertEqual(candidates(retained), ["!r:atum.test"])
+        XCTAssertTrue(pending(retained))
+
+        let refreshedEve = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                       memberUserIDs: ["@alice:atum.test", "@eve:atum.test"])
+        XCTAssertNil(match(refreshedEve))
+        XCTAssertFalse(pending(refreshedEve))
+
+        let refreshedBob = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                       memberUserIDs: ["@alice:atum.test", "@bob:atum.test"])
+        XCTAssertEqual(match(refreshedBob), "!r:atum.test")
     }
 
     func testBotChatRecordsStopWhenTheGenerationClearsDuringTheMarkerWrite() async {

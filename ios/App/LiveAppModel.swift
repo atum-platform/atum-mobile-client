@@ -259,6 +259,9 @@ final class LiveAppModel {
     }
     @ObservationIgnored private var appOnboardingAttempt: AppOnboardingAttempt?
     @ObservationIgnored private var appOnboardingTask: Task<Void, Never>?
+    /// Identifies the Bot API direct-start task that owns `appOnboardingTask`,
+    /// so a superseded task never clears or reports over its replacement.
+    @ObservationIgnored private var appOnboardingTaskID: UUID?
     @ObservationIgnored private var appLinkPresenter: AppLinkWebAuthPresenter?
     @ObservationIgnored private var appAccountGeneration: UInt64 = 0
     @ObservationIgnored private var appAccountInstallationID: UUID?
@@ -1879,7 +1882,11 @@ final class LiveAppModel {
             isSessionCurrent: { [weak self] in
                 self?.liveMatrix === session && self?.roomCreation.generation == generation
             },
-            create: { await session.createDirectRoom(inviting: target) },
+            create: {
+                await session.createDirectRoom(inviting: target, isCurrent: { [weak self] in
+                    self?.liveMatrix === session && self?.roomCreation.generation == generation
+                })
+            },
             waitForRoom: { [weak self] preferredRoomID, _ in
                 guard let self else { return nil }
                 return await self.waitForDirectRoom(
@@ -4075,30 +4082,39 @@ final class LiveAppModel {
         let generation = appAccountGeneration
         let appID = descriptor.appID
         let appVersionID = descriptor.appVersionID
+        let taskID = UUID()
+        let creationGeneration = roomCreation.generation
         appOnboardingTask = Task { @MainActor [weak self, weak session] in
             guard let self, let session else { return }
+            let owns = { [weak self] () -> Bool in
+                guard let self else { return false }
+                return !Task.isCancelled && self.appOnboardingTaskID == taskID
+                    && self.liveMatrix === session && self.appAccountGeneration == generation
+            }
             do {
                 let roomID = try await AppBotDirectStart.run(
                     app: descriptor,
-                    chats: AppStartChatPort(model: self, session: session, generation: roomCreation.generation)
+                    chats: AppStartChatPort(model: self, session: session, generation: creationGeneration,
+                                            isAttemptCurrent: { [weak self] in self?.appOnboardingTaskID == taskID })
                 )
-                guard self.liveMatrix === session,
-                      self.appAccountGeneration == generation,
+                guard owns(),
                       self.appsRead.value?.apps.contains(where: {
                           $0.appID == appID && $0.appVersionID == appVersionID
                               && $0.bot?.transportMode == .botAPI
                       }) == true else { return }
                 self.appOnboardingTask = nil
+                self.appOnboardingTaskID = nil
                 self.appOnboardingReadyRoomID = roomID
             } catch is CancellationError {
                 return
             } catch {
-                guard self.liveMatrix === session,
-                      self.appAccountGeneration == generation else { return }
+                guard owns() else { return }
                 self.appOnboardingTask = nil
+                self.appOnboardingTaskID = nil
                 LiveFlowLog.botRoom(.open, outcome: "bot_api_direct_failed", roomID: nil)
             }
         }
+        appOnboardingTaskID = taskID
         return true
     }
 
@@ -4109,6 +4125,7 @@ final class LiveAppModel {
               let client = domainClient,
               appOnboardingAttempt?.gate.startPressed() == true else { return }
         appOnboardingTask?.cancel()
+        appOnboardingTaskID = nil
         appOnboardingTask = Task { @MainActor [weak self] in
             await self?.runAppConnection(client: client, attemptID: attempt.id)
         }
@@ -4159,6 +4176,7 @@ final class LiveAppModel {
             return
         }
         appOnboardingTask?.cancel()
+        appOnboardingTaskID = nil
         appOnboardingTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -4192,6 +4210,7 @@ final class LiveAppModel {
     func cancelAppOnboarding() {
         appOnboardingTask?.cancel()
         appOnboardingTask = nil
+        appOnboardingTaskID = nil
         appLinkPresenter?.cancel()
         appLinkPresenter = nil
         appOnboardingAttempt = nil
@@ -4449,6 +4468,7 @@ final class LiveAppModel {
             id: id, app: app, disclosureVersion: disclosureVersion,
             locale: locale, copy: copy, phase: .loading
         )
+        appOnboardingTaskID = nil
         appOnboardingTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -4608,7 +4628,10 @@ final class LiveAppModel {
         appOnboarding?.phase = .connecting
         let roomID = try await AppGuestStart.run(
             app: descriptor, consent: consent, backend: client,
-            chats: AppStartChatPort(model: self, session: session, generation: roomCreation.generation)
+            chats: AppStartChatPort(model: self, session: session, generation: roomCreation.generation,
+                                    isAttemptCurrent: { [weak self] in
+                                        self?.isCurrentAppAttempt(attemptID, client: client) == true
+                                    })
         )
         try requireCurrentAppAttempt(attemptID, client: client)
         try await completeAppOnboarding(roomID: roomID, client: client, attemptID: attemptID)
@@ -4632,6 +4655,7 @@ final class LiveAppModel {
             throw AppOnboardingFlowFailure.failed
         }
         appOnboardingTask = nil
+        appOnboardingTaskID = nil
         appOnboardingAttempt = nil
         appOnboarding = nil
         appOnboardingReadyRoomID = roomID
@@ -4660,6 +4684,7 @@ final class LiveAppModel {
         appOnboardingAttempt?.gate.failed()
         appLinkPresenter = nil
         appOnboardingTask = nil
+        appOnboardingTaskID = nil
         appOnboarding?.phase = .failed
     }
 
@@ -4674,9 +4699,13 @@ final class LiveAppModel {
         /// A port that outlives a sign-out, a stranded session or a new
         /// product session does nothing and writes nothing back.
         let generation: UInt64
+        /// The start attempt (guest start or Bot API direct start) that owns
+        /// this port; nil when there is no narrower owner than the session.
+        var isAttemptCurrent: (@MainActor () -> Bool)? = nil
 
         private var isCurrent: Bool {
             !Task.isCancelled && model.liveMatrix === session && model.roomCreation.generation == generation
+                && (isAttemptCurrent?() ?? true)
         }
 
         func existingChat(appID: String, botUserID: String) async -> String? {
@@ -4740,7 +4769,8 @@ final class LiveAppModel {
                 // Always a new room: an older DM is never handed to arbitration.
                 create: {
                     guard port.isCurrent else { return .definiteFailure }
-                    return await session.createDirectRoom(inviting: bot, reuseExisting: false)
+                    return await session.createDirectRoom(inviting: bot, reuseExisting: false,
+                                                          isCurrent: { port.isCurrent })
                 },
                 waitForRoom: { preferredRoomID, _ in preferredRoomID }
             ) else { return nil }
