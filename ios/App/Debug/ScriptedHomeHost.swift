@@ -998,6 +998,13 @@ struct ScriptedHomeHost: View {
         // otherwise appear as pending rows through the normal roster policy.
         let appStoreCapture = ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedAppStoreFlag)
         let agents = appStoreCapture ? defaultAgents().filter(\.isDefault) : defaultAgents()
+        let copyLocale = copy.map { $0.locales.contains(locale) ? locale : "en" } ?? "en"
+        let copyTerms: [String: AppCopyTermsState] = copy.map { catalog in
+            Dictionary(uniqueKeysWithValues: apps.map { app in
+                (app.app, AppOnboardingCopy.exportTermsState(catalog: catalog, slug: app.app,
+                                                             locale: copyLocale))
+            })
+        } ?? [:]
         let input = LiveRosterRows.Input(agents: agents, apps: apps, rooms: rooms,
                                          invites: invites, pointers: roster.pointers,
                                          hiddenRooms: hiddenRooms,
@@ -1006,6 +1013,7 @@ struct ScriptedHomeHost: View {
                                          appShortcuts: Dictionary(uniqueKeysWithValues: apps.map {
                                              ($0.appID, MobileAppShortcutState.absent)
                                          }),
+                                         copyTerms: copyTerms,
                                          locale: locale,
                                          waitingDetail: waitingDetail)
         return LiveRosterRows.rows(input).rows

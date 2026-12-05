@@ -1,4 +1,5 @@
 import AtumDesign
+import AtumNativeAPI
 import Foundation
 
 struct AppOnboardingCopy: Equatable, Sendable {
@@ -19,8 +20,9 @@ struct AppOnboardingCopy: Equatable, Sendable {
     let consent: String
     let connecting: String
     let failure: String
-    /// The app's terms page when the copy export carries one for it. An app
-    /// whose terms the export does not carry shows the consent without a link.
+    /// The app's validated `https://` Terms or Privacy page. First-party apps
+    /// (Moon, Andy) use `<slug>TermsURL` from the copy export; non-first-party
+    /// apps must ship a valid `https://` URL via `<slug>TermsURL` or the catalog.
     let termsURL: URL?
     let fieldLabels: [String: String]
     let genderLabels: [String: String]
@@ -30,28 +32,68 @@ struct AppOnboardingCopy: Equatable, Sendable {
     /// The terms page key the export uses for an app (`<slug>TermsURL`).
     private static func termsKey(_ slug: String) -> String { root + "." + slug + "TermsURL" }
 
+    /// Classifies `<slug>TermsURL` across every locale in `catalog`:
+    /// - `.absent` when neither strings nor contract declare `<slug>TermsURL`
+    /// - `.valid(url)` when every shipped locale has a valid `https://` URL and
+    ///   `locale` resolves to `url`
+    /// - `.invalid` when `<slug>TermsURL` is present in any locale/contract but
+    ///   incomplete across locales or fails `AppOnboardingPolicy.validLegalURL`.
+    static func exportTermsState(catalog: AtumCopy, slug: String, locale: String) -> AppCopyTermsState {
+        let key = termsKey(slug)
+        guard catalog.contains(key) || catalog.parameterKinds(key) != nil else { return .absent }
+        guard catalog.contains(key), !catalog.locales.isEmpty else { return .invalid }
+        for exportLocale in catalog.locales {
+            guard let raw = try? catalog.text(key, locale: exportLocale),
+                  AppOnboardingPolicy.validLegalURL(raw) != nil else {
+                return .invalid
+            }
+        }
+        guard let raw = try? catalog.text(key, locale: locale),
+              let url = AppOnboardingPolicy.validLegalURL(raw) else {
+            return .invalid
+        }
+        return .valid(url)
+    }
+
+    /// Validates `<slug>TermsURL` across every locale in `catalog` and returns
+    /// the validated `https://` URL for `locale`, or `nil` when absent or
+    /// malformed in any locale.
+    static func validatedExportTermsURL(catalog: AtumCopy, slug: String, locale: String) -> URL? {
+        if case let .valid(url) = exportTermsState(catalog: catalog, slug: slug, locale: locale) {
+            return url
+        }
+        return nil
+    }
+
     /// Only Moon's intake has labels in the export; any other app's fields use
     /// the labels the provider sends, or a readable form of the field name.
     private static func hasBirthIntakeCopy(_ slug: String) -> Bool { slug == "moon" }
 
     /// The phone accepts this bundle only when the producer supplied every
     /// required key in every shipped locale. No inline translation fallback is
-    /// allowed in Swift. The consent, connecting and failure lines take the
-    /// app's name, so they cover every catalog app; Moon and Andy additionally
-    /// require their terms page, and any app that ships `<slug>TermsURL`
-    /// gets a terms link with no code change.
-    init?(catalog: AtumCopy, locale: String, slug: String, appName: String) {
-        guard Self.hasCompleteExport(catalog, slug: slug, appName: appName) else { return nil }
-        let termsKey = Self.termsKey(slug)
-        let termsURL: URL?
-        if catalog.contains(termsKey) {
-            guard let rawTerms = try? catalog.text(termsKey, locale: locale),
-                  let parsed = URL(string: rawTerms), parsed.absoluteString == rawTerms,
-                  parsed.scheme == "https", parsed.host != nil, parsed.user == nil,
-                  parsed.password == nil, parsed.fragment == nil else { return nil }
+    /// allowed in Swift. First-party apps (Moon, Andy) require `<slug>TermsURL`
+    /// in the export; non-first-party apps fail closed unless a valid `https://`
+    /// legal URL is supplied either in the export or by the catalog, and any
+    /// malformed catalog legal URL always fails closed.
+    init?(catalog: AtumCopy, locale: String, slug: String, appName: String,
+          usesLegacyIntake: Bool = true, catalogTermsURL: URL? = nil,
+          hasMalformedCatalogLegalURL: Bool = false) {
+        guard !hasMalformedCatalogLegalURL else { return nil }
+        let includesBirthCopy = usesLegacyIntake && Self.hasBirthIntakeCopy(slug)
+        guard Self.hasCompleteExport(catalog, slug: slug, appName: appName,
+                                     includesBirthCopy: includesBirthCopy) else { return nil }
+        let termsURL: URL
+        switch Self.exportTermsState(catalog: catalog, slug: slug, locale: locale) {
+        case .valid(let parsed):
             termsURL = parsed
-        } else {
-            termsURL = nil
+        case .invalid:
+            return nil
+        case .absent:
+            guard !AppOnboardingPolicy.isFirstParty(slug), let catalogTermsURL,
+                  let parsed = AppOnboardingPolicy.validLegalURL(catalogTermsURL.absoluteString) else {
+                return nil
+            }
+            termsURL = parsed
         }
         guard let consent = try? catalog.text(Self.consentKey, locale: locale,
                                               arguments: [.text(appName)]),
@@ -63,7 +105,7 @@ struct AppOnboardingCopy: Equatable, Sendable {
         self.connecting = connecting
         self.failure = failure
         self.termsURL = termsURL
-        if Self.hasBirthIntakeCopy(slug) {
+        if includesBirthCopy {
             guard let preferredName = try? catalog.text(Self.preferredNameKey, locale: locale),
                   let birthDate = try? catalog.text(Self.birthDateKey, locale: locale),
                   let birthTime = try? catalog.text(Self.birthTimeKey, locale: locale),
@@ -95,14 +137,17 @@ struct AppOnboardingCopy: Equatable, Sendable {
     }
 
     private static func hasCompleteExport(_ catalog: AtumCopy, slug: String,
-                                          appName: String) -> Bool {
+                                          appName: String, includesBirthCopy: Bool) -> Bool {
         var keys = [consentKey, connectingKey, failureKey]
-        // Moon and Andy are contractually required to ship a terms page; any
-        // other app's is optional but must be complete when present.
-        if ["moon", "andy"].contains(slug) || catalog.contains(termsKey(slug)) {
-            keys.append(termsKey(slug))
+        let slugTermsKey = termsKey(slug)
+        // First-party apps (Moon, Andy) require their copy-export terms page;
+        // any other app shipping `<slug>TermsURL` must be complete and valid
+        // `https://` in every locale (otherwise a catalog `https://` URL is required).
+        let checksExportTerms = AppOnboardingPolicy.isFirstParty(slug) || catalog.contains(slugTermsKey)
+        if checksExportTerms {
+            keys.append(slugTermsKey)
         }
-        if hasBirthIntakeCopy(slug) {
+        if includesBirthCopy {
             keys += [preferredNameKey, birthDateKey, birthTimeKey, birthTimeHelperKey,
                      birthCityKey, genderKey, genderMaleKey, genderFemaleKey, readingsKey]
         }
@@ -115,7 +160,10 @@ struct AppOnboardingCopy: Equatable, Sendable {
                   (try? catalog.text(failureKey, locale: locale,
                                      arguments: [.text(appName)])) != nil else { return false }
             for key in keys where ![consentKey, connectingKey, failureKey].contains(key) {
-                guard (try? catalog.text(key, locale: locale)) != nil else { return false }
+                guard let value = try? catalog.text(key, locale: locale) else { return false }
+                if key == slugTermsKey, AppOnboardingPolicy.validLegalURL(value) == nil {
+                    return false
+                }
             }
         }
         return true

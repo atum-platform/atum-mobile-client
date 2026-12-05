@@ -16,6 +16,7 @@ struct AppBotPresentation: Equatable, Sendable {
     let verification: AppVerificationTier?
     let purchaseRouteID: String
     let transportMode: AppBotDescriptor.TransportMode
+    let hasProviderDirectIntake: Bool
     let setupComplete: Bool
     let onboardingCopy: AppOnboardingCopy?
     /// The app's `+` menu (desktop's app-DM composer actions), in manifest
@@ -26,6 +27,7 @@ struct AppBotPresentation: Equatable, Sendable {
          subtitle: String?, avatarURL: URL, avatarSHA256: String,
          accentHex: String?, verification: AppVerificationTier?,
          purchaseRouteID: String, transportMode: AppBotDescriptor.TransportMode = .legacyTurn,
+         hasProviderDirectIntake: Bool = false,
          setupComplete: Bool,
          onboardingCopy: AppOnboardingCopy? = nil,
          composerActions: [AppBotComposerAction] = []) {
@@ -40,6 +42,7 @@ struct AppBotPresentation: Equatable, Sendable {
         self.verification = verification
         self.purchaseRouteID = purchaseRouteID
         self.transportMode = transportMode
+        self.hasProviderDirectIntake = hasProviderDirectIntake
         self.setupComplete = setupComplete
         self.onboardingCopy = onboardingCopy
         self.composerActions = composerActions
@@ -64,10 +67,11 @@ struct AppBotPresentation: Equatable, Sendable {
         }
         purchaseRouteID = bot.purchaseRouteID
         transportMode = bot.transportMode
+        hasProviderDirectIntake = app.intakeProfile == ProviderDirectIntake.profile
         let isSetupComplete = bot.transportMode == .botAPI
             || (bot.consent == .accepted && app.link.state == .linked)
         setupComplete = isSetupComplete
-        self.onboardingCopy = bot.transportMode == .botAPI ? nil : onboardingCopy
+        self.onboardingCopy = bot.transportMode == .legacyTurn || hasProviderDirectIntake ? onboardingCopy : nil
         composerActions = AppComposerActionsPolicy.actions(app: app, workspace: workspace).map {
             AppBotComposerAction(routeID: $0.id, label: $0.label.localized(locale: locale), icon: $0.icon)
         }
@@ -85,8 +89,68 @@ struct AppBotComposerAction: Equatable, Sendable, Identifiable {
 struct AppBotCatalogPresentation: Equatable, Sendable {
     var appsByBotUserID: [String: AppBotPresentation]
     var roomIDBySlug: [String: String]
+    var fulfilledSetupNotices: Set<AppBotSetupNotice> = []
 
     static let empty = AppBotCatalogPresentation(appsByBotUserID: [:], roomIDBySlug: [:])
+}
+
+struct AppBotSetupNotice: Hashable, Sendable {
+    let appID: String
+    let roomID: String
+    let rowID: String
+}
+
+struct ProviderIntakeNoticeHistory {
+    struct Fulfillment: Equatable, Sendable {
+        let version: AppCatalogID
+        let initiationID: NativeID
+        var notices: Set<AppBotSetupNotice>
+
+        func matchesRegistration(_ app: AppDescriptor) -> Bool {
+            app.appVersionID == version && app.intakeProfile == ProviderDirectIntake.profile
+        }
+    }
+
+    private var account: UUID?
+    private(set) var records: [String: Fulfillment] = [:]
+
+    var suppressed: Set<AppBotSetupNotice> { Set(records.values.flatMap(\.notices)) }
+
+    mutating func bind(account: UUID?) {
+        guard self.account != account else { return }
+        self.account = account
+        records = [:]
+    }
+
+    mutating func fulfill(_ known: Set<AppBotSetupNotice>, app: AppDescriptor,
+                          initiationID: NativeID, account: UUID) {
+        guard self.account == account, app.intakeProfile == ProviderDirectIntake.profile else { return }
+        let appID = app.appID.rawValue
+        let applicable = known.filter { $0.appID == appID }
+        guard !applicable.isEmpty else { return }
+        if let previous = records[appID], previous.matchesRegistration(app), previous.initiationID == initiationID {
+            records[appID]?.notices.formUnion(applicable)
+        } else {
+            records[appID] = Fulfillment(version: app.appVersionID, initiationID: initiationID, notices: applicable)
+        }
+    }
+
+    mutating func reconcile(catalog: AppCatalogResponse?) {
+        guard let catalog else { return }
+        records = records.filter { appID, record in
+            catalog.apps.contains {
+                $0.appID.rawValue == appID && record.matchesRegistration($0) && $0.link.state == .linked
+            }
+        }
+    }
+
+    mutating func reconcile(app: AppDescriptor, setup: ProviderIntakeSetup?) {
+        let appID = app.appID.rawValue
+        guard let setup, let record = records[appID] else { return }
+        if !record.matchesRegistration(app) || setup != .ready(record.initiationID) {
+            records[appID] = nil
+        }
+    }
 }
 
 enum AppBotRoomOpeningPhase: Equatable, Sendable { case joining, failed }
@@ -113,7 +177,7 @@ struct AppBotContinueRequest: Identifiable, Equatable, Sendable {
 final class AppBotPresenter {
     var continueRequest: AppBotContinueRequest?
     @ObservationIgnored var openApp: @MainActor @Sendable (String) -> Void = { _ in }
-    @ObservationIgnored var beginSetup: @MainActor @Sendable (AppBotPresentation) -> Bool = { _ in false }
+    @ObservationIgnored var beginSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
     @ObservationIgnored var openRoute: @MainActor @Sendable (AppBotPresentation, String) -> Bool = { _, _ in false }
     @ObservationIgnored var openTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var covers: Bool { continueRequest != nil }

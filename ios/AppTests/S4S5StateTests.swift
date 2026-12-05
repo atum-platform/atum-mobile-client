@@ -65,6 +65,60 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertEqual(reversed["new"]?.action, .openSetup(app: "moon"))
     }
 
+    func testBotAPISetupNoticeRequiresRegisteredProviderIntakeAndMatchingSender() {
+        let appID = "00000000-0000-4000-8000-893af8437b12"
+        let sender = "@app-fixture:atum.test"
+        let metadata = #"{"action":{"app":"fixture","kind":"open_setup"},"app_id":"\#(appID)","code":"needs_intake","kind":"notice","turn_id":null,"v":1}"#
+        let envelope = #"{"content":{"io.atum.app_bot":\#(metadata)},"sender":"\#(sender)"}"#
+        let item = ChatItem(id: "notice", kind: .notice, sender: sender,
+                            body: "Fixture needs intake", appBotMeta: envelope)
+        let roomID = "!intake:atum.test"
+        func app(registered: Bool) -> AppBotPresentation {
+            AppBotPresentation(
+                appID: appID, slug: "fixture", botUserID: sender, name: "Fixture", subtitle: nil,
+                avatarURL: URL(string: "https://example.test/fixture.png")!,
+                avatarSHA256: String(repeating: "0", count: 64), accentHex: nil,
+                verification: nil, purchaseRouteID: "purchase", transportMode: .botAPI,
+                hasProviderDirectIntake: registered, setupComplete: true
+            )
+        }
+        func action(registered: Bool, item: ChatItem, room: String = "!intake:atum.test",
+                    fulfilled: Set<AppBotSetupNotice> = []) -> AppBotMessage.Action? {
+            let app = app(registered: registered)
+            let catalog = AppBotCatalogPresentation(appsByBotUserID: [sender: app], roomIDBySlug: [:],
+                                                    fulfilledSetupNotices: fulfilled)
+            return AppBotNoticeProjection.displays(.init(rows: [ChatRow(item: item)], catalog: catalog,
+                roomID: room, roomIsEncrypted: false))[item.id]?.action
+        }
+        XCTAssertEqual(action(registered: true, item: item), .openSetup(app: "fixture"))
+        XCTAssertNil(action(registered: false, item: item))
+        var impostor = item
+        impostor.appBotMeta = envelope.replacingOccurrences(of: sender, with: "@impostor:atum.test")
+        XCTAssertNil(action(registered: true, item: impostor))
+        var arbitraryDestination = item
+        arbitraryDestination.appBotMeta = envelope.replacingOccurrences(
+            of: #""kind":"open_setup""#, with: #""kind":"open_setup","url":"https://example.invalid/form""#
+        )
+        XCTAssertNil(action(registered: true, item: arbitraryDestination))
+        let finished = AppBotNoticeProjection.knownSetupNotices(
+            rows: [ChatRow(item: item), ChatRow(item: impostor)], app: app(registered: true),
+            roomID: roomID, roomIsEncrypted: false
+        )
+        XCTAssertEqual(finished, [.init(appID: appID, roomID: roomID, rowID: item.id)])
+        XCTAssertNil(action(registered: true, item: item, fulfilled: finished))
+        XCTAssertEqual(action(registered: true, item: item, room: "!other:atum.test", fulfilled: finished),
+                       .openSetup(app: "fixture"))
+        var newNotice = item
+        newNotice.id = "another-notice"
+        XCTAssertEqual(action(registered: true, item: newNotice, fulfilled: finished), .openSetup(app: "fixture"))
+    }
+
+    func testDirectSetupCanBeDismissedWhileOpeningConnectAndWaitingForConfirmation() {
+        XCTAssertTrue(AppOnboardingPresentation.Phase.providerAuthenticating.canDismiss)
+        XCTAssertTrue(AppOnboardingPresentation.Phase.providerConnecting.canDismiss)
+        XCTAssertFalse(AppOnboardingPresentation.Phase.authenticating.canDismiss)
+    }
+
     @MainActor
     func testMediaComposerKeepsBatchRefusalPriority() {
         let state = ChatMediaComposerState()

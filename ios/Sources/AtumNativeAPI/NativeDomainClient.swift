@@ -455,13 +455,19 @@ public struct AgentsRead: Sendable {
     /// `electron/matrix/account.ts` `appRequest`), and adds the optional
     /// `app_panel` sibling only for the `atum.app-panel/1` negotiation header.
     public func appWorkspace(slug: String) async throws -> AppWorkspaceSnapshot {
+        try await appWorkspace(slug: slug, intakeDispatchGate: nil)
+    }
+
+    private func appWorkspace(slug: String, intakeDispatchGate: NativeDispatchGate?) async throws -> AppWorkspaceSnapshot {
+        var headers = [
+            AppPanelContract.negotiationHeader: AppPanelContract.profile,
+            LookPackContract.negotiationHeader: LookPackContract.negotiationValue,
+        ]
+        if intakeDispatchGate != nil { headers[ProviderDirectIntake.negotiationHeader] = ProviderDirectIntake.profile }
         let snapshot = try await requestWithHeaders(
             AppWorkspaceSnapshot.self, url: try appURL(slug, suffix: "manifest"),
             method: "GET", body: nil, acceptsAssistantNameRefusal: false,
-            extraHeaders: [
-                AppPanelContract.negotiationHeader: AppPanelContract.profile,
-                LookPackContract.negotiationHeader: LookPackContract.negotiationValue,
-            ]
+            extraHeaders: headers, dispatchGate: intakeDispatchGate
         ).value
         guard snapshot.slug == slug else { throw NativeDomainClientFailure.invalidResponse }
         return snapshot
@@ -476,13 +482,18 @@ public struct AgentsRead: Sendable {
     /// in this request type.
     public func acceptAppBotConsent(slug: String,
                                     value: AppBotConsentRequest) async throws -> AppBotSetupStatus {
+        try await acceptAppBotConsent(slug: slug, value: value, dispatchGate: nil)
+    }
+
+    public func acceptAppBotConsent(slug: String, value: AppBotConsentRequest,
+                                    dispatchGate: NativeDispatchGate?) async throws -> AppBotSetupStatus {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         let status = try await request(AppBotSetupStatus.self,
                                        url: try appURL(slug, suffix: "bot/consent"),
                                        method: "POST", body: body,
-                                       acceptsAssistantNameRefusal: false)
+                                       acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
         guard status.consent.state == .accepted,
               status.consent.disclosureVersion == value.disclosureVersion,
               status.consent.locale == value.locale else {
@@ -495,10 +506,16 @@ public struct AgentsRead: Sendable {
     /// (or an explicit `not_found`) is the older Shell without the route and
     /// answers `.routeAbsent`; any other refusal is an error, never a fallback.
     public func startAppBot(slug: String, value: AppBotStartRequest) async throws -> AppBotStartResult {
+        try await startAppBot(slug: slug, value: value, dispatchGate: nil)
+    }
+
+    public func startAppBot(slug: String, value: AppBotStartRequest,
+                            dispatchGate: NativeDispatchGate?) async throws -> AppBotStartResult {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
-        let response = try await performAuthorized(url: try appURL(slug, suffix: "bot/start"), body: body)
+        let response = try await performAuthorized(url: try appURL(slug, suffix: "bot/start"), body: body,
+                                                   dispatchGate: dispatchGate)
         switch response.status {
         case 200:
             let answer = try decode(AppBotStartAnswer.self, data: response.body)
@@ -518,40 +535,58 @@ public struct AgentsRead: Sendable {
     }
 
     public func beginAppConnection(slug: String,
-                                   value: AppLinkConnectRequest) async throws -> AppLinkConnectResponse {
+                                   value: AppLinkConnectRequest,
+                                   dispatchGate: NativeDispatchGate? = nil) async throws -> AppLinkConnectResponse {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AppLinkConnectResponse.self,
-                                 url: try appURL(slug, suffix: "connect"),
-                                 method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false)
+        let connection = try await request(AppLinkConnectResponse.self,
+                                           url: try appURL(slug, suffix: "connect"),
+                                           method: "POST", body: body,
+                                           acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+        guard dispatchGate?() != false else { throw NativeDispatchBlocked() }
+        return connection
     }
 
     public func confirmAppConnection(slug: String,
-                                     value: AppLinkConfirmRequest) async throws -> AppLinkConfirmResponse {
+                                     value: AppLinkConfirmRequest,
+                                     dispatchGate: NativeDispatchGate? = nil) async throws -> AppLinkConfirmResponse {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         return try await request(AppLinkConfirmResponse.self,
                                  url: try appURL(slug, suffix: "connect/confirm"),
                                  method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false)
+                                 acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
     }
 
-    public func appIntake(slug: String) async throws -> AppIntakeStatus {
-        try await read(AppIntakeStatus.self, url: try appURL(slug, suffix: "bot/intake"))
+    /// The next authenticated setup read establishes the outcome of this
+    /// confirmation, including when its reply was lost or refused.
+    public func confirmAppConnectionForIntake(slug: String, value: AppLinkConfirmRequest,
+                                             isCurrent: @escaping NativeDispatchGate) async throws {
+        do {
+            _ = try await confirmAppConnection(slug: slug, value: value, dispatchGate: isCurrent)
+        } catch {
+            try requireActiveTask()
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+        }
     }
 
-    public func submitAppIntake(slug: String,
-                                value: AppIntakeSubmission) async throws -> AppIntakeStatus {
+    public func appIntake(slug: String, dispatchGate: NativeDispatchGate? = nil) async throws -> AppIntakeStatus {
+        try await request(AppIntakeStatus.self, url: try appURL(slug, suffix: "bot/intake"),
+                          method: "GET", body: nil, acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+    }
+
+    public func submitAppIntake(slug: String, value: AppIntakeSubmission,
+                                dispatchGate: @escaping NativeDispatchGate) async throws -> AppIntakeStatus {
         let body: Data
         do { body = try JSONEncoder().encode(value) }
         catch { throw NativeDomainClientFailure.invalidRequest }
         let response = try await response(url: try appURL(slug, suffix: "bot/intake"),
                                           method: "POST", body: body,
                                           maximumRequestBodyBytes: 16_384,
-                                          maximumResponseBodyBytes: 262_144)
+                                          maximumResponseBodyBytes: 262_144,
+                                          acceptedStatuses: [200, 400, 409], dispatchGate: dispatchGate)
         if response.status == 200 { return try decode(AppIntakeStatus.self, data: response.body) }
         if response.status == 400 {
             let failure: AppIntakeErrorResponse
@@ -559,7 +594,195 @@ public struct AgentsRead: Sendable {
             catch { throw NativeDomainClientFailure.invalidResponse }
             throw AppIntakeSubmissionFailure.invalid(field: failure.field)
         }
+        if response.status == 409,
+           (try? NativeAPI.decode(DirectIntakeRequiredResponse.self, from: response.body)) != nil {
+            throw AppIntakeSubmissionFailure.directIntakeRequired
+        }
         throw NativeDomainClientFailure.http(try httpFailure(response))
+    }
+
+    public func providerIntakeSetup(app: AppDescriptor,
+                                    copyTerms: AppCopyTermsState = .absent,
+                                    isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeSetup {
+        guard app.intakeProfile == ProviderDirectIntake.profile,
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        let setup = try await request(ProviderIntakeSetupResponse.self,
+            url: try appURL(app.app, suffix: "bot/intake/setup"), method: "GET", body: nil,
+            acceptsAssistantNameRefusal: false, maximumResponseBodyBytes: 4_096, dispatchGate: isCurrent)
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        guard setup.appVersionID.rawValue == app.appVersionID.rawValue else { throw NativeDomainClientFailure.invalidResponse }
+        return setup.state
+    }
+
+    /// The manifest supplies the approved HTTPS origin and the grant must
+    /// echo it. Read it fresh in the context of this catalog version.
+    public func beginProviderIntake(app: AppDescriptor, initiationID: NativeID,
+                                    locale: AppBotConsentLocale, copyTerms: AppCopyTermsState = .absent,
+                                    resuming: ProviderIntakeSession? = nil,
+                                    isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeSession {
+        guard app.intakeProfile == ProviderDirectIntake.profile,
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        let workspace = try await appWorkspace(slug: app.app, intakeDispatchGate: isCurrent)
+        guard workspace.appVersionID == app.appVersionID, workspace.intakeProfile == app.intakeProfile,
+              let origin = workspace.webOrigin,
+              let registeredOrigin = try? ProviderDirectIntake.origin(origin.absoluteString),
+              registeredOrigin.host != Self.baseURL.host else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        let body = try JSONEncoder().encode(ProviderDirectIntake.AuthorityRequest(
+            appVersionID: app.appVersionID.rawValue, initiationID: initiationID, locale: locale
+        ))
+        let response = try await response(url: try appURL(app.app, suffix: "bot/intake/authority"),
+            method: "POST", body: body, maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 16_384,
+            dispatchGate: isCurrent)
+        // The closed authority envelope is the only intake response that
+        // carries a credential. Its schema admits one scoped token.
+        guard let authority = try? NativeAPI.decode(
+            ProviderDirectIntake.Authority.self, from: response.body, forbidden: []
+        ) else { throw NativeDomainClientFailure.invalidResponse }
+        let now = Date()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        guard authority.origin == registeredOrigin,
+              authority.binding.appVersionID.rawValue == app.appVersionID.rawValue,
+              authority.binding.initiationID == initiationID,
+              authority.issuedAt <= now.addingTimeInterval(30), authority.expiresAt > now else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        if let resuming {
+            guard resuming.slug == app.app, resuming.locale == locale,
+                  resuming.authority.binding == authority.binding, resuming.authority.origin == authority.origin else {
+                throw NativeDomainClientFailure.invalidResponse
+            }
+        }
+        return ProviderIntakeSession(slug: app.app, locale: locale, authority: authority)
+    }
+
+    public func providerIntake(_ session: ProviderIntakeSession,
+                               isCurrent: NativeDispatchGate) async throws -> ProviderIntakeState {
+        try await providerIntakeResponse(session, body: nil, submittedForm: nil, isCurrent: isCurrent)
+    }
+
+    public func submitProviderIntake(_ session: ProviderIntakeSession, form: ProviderIntakeForm,
+                                     values: [String: String],
+                                     isCurrent: NativeDispatchGate) async throws -> ProviderIntakeState {
+        guard form.binding == session.authority.binding, form.locale == session.locale else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        let body = try JSONEncoder().encode(form.submission(values))
+        return try await providerIntakeResponse(session, body: body, submittedForm: form, isCurrent: isCurrent)
+    }
+
+    public func completeProviderIntake(_ session: ProviderIntakeSession, receipt: ProviderIntakeReceipt,
+                                       isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeCompletion {
+        let binding = session.authority.binding
+        guard receipt.binding == binding else { throw NativeDomainClientFailure.invalidRequest }
+        let body = try JSONEncoder().encode(ProviderDirectIntake.CompletionRequest(
+            binding: binding, receipt: receipt.value
+        ))
+        let result = try await response(url: try appURL(session.slug, suffix: "bot/intake/complete"),
+            method: "POST", body: body, maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 16_384,
+            acceptedStatuses: [200, 409],
+            dispatchGate: isCurrent)
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        if result.status == 409 {
+            _ = try decode(ProviderDirectIntake.CompletionPending.self, data: result.body)
+            return .roomPending
+        }
+        let completion = try decode(ProviderDirectIntake.Completion.self, data: result.body)
+        guard completion.binding == binding else { throw NativeDomainClientFailure.invalidResponse }
+        return .ready(completion.roomID)
+    }
+
+    /// The receipt is the only authority to finish setup. Start-chat binds a
+    /// canonical room if needed, then the identical receipt goes back to Atum.
+    public func redeemProviderIntake(_ session: ProviderIntakeSession, receipt: ProviderIntakeReceipt,
+                                     app: AppDescriptor, chats: some AppBotChatPort,
+                                     account: UUID, journal: ProviderIntakeRoomStartJournal,
+                                     isCurrent: @escaping NativeDispatchGate) async throws -> MatrixRoomID {
+        guard app.app == session.slug, app.appVersionID.rawValue == session.authority.binding.appVersionID.rawValue,
+              app.intakeProfile == ProviderDirectIntake.profile, let bot = app.bot else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        let binding = session.authority.binding
+        let appID = app.appID.rawValue
+        func finish(_ room: MatrixRoomID) throws -> MatrixRoomID {
+            try journal.clear(account: account, appID: appID, binding: binding)
+            return room
+        }
+        switch try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent) {
+        case .ready(let room): return try finish(room)
+        case .roomPending:
+            let requestID = try journal.requestID(account: account, appID: appID, binding: binding)
+            do {
+                guard let started = try await AppBotRoomArbitration.resolve(
+                    app: app, bot: bot, requestID: requestID, backend: self, chats: chats,
+                    retryDelays: [], sleep: { _ in },
+                    dispatchGate: isCurrent, requiresPlatform: true
+                ), case .ready(let room) = try await completeProviderIntake(session, receipt: receipt, isCurrent: isCurrent),
+                    room.rawValue == started else { throw NativeDomainClientFailure.invalidResponse }
+                return try finish(room)
+            } catch let failure as AppStartFailure {
+                if case .platformUnavailable = failure, isCurrent() {
+                    try journal.clear(account: account, appID: appID, binding: binding)
+                }
+                throw failure
+            }
+        }
+    }
+
+    private func providerIntakeResponse(_ session: ProviderIntakeSession, body: Data?,
+                                        submittedForm: ProviderIntakeForm?,
+                                        isCurrent: NativeDispatchGate) async throws -> ProviderIntakeState {
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        guard session.authority.expiresAt > Date(), (body?.count ?? 0) <= 131_072,
+              let url = URL(string: session.authority.origin.absoluteString + ProviderDirectIntake.path) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        // No call to the platform authorization provider or automatic 401
+        // replay. Values exist only in this ephemeral provider request.
+        var request = URLRequest(url: url)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.httpBody = body
+        request.setValue("Bearer " + session.authority.token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue(session.locale.rawValue, forHTTPHeaderField: "Accept-Language")
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let operation = NativeDomainBoundedOperation(
+            request: request, protocolClasses: protocolClasses, timeout: 15, maximumBodyBytes: 131_072
+        )
+        let response = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { operation.start($0) }
+        } onCancel: {
+            operation.cancel()
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        guard response.status == 200 || (submittedForm != nil && [400, 409].contains(response.status)) else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        let result = try decode(ProviderIntakeResponse.self, data: response.body)
+        guard result.binding == session.authority.binding else { throw NativeDomainClientFailure.invalidResponse }
+        switch (response.status, result.outcome) {
+        case (200, .state(.complete(let receipt))):
+            return .complete(receipt)
+        case (200, .state(.form(let form))) where form.locale == session.locale:
+            return .form(form)
+        case (409, .state(.form(let form))) where form.locale == session.locale
+                && form.schemaRevision != submittedForm?.schemaRevision:
+            return .form(form)
+        case (400, .invalid(let field)) where field == nil || submittedForm?.fields.contains(where: {
+            $0.name == field
+        }) == true:
+            throw AppIntakeSubmissionFailure.invalid(field: field)
+        default:
+            throw NativeDomainClientFailure.invalidResponse
+        }
     }
 
     public func launchApp(slug: String, value: AppLaunchRequest) async throws -> AppLaunchResponse {
@@ -1881,14 +2104,15 @@ public struct AgentsRead: Sendable {
     /// itself (the assistant placement retries a 4xx with the empty body).
     private func performAuthorized(url: URL, body: Data, extraHeaders: [String: String] = [:],
                                    maximumResponseBodyBytes: Int = 262_144,
-                                   canSend: DeskSendCheck? = nil) async throws -> NativeDomainHTTPResponse {
+                                   canSend: DeskSendCheck? = nil,
+                                   dispatchGate: NativeDispatchGate? = nil) async throws -> NativeDomainHTTPResponse {
         do { try Task.checkCancellation() }
         catch { throw NativeDomainClientFailure.cancelled }
         let firstToken = try await authorize()
         try requireActiveTask()
         let first = try await perform(url: url, token: firstToken, method: "POST", body: body,
                                       maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                      extraHeaders: extraHeaders, canSend: canSend)
+                                      extraHeaders: extraHeaders, canSend: canSend, dispatchGate: dispatchGate)
         try requireActiveTask()
         guard first.status == 401 else { return first }
 
@@ -1898,7 +2122,7 @@ public struct AgentsRead: Sendable {
         try requireActiveTask()
         let second = try await perform(url: url, token: refreshedToken, method: "POST", body: body,
                                        maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                       extraHeaders: extraHeaders, canSend: canSend)
+                                       extraHeaders: extraHeaders, canSend: canSend, dispatchGate: dispatchGate)
         try requireActiveTask()
         if second.status == 401 {
             reportTerminalRejection(refreshedToken)
@@ -2072,6 +2296,10 @@ public struct AgentsRead: Sendable {
                       return value == AppPanelContract.profile && method == "GET"
                           && isAppPath(url.path) && url.path.hasSuffix("/manifest")
                   }
+                  if name == ProviderDirectIntake.negotiationHeader {
+                      return value == ProviderDirectIntake.profile && method == "GET"
+                          && isAppPath(url.path) && url.path.hasSuffix("/manifest")
+                  }
                   if name == LookPackContract.negotiationHeader {
                       return value == LookPackContract.negotiationValue && method == "GET"
                           && (url == Self.appsURL || url == Self.lookGalleryURL
@@ -2187,7 +2415,8 @@ public struct AgentsRead: Sendable {
     private func appURL(_ slug: String, suffix: String? = nil) throws -> URL {
         _ = try checkedString(slug, minimum: 1, maximum: 64, pattern: "[a-z][a-z0-9_-]{0,63}")
         let tail = suffix.map { "/" + $0 } ?? ""
-        guard [nil, "bot", "bot/consent", "bot/intake", "bot/start", "connection", "connect",
+        guard [nil, "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
+               "bot/start", "connection", "connect",
                "connect/confirm", "launch", "manifest"].contains(suffix),
               let url = URL(string: Self.appsURL.absoluteString + "/" + slug + tail) else {
             throw NativeDomainClientFailure.invalidRequest
@@ -2350,7 +2579,8 @@ public struct AgentsRead: Sendable {
               (try? checkedString(slug, minimum: 1, maximum: 64,
                                   pattern: "[a-z][a-z0-9_-]{0,63}")) != nil else { return false }
         let suffix = parts.dropFirst().joined(separator: "/")
-        return ["", "bot", "bot/consent", "bot/intake", "bot/start", "connection", "connect",
+        return ["", "bot", "bot/consent", "bot/intake", "bot/intake/setup", "bot/intake/authority", "bot/intake/complete",
+                "bot/start", "connection", "connect",
                 "connect/confirm", "launch", "manifest"].contains(suffix)
     }
 
