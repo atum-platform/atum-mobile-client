@@ -284,6 +284,390 @@ enum HomeGroupPolicy {
     static func fingerprint(name: String, selected: [HomeGroupCandidate]) -> String {
         name + "\n" + selected.map(\.id).sorted().joined(separator: "\n")
     }
+
+    /// A newly visible group (not in `baseline`) with this name AND exactly the
+    /// selected participants. A name alone never identifies a group: another
+    /// group with the same display name must never be opened in its place.
+    static func matchingRoomID(
+        in rooms: [LiveMatrixRoomRow],
+        named name: String,
+        participants: Set<String>,
+        excluding baseline: Set<String>
+    ) -> String? {
+        rooms.first(where: {
+            !baseline.contains($0.roomID) && $0.displayName == name
+                && hasExactParticipants($0, participants)
+        })?.roomID
+    }
+
+    /// New groups (outside `baseline`) with this name and the exact member
+    /// count whose member list is not confirmed yet and shows no one outside
+    /// the selection, or is confirmed but not current (a roster retained by
+    /// `retainConfirmedMembers` that may be stale). Each may be the attempt's
+    /// room, so a retry keeps observing (and asks for its full membership)
+    /// instead of creating a second group. A known outsider in a fresh sample,
+    /// or a wrong count, rules a room out.
+    static func unresolvedCandidateIDs(
+        in rooms: [LiveMatrixRoomRow],
+        named name: String,
+        participants: Set<String>,
+        excluding baseline: Set<String>
+    ) -> [String] {
+        guard !participants.isEmpty else { return [] }
+        return rooms.filter {
+            guard !baseline.contains($0.roomID), !$0.isDirect, $0.displayName == name,
+                  $0.memberCount == UInt64(participants.count + 1) else { return false }
+            if $0.membersConfirmed {
+                // A retained roster may be stale; a fresh sample showing an
+                // outsider rules the room out at once.
+                return !$0.membersCurrent && Set($0.sampledMemberUserIDs).isSubset(of: participants)
+            }
+            return Set($0.memberUserIDs).union($0.sampledMemberUserIDs).isSubset(of: participants)
+        }.map(\.roomID)
+    }
+
+    static func hasUnresolvedCandidate(
+        in rooms: [LiveMatrixRoomRow],
+        named name: String,
+        participants: Set<String>,
+        excluding baseline: Set<String>
+    ) -> Bool {
+        !unresolvedCandidateIDs(in: rooms, named: name, participants: participants, excluding: baseline).isEmpty
+    }
+
+    /// The room's other joined/invited members are exactly `participants`,
+    /// from a confirmed and current member list. `memberCount` includes this
+    /// account. An unconfirmed partial sample never matches (a sample of
+    /// `{Alice}` cannot tell `{Alice, Bob}` from `{Alice, Eve}`), and neither
+    /// does a retained roster that is no longer current.
+    static func hasExactParticipants(_ room: LiveMatrixRoomRow, _ participants: Set<String>) -> Bool {
+        !room.isDirect && !participants.isEmpty
+            && room.memberCount == UInt64(participants.count + 1)
+            && room.membersConfirmed && room.membersCurrent && Set(room.memberUserIDs) == participants
+    }
+}
+
+/// Bounded retry policy for Matrix direct-room and group creation.
+/// Replaces permanent session-wide latches so definite failures retry
+/// immediately, confirmed-but-unsynced rooms reuse their known room ID without
+/// creating duplicates, and ambiguous post-dispatch transport failures observe
+/// sync for a bounded window before expiring.
+///
+/// Every recorded entry carries an attempt token. Code that finishes waiting
+/// later clears an entry only when the token still matches, so an older
+/// attempt can never erase a newer attempt's record (for example a confirmed
+/// room ID recorded while the older attempt was still observing sync).
+struct RoomCreationRetryGate: Equatable, Sendable {
+    static let ambiguousCooldown: TimeInterval = 15
+
+    struct PendingAmbiguousCreate: Equatable, Sendable {
+        let baseline: Set<String>
+        let failedAt: TimeInterval
+    }
+
+    enum Entry: Equatable, Sendable {
+        case created(roomID: String, baseline: Set<String>)
+        case ambiguous(PendingAmbiguousCreate)
+    }
+
+    typealias Token = UInt64
+
+    enum Decision: Equatable, Sendable {
+        case openExisting(String)
+        case create
+        case awaitCreated(roomID: String, baseline: Set<String>, token: Token)
+        case observeAmbiguous(baseline: Set<String>, token: Token)
+    }
+
+    private struct Record: Equatable, Sendable {
+        let token: Token
+        let entry: Entry
+    }
+
+    private var records: [String: Record] = [:]
+    private var lastToken: Token = 0
+
+    var entries: [String: Entry] { records.mapValues(\.entry) }
+
+    func token(for key: String) -> Token? { records[key]?.token }
+
+    /// Evaluates whether a retry for `key` should open a synced room, await a
+    /// known created room ID, observe sync for a still-active ambiguous create,
+    /// or issue a fresh creation attempt.
+    ///
+    /// A confirmed room ID is authoritative: it is opened only once that exact
+    /// room is visible and never swapped for another room that merely matches.
+    /// An ambiguous record first checks whether sync already delivered a
+    /// matching room. It expires only once `ambiguousCooldown` has passed AND
+    /// no unresolved candidate is visible (`unresolvedCandidate`: a new room
+    /// that may be this attempt's but whose members have not loaded yet). An
+    /// unrelated roster update never expires it.
+    mutating func nextAction(
+        for key: String,
+        uptime: TimeInterval,
+        existingRoom: (_ baseline: Set<String>) -> String?,
+        unresolvedCandidate: (_ baseline: Set<String>) -> Bool = { _ in false },
+        containsRoom: (_ roomID: String) -> Bool
+    ) -> Decision {
+        guard let record = records[key] else { return .create }
+        switch record.entry {
+        case let .created(roomID, baseline):
+            if containsRoom(roomID) {
+                records[key] = nil
+                return .openExisting(roomID)
+            }
+            return .awaitCreated(roomID: roomID, baseline: baseline, token: record.token)
+        case let .ambiguous(pending):
+            if let matched = existingRoom(pending.baseline) {
+                records[key] = nil
+                return .openExisting(matched)
+            }
+            if uptime - pending.failedAt >= Self.ambiguousCooldown,
+               !unresolvedCandidate(pending.baseline) {
+                records[key] = nil
+                return .create
+            }
+            return .observeAmbiguous(baseline: pending.baseline, token: record.token)
+        }
+    }
+
+    /// A confirmed room ID always supersedes an ambiguous record.
+    @discardableResult
+    mutating func recordCreatedAwaitingSync(
+        key: String,
+        roomID: String,
+        baseline: Set<String>
+    ) -> Token {
+        record(.created(roomID: roomID, baseline: baseline), for: key)
+    }
+
+    /// Records an ambiguous outcome unless the key already holds a confirmed
+    /// room ID, which an ambiguous result must never replace. Returns nil then.
+    @discardableResult
+    mutating func recordAmbiguousFailure(
+        key: String,
+        baseline: Set<String>,
+        failedAt: TimeInterval
+    ) -> Token? {
+        if case .created? = records[key]?.entry { return nil }
+        return record(.ambiguous(PendingAmbiguousCreate(baseline: baseline, failedAt: failedAt)), for: key)
+    }
+
+    /// Clears `key` only while it still holds the record `token` names.
+    mutating func clear(key: String, token: Token) {
+        if records[key]?.token == token { records[key] = nil }
+    }
+
+    mutating func clear(key: String) {
+        records[key] = nil
+    }
+
+    mutating func reset() {
+        records.removeAll()
+    }
+
+    private mutating func record(_ entry: Entry, for key: String) -> Token {
+        lastToken &+= 1
+        records[key] = Record(token: lastToken, entry: entry)
+        return lastToken
+    }
+}
+
+/// Shared orchestration between `RoomCreationRetryGate`, a room-creation
+/// operation returning `RoomCreationOutcome`, and sync observation.
+@MainActor
+final class RoomCreationRetryController {
+    private(set) var gate = RoomCreationRetryGate()
+
+    func clear(key: String) {
+        gate.clear(key: key)
+    }
+
+    func reset() {
+        gate.reset()
+    }
+
+    /// `waitForRoom(preferredRoomID, baseline)` must, when `preferredRoomID`
+    /// is non-nil, wait for that exact room only; with nil it may match a new
+    /// room (outside `baseline`) by the caller's exact identity rule.
+    func run(
+        key: String,
+        uptime: @escaping @MainActor () -> TimeInterval,
+        currentRoomIDs: @escaping @MainActor () -> Set<String>,
+        existingRoom: @escaping @MainActor (_ baseline: Set<String>) -> String?,
+        unresolvedCandidate: @escaping @MainActor (_ baseline: Set<String>) -> Bool = { _ in false },
+        containsRoom: @escaping @MainActor (_ roomID: String) -> Bool,
+        isSessionCurrent: @escaping @MainActor () -> Bool,
+        create: @escaping @MainActor () async -> RoomCreationOutcome,
+        waitForRoom: @escaping @MainActor (_ preferredRoomID: String?, _ baseline: Set<String>) async -> String?
+    ) async -> String? {
+        let decision = gate.nextAction(
+            for: key,
+            uptime: uptime(),
+            existingRoom: existingRoom,
+            unresolvedCandidate: unresolvedCandidate,
+            containsRoom: containsRoom
+        )
+        switch decision {
+        case let .openExisting(roomID):
+            return roomID
+        case let .awaitCreated(roomID, baseline, token):
+            guard let published = await waitForRoom(roomID, baseline) else { return nil }
+            if isSessionCurrent() { gate.clear(key: key, token: token) }
+            return published
+        case let .observeAmbiguous(baseline, token):
+            guard let roomID = await waitForRoom(nil, baseline) else { return nil }
+            if isSessionCurrent() { gate.clear(key: key, token: token) }
+            return roomID
+        case .create:
+            // A caller that is already cancelled never dispatches a create.
+            guard !Task.isCancelled else { return nil }
+            let baseline = currentRoomIDs()
+            switch await create() {
+            case let .created(roomID):
+                guard isSessionCurrent() else { return nil }
+                let token = gate.recordCreatedAwaitingSync(key: key, roomID: roomID, baseline: baseline)
+                guard let published = await waitForRoom(roomID, baseline) else { return nil }
+                if isSessionCurrent() { gate.clear(key: key, token: token) }
+                return published
+            case .definiteFailure:
+                // Nothing was recorded for this attempt, so there is nothing
+                // to clear; a concurrent attempt's record stays intact.
+                return nil
+            case .ambiguousFailure:
+                guard isSessionCurrent() else { return nil }
+                guard let token = gate.recordAmbiguousFailure(
+                    key: key,
+                    baseline: baseline,
+                    failedAt: uptime()
+                ) else {
+                    // Another attempt already confirmed a room ID: wait for
+                    // that exact room and leave its record to its owner.
+                    guard case let .created(roomID, createdBaseline)? = gate.entries[key] else { return nil }
+                    return await waitForRoom(roomID, createdBaseline)
+                }
+                guard let roomID = await waitForRoom(nil, baseline) else { return nil }
+                if isSessionCurrent() { gate.clear(key: key, token: token) }
+                return roomID
+            }
+        }
+    }
+}
+
+/// Room-creation and invite-join memory for one signed-in account: the
+/// retry gates for people DMs, groups and arbitrated app-bot chats, the bot
+/// chats this session made or tried to make, and the invites it tried to
+/// join. `LiveAppModel` clears it when a product session begins and on every
+/// local sign-out path, so nothing carries over to the next account.
+@MainActor
+final class RoomCreationSessionState {
+    var attemptedInvites = Set<String>()
+    /// Bounded retry gate for people DMs, keyed by user ID.
+    let direct = RoomCreationRetryController()
+    /// Bounded retry gate for groups, keyed by group fingerprint.
+    let group = RoomCreationRetryController()
+    /// Retry gate for the platform-arbitrated bot create (`createPlainChat`),
+    /// keyed by bot user ID.
+    let appBot = RoomCreationRetryController()
+    /// App-bot chats this session created (bot user ID to room ID), and the
+    /// bots it already tried to create one for. A retry reuses the room, and a
+    /// bot is never sent a second create while the first may still be landing.
+    var createdAppBotChats = [String: String]()
+    var attemptedAppBotChatTargets = Set<String>()
+    /// Rooms an arbitrated bot create (`createPlainChat`) got back as a
+    /// confirmed `.created` ID. Arbitration may leave only these: a room
+    /// learned any other way is never this phone's to leave.
+    var confirmedCreatedAppBotRooms = Set<String>()
+    /// Room IDs whose bot chat records (room marker and account pointer) were
+    /// both written in this session. Keyed by room, not bot, so records
+    /// written for one room never vouch for another room of the same bot. A
+    /// bot chat room without them gets its records written on the next start.
+    private(set) var recordedAppBotChatRecords = Set<String>()
+    /// Bots whose legacy (`createChat`) create reached `createRoom` in this
+    /// session. The room may exist before the create returns (or before it
+    /// is reported), so a room for such a bot that reaches sync still gets
+    /// its records repaired.
+    private(set) var dispatchedAppBotChatTargets = Set<String>()
+    /// Bumped by every `clear()`. Work that awaited across a sign-out or a
+    /// new product session compares the generation it started in before it
+    /// writes anything back, so a stale call never refills the next
+    /// session's memory.
+    private(set) var generation: UInt64 = 0
+
+    var isEmpty: Bool {
+        attemptedInvites.isEmpty && direct.gate.entries.isEmpty && group.gate.entries.isEmpty
+            && appBot.gate.entries.isEmpty && createdAppBotChats.isEmpty
+            && attemptedAppBotChatTargets.isEmpty && confirmedCreatedAppBotRooms.isEmpty
+            && recordedAppBotChatRecords.isEmpty && dispatchedAppBotChatTargets.isEmpty
+    }
+
+    /// Notes that a legacy bot create dispatched `createRoom`, only within the
+    /// generation the caller started in.
+    func noteAppBotCreateDispatched(for botUserID: String, generation: UInt64) {
+        guard generation == self.generation else { return }
+        dispatchedAppBotChatTargets.insert(botUserID)
+    }
+
+    /// Notes that a bot chat room's records were written, only within the
+    /// generation the writer started in.
+    func noteAppBotRecordsWritten(_ roomID: String, generation: UInt64) {
+        guard generation == self.generation else { return }
+        recordedAppBotChatRecords.insert(roomID)
+    }
+
+    /// Remembers a bot chat this session made, only while `generation` is
+    /// still the one the caller started in. Returns false for a stale caller.
+    /// `confirmedCreated` marks a room the create call itself returned, which
+    /// is what makes it eligible for arbitration's leave.
+    func recordAppBotChat(_ roomID: String, for botUserID: String, generation: UInt64,
+                          confirmedCreated: Bool) -> Bool {
+        guard generation == self.generation else { return false }
+        createdAppBotChats[botUserID] = roomID
+        if confirmedCreated { confirmedCreatedAppBotRooms.insert(roomID) }
+        return true
+    }
+
+    /// Applies the outcome of a legacy (`createChat`) bot create made in
+    /// `generation`. A created room is remembered unless the bot already has
+    /// one, so a late callback never replaces a recorded room. An ambiguous outcome latches
+    /// the bot, so a retry observes sync instead of creating again. A definite
+    /// failure, including a stop before dispatch, means no room exists and
+    /// latches nothing.
+    func noteLegacyAppBotCreate(_ outcome: RoomCreationOutcome, for botUserID: String, generation: UInt64) {
+        guard generation == self.generation else { return }
+        switch outcome {
+        case let .created(roomID):
+            if createdAppBotChats[botUserID] == nil { createdAppBotChats[botUserID] = roomID }
+        case .ambiguousFailure: attemptedAppBotChatTargets.insert(botUserID)
+        case .definiteFailure: break
+        }
+    }
+
+    /// Arbitration's leave applies only to a room this session confirmed it
+    /// created.
+    func mayLeaveAppBotRoom(_ roomID: String) -> Bool {
+        confirmedCreatedAppBotRooms.contains(roomID)
+    }
+
+    /// Forgets a bot room after arbitration left it.
+    func forgetAppBotRoom(_ roomID: String) {
+        createdAppBotChats = createdAppBotChats.filter { $0.value != roomID }
+        confirmedCreatedAppBotRooms.remove(roomID)
+        recordedAppBotChatRecords.remove(roomID)
+    }
+
+    func clear() {
+        generation &+= 1
+        attemptedInvites = []
+        direct.reset()
+        group.reset()
+        appBot.reset()
+        createdAppBotChats = [:]
+        attemptedAppBotChatTargets = []
+        confirmedCreatedAppBotRooms = []
+        recordedAppBotChatRecords = []
+        dispatchedAppBotChatTargets = []
+    }
 }
 
 /// The chat list's rows from plain values (revamp plan §4.2 items 1–2): the
