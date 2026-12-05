@@ -477,11 +477,11 @@ final class LiveMatrixSession {
         } catch { return nil }
     }
 
-    /// Native directory transport. The app model additively merges exact human
-    /// alias assignments, including people absent from this directory.
+    /// Native directory transport. HomePeopleSearch bounds free text before
+    /// this call and can also pass a resolved Matrix ID for profile enrichment.
     func searchPeople(_ query: String) async -> [HomeGroupCandidate]? {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard term.count >= 2, term.count <= 200 else { return [] }
+        guard term.count >= 2 else { return [] }
         do {
             try runtime.requireCurrent()
             let result = try await runtime.client.searchUsers(searchTerm: term, limit: 30)
