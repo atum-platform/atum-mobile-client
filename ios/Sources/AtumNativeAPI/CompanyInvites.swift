@@ -137,9 +137,7 @@ public enum CompanyInviteQuery {
     /// A complete email address (the desktop's email row needs wire 1.9, which
     /// the phone does not send: such a query says email invitations are off).
     public static func isEmail(_ query: String) -> Bool {
-        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.count <= 254
-            && value.range(of: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$", options: .regularExpression) != nil
+        NativeEmailAddress.normalized(query) != nil
     }
 }
 
