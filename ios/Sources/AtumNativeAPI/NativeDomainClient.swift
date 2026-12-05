@@ -601,10 +601,10 @@ public struct AgentsRead: Sendable {
     }
 
     public func providerIntakeSetup(app: AppDescriptor,
-                                    copyTermsURL: URL? = nil,
+                                    copyTerms: AppCopyTermsState = .absent,
                                     isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeSetup {
         guard app.intakeProfile == ProviderDirectIntake.profile,
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL) else {
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms) else {
             throw NativeDomainClientFailure.invalidRequest
         }
         let setup = try await request(ProviderIntakeSetupResponse.self,
@@ -618,11 +618,11 @@ public struct AgentsRead: Sendable {
     /// The manifest supplies the approved HTTPS origin and the grant must
     /// echo it. Read it fresh in the context of this catalog version.
     public func beginProviderIntake(app: AppDescriptor, initiationID: NativeID,
-                                    locale: AppBotConsentLocale, copyTermsURL: URL? = nil,
+                                    locale: AppBotConsentLocale, copyTerms: AppCopyTermsState = .absent,
                                     resuming: ProviderIntakeSession? = nil,
                                     isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeSession {
         guard app.intakeProfile == ProviderDirectIntake.profile,
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL) else {
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms) else {
             throw NativeDomainClientFailure.invalidRequest
         }
         let workspace = try await appWorkspace(slug: app.app, intakeDispatchGate: isCurrent)

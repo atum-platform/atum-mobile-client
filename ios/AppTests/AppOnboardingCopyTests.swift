@@ -1,4 +1,5 @@
 import AtumDesign
+import AtumNativeAPI
 import XCTest
 @testable import AtumMobile
 
@@ -86,6 +87,14 @@ final class AppOnboardingCopyTests: XCTestCase {
             catalog: shippedCatalog, slug: "acme", locale: "en"
         ))
         XCTAssertEqual(shippedURL.absoluteString, "https://acme.atumplatform.com/terms")
+        XCTAssertEqual(
+            AppOnboardingCopy.exportTermsState(catalog: shippedCatalog, slug: "acme", locale: "en"),
+            .valid(shippedURL)
+        )
+        XCTAssertEqual(
+            AppOnboardingCopy.exportTermsState(catalog: try AtumCopy(), slug: "acme", locale: "en"),
+            .absent
+        )
 
         let shipped = try XCTUnwrap(AppOnboardingCopy(
             catalog: shippedCatalog,
@@ -110,7 +119,47 @@ final class AppOnboardingCopyTests: XCTestCase {
             hasMalformedCatalogLegalURL: true
         ))
 
-        // A terms page invalid in even one non-active locale refuses validatedExportTermsURL and the bundle.
+        // Build a valid catalog descriptor for `acme` to assert parity between AppStartPolicy and AppOnboardingCopy.
+        let acmeCatalogData = try JSONSerialization.data(withJSONObject: [
+            "profile": "atum.app-catalog/1",
+            "apps": [[
+                "app": "acme",
+                "app_id": "00000000-0000-4000-8000-f6222a1106ee",
+                "app_version_id": "00000000-0000-4000-8000-f1d11edf5c5c",
+                "name": ["en": "Acme"], "subtitle": NSNull(), "description": NSNull(),
+                "icon": NSNull(), "accent": NSNull(), "affiliation": NSNull(),
+                "verified": false, "availability": "available", "roster_default": true,
+                "roster_order": 5, "supported_modes": ["direct"], "has_surface": false,
+                "terms_url": catalogFallbackURL.absoluteString,
+                "link": ["mode": "external_account", "state": "never_linked"],
+                "bot": [
+                    "v": 1, "user_id": "@app-acme:atumplatform.com", "handle": "acme_bot",
+                    "display_name": "Acme", "avatar": NSNull(), "device_generation": 1,
+                    "device": ["device_id": "A.1", "ed25519": String(repeating: "A", count: 43),
+                               "curve25519": String(repeating: "B", count: 43)],
+                    "state": "active", "groups": false, "consent": "required",
+                    "disclosure_version": 1, "open_route_id": "open",
+                    "open_shared_memory": false, "purchase_route_id": "purchase",
+                    "guest_enabled": true, "direct_profile": "atum.turn-memory/2",
+                ] as [String: Any],
+            ] as [String: Any]],
+        ])
+        let acmeWithValidCatalogTerms = try NativeAPI.decode(AppCatalogResponse.self, from: acmeCatalogData).apps[0]
+
+        // Absent copy key cleanly uses the valid catalog terms_url across both AppStartPolicy and AppOnboardingCopy.
+        let absentState = AppOnboardingCopy.exportTermsState(catalog: try AtumCopy(), slug: "acme", locale: "en")
+        XCTAssertEqual(absentState, .absent)
+        XCTAssertEqual(AppStartPolicy.action(for: acmeWithValidCatalogTerms, existingRoomID: nil,
+                                             copyTerms: absentState), .startChat)
+        XCTAssertTrue(AppStartPolicy.canStartChat(acmeWithValidCatalogTerms, copyTerms: absentState))
+        XCTAssertEqual(
+            AppOnboardingCopy(catalog: try AtumCopy(), locale: "en", slug: "acme", appName: "Acme",
+                              catalogTermsURL: catalogFallbackURL)?.termsURL,
+            catalogFallbackURL
+        )
+
+        // A terms page invalid in even one non-active locale reports `.invalid` and fails closed
+        // consistently in BOTH AppStartPolicy and AppOnboardingCopy despite a valid catalog terms_url.
         var mixedLocales = Dictionary(uniqueKeysWithValues: locales.map {
             ($0, ["stringUnit": ["state": "translated", "value": "https://acme.atumplatform.com/terms"]])
         })
@@ -123,24 +172,39 @@ final class AppOnboardingCopyTests: XCTestCase {
                 contractData: JSONSerialization.data(withJSONObject: contract),
                 locales: locales
             )
+            let partialState = AppOnboardingCopy.exportTermsState(
+                catalog: partialInvalid, slug: "acme", locale: "en"
+            )
+            XCTAssertEqual(partialState, .invalid)
             XCTAssertNil(AppOnboardingCopy.validatedExportTermsURL(
                 catalog: partialInvalid, slug: "acme", locale: "en"
             ))
+            XCTAssertEqual(AppStartPolicy.action(for: acmeWithValidCatalogTerms, existingRoomID: nil,
+                                                 copyTerms: partialState), .none)
+            XCTAssertFalse(AppStartPolicy.canStartChat(acmeWithValidCatalogTerms, copyTerms: partialState))
             XCTAssertNil(AppOnboardingCopy(
                 catalog: partialInvalid, locale: "en", slug: "acme", appName: "Acme",
                 catalogTermsURL: catalogFallbackURL
             ))
         }
 
-        // A terms page that is not a plain https URL refuses the whole bundle.
+        // A terms page that is not a plain https URL reports `.invalid` and fails closed across all gates.
         for bad in ["http://acme.atumplatform.com/terms", "https://u:p@acme.atumplatform.com/t",
                     "https://acme.atumplatform.com/t#x", "not a url"] {
             let badCatalog = try copy(url: bad)
+            let badState = AppOnboardingCopy.exportTermsState(
+                catalog: badCatalog, slug: "acme", locale: "en"
+            )
+            XCTAssertEqual(badState, .invalid, bad)
             XCTAssertNil(AppOnboardingCopy.validatedExportTermsURL(
                 catalog: badCatalog, slug: "acme", locale: "en"
             ), bad)
+            XCTAssertEqual(AppStartPolicy.action(for: acmeWithValidCatalogTerms, existingRoomID: nil,
+                                                 copyTerms: badState), .none, bad)
+            XCTAssertFalse(AppStartPolicy.canStartChat(acmeWithValidCatalogTerms, copyTerms: badState), bad)
             XCTAssertNil(AppOnboardingCopy(catalog: badCatalog, locale: "en",
-                                           slug: "acme", appName: "Acme"), bad)
+                                           slug: "acme", appName: "Acme",
+                                           catalogTermsURL: catalogFallbackURL), bad)
         }
     }
 

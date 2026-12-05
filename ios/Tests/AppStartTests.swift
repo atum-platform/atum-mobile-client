@@ -350,9 +350,9 @@ final class AppStartTests: XCTestCase {
         XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: bad))
         XCTAssertEqual(AppStartPolicy.action(for: bad, existingRoomID: nil), .none)
         let validCopyURL = try XCTUnwrap(URL(string: "https://badapp.atumplatform.com/terms"))
-        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: bad, copyTermsURL: validCopyURL))
-        XCTAssertNil(AppOnboardingPolicy.resolvedLegalURL(for: bad, copyTermsURL: validCopyURL))
-        XCTAssertEqual(AppStartPolicy.action(for: bad, existingRoomID: nil, copyTermsURL: validCopyURL), .none)
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: bad, copyTerms: .valid(validCopyURL)))
+        XCTAssertNil(AppOnboardingPolicy.resolvedLegalURL(for: bad, copyTerms: .valid(validCopyURL)))
+        XCTAssertEqual(AppStartPolicy.action(for: bad, existingRoomID: nil, copyTerms: .valid(validCopyURL)), .none)
 
         let good = try XCTUnwrap(response.apps.first(where: { $0.app == "goodapp" }))
         XCTAssertFalse(good.hasMalformedLegalURL)
@@ -365,55 +365,88 @@ final class AppStartTests: XCTestCase {
         let copyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms"))
         let badCopyURL = try XCTUnwrap(URL(string: "http://acme.atumplatform.com/terms"))
 
-        // Copy-only legacy guest app reaches Start and Guest start when copyTermsURL is valid.
+        // Copy-only legacy guest app reaches Start and Guest start when copyTerms is .valid.
         let copyOnlyGuest = try catalog(termsURL: nil, privacyURL: nil)
         XCTAssertEqual(AppStartPolicy.action(for: copyOnlyGuest, existingRoomID: nil), .none)
-        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyGuest, existingRoomID: nil, copyTermsURL: copyURL), .startChat)
-        XCTAssertTrue(AppStartPolicy.canStartChat(copyOnlyGuest, copyTermsURL: copyURL))
-        XCTAssertEqual(AppOnboardingPolicy.resolvedLegalURL(for: copyOnlyGuest, copyTermsURL: copyURL), copyURL)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyGuest, existingRoomID: nil, copyTerms: .valid(copyURL)), .startChat)
+        XCTAssertTrue(AppStartPolicy.canStartChat(copyOnlyGuest, copyTerms: .valid(copyURL)))
+        XCTAssertEqual(AppOnboardingPolicy.resolvedLegalURL(for: copyOnlyGuest, copyTerms: .valid(copyURL)), copyURL)
         let guestChats = Chats()
         let guestRoom = try await AppGuestStart.run(
             app: copyOnlyGuest, consent: try consent(),
             backend: Backend(script: [try status(consent: "accepted", guest: (true, "ready"))]),
-            chats: guestChats, copyTermsURL: copyURL, retryDelays: [], sleep: { _ in }
+            chats: guestChats, copyTerms: .valid(copyURL), retryDelays: [], sleep: { _ in }
         )
         XCTAssertEqual(guestRoom, "!acme-dm:example.invalid")
 
-        // Copy-only Bot API app reaches startDirect and AppBotDirectStart.run when copyTermsURL is valid.
+        // Copy-only Bot API app reaches startDirect and AppBotDirectStart.run when copyTerms is .valid.
         let copyOnlyBotAPI = try catalog(guest: false, directProfile: nil, disclosure: 99,
                                          transportMode: "bot_api", termsURL: nil, privacyURL: nil)
         XCTAssertEqual(AppStartPolicy.action(for: copyOnlyBotAPI, existingRoomID: nil), .none)
-        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyBotAPI, existingRoomID: nil, copyTermsURL: copyURL), .startDirect)
-        XCTAssertTrue(AppStartPolicy.canStartChat(copyOnlyBotAPI, copyTermsURL: copyURL))
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyBotAPI, existingRoomID: nil, copyTerms: .valid(copyURL)), .startDirect)
+        XCTAssertTrue(AppStartPolicy.canStartChat(copyOnlyBotAPI, copyTerms: .valid(copyURL)))
         let directChats = Chats()
-        let directRoom = try await AppBotDirectStart.run(app: copyOnlyBotAPI, chats: directChats, copyTermsURL: copyURL)
+        let directRoom = try await AppBotDirectStart.run(app: copyOnlyBotAPI, chats: directChats, copyTerms: .valid(copyURL))
         XCTAssertEqual(directRoom, "!acme-dm:example.invalid")
 
-        // Copy-only Provider Direct Intake app reaches startChat when copyTermsURL is valid.
+        // Copy-only Provider Direct Intake app reaches startChat when copyTerms is .valid.
         let copyOnlyDirect = try catalog(guest: false, directProfile: nil,
                                          intakeProfile: ProviderDirectIntake.profile,
                                          termsURL: nil, privacyURL: nil)
         XCTAssertEqual(AppStartPolicy.action(for: copyOnlyDirect, existingRoomID: nil), .none)
-        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyDirect, existingRoomID: nil, copyTermsURL: copyURL), .startChat)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyDirect, existingRoomID: nil, copyTerms: .valid(copyURL)), .startChat)
 
-        // Precedence matches AppOnboardingCopy: validated copyTermsURL precedes catalog legalURL.
+        // Precedence matches AppOnboardingCopy: validated copyTerms precedes catalog legalURL;
+        // absent copyTerms cleanly uses the valid catalog legalURL.
         let both = try catalog(termsURL: "https://acme.example/terms", privacyURL: nil)
-        XCTAssertEqual(AppOnboardingPolicy.resolvedLegalURL(for: both, copyTermsURL: copyURL), copyURL)
+        XCTAssertEqual(AppOnboardingPolicy.resolvedLegalURL(for: both, copyTerms: .valid(copyURL)), copyURL)
+        XCTAssertEqual(AppOnboardingPolicy.resolvedLegalURL(for: both, copyTerms: .absent)?.absoluteString,
+                       "https://acme.example/terms")
+        XCTAssertEqual(AppStartPolicy.action(for: both, existingRoomID: nil, copyTerms: .absent), .startChat)
+        XCTAssertTrue(AppStartPolicy.canStartChat(both, copyTerms: .absent))
 
-        // Malformed copyTermsURL fails closed even when catalog has a valid URL.
-        XCTAssertNil(AppOnboardingPolicy.resolvedLegalURL(for: both, copyTermsURL: badCopyURL))
-        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: both, copyTermsURL: badCopyURL))
-        XCTAssertEqual(AppStartPolicy.action(for: both, existingRoomID: nil, copyTermsURL: badCopyURL), .none)
+        // Invalid bundled copy state (.invalid or malformed URL) fails closed even when catalog has a valid URL.
+        for badState in [AppCopyTermsState.invalid, AppCopyTermsState.valid(badCopyURL)] {
+            XCTAssertNil(AppOnboardingPolicy.resolvedLegalURL(for: both, copyTerms: badState))
+            XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: both, copyTerms: badState))
+            XCTAssertEqual(AppStartPolicy.action(for: both, existingRoomID: nil, copyTerms: badState), .none)
+            XCTAssertFalse(AppStartPolicy.canStartChat(both, copyTerms: badState))
+            do {
+                _ = try await AppGuestStart.run(
+                    app: both, consent: try consent(),
+                    backend: Backend(script: [try status(consent: "accepted", guest: (true, "ready"))]),
+                    chats: Chats(), copyTerms: badState, retryDelays: [], sleep: { _ in }
+                )
+                XCTFail("invalid bundled copy terms must fail closed on guest start")
+            } catch let failure as AppStartFailure {
+                XCTAssertEqual(failure, .unavailable)
+            }
+        }
+        let validBotAPI = try catalog(guest: false, directProfile: nil, disclosure: 99,
+                                      transportMode: "bot_api", termsURL: "https://acme.example/terms")
+        XCTAssertEqual(AppStartPolicy.action(for: validBotAPI, existingRoomID: nil, copyTerms: .invalid), .none)
+        XCTAssertFalse(AppStartPolicy.canStartChat(validBotAPI, copyTerms: .invalid))
+        do {
+            _ = try await AppBotDirectStart.run(app: validBotAPI, chats: Chats(), copyTerms: .invalid)
+            XCTFail("invalid bundled copy terms must fail closed on Bot API direct start")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+        let moon = try catalog(slug: "moon", appID: "00000000-0000-4000-8000-000000000002",
+                               guest: false, directProfile: nil, disclosure: 3,
+                               termsURL: nil, privacyURL: nil)
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: moon, copyTerms: .invalid))
+        XCTAssertEqual(AppStartPolicy.action(for: moon, existingRoomID: nil, copyTerms: .invalid), .none)
 
-        // Malformed catalog legal URL always fails closed even alongside a valid copyTermsURL.
+        // Malformed catalog legal URL always fails closed even alongside a valid copyTerms.
         let malformedBotAPI = try catalog(guest: false, directProfile: nil, disclosure: 99,
                                           transportMode: "bot_api",
                                           termsURL: "http://acme.example/terms", privacyURL: nil)
-        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: malformedBotAPI, copyTermsURL: copyURL))
-        XCTAssertEqual(AppStartPolicy.action(for: malformedBotAPI, existingRoomID: nil, copyTermsURL: copyURL), .none)
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: malformedBotAPI, copyTerms: .valid(copyURL)))
+        XCTAssertEqual(AppStartPolicy.action(for: malformedBotAPI, existingRoomID: nil, copyTerms: .valid(copyURL)), .none)
         do {
-            _ = try await AppBotDirectStart.run(app: malformedBotAPI, chats: Chats(), copyTermsURL: copyURL)
-            XCTFail("malformed catalog legal URL must fail closed even with valid copyTermsURL")
+            _ = try await AppBotDirectStart.run(app: malformedBotAPI, chats: Chats(), copyTerms: .valid(copyURL))
+            XCTFail("malformed catalog legal URL must fail closed even with valid copyTerms")
         } catch let failure as AppStartFailure {
             XCTAssertEqual(failure, .unavailable)
         }
@@ -423,9 +456,9 @@ final class AppStartTests: XCTestCase {
             _ = try await AppGuestStart.run(
                 app: malformedGuest, consent: try consent(),
                 backend: Backend(script: [try status(consent: "accepted", guest: (true, "ready"))]),
-                chats: Chats(), copyTermsURL: copyURL, retryDelays: [], sleep: { _ in }
+                chats: Chats(), copyTerms: .valid(copyURL), retryDelays: [], sleep: { _ in }
             )
-            XCTFail("malformed catalog legal URL must fail closed on guest start even with valid copyTermsURL")
+            XCTFail("malformed catalog legal URL must fail closed on guest start even with valid copyTerms")
         } catch let failure as AppStartFailure {
             XCTAssertEqual(failure, .unavailable)
         }
@@ -436,31 +469,34 @@ final class AppStartTests: XCTestCase {
         let pinned = try catalog(termsURL: "https://acme.example/terms", privacyURL: nil)
         let same = try catalog(termsURL: "https://acme.example/terms", privacyURL: nil)
         XCTAssertTrue(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: same, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+            live: same, pinned: pinned, pinnedLegalURL: pinnedURL, copyTerms: .absent
+        ))
+        XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: same, pinned: pinned, pinnedLegalURL: pinnedURL, copyTerms: .invalid
         ))
 
         // Removing terms_url while version/profile/bot/disclosure match invalidates the attempt.
         let removed = try catalog(termsURL: nil, privacyURL: nil)
         XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: removed, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+            live: removed, pinned: pinned, pinnedLegalURL: pinnedURL, copyTerms: .absent
         ))
 
         // Mutating terms_url or adding/mutating privacy_url invalidates the attempt.
         let mutatedTerms = try catalog(termsURL: "https://acme.example/terms-v2", privacyURL: nil)
         XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: mutatedTerms, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+            live: mutatedTerms, pinned: pinned, pinnedLegalURL: pinnedURL, copyTerms: .absent
         ))
         let addedPrivacy = try catalog(termsURL: "https://acme.example/terms",
                                        privacyURL: "https://acme.example/privacy")
         XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: addedPrivacy, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+            live: addedPrivacy, pinned: pinned, pinnedLegalURL: pinnedURL, copyTerms: .absent
         ))
 
         // Introducing a malformed privacy_url invalidates the attempt even when terms_url stayed valid.
         let malformedPrivacy = try catalog(termsURL: "https://acme.example/terms",
                                            privacyURL: "http://acme.example/privacy")
         XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: malformedPrivacy, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+            live: malformedPrivacy, pinned: pinned, pinnedLegalURL: pinnedURL, copyTerms: .absent
         ))
 
         // Copy-only app stays valid when unchanged, and invalidates if catalog adds malformed legal URL or copy changes.
@@ -468,14 +504,14 @@ final class AppStartTests: XCTestCase {
         let otherCopyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms-v2"))
         let copyOnly = try catalog(termsURL: nil, privacyURL: nil)
         XCTAssertTrue(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: copyOnly, pinned: copyOnly, pinnedLegalURL: copyURL, copyTermsURL: copyURL
+            live: copyOnly, pinned: copyOnly, pinnedLegalURL: copyURL, copyTerms: .valid(copyURL)
         ))
         XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: copyOnly, pinned: copyOnly, pinnedLegalURL: copyURL, copyTermsURL: otherCopyURL
+            live: copyOnly, pinned: copyOnly, pinnedLegalURL: copyURL, copyTerms: .valid(otherCopyURL)
         ))
         let copyPlusMalformed = try catalog(termsURL: "http://acme.example/bad", privacyURL: nil)
         XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
-            live: copyPlusMalformed, pinned: copyOnly, pinnedLegalURL: copyURL, copyTermsURL: copyURL
+            live: copyPlusMalformed, pinned: copyOnly, pinnedLegalURL: copyURL, copyTerms: .valid(copyURL)
         ))
     }
 
@@ -539,15 +575,25 @@ final class AppStartTests: XCTestCase {
             .restartFromDisclosure(upgradedDirect)
         )
 
-        // Copy-only direct-intake descriptor also restarts cleanly from disclosure when copyTermsURL is valid.
+        // Copy-only direct-intake descriptor also restarts cleanly from disclosure when copyTerms is .valid.
         XCTAssertEqual(
             AppOnboardingPolicy.retryDecision(
                 pinned: legacyPinned, pinnedLegalURL: legacyURL,
                 legacyIntakeRefused: true, providerIntakeStarted: false,
                 consentStarted: true, catalogIsFresh: true, live: upgradedCopyOnly,
-                copyTermsURL: copyURL
+                copyTerms: .valid(copyURL)
             ),
             .restartFromDisclosure(upgradedCopyOnly)
+        )
+        // Invalid bundled copy terms blocks cutover restart even when catalog has valid terms_url.
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: true, providerIntakeStarted: false,
+                consentStarted: true, catalogIsFresh: true, live: upgradedDirect,
+                copyTerms: .invalid
+            ),
+            .stayFailed(refreshCatalog: true)
         )
 
         // Non-refused retry preserves existing resume/restart semantics and blocks withdrawn legal URLs.
@@ -577,6 +623,60 @@ final class AppStartTests: XCTestCase {
             ),
             .stayFailed(refreshCatalog: false)
         )
+    }
+
+    func testCutoverRestartRequiresExplicitDisclosureEvenWhenPriorConsentWasAccepted() {
+        // Post-409 cutover restart (`requiresExplicitDisclosure == true`) NEVER skips disclosure,
+        // even when the server already holds `.accepted` consent for the same disclosure version.
+        XCTAssertFalse(AppOnboardingPolicy.shouldResumeAcceptedConsent(
+            isDirectIntake: true,
+            requiresExplicitDisclosure: true,
+            consentState: .accepted
+        ))
+        var cutoverGate = AppOnboardingGate(automaticallyContinue: false)
+        let cutoverContinues = cutoverGate.statusLoaded(
+            consentAlreadyAccepted: AppOnboardingPolicy.shouldResumeAcceptedConsent(
+                isDirectIntake: true,
+                requiresExplicitDisclosure: true,
+                consentState: .accepted
+            )
+        )
+        XCTAssertFalse(cutoverContinues)
+        XCTAssertEqual(cutoverGate.phase, .consent)
+        XCTAssertFalse(cutoverGate.consentStarted)
+
+        // Ordinary direct-intake start with already-accepted consent continues automatically.
+        XCTAssertTrue(AppOnboardingPolicy.shouldResumeAcceptedConsent(
+            isDirectIntake: true,
+            requiresExplicitDisclosure: false,
+            consentState: .accepted
+        ))
+        var normalGate = AppOnboardingGate(automaticallyContinue: false)
+        XCTAssertTrue(normalGate.statusLoaded(
+            consentAlreadyAccepted: AppOnboardingPolicy.shouldResumeAcceptedConsent(
+                isDirectIntake: true,
+                requiresExplicitDisclosure: false,
+                consentState: .accepted
+            )
+        ))
+        XCTAssertEqual(normalGate.phase, .continuing)
+
+        // Non-direct or non-accepted states never skip disclosure.
+        XCTAssertFalse(AppOnboardingPolicy.shouldResumeAcceptedConsent(
+            isDirectIntake: false,
+            requiresExplicitDisclosure: false,
+            consentState: .accepted
+        ))
+        XCTAssertFalse(AppOnboardingPolicy.shouldResumeAcceptedConsent(
+            isDirectIntake: true,
+            requiresExplicitDisclosure: false,
+            consentState: .required
+        ))
+        XCTAssertFalse(AppOnboardingPolicy.shouldResumeAcceptedConsent(
+            isDirectIntake: true,
+            requiresExplicitDisclosure: false,
+            consentState: .revoked
+        ))
     }
 
     // MARK: Status
@@ -657,13 +757,21 @@ final class AppStartTests: XCTestCase {
 
     private final class Chats: AppBotChatPort {
         var existing: String?
+        var existingCalls = 0
+        var onExistingChat: (() -> Void)?
         var creates = [(appID: String, bot: String)]()
+        var onCreateChat: (() -> Void)?
         var created: String? = "!acme-dm:example.invalid"
         var opened = [String]()
         var opens = true
-        func existingChat(appID: String, botUserID: String) async -> String? { existing }
+        func existingChat(appID: String, botUserID: String) async -> String? {
+            existingCalls += 1
+            onExistingChat?()
+            return existing
+        }
         func createChat(appID: String, botUserID: String) async -> String? {
             creates.append((appID, botUserID))
+            onCreateChat?()
             return created
         }
         func open(roomID: String) async -> Bool {
@@ -713,6 +821,61 @@ final class AppStartTests: XCTestCase {
         } catch let failure as AppStartFailure {
             XCTAssertEqual(failure, .noChat)
         }
+    }
+
+    func testBotAPIDirectStartRechecksLiveEligibilityBeforeDispatchingMatrixCreateAndOpen() async throws {
+        let app = try catalog(guest: false, directProfile: nil, disclosure: 99,
+                              transportMode: "bot_api")
+
+        // When eligibility is already false, no Matrix call is dispatched.
+        let blockedInitial = Chats()
+        do {
+            _ = try await AppBotDirectStart.run(app: app, chats: blockedInitial, isEligible: { false })
+            XCTFail("ineligible start must fail before existingChat")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+        XCTAssertEqual(blockedInitial.existingCalls, 0)
+        XCTAssertTrue(blockedInitial.creates.isEmpty)
+        XCTAssertTrue(blockedInitial.opened.isEmpty)
+
+        // When eligibility flips false during await chats.existingChat, createChat and open are NOT called.
+        var eligibleDuringLookup = true
+        let flippedAfterLookup = Chats()
+        flippedAfterLookup.onExistingChat = { eligibleDuringLookup = false }
+        do {
+            _ = try await AppBotDirectStart.run(
+                app: app, chats: flippedAfterLookup, isEligible: { eligibleDuringLookup }
+            )
+            XCTFail("eligibility loss during existingChat must stop before createChat")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+        XCTAssertEqual(flippedAfterLookup.existingCalls, 1)
+        XCTAssertTrue(flippedAfterLookup.creates.isEmpty, "Matrix must never create a room after eligibility is withdrawn")
+        XCTAssertTrue(flippedAfterLookup.opened.isEmpty)
+
+        // When eligibility flips false during createChat, open is NOT called.
+        var eligibleDuringCreate = true
+        let flippedAfterCreate = Chats()
+        flippedAfterCreate.onCreateChat = { eligibleDuringCreate = false }
+        do {
+            _ = try await AppBotDirectStart.run(
+                app: app, chats: flippedAfterCreate, isEligible: { eligibleDuringCreate }
+            )
+            XCTFail("eligibility loss during createChat must stop before open")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+        XCTAssertEqual(flippedAfterCreate.creates.count, 1)
+        XCTAssertTrue(flippedAfterCreate.opened.isEmpty)
+
+        // When eligibility stays true throughout, direct start succeeds.
+        let healthy = Chats()
+        let roomID = try await AppBotDirectStart.run(app: app, chats: healthy, isEligible: { true })
+        XCTAssertEqual(roomID, "!acme-dm:example.invalid")
+        XCTAssertEqual(healthy.creates.count, 1)
+        XCTAssertEqual(healthy.opened, ["!acme-dm:example.invalid"])
     }
 
     func testGuestStartAcceptsTheDisclosureThenCreatesTheChatOnce() async throws {

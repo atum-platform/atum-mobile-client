@@ -27,7 +27,7 @@ public enum AppStartPolicy {
     }
 
     public static func action(for app: AppDescriptor, existingRoomID: String?,
-                              copyTermsURL: URL? = nil) -> Action {
+                              copyTerms: AppCopyTermsState = .absent) -> Action {
         if let existingRoomID { return .open(roomID: existingRoomID) }
         guard app.effectiveRosterState == .available,
               app.availability == .available,
@@ -35,16 +35,16 @@ public enum AppStartPolicy {
         if let profile = app.intakeProfile {
             return profile == ProviderDirectIntake.profile && app.supportedModes.contains(.direct)
                 && AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app)
-                && AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL)
+                && AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms)
                 ? .startChat : .none
         }
         if bot.transportMode == .botAPI {
             return app.supportedModes.contains(.direct)
-                && AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL)
+                && AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms)
                 ? .startDirect : .none
         }
         guard AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app),
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL)
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms)
         else { return .none }
         // A bot that advertises guest chat without the v2 turn profile is an
         // incoherent producer: refuse rather than guess a mode.
@@ -53,8 +53,8 @@ public enum AppStartPolicy {
 
     /// An available app with a running published bot whose disclosure the
     /// phone can show. `link.mode == .none` is fine: a guest bot needs no link.
-    public static func canStartChat(_ app: AppDescriptor, copyTermsURL: URL? = nil) -> Bool {
-        switch action(for: app, existingRoomID: nil, copyTermsURL: copyTermsURL) {
+    public static func canStartChat(_ app: AppDescriptor, copyTerms: AppCopyTermsState = .absent) -> Bool {
+        switch action(for: app, existingRoomID: nil, copyTerms: copyTerms) {
         case .startChat, .startDirect: true
         case .open, .none: false
         }
@@ -92,22 +92,35 @@ public enum AppStartPolicy {
 public enum AppBotDirectStart {
     @MainActor
     public static func run(app: AppDescriptor, chats: some AppBotChatPort,
-                           copyTermsURL: URL? = nil) async throws -> String {
+                           copyTerms: AppCopyTermsState = .absent,
+                           isEligible: @MainActor () -> Bool = { true }) async throws -> String {
         guard app.effectiveRosterState == .available,
               app.availability == .available,
               app.intakeProfile == nil,
               app.supportedModes.contains(.direct),
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL),
-              let bot = app.bot, bot.isStartable, bot.transportMode == .botAPI else {
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms),
+              let bot = app.bot, bot.isStartable, bot.transportMode == .botAPI,
+              isEligible() else {
             throw AppStartFailure.unavailable
         }
         let appID = app.appID.rawValue
         let botUserID = bot.userID.rawValue
+        try Task.checkCancellation()
         if let existing = await chats.existingChat(appID: appID, botUserID: botUserID) {
+            try Task.checkCancellation()
+            guard isEligible() else { throw AppStartFailure.unavailable }
             return existing
         }
-        guard let created = await chats.createChat(appID: appID, botUserID: botUserID),
-              await chats.open(roomID: created) else { throw AppStartFailure.noChat }
+        try Task.checkCancellation()
+        guard isEligible() else { throw AppStartFailure.unavailable }
+        guard let created = await chats.createChat(appID: appID, botUserID: botUserID) else {
+            throw AppStartFailure.noChat
+        }
+        try Task.checkCancellation()
+        guard isEligible() else { throw AppStartFailure.unavailable }
+        guard await chats.open(roomID: created) else { throw AppStartFailure.noChat }
+        try Task.checkCancellation()
+        guard isEligible() else { throw AppStartFailure.unavailable }
         return created
     }
 }
@@ -297,14 +310,14 @@ public enum AppGuestStart {
         consent: AppBotConsentRequest,
         backend: some AppStartBackend,
         chats: some AppBotChatPort,
-        copyTermsURL: URL? = nil,
+        copyTerms: AppCopyTermsState = .absent,
         retryDelays: [Duration] = [.seconds(1), .seconds(2)],
         requestID: UUID = UUID(),
         startRetryDelays: [Duration] = [.milliseconds(500), .seconds(2)],
         sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async throws -> String {
         guard let bot = app.bot, bot.isStartable, bot.supportsGuestChat,
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL) else {
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTerms: copyTerms) else {
             throw AppStartFailure.unavailable
         }
         let accepted = try await backend.acceptAppBotConsent(slug: app.app, value: consent)

@@ -980,10 +980,10 @@ struct ScriptedHomeHost: View {
         let appStoreCapture = ProcessInfo.processInfo.arguments.contains(AtumLaunchArguments.scriptedAppStoreFlag)
         let agents = appStoreCapture ? defaultAgents().filter(\.isDefault) : defaultAgents()
         let copyLocale = copy.map { $0.locales.contains(locale) ? locale : "en" } ?? "en"
-        let copyTermsURLs: [String: URL] = copy.map { catalog in
-            Dictionary(uniqueKeysWithValues: apps.compactMap { app in
-                AppOnboardingCopy.validatedExportTermsURL(catalog: catalog, slug: app.app,
-                                                          locale: copyLocale).map { (app.app, $0) }
+        let copyTerms: [String: AppCopyTermsState] = copy.map { catalog in
+            Dictionary(uniqueKeysWithValues: apps.map { app in
+                (app.app, AppOnboardingCopy.exportTermsState(catalog: catalog, slug: app.app,
+                                                             locale: copyLocale))
             })
         } ?? [:]
         let input = LiveRosterRows.Input(agents: agents, apps: apps, rooms: rooms,
@@ -994,7 +994,7 @@ struct ScriptedHomeHost: View {
                                          appShortcuts: Dictionary(uniqueKeysWithValues: apps.map {
                                              ($0.appID, MobileAppShortcutState.absent)
                                          }),
-                                         copyTermsURLs: copyTermsURLs,
+                                         copyTerms: copyTerms,
                                          locale: locale,
                                          waitingDetail: waitingDetail)
         return LiveRosterRows.rows(input).rows

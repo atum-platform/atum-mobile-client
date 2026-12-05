@@ -496,20 +496,31 @@ final class ProviderDirectIntakeTests: XCTestCase {
                                                      locale: .english, isCurrent: { true })
             }
             if raw != nil {
-                // Malformed catalog legal URLs STILL fail closed before HTTP even when copyTermsURL is valid.
+                // Malformed catalog legal URLs STILL fail closed before HTTP even when copyTerms is .valid.
                 await expectFailure(NativeDomainClientFailure.invalidRequest) {
-                    try await client.providerIntakeSetup(app: blocked, copyTermsURL: copyTermsURL,
+                    try await client.providerIntakeSetup(app: blocked, copyTerms: .valid(copyTermsURL),
                                                          isCurrent: { true })
                 }
                 await expectFailure(NativeDomainClientFailure.invalidRequest) {
                     try await client.beginProviderIntake(app: blocked, initiationID: fixture.initiation,
-                                                         locale: .english, copyTermsURL: copyTermsURL,
+                                                         locale: .english, copyTerms: .valid(copyTermsURL),
                                                          isCurrent: { true })
                 }
             }
         }
 
-        // Copy-only non-first-party app (absent catalog legal URL, valid copyTermsURL) passes legal gate
+        // Invalid bundled copy terms fails closed before HTTP even when catalog terms_url is valid.
+        await expectFailure(NativeDomainClientFailure.invalidRequest) {
+            try await client.providerIntakeSetup(app: validTerms, copyTerms: .invalid,
+                                                 isCurrent: { true })
+        }
+        await expectFailure(NativeDomainClientFailure.invalidRequest) {
+            try await client.beginProviderIntake(app: validTerms, initiationID: fixture.initiation,
+                                                 locale: .english, copyTerms: .invalid,
+                                                 isCurrent: { true })
+        }
+
+        // Copy-only non-first-party app (absent catalog legal URL, valid copyTerms) passes legal gate
         // and reaches providerIntakeSetup & beginProviderIntake over HTTP.
         let catalog = try await client.apps()
         let novel = try XCTUnwrap(catalog.apps.first { $0.app == "novel" })
@@ -522,12 +533,12 @@ final class ProviderDirectIntakeTests: XCTestCase {
         )
         XCTAssertEqual(AppStartPolicy.action(for: strippedNovel, existingRoomID: nil), .none)
         XCTAssertEqual(AppStartPolicy.action(for: strippedNovel, existingRoomID: nil,
-                                             copyTermsURL: copyTermsURL), .startChat)
-        _ = try await client.providerIntakeSetup(app: strippedNovel, copyTermsURL: copyTermsURL,
+                                             copyTerms: .valid(copyTermsURL)), .startChat)
+        _ = try await client.providerIntakeSetup(app: strippedNovel, copyTerms: .valid(copyTermsURL),
                                                  isCurrent: { true })
         let copySession = try await client.beginProviderIntake(
             app: strippedNovel, initiationID: fixture.initiation, locale: .english,
-            copyTermsURL: copyTermsURL, isCurrent: { true }
+            copyTerms: .valid(copyTermsURL), isCurrent: { true }
         )
         XCTAssertEqual(copySession.slug, "novel")
 

@@ -2,6 +2,21 @@ import AtumChat
 import Foundation
 import Security
 
+/// Tri-state result of inspecting a bundled copy export's `<slug>TermsURL`
+/// across all shipped locales.
+/// - `absent`: no locale declares `<slug>TermsURL`, so non-first-party apps may
+///   use a valid `https://` catalog legal URL.
+/// - `valid(URL)`: every shipped locale declares a valid `https://`
+///   `<slug>TermsURL` (holding the active locale's validated URL).
+/// - `invalid`: `<slug>TermsURL` is present in at least one locale or contract
+///   entry, incomplete across locales, or fails `AppOnboardingPolicy.validLegalURL`.
+///   Always fails closed even when the catalog supplies a valid legal URL.
+public enum AppCopyTermsState: Equatable, Sendable {
+    case absent
+    case valid(URL)
+    case invalid
+}
+
 /// Typed consumer of the frozen `atum.mobile-native-api/1.3`,
 /// `atum.app-bots/1.1`, and `atum.claims/2.1` phone surface.
 public enum AppOnboardingPolicy {
@@ -44,26 +59,35 @@ public enum AppOnboardingPolicy {
     /// Resolves the effective `https://` legal URL for an app using the same
     /// precedence as `AppOnboardingCopy`: validated copy-export `<slug>TermsURL`
     /// first, else catalog `legalURL` (`terms_url` then `privacy_url`).
-    /// Any malformed catalog legal URL or invalid `copyTermsURL` fails closed (`nil`).
-    public static func resolvedLegalURL(for app: AppDescriptor, copyTermsURL: URL? = nil) -> URL? {
+    /// Any malformed catalog legal URL or `.invalid` copy state fails closed (`nil`).
+    public static func resolvedLegalURL(for app: AppDescriptor, copyTerms: AppCopyTermsState = .absent) -> URL? {
         guard !app.hasMalformedLegalURL else { return nil }
-        if let copyTermsURL {
-            return validLegalURL(copyTermsURL.absoluteString)
+        switch copyTerms {
+        case .invalid:
+            return nil
+        case .valid(let url):
+            return validLegalURL(url.absoluteString)
+        case .absent:
+            return app.legalURL.flatMap { validLegalURL($0.absoluteString) }
         }
-        return app.legalURL.flatMap { validLegalURL($0.absoluteString) }
     }
 
     /// Non-first-party catalog apps must declare a valid `https://` Terms or
     /// Privacy URL via the copy export (`<slug>TermsURL`) or authenticated catalog
     /// (with no malformed legal URL) before onboarding can start.
     /// First-party apps (Moon, Andy) preserve their pinned copy-export legal pages,
-    /// while still failing closed if any catalog legal URL is malformed.
-    public static func hasRequiredLegalURL(for app: AppDescriptor, copyTermsURL: URL? = nil) -> Bool {
+    /// while still failing closed if any catalog legal URL is malformed or if the
+    /// copy export's `<slug>TermsURL` is `.invalid`.
+    public static func hasRequiredLegalURL(for app: AppDescriptor, copyTerms: AppCopyTermsState = .absent) -> Bool {
         guard !app.hasMalformedLegalURL else { return false }
-        if let copyTermsURL, validLegalURL(copyTermsURL.absoluteString) == nil {
+        switch copyTerms {
+        case .invalid:
             return false
+        case .valid(let url):
+            return validLegalURL(url.absoluteString) != nil
+        case .absent:
+            return isFirstParty(app.app) || resolvedLegalURL(for: app, copyTerms: .absent) != nil
         }
-        return isFirstParty(app.app) || resolvedLegalURL(for: app, copyTermsURL: copyTermsURL) != nil
     }
 
     /// Verifies that a live catalog entry still matches a pinned onboarding
@@ -74,7 +98,7 @@ public enum AppOnboardingPolicy {
         live: AppDescriptor,
         pinned: AppDescriptor,
         pinnedLegalURL: URL? = nil,
-        copyTermsURL: URL? = nil
+        copyTerms: AppCopyTermsState = .absent
     ) -> Bool {
         guard live.appID == pinned.appID,
               live.app == pinned.app,
@@ -87,15 +111,27 @@ public enum AppOnboardingPolicy {
               live.termsURL == pinned.termsURL,
               live.privacyURL == pinned.privacyURL,
               live.legalURL == pinned.legalURL,
-              hasRequiredLegalURL(for: live, copyTermsURL: copyTermsURL) else {
+              hasRequiredLegalURL(for: live, copyTerms: copyTerms) else {
             return false
         }
         if let pinnedLegalURL {
-            guard resolvedLegalURL(for: live, copyTermsURL: copyTermsURL) == pinnedLegalURL else {
+            guard resolvedLegalURL(for: live, copyTerms: copyTerms) == pinnedLegalURL else {
                 return false
             }
         }
         return true
+    }
+
+    /// Whether a direct-intake onboarding attempt may skip the disclosure screen
+    /// when the server reports the current disclosure version as already accepted.
+    /// A post-409 cutover restart (`requiresExplicitDisclosure == true`) always
+    /// stays on `.consent` until the user explicitly presses Start.
+    public static func shouldResumeAcceptedConsent(
+        isDirectIntake: Bool,
+        requiresExplicitDisclosure: Bool,
+        consentState: AppBotSetupStatus.Consent.State
+    ) -> Bool {
+        isDirectIntake && !requiresExplicitDisclosure && consentState == .accepted
     }
 
     /// Pure retry transition for a failed onboarding attempt.
@@ -125,7 +161,7 @@ public enum AppOnboardingPolicy {
         consentStarted: Bool,
         catalogIsFresh: Bool,
         live: AppDescriptor?,
-        copyTermsURL: URL? = nil
+        copyTerms: AppCopyTermsState = .absent
     ) -> OnboardingRetryDecision {
         if legacyIntakeRefused {
             guard catalogIsFresh,
@@ -133,7 +169,7 @@ public enum AppOnboardingPolicy {
                   live.appID == pinned.appID,
                   live.app == pinned.app,
                   live.intakeProfile == ProviderDirectIntake.profile,
-                  AppStartPolicy.action(for: live, existingRoomID: nil, copyTermsURL: copyTermsURL) == .startChat else {
+                  AppStartPolicy.action(for: live, existingRoomID: nil, copyTerms: copyTerms) == .startChat else {
                 return .stayFailed(refreshCatalog: true)
             }
             return .restartFromDisclosure(live)
@@ -143,16 +179,16 @@ public enum AppOnboardingPolicy {
                   live: live,
                   pinned: pinned,
                   pinnedLegalURL: pinnedLegalURL,
-                  copyTermsURL: copyTermsURL
+                  copyTerms: copyTerms
               ) else {
             if let live,
                live.appID == pinned.appID,
                live.app == pinned.app,
                let bot = live.bot,
                live.intakeProfile == nil
-                   || AppStartPolicy.action(for: live, existingRoomID: nil, copyTermsURL: copyTermsURL) == .startChat,
+                   || AppStartPolicy.action(for: live, existingRoomID: nil, copyTerms: copyTerms) == .startChat,
                supports(disclosureVersion: bot.disclosureVersion, for: live.app),
-               hasRequiredLegalURL(for: live, copyTermsURL: copyTermsURL) {
+               hasRequiredLegalURL(for: live, copyTerms: copyTerms) {
                 return .restartFromDisclosure(live)
             }
             return .stayFailed(refreshCatalog: !catalogIsFresh)

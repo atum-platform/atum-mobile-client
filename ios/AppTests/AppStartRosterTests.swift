@@ -41,12 +41,12 @@ final class AppStartRosterTests: XCTestCase {
 
     private func input(_ apps: [AppDescriptor], rooms: [LiveMatrixRoomRow] = [],
                        pointers: [String: String] = [:],
-                       copyTermsURLs: [String: URL] = [:]) -> LiveRosterRows.Input {
+                       copyTerms: [String: AppCopyTermsState] = [:]) -> LiveRosterRows.Input {
         LiveRosterRows.Input(
             agents: [], apps: apps, rooms: rooms, invites: [], pointers: pointers,
             hiddenRooms: MobileHiddenRoomLedger(),
             appShortcuts: Dictionary(uniqueKeysWithValues: apps.map { ($0.appID, .absent) }),
-            copyTermsURLs: copyTermsURLs,
+            copyTerms: copyTerms,
             locale: "en"
         )
     }
@@ -98,17 +98,23 @@ final class AppStartRosterTests: XCTestCase {
         }
     }
 
-    func testCopyOnlyBotAppearsWhenValidCopyTermsURLSuppliedWhileMalformedCatalogStillFailsClosed() throws {
+    func testCopyOnlyBotAppearsWhenValidCopyTermsURLSuppliedWhileMalformedCatalogAndInvalidCopyFailClosed() throws {
         let validCopyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms"))
         let copyOnly = try descriptor(termsURL: nil)
         let row = try XCTUnwrap(LiveRosterRows.rows(
-            input([copyOnly], copyTermsURLs: ["acme": validCopyURL])
+            input([copyOnly], copyTerms: ["acme": .valid(validCopyURL)])
         ).rows.first { $0.id == "app:" + acmeAppID })
         XCTAssertTrue(row.awaitsStart)
 
         let malformedCatalog = try descriptor(termsURL: "http://acme.example/terms")
         XCTAssertFalse(LiveRosterRows.rows(
-            input([malformedCatalog], copyTermsURLs: ["acme": validCopyURL])
+            input([malformedCatalog], copyTerms: ["acme": .valid(validCopyURL)])
+        ).rows.contains { $0.id.hasPrefix("app:") })
+
+        // Invalid bundled copy terms hides the roster row even when catalog terms_url is valid.
+        let validCatalog = try descriptor(termsURL: "https://acme.example/terms")
+        XCTAssertFalse(LiveRosterRows.rows(
+            input([validCatalog], copyTerms: ["acme": .invalid])
         ).rows.contains { $0.id.hasPrefix("app:") })
     }
 }
