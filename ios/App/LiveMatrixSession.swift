@@ -104,7 +104,8 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
         guard !membersConfirmed, let previous, previous.membersConfirmed,
               previous.roomID == roomID, previous.memberCount == memberCount else { return }
         memberUserIDs = previous.memberUserIDs
-        sampledMemberUserIDs = []
+        // The fresh partial sample stays: it may show a member the retained
+        // roster no longer reflects.
         memberProfiles = previous.memberProfiles
         heroAvatarURL = previous.heroAvatarURL
         membersConfirmed = true
@@ -214,41 +215,67 @@ enum RoomCreationFailureClassifier {
     }
 }
 
+/// How a single-flight attempt ended: with an outcome every waiter shares, or
+/// stopped by its own (cancelled or stale) caller before `createRoom` was
+/// dispatched, which says nothing about the waiters.
+enum RoomCreationFlightResolution: Equatable, Sendable {
+    case settled(RoomCreationOutcome)
+    case stoppedBeforeDispatch
+}
+
 /// Single-flight deduplicator for in-flight room creation attempts. Overlapping
 /// callers share one attempt while it runs, and the entry is cleared as soon as
 /// it settles so failed attempts are never permanently cached.
 ///
 /// The first caller runs the operation inline, in its own task, so its
 /// cancellation reaches the operation's pre-dispatch checks; later callers
-/// wait for that caller's outcome. A caller that is already cancelled neither
-/// starts nor joins an attempt.
+/// wait for that caller's outcome. A caller that is already cancelled (or not
+/// current) neither starts nor joins an attempt. When a leader stops before
+/// dispatch, a waiter that is still live becomes the next leader and runs its
+/// own operation, so one caller's cancellation never fails another's create.
 @MainActor
 final class RoomCreationSingleFlight<Key: Hashable & Sendable> {
     @MainActor
     private final class Attempt {
-        var waiters: [CheckedContinuation<RoomCreationOutcome, Never>] = []
+        var waiters: [CheckedContinuation<RoomCreationFlightResolution, Never>] = []
     }
 
     private var inFlight: [Key: Attempt] = [:]
 
     var activeCount: Int { inFlight.count }
 
+    /// An operation that always settles (it cannot stop before dispatch).
     func run(
         key: Key,
         operation: @MainActor () async -> RoomCreationOutcome
     ) async -> RoomCreationOutcome {
-        guard !Task.isCancelled else { return .definiteFailure }
-        if let pending = inFlight[key] {
-            return await withCheckedContinuation { pending.waiters.append($0) }
+        await run(key: key, isCurrent: { true }) { .settled(await operation()) }
+    }
+
+    func run(
+        key: Key,
+        isCurrent: @MainActor () -> Bool,
+        resolving operation: @MainActor () async -> RoomCreationFlightResolution
+    ) async -> RoomCreationOutcome {
+        while true {
+            guard !Task.isCancelled, isCurrent() else { return .definiteFailure }
+            if let pending = inFlight[key] {
+                let resolution = await withCheckedContinuation { pending.waiters.append($0) }
+                if case let .settled(outcome) = resolution { return outcome }
+                continue  // the leader stopped before dispatch: lead if still live
+            }
+            let attempt = Attempt()
+            inFlight[key] = attempt
+            let resolution = await operation()
+            if inFlight[key] === attempt { inFlight[key] = nil }
+            let waiters = attempt.waiters
+            attempt.waiters = []
+            for waiter in waiters { waiter.resume(returning: resolution) }
+            switch resolution {
+            case let .settled(outcome): return outcome
+            case .stoppedBeforeDispatch: return .definiteFailure
+            }
         }
-        let attempt = Attempt()
-        inFlight[key] = attempt
-        let outcome = await operation()
-        if inFlight[key] === attempt { inFlight[key] = nil }
-        let waiters = attempt.waiters
-        attempt.waiters = []
-        for waiter in waiters { waiter.resume(returning: outcome) }
-        return outcome
     }
 
     func reset() {
@@ -475,7 +502,7 @@ final class LiveMatrixSession {
                           reuseExisting: Bool = true,
                           isCurrent: @escaping @MainActor () -> Bool = { true }) async -> RoomCreationOutcome {
         let key = reuseExisting ? target.rawValue : target.rawValue + "\nfresh"
-        return await directCreations.run(key: key) {
+        return await directCreations.run(key: key, isCurrent: isCurrent) {
             await self.runDirectRoomCreation(inviting: target, reuseExisting: reuseExisting, isCurrent: isCurrent)
         }
     }
@@ -490,9 +517,12 @@ final class LiveMatrixSession {
         return listed.union(runtime.client.rooms().map { $0.id() })
     }
 
+    /// A cancelled or stale caller that stops before `createRoom` is reported
+    /// as `.stoppedBeforeDispatch`, so a live waiter can take over.
     private func runDirectRoomCreation(inviting target: NativeMatrixUser,
                                        reuseExisting: Bool,
-                                       isCurrent: @escaping @MainActor () -> Bool = { true }) async -> RoomCreationOutcome {
+                                       isCurrent: @escaping @MainActor () -> Bool = { true })
+        async -> RoomCreationFlightResolution {
         var dispatchedCreateRoom = false
         do {
             let roomID = try await reuseOrCreateDirectRoom(
@@ -501,12 +531,13 @@ final class LiveMatrixSession {
                 isCurrent: isCurrent,
                 onDispatchCreateRoom: { dispatchedCreateRoom = true }
             )
-            return .created(roomID)
+            return .settled(.created(roomID))
         } catch {
-            return RoomCreationFailureClassifier.outcome(
+            if error is CancellationError && !dispatchedCreateRoom { return .stoppedBeforeDispatch }
+            return .settled(RoomCreationFailureClassifier.outcome(
                 for: error,
                 dispatchedCreateRoom: dispatchedCreateRoom
-            )
+            ))
         }
     }
 
@@ -649,13 +680,17 @@ final class LiveMatrixSession {
     ///
     /// `isCurrent` fences the caller: once it reports false (or the task is
     /// cancelled) nothing further is dispatched and nil is returned.
+    ///
+    /// Returns the create's classified outcome so the caller can tell a room
+    /// that may exist (`.ambiguousFailure`) from no room at all.
     func createAppBotChat(appID: String, bot: NativeMatrixUser,
-                          isCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
-        guard !Task.isCancelled, isCurrent(),
-              case let .created(roomID) = await createDirectRoom(inviting: bot, isCurrent: isCurrent),
-              !Task.isCancelled, isCurrent() else { return nil }
+                          isCurrent: @escaping @MainActor () -> Bool = { true }) async -> RoomCreationOutcome {
+        guard !Task.isCancelled, isCurrent() else { return .definiteFailure }
+        let outcome = await createDirectRoom(inviting: bot, isCurrent: isCurrent)
+        guard case let .created(roomID) = outcome else { return outcome }
+        guard !Task.isCancelled, isCurrent() else { return .created(roomID) }
         await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot, isCurrent: isCurrent)
-        return !Task.isCancelled && isCurrent() ? roomID : nil
+        return .created(roomID)
     }
 
     /// The marker and pointer of a bot chat, with bounded retries. A record that

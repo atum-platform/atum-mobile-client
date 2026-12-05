@@ -4810,25 +4810,30 @@ final class LiveAppModel {
         func createChat(appID: String, botUserID: String) async -> String? {
             guard isCurrent else { return nil }
             if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
-            let port = self
-            guard model.roomCreation.attemptedAppBotChatTargets.insert(botUserID).inserted else {
-                // An earlier create may still be landing; observe sync, never re-issue.
+            guard let bot = try? NativeMatrixUser(botUserID) else { return nil }
+            if model.roomCreation.attemptedAppBotChatTargets.contains(botUserID) {
+                // An earlier create's outcome was ambiguous and may still be
+                // landing; observe sync, never re-issue.
                 let observed = await model.waitForDirectRoom(with: botUserID, session: session)
                 return isCurrent ? observed : nil
             }
-            guard let bot = try? NativeMatrixUser(botUserID),
-                  let roomID = await session.createAppBotChat(appID: appID, bot: bot,
-                                                              isCurrent: { port.isCurrent }) else {
+            let port = self
+            let outcome = await session.createAppBotChat(appID: appID, bot: bot, isCurrent: { port.isCurrent })
+            // Created: remember it. Ambiguous: latch so a retry observes sync.
+            // Definite (including a stop before dispatch): no room, no latch.
+            if model.liveMatrix === session {
+                model.roomCreation.noteLegacyAppBotCreate(outcome, for: botUserID, generation: generation)
+            }
+            switch outcome {
+            case let .created(roomID):
+                return isCurrent ? roomID : nil
+            case .definiteFailure:
+                return nil
+            case .ambiguousFailure:
                 guard isCurrent else { return nil }
                 let observed = await model.waitForDirectRoom(with: botUserID, session: session)
                 return isCurrent ? observed : nil
             }
-            // A sign-out or a new session while the create and its records
-            // were awaited: never cache a stale room for the next session.
-            guard isCurrent, model.roomCreation.recordAppBotChat(
-                roomID, for: botUserID, generation: generation, confirmedCreated: false
-            ) else { return nil }
-            return roomID
         }
     }
 

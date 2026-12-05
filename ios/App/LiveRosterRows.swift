@@ -289,8 +289,8 @@ enum HomeGroupPolicy {
     /// the selection, or is confirmed but not current (a roster retained by
     /// `retainConfirmedMembers` that may be stale). Each may be the attempt's
     /// room, so a retry keeps observing (and asks for its full membership)
-    /// instead of creating a second group. A known outsider in an unconfirmed
-    /// sample, or a wrong count, rules a room out.
+    /// instead of creating a second group. A known outsider in a fresh sample,
+    /// or a wrong count, rules a room out.
     static func unresolvedCandidateIDs(
         in rooms: [LiveMatrixRoomRow],
         named name: String,
@@ -301,7 +301,11 @@ enum HomeGroupPolicy {
         return rooms.filter {
             guard !baseline.contains($0.roomID), !$0.isDirect, $0.displayName == name,
                   $0.memberCount == UInt64(participants.count + 1) else { return false }
-            if $0.membersConfirmed { return !$0.membersCurrent }
+            if $0.membersConfirmed {
+                // A retained roster may be stale; a fresh sample showing an
+                // outsider rules the room out at once.
+                return !$0.membersCurrent && Set($0.sampledMemberUserIDs).isSubset(of: participants)
+            }
             return Set($0.memberUserIDs).union($0.sampledMemberUserIDs).isSubset(of: participants)
         }.map(\.roomID)
     }
@@ -580,6 +584,20 @@ final class RoomCreationSessionState {
         createdAppBotChats[botUserID] = roomID
         if confirmedCreated { confirmedCreatedAppBotRooms.insert(roomID) }
         return true
+    }
+
+    /// Applies the outcome of a legacy (`createChat`) bot create made in
+    /// `generation`. A created room is remembered. An ambiguous outcome latches
+    /// the bot, so a retry observes sync instead of creating again. A definite
+    /// failure, including a stop before dispatch, means no room exists and
+    /// latches nothing.
+    func noteLegacyAppBotCreate(_ outcome: RoomCreationOutcome, for botUserID: String, generation: UInt64) {
+        guard generation == self.generation else { return }
+        switch outcome {
+        case let .created(roomID): createdAppBotChats[botUserID] = roomID
+        case .ambiguousFailure: attemptedAppBotChatTargets.insert(botUserID)
+        case .definiteFailure: break
+        }
     }
 
     /// Arbitration's leave applies only to a room this session confirmed it

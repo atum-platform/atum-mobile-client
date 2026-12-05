@@ -208,3 +208,27 @@ Verification:
   - R8-4: retained `[Alice, Bob]` (confirmed, not current) does not match and stays a candidate; refreshed `[Alice, Eve]` is neither matched nor pending; refreshed `[Alice, Bob]` matches.
 - The probe files were deleted afterwards.
 - `xcodebuild` was **not** run: `/System/Volumes/Data` had 3.0 GiB free, below the 6 GiB floor. The `LiveAppModel.swift` and `LiveMatrixSession.swift` changes are syntax-checked and reviewed, not type-checked. `AppStart.swift` is untouched.
+
+## Step 11: Cross-family R9 review fixes (coordinator Round-10 ruling, two P1s)
+
+1. **A stop before dispatch never latches the bot or fails a live waiter.**
+   - New `RoomCreationFlightResolution` (`.settled(outcome)` or `.stoppedBeforeDispatch`). `RoomCreationSingleFlight.run(key:isCurrent:resolving:)` loops. A cancelled or stale caller returns `.definiteFailure`. A waiter whose leader stopped before dispatch becomes the next leader and runs its own operation. The leader clears the entry before resuming its waiters.
+   - The outcome-returning `run(key:operation:)` stays for `createGroup` and the existing tests.
+   - `runDirectRoomCreation` maps a `CancellationError` raised before dispatch to `.stoppedBeforeDispatch`.
+   - `createAppBotChat` now returns `RoomCreationOutcome`.
+   - `AppStartChatPort.createChat` validates the bot ID first and no longer pre-inserts into `attemptedAppBotChatTargets`. It applies the outcome through the new `RoomCreationSessionState.noteLegacyAppBotCreate`: a created room is remembered, an ambiguous outcome latches the bot, and a definite failure (including a stop before dispatch) latches nothing. Only an existing latch makes it observe sync rather than create.
+2. **A fresh sample survives retention, and an outsider rules a stale row out.** `retainConfirmedMembers` no longer clears `sampledMemberUserIDs`. `unresolvedCandidateIDs` keeps a confirmed-but-not-current room only while its fresh sample is a subset of the selection. A retained `[Alice, Bob]` row with a fresh `[Eve]` sample therefore frees the gate for a retry after the cooldown.
+
+Tests:
+- `testLiveWaiterTakesOverWhenTheLeaderStopsBeforeDispatch`
+- `testStaleWaiterDoesNotTakeOverAfterAStopBeforeDispatch`
+- `testLegacyBotCreateLatchesOnlyAnAmbiguousOutcome`
+- `testRetainedRosterKeepsItsFreshSampleAndAnOutsiderRulesItOut`
+
+Verification:
+- `xcrun --no-cache swiftc -frontend -parse` passed on the four changed Swift files.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
+- The standalone Swift 6 probe compiled and passed (`ALL PASS`, exit 0); its files were deleted afterwards. It extracts the live single-flight, resolution, gate, controller, session state, group policy and `retainConfirmedMembers`.
+  - R9-1: the cancelled leader dispatches nothing, the live replacement leads and gets `created("!dm")` with one dispatch, `attemptedAppBotChatTargets` stays empty, and a post-dispatch ambiguity latches.
+  - R9-2: the `[@eve]` sample survives, gives `candidates: []`, and the retry proceeds past the cooldown; empty and subset samples stay candidates.
+- `xcodebuild` was **not** run: 2.9 GiB was free, below the 6 GiB floor. The app-file edits are syntax-checked and reviewed. `AppStart.swift` is untouched.

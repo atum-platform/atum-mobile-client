@@ -1408,4 +1408,112 @@ final class RoomCreationRetryTests: XCTestCase {
                                              sampled: ["@stranger:atum.test"])),
                        "a known outsider rules the room out instead of holding the gate")
     }
+
+    // MARK: - R9 P1: a stop before dispatch never latches the bot or fails a live waiter
+
+    func testLiveWaiterTakesOverWhenTheLeaderStopsBeforeDispatch() async {
+        let singleFlight = RoomCreationSingleFlight<String>()
+        var releaseLeader: CheckedContinuation<RoomCreationFlightResolution, Never>?
+        var waiterOperations = 0
+
+        let leader = Task { @MainActor in
+            await singleFlight.run(key: Self.bot, isCurrent: { true }) {
+                await withCheckedContinuation { releaseLeader = $0 }
+            }
+        }
+        while releaseLeader == nil { await Task.yield() }
+        let waiter = Task { @MainActor in
+            await singleFlight.run(key: Self.bot, isCurrent: { true }) {
+                waiterOperations += 1
+                return .settled(.created("!dm:atum.test"))
+            }
+        }
+        for _ in 0..<10 { await Task.yield() }
+        XCTAssertEqual(waiterOperations, 0, "the waiter coalesced behind the leader")
+
+        releaseLeader?.resume(returning: .stoppedBeforeDispatch)  // cancelled leader, nothing dispatched
+        let leaderOutcome = await leader.value
+        let waiterOutcome = await waiter.value
+        XCTAssertEqual(leaderOutcome, .definiteFailure)
+        XCTAssertEqual(waiterOutcome, .created("!dm:atum.test"), "the live waiter leads and succeeds")
+        XCTAssertEqual(waiterOperations, 1)
+        XCTAssertEqual(singleFlight.activeCount, 0)
+    }
+
+    func testStaleWaiterDoesNotTakeOverAfterAStopBeforeDispatch() async {
+        let singleFlight = RoomCreationSingleFlight<String>()
+        var releaseLeader: CheckedContinuation<RoomCreationFlightResolution, Never>?
+        var waiterIsCurrent = true
+        var waiterOperations = 0
+        let leader = Task { @MainActor in
+            await singleFlight.run(key: Self.bot, isCurrent: { true }) {
+                await withCheckedContinuation { releaseLeader = $0 }
+            }
+        }
+        while releaseLeader == nil { await Task.yield() }
+        let waiter = Task { @MainActor in
+            await singleFlight.run(key: Self.bot, isCurrent: { waiterIsCurrent }) {
+                waiterOperations += 1
+                return .settled(.created("!unexpected:atum.test"))
+            }
+        }
+        for _ in 0..<10 { await Task.yield() }
+        waiterIsCurrent = false
+        releaseLeader?.resume(returning: .stoppedBeforeDispatch)
+        _ = await leader.value
+        let waiterOutcome = await waiter.value
+        XCTAssertEqual(waiterOutcome, .definiteFailure)
+        XCTAssertEqual(waiterOperations, 0)
+    }
+
+    func testLegacyBotCreateLatchesOnlyAnAmbiguousOutcome() {
+        let state = RoomCreationSessionState()
+        let generation = state.generation
+
+        state.noteLegacyAppBotCreate(.definiteFailure, for: Self.bot, generation: generation)
+        XCTAssertTrue(state.attemptedAppBotChatTargets.isEmpty, "a stop before dispatch latches nothing")
+        XCTAssertTrue(state.isEmpty)
+
+        state.noteLegacyAppBotCreate(.ambiguousFailure, for: Self.bot, generation: generation)
+        XCTAssertEqual(state.attemptedAppBotChatTargets, [Self.bot], "a post-dispatch ambiguity latches")
+
+        state.clear()
+        state.noteLegacyAppBotCreate(.created("!room:atum.test"), for: Self.bot, generation: state.generation)
+        XCTAssertEqual(state.createdAppBotChats[Self.bot], "!room:atum.test")
+        XCTAssertFalse(state.mayLeaveAppBotRoom("!room:atum.test"), "a legacy room is never arbitration's to leave")
+
+        state.noteLegacyAppBotCreate(.ambiguousFailure, for: "@other:atum.test", generation: generation)
+        XCTAssertFalse(state.attemptedAppBotChatTargets.contains("@other:atum.test"), "a stale generation is ignored")
+    }
+
+    // MARK: - R9 P1: a fresh sample survives retention and rules out outsiders
+
+    func testRetainedRosterKeepsItsFreshSampleAndAnOutsiderRulesItOut() {
+        let selected: Set<String> = ["@alice:atum.test", "@bob:atum.test"]
+        let previous = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                   memberUserIDs: ["@alice:atum.test", "@bob:atum.test"])
+        func retained(sample: [String]) -> LiveMatrixRoomRow {
+            var row = makeRoomRow(roomID: "!r:atum.test", displayName: "Team", isDirect: false,
+                                  memberCount: 3, sampled: sample, membersConfirmed: false)
+            row.retainConfirmedMembers(from: previous)
+            return row
+        }
+        func candidates(_ row: LiveMatrixRoomRow) -> [String] {
+            HomeGroupPolicy.unresolvedCandidateIDs(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+        func pending(_ row: LiveMatrixRoomRow) -> Bool {
+            HomeGroupPolicy.hasUnresolvedCandidate(in: [row], named: "Team", participants: selected, excluding: [])
+        }
+
+        let withEve = retained(sample: ["@eve:atum.test"])
+        XCTAssertEqual(withEve.sampledMemberUserIDs, ["@eve:atum.test"], "the fresh sample is kept")
+        XCTAssertTrue(withEve.membersConfirmed)
+        XCTAssertFalse(withEve.membersCurrent)
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(withEve, selected))
+        XCTAssertEqual(candidates(withEve), [])
+        XCTAssertFalse(pending(withEve), "an outsider frees the gate for a retry after the cooldown")
+
+        XCTAssertEqual(candidates(retained(sample: [])), ["!r:atum.test"])
+        XCTAssertTrue(pending(retained(sample: ["@alice:atum.test"])))
+    }
 }
