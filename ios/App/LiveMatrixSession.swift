@@ -48,11 +48,6 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
     let roomType: String?
     /// Distinguishes a room with an untyped create event from missing create state.
     var hasCreateState = true
-    /// Sender and server timestamp of the cached `m.room.create` event, when
-    /// present. Creation recovery uses them to tell a room this account just
-    /// made from an older room that synced in late.
-    var createSenderUserID: String? = nil
-    var createdAtMilliseconds: UInt64? = nil
     /// From the SDK's room info: true with encryption, false without, nil
     /// while the SDK does not know yet. 0.20 agent and bot rooms are false.
     let isEncrypted: Bool?
@@ -2485,8 +2480,6 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                                  memberCount: info.activeMembersCount,
                                  roomType: type,
                                  hasCreateState: create != nil,
-                                 createSenderUserID: create?.sender,
-                                 createdAtMilliseconds: create?.timestamp.flatMap { UInt64(exactly: $0) },
                                  isEncrypted: Self.encrypted(info.encryptionState),
                                  appBotHiddenAt: bot.hiddenAt,
                                  legacyAppBotMove: bot.move,

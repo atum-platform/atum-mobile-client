@@ -122,3 +122,30 @@ Running the XCTests on this Mac's "Designed for iPad" destination was tried and 
 Instead, a standalone Swift probe ran on the macOS host. `make_probe.py` extracts the live `RoomCreationOutcome`, `RoomCreationRetryGate`, `RoomCreationRetryController` and `RoomCreationSessionState`, plus `HomeAddFriendPolicy.existingRoomID`, `appBotAttemptRoomID` and `newPlainRoomID`, from the sources, with a minimal row stub. It was compiled with `swiftc -swift-version 6 -parse-as-library`. Both exact R5 scenarios passed, including a control showing that the R4 timestamp-only rule admits `!old-bot`: `ALL PASS`, exit 0. The `createChat` flow in the probe mirrors `AppStartChatPort.createChat`, because the nested port can't be extracted on its own.
 
 Verification (Step 7): `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd -skipPackageUpdates -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` (the test target is `AtumMobileTests`) on a simulator runtime, or on a Mac with an Apple Development signing identity.
+
+## Step 8: Cross-family R6 review fixes (coordinator ruling, two P1s)
+
+R6 (Sol) found two P1s on `448d18f1`. The coordinator ruled how to close both permanently; `AppStart.swift` stays untouched.
+
+1. **Arbitrated bot DM recovery is removed.** A synced roster plus another device's DM plus a lagging clock still beat the completeness and timestamp heuristic. `AppStartChatPort.createPlainChat` now keeps the retry gate, so a confirmed `.created` ID is cached and an ambiguous create is held for the 15 s cooldown. It never recovers an unconfirmed room from sync (`existingRoom: { _ in nil }`, `waitForRoom: { preferred, _ in preferred }`).
+   - Removed as dead code: `AppBotAttempt`, `appBotAttempts`, `HomeAddFriendPolicy.appBotAttemptRoomID` and `newPlainRoomID`, the row's `createSenderUserID` and `createdAtMilliseconds`, `waitForDirectRoom(matching:)`, and the heuristic-only tests.
+   - Defence in depth: `RoomCreationSessionState.confirmedCreatedAppBotRooms` (cleared by `clear()`) holds only IDs that `createPlainChat` received as confirmed creates, recorded through `recordAppBotChat(..., confirmedCreated: true)`. `AppStartChatPort.leave` refuses to call `session.leave` unless the port is current and `mayLeaveAppBotRoom(roomID)` is true. After the leave, if still current, `forgetAppBotRoom` drops the room from both records.
+2. **`AppStartChatPort` is pinned to its construction generation.**
+   - The port carries `let generation`, set at both call sites. `isCurrent` means `model.liveMatrix === session` and the generation still matches.
+   - All seven port methods check it on entry, and again after every `await` before touching `model.roomCreation` or `model.hiddenRooms`. The bot gate's `isSessionCurrent` is `port.isCurrent`.
+   - `openDirectPerson` and `createGroup` capture the generation before `run` and check both the session identity and the generation.
+   - `endStrandedSession` and `prepareRecoveryBootstrapRetry` now detach `liveMatrix` and call `roomCreation.clear()` before awaiting `stop()`. `localSignOut` calls `roomCreation.clear()` right before `stop()`, keeping the later clears too.
+
+Tests:
+- Converted: `testAppBotAmbiguousCreateIsNotResentBeforeTheCooldown`.
+- New: `testArbitrationMayLeaveOnlyAConfirmedCreatedBotRoom`.
+- New: `testAmbiguousBotCreateNeverHandsArbitrationAnUnconfirmedRoom` (Sol's R6 repro 1).
+- New: `testAmbiguousResultDuringStopDoesNotRepopulateTheGate` (R6 repro 3).
+- Updated: the stale-refill and clear tests, for `confirmedCreated` and `confirmedCreatedAppBotRooms`.
+
+Probe: the standalone Swift probe (`make_probe.py` extracts the live `RoomCreationOutcome`, gate, controller and `RoomCreationSessionState`; `Port` mirrors `AppStartChatPort`) ran all three R6 repros: `ALL PASS`, exit 0.
+- Repro 1 (synced roster, other device's DM, 31 s lag): 0 submissions, 0 leaves, 1 create inside the cooldown.
+- Repro 2 (a stale port enters `createChat` after sign-out and `beginProduct`): returns nil, with 0 `attemptedAppBotChatTargets` inserts.
+- Repro 3 (an ambiguous result during `await stop()`): 0 gate repopulation.
+
+Verification (Step 8): `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. The DerivedData was deleted with `shutil.rmtree`. `AppStart.swift` is unchanged versus `10a71382`. Next: run `AtumMobileTests` (scheme `AtumMobileStateTests`) on a simulator runtime, or on a Mac with an Apple Development identity.

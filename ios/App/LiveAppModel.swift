@@ -1066,6 +1066,8 @@ final class LiveAppModel {
         // ended, so the call still authenticates. Best effort: a failure is
         // logged without the token and sign-out proceeds.
         if usesLiveAccountCleanup { await removePushForSignOut(using: current.runtime) }
+        // Bump the creation generation before `stop()` yields.
+        roomCreation.clear()
         if let liveMatrix { await liveMatrix.stop() }
         do {
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
@@ -1865,6 +1867,7 @@ final class LiveAppModel {
             return .openRoom(roomID)
         }
 
+        let generation = roomCreation.generation
         guard let roomID = await roomCreation.direct.run(
             key: key,
             uptime: { ProcessInfo.processInfo.systemUptime },
@@ -1873,7 +1876,9 @@ final class LiveAppModel {
                 HomeAddFriendPolicy.existingRoomID(in: session.rooms, matrixUserID: key)
             },
             containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
-            isSessionCurrent: { [weak self] in self?.liveMatrix === session },
+            isSessionCurrent: { [weak self] in
+                self?.liveMatrix === session && self?.roomCreation.generation == generation
+            },
             create: { await session.createDirectRoom(inviting: target) },
             waitForRoom: { [weak self] preferredRoomID, _ in
                 guard let self else { return nil }
@@ -1938,6 +1943,7 @@ final class LiveAppModel {
 
         let fingerprint = HomeGroupPolicy.fingerprint(name: name, selected: selected)
         let participants = Set(targets.map(\.rawValue))
+        let generation = roomCreation.generation
         guard let roomID = await roomCreation.group.run(
             key: fingerprint,
             uptime: { ProcessInfo.processInfo.systemUptime },
@@ -1953,7 +1959,9 @@ final class LiveAppModel {
                 )
             },
             containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
-            isSessionCurrent: { [weak self] in self?.liveMatrix === session },
+            isSessionCurrent: { [weak self] in
+                self?.liveMatrix === session && self?.roomCreation.generation == generation
+            },
             create: { await session.createGroup(name: name, inviting: targets) },
             waitForRoom: { [weak self] preferredRoomID, baseline in
                 guard let self else { return nil }
@@ -2089,11 +2097,9 @@ final class LiveAppModel {
     }
 
     /// With a confirmed `preferredRoomID`, waits for that exact room only.
-    /// With `matching`, waits for the room that closure names. Otherwise
-    /// matches any direct room with this user.
+    /// Otherwise matches any direct room with this user.
     private func waitForDirectRoom(with matrixUserID: String,
                                    preferredRoomID: String? = nil,
-                                   matching: (@MainActor () -> String?)? = nil,
                                    session: LiveMatrixSession) async -> String? {
         let deadline = ProcessInfo.processInfo.systemUptime + 10
         while ProcessInfo.processInfo.systemUptime < deadline {
@@ -2102,15 +2108,9 @@ final class LiveAppModel {
                 if session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
                     return preferredRoomID
                 }
-            } else {
-                let match: String?
-                if let matching {
-                    match = matching()
-                } else {
-                    match = HomeAddFriendPolicy.existingRoomID(in: session.rooms, matrixUserID: matrixUserID)
-                }
-                if let match { return match }
-            }
+            } else if let roomID = HomeAddFriendPolicy.existingRoomID(
+                in: session.rooms, matrixUserID: matrixUserID
+            ) { return roomID }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
         }
         return nil
@@ -4062,7 +4062,7 @@ final class LiveAppModel {
             do {
                 let roomID = try await AppBotDirectStart.run(
                     app: descriptor,
-                    chats: AppStartChatPort(model: self, session: session)
+                    chats: AppStartChatPort(model: self, session: session, generation: roomCreation.generation)
                 )
                 guard self.liveMatrix === session,
                       self.appAccountGeneration == generation,
@@ -4590,7 +4590,7 @@ final class LiveAppModel {
         appOnboarding?.phase = .connecting
         let roomID = try await AppGuestStart.run(
             app: descriptor, consent: consent, backend: client,
-            chats: AppStartChatPort(model: self, session: session)
+            chats: AppStartChatPort(model: self, session: session, generation: roomCreation.generation)
         )
         try requireCurrentAppAttempt(attemptID, client: client)
         try await completeAppOnboarding(roomID: roomID, client: client, attemptID: attemptID)
@@ -4652,17 +4652,26 @@ final class LiveAppModel {
     @MainActor private struct AppStartChatPort: AppBotChatPort {
         let model: LiveAppModel
         let session: LiveMatrixSession
+        /// The `RoomCreationSessionState` generation this port was made in.
+        /// A port that outlives a sign-out, a stranded session or a new
+        /// product session does nothing and writes nothing back.
+        let generation: UInt64
+
+        private var isCurrent: Bool {
+            model.liveMatrix === session && model.roomCreation.generation == generation
+        }
 
         func existingChat(appID: String, botUserID: String) async -> String? {
+            guard isCurrent else { return nil }
             // The account pointer is read again first: a room another device
             // made and named counts even before it reaches this phone's list.
             await model.refreshAppBotPointer(appID: appID, botUserID: botUserID)
-            guard let roomID = await AppBotChatResolver.resolve(
+            guard isCurrent, let roomID = await AppBotChatResolver.resolve(
                 localChoice: model.botChatChoice(forBot: botUserID, appID: appID),
                 pointerRoomID: model.appBotPointers[appID],
                 join: { await session.join(roomID: $0) },
                 appears: { await model.waitForRoom($0, session: session) }
-            ) else { return nil }
+            ), isCurrent else { return nil }
             if model.hiddenRooms.unhide(roomID: roomID) {
                 model.hiddenRoomStore?.save(model.hiddenRooms)
             }
@@ -4672,6 +4681,7 @@ final class LiveAppModel {
         // The platform's canonical-room arbitration (`AppBotRoomArbitration`).
 
         func verifiedChat(appID: String, botUserID: String) async -> String? {
+            guard isCurrent else { return nil }
             // A room this session made counts once it shows in the room list.
             if let made = model.roomCreation.createdAppBotChats[botUserID],
                session.rooms.contains(where: { $0.roomID == made }) { return made }
@@ -4682,78 +4692,54 @@ final class LiveAppModel {
             return choice.roomID
         }
 
+        /// Only a room the create call itself confirmed is ever handed to
+        /// arbitration: an unconfirmed room is never recovered from sync,
+        /// because arbitration may leave the room it is given and nothing on
+        /// the phone can prove an unconfirmed room is not an older
+        /// conversation. The gate still keeps an ambiguous create from being
+        /// re-sent for `ambiguousCooldown`; after that a fresh room is made
+        /// and arbitration settles the extra one.
         func createPlainChat(botUserID: String) async -> String? {
+            guard isCurrent else { return nil }
             // A retry of this attempt names the room already made, not a second one.
             if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
             guard let bot = try? NativeMatrixUser(botUserID) else { return nil }
-            let generation = model.roomCreation.generation
-            // The same retry-safe gate as people DMs. A confirmed room ID is
-            // returned at once (the platform registers it by ID; no sync wait).
-            // An ambiguous create keeps its baseline, so a retry looks for the
-            // bot's new direct room and only creates again once sync advanced
-            // without it or the bounded cooldown passed.
-            let model = model
-            let session = session
-            let ownUserID = session.runtime.ticket.session.userID
-            // A room counts as this attempt's only when the baseline was taken
-            // from a complete roster (clock-independent: no older room can be
-            // missing from it), the room is new to that baseline, and its
-            // create event shows this account made it at or after the attempt
-            // began. Otherwise nothing is recovered: the gate creates again
-            // after the cooldown and arbitration settles the extra room, but
-            // an older conversation is never offered (and possibly left).
-            let attemptRoom: @MainActor (Set<String>) -> String? = { baseline in
-                guard model.roomCreation.generation == generation else { return nil }
-                return HomeAddFriendPolicy.appBotAttemptRoomID(
-                    in: session.rooms, botUserID: botUserID, excluding: baseline, createdBy: ownUserID,
-                    attempt: model.roomCreation.appBotAttempts[botUserID]
-                )
-            }
+            let port = self
             guard let roomID = await model.roomCreation.appBot.run(
                 key: botUserID,
                 uptime: { ProcessInfo.processInfo.systemUptime },
-                currentRoomIDs: { session.knownRoomIDs() },
-                existingRoom: attemptRoom,
+                currentRoomIDs: { [] },
+                existingRoom: { _ in nil },
                 containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
-                isSessionCurrent: { model.liveMatrix === session },
+                isSessionCurrent: { port.isCurrent },
                 // Always a new room: an older DM is never handed to arbitration.
-                create: {
-                    guard model.roomCreation.generation == generation else { return .definiteFailure }
-                    model.roomCreation.appBotAttempts[botUserID] = RoomCreationSessionState.AppBotAttempt(
-                        startedAtMilliseconds: UInt64(Date().timeIntervalSince1970 * 1_000),
-                        baselineComplete: session.roomRosterProvenance == .synced
-                    )
-                    return await session.createDirectRoom(inviting: bot, reuseExisting: false)
-                },
-                waitForRoom: { preferredRoomID, baseline in
-                    if let preferredRoomID { return preferredRoomID }
-                    return await model.waitForDirectRoom(
-                        with: botUserID, matching: { attemptRoom(baseline) }, session: session
-                    )
-                }
+                create: { await session.createDirectRoom(inviting: bot, reuseExisting: false) },
+                waitForRoom: { preferredRoomID, _ in preferredRoomID }
             ) else { return nil }
-            // A sign-out or a new session while this awaited: hand nothing back.
-            guard model.roomCreation.recordAppBotChat(roomID, for: botUserID, generation: generation) else {
-                return nil
-            }
+            guard isCurrent, model.roomCreation.recordAppBotChat(
+                roomID, for: botUserID, generation: generation, confirmedCreated: true
+            ) else { return nil }
             return roomID
         }
 
         func writeChatRecords(roomID: String, appID: String, botUserID: String) async {
-            guard let bot = try? NativeMatrixUser(botUserID) else { return }
+            guard isCurrent, let bot = try? NativeMatrixUser(botUserID) else { return }
             await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot)
         }
 
+        /// Arbitration's leave of the losing room. Refused unless this port
+        /// is current and the room is one this session confirmed it created.
         func leave(roomID: String) async {
-            let generation = model.roomCreation.generation
+            guard isCurrent, model.roomCreation.mayLeaveAppBotRoom(roomID) else { return }
             _ = await session.leave(roomID: roomID)
-            guard model.roomCreation.generation == generation else { return }
-            model.roomCreation.createdAppBotChats = model.roomCreation.createdAppBotChats.filter { $0.value != roomID }
+            guard isCurrent else { return }
+            model.roomCreation.forgetAppBotRoom(roomID)
         }
 
         func open(roomID: String) async -> Bool {
-            guard await session.join(roomID: roomID),
-                  await model.waitForRoom(roomID, session: session) else { return false }
+            guard isCurrent,
+                  await session.join(roomID: roomID), isCurrent,
+                  await model.waitForRoom(roomID, session: session), isCurrent else { return false }
             if model.hiddenRooms.unhide(roomID: roomID) {
                 model.hiddenRoomStore?.save(model.hiddenRooms)
             }
@@ -4761,8 +4747,8 @@ final class LiveAppModel {
         }
 
         func createChat(appID: String, botUserID: String) async -> String? {
+            guard isCurrent else { return nil }
             if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
-            let generation = model.roomCreation.generation
             guard model.roomCreation.attemptedAppBotChatTargets.insert(botUserID).inserted else {
                 // An earlier create may still be landing; observe sync, never re-issue.
                 return await model.waitForDirectRoom(with: botUserID, session: session)
@@ -4773,9 +4759,9 @@ final class LiveAppModel {
             }
             // A sign-out or a new session while the create and its records
             // were awaited: never cache a stale room for the next session.
-            guard model.roomCreation.recordAppBotChat(roomID, for: botUserID, generation: generation) else {
-                return nil
-            }
+            guard isCurrent, model.roomCreation.recordAppBotChat(
+                roomID, for: botUserID, generation: generation, confirmedCreated: false
+            ) else { return nil }
             return roomID
         }
     }
@@ -6355,9 +6341,12 @@ final class LiveAppModel {
         homeHoldTask = nil
         roomMutationQueue.cancelAll()
         pendingRoomMutations = [:]
-        roomCreation.clear()
-        if let liveMatrix { await liveMatrix.stop() }
+        // Detach the session and bump the creation generation before
+        // `stop()` yields, so nothing that resumes meanwhile counts as current.
+        let stoppingMatrix = liveMatrix
         liveMatrix = nil
+        roomCreation.clear()
+        if let stoppingMatrix { await stoppingMatrix.stop() }
         if let runtime = context?.runtime { await runtime.pause() }
         if let current = context { await withdrawDrive(current, reason: .forcedSessionEnd) }
         else { await withdrawContextlessDrive(reason: .forcedSessionEnd) }
@@ -6410,9 +6399,12 @@ final class LiveAppModel {
         homeHoldTask = nil
         roomMutationQueue.cancelAll()
         pendingRoomMutations = [:]
-        roomCreation.clear()
-        if let liveMatrix { await liveMatrix.stop() }
+        // Detach the session and bump the creation generation before
+        // `stop()` yields, so nothing that resumes meanwhile counts as current.
+        let stoppingMatrix = liveMatrix
         liveMatrix = nil
+        roomCreation.clear()
+        if let stoppingMatrix { await stoppingMatrix.stop() }
         if let runtime = context?.runtime { await runtime.pause() }
         context = nil
         ownerTimeZone.end(clearStoredValue: false)

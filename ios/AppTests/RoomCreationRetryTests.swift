@@ -21,11 +21,9 @@ final class RoomCreationRetryTests: XCTestCase {
         memberUserIDs: [String] = [],
         memberCount: UInt64? = nil,
         sampled: [String] = [],
-        isEncrypted: Bool? = false,
-        createdBy: String? = nil,
-        createdAt: UInt64? = nil
+        isEncrypted: Bool? = false
     ) -> LiveMatrixRoomRow {
-        var row = LiveMatrixRoomRow(
+        LiveMatrixRoomRow(
             roomID: roomID,
             displayName: displayName,
             avatarURL: nil,
@@ -50,9 +48,6 @@ final class RoomCreationRetryTests: XCTestCase {
             roomType: nil,
             isEncrypted: isEncrypted
         )
-        row.createSenderUserID = createdBy
-        row.createdAtMilliseconds = createdAt
-        return row
     }
 
     // MARK: - RoomCreationFailureClassifier
@@ -775,81 +770,49 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertTrue(controller.gate.entries.isEmpty)
     }
 
-    // MARK: - R1 P1: the arbitrated app-bot create keeps duplicate protection
+    // MARK: - R1/R6 P1: the arbitrated app-bot create never re-sends an ambiguous create early
 
-    /// Mirrors `AppStartChatPort.createPlainChat`: a confirmed ID is returned
-    /// without a sync wait; an ambiguous create is remembered so a retry finds
-    /// the bot's new room instead of dispatching a second create.
-    func testAppBotAmbiguousCreateIsNotDuplicatedOnRetry() async {
-        let controller = RoomCreationRetryController()
-        let bot = "@app-bot:atum.test"
-        let olderDM = makeRoomRow(
-            roomID: "!older:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot]
-        )
-        var rooms = [olderDM]
-        var now: TimeInterval = 50
-        var createCalls = 0
-
-        func attempt(_ outcome: RoomCreationOutcome) async -> String? {
-            await controller.run(
-                key: bot,
-                uptime: { now },
-                currentRoomIDs: { Set(rooms.map(\.roomID)) },
-                existingRoom: { baseline in
-                    HomeAddFriendPolicy.existingRoomID(
-                        in: rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: bot
-                    )
-                },
-                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
-                isSessionCurrent: { true },
-                create: {
-                    createCalls += 1
-                    return outcome
-                },
-                waitForRoom: { preferred, baseline in
-                    if let preferred { return preferred }
-                    return HomeAddFriendPolicy.existingRoomID(
-                        in: rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: bot
-                    )
-                }
-            )
-        }
-
-        // The create reached Matrix but the response was lost; the older DM
-        // with the bot (visible before the attempt) is never handed back.
-        let first = await attempt(.ambiguousFailure)
-        XCTAssertNil(first)
-        XCTAssertEqual(createCalls, 1)
-
-        // Retry before sync advanced or the cooldown passed: no second create.
-        now = 55
-        let early = await attempt(.created("!duplicate:atum.test"))
-        XCTAssertNil(early)
-        XCTAssertEqual(createCalls, 1)
-
-        // Sync delivers the room the lost response created: reuse it.
-        rooms.append(makeRoomRow(
-            roomID: "!landed:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot]
-        ))
-        let reused = await attempt(.created("!duplicate:atum.test"))
-        XCTAssertEqual(reused, "!landed:atum.test")
-        XCTAssertEqual(createCalls, 1)
-        XCTAssertTrue(controller.gate.entries.isEmpty)
-
-        // A clean create returns its confirmed ID at once, without a sync wait.
-        let fresh = RoomCreationRetryController()
-        let confirmed = await fresh.run(
-            key: bot,
-            uptime: { 0 },
+    /// Runs the gate the way `AppStartChatPort.createPlainChat` does: a
+    /// confirmed ID is handed over at once, and an unconfirmed room is never
+    /// recovered from sync.
+    private func arbitratedBotCreate(
+        _ controller: RoomCreationRetryController, now: TimeInterval,
+        isCurrent: @escaping @MainActor () -> Bool = { true },
+        create: @escaping @MainActor () async -> RoomCreationOutcome
+    ) async -> String? {
+        await controller.run(
+            key: Self.bot,
+            uptime: { now },
             currentRoomIDs: { [] },
             existingRoom: { _ in nil },
             containsRoom: { _ in false },
-            isSessionCurrent: { true },
-            create: { .created("!bot:atum.test") },
+            isSessionCurrent: isCurrent,
+            create: create,
             waitForRoom: { preferred, _ in preferred }
         )
-        XCTAssertEqual(confirmed, "!bot:atum.test")
-        XCTAssertTrue(fresh.gate.entries.isEmpty)
+    }
+
+    func testAppBotAmbiguousCreateIsNotResentBeforeTheCooldown() async {
+        let controller = RoomCreationRetryController()
+        var createCalls = 0
+        func create() -> RoomCreationOutcome {
+            createCalls += 1
+            return createCalls == 1 ? .ambiguousFailure : .created("!fresh:atum.test")
+        }
+
+        let first = await arbitratedBotCreate(controller, now: 50) { create() }
+        XCTAssertNil(first)
+        let early = await arbitratedBotCreate(controller, now: 55) { create() }
+        XCTAssertNil(early)
+        XCTAssertEqual(createCalls, 1, "no second create inside the cooldown")
+
+        let later = await arbitratedBotCreate(controller, now: 66) { create() }
+        XCTAssertEqual(later, "!fresh:atum.test")
+        XCTAssertEqual(createCalls, 2)
+        XCTAssertTrue(controller.gate.entries.isEmpty)
+
+        let confirmed = await arbitratedBotCreate(RoomCreationRetryController(), now: 0) { .created("!bot:atum.test") }
+        XCTAssertEqual(confirmed, "!bot:atum.test", "a confirmed ID is handed over without a sync wait")
     }
 
     // MARK: - R2 P1: a partial member sample identifies the new group
@@ -984,72 +947,7 @@ final class RoomCreationRetryTests: XCTestCase {
         _ = await joiner.result
     }
 
-    // MARK: - R2/R3 P1: the app-bot retry never hands arbitration an older or encrypted DM
-
-    private static let me = "@me:atum.test"
     private static let bot = "@app-bot:atum.test"
-    private static let attemptStart: UInt64 = 1_800_000_000_000
-
-    private func botAttemptRoom(in rooms: [LiveMatrixRoomRow], excluding baseline: Set<String>) -> String? {
-        HomeAddFriendPolicy.newPlainRoomID(
-            in: rooms, matrixUserID: Self.bot, excluding: baseline,
-            createdBy: Self.me, notBeforeMilliseconds: Self.attemptStart
-        )
-    }
-
-    func testAppBotRecoveryRefusesPreexistingAndEncryptedRooms() {
-        let bot = Self.bot
-        let made = Self.attemptStart + 1_000
-        // Known to the SDK before the attempt but outside the paged room list.
-        let baseline: Set<String> = ["!older:atum.test"]
-        let olderNowLoaded = makeRoomRow(roomID: "!older:atum.test", displayName: "Bot", isDirect: true,
-                                         memberUserIDs: [bot], createdBy: Self.me, createdAt: made)
-        let newEncrypted = makeRoomRow(roomID: "!enc:atum.test", displayName: "Bot", isDirect: true,
-                                       memberUserIDs: [bot], isEncrypted: true, createdBy: Self.me, createdAt: made)
-        let newUnknownEncryption = makeRoomRow(roomID: "!unknown:atum.test", displayName: "Bot", isDirect: true,
-                                               memberUserIDs: [bot], isEncrypted: nil,
-                                               createdBy: Self.me, createdAt: made)
-        XCTAssertNil(botAttemptRoom(in: [olderNowLoaded, newEncrypted, newUnknownEncryption], excluding: baseline))
-
-        let newPlainSampled = makeRoomRow(roomID: "!landed:atum.test", displayName: "Bot", isDirect: true,
-                                          memberCount: 2, sampled: [bot], createdBy: Self.me, createdAt: made)
-        XCTAssertEqual(botAttemptRoom(in: [olderNowLoaded, newEncrypted, newPlainSampled], excluding: baseline),
-                       "!landed:atum.test")
-    }
-
-    /// R3: a pre-existing DM that was not in the SDK store when the attempt
-    /// began syncs in during the wait. It is outside the baseline, so only its
-    /// create event can show it is not this attempt's room.
-    func testAppBotRecoveryRefusesALateSyncedPreexistingDM() {
-        let bot = Self.bot
-        let oldBot = makeRoomRow(roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true,
-                                 memberUserIDs: [bot], createdBy: Self.me,
-                                 createdAt: Self.attemptStart - 86_400_000)
-        XCTAssertNil(botAttemptRoom(in: [oldBot], excluding: []), "an older DM is never this attempt's room")
-
-        let botCreated = makeRoomRow(roomID: "!bot-made:atum.test", displayName: "Bot", isDirect: true,
-                                     memberUserIDs: [bot], createdBy: bot, createdAt: Self.attemptStart + 500)
-        XCTAssertNil(botAttemptRoom(in: [botCreated], excluding: []), "a room another account created is refused")
-
-        let noCreateState = makeRoomRow(roomID: "!unknown-create:atum.test", displayName: "Bot", isDirect: true,
-                                        memberUserIDs: [bot])
-        XCTAssertNil(botAttemptRoom(in: [noCreateState], excluding: []), "missing create state proves nothing")
-
-        // R4: no backward allowance. Rooms made 30 s, 1 s or 1 ms before the
-        // attempt began are refused; one made at the start is accepted.
-        for offset: UInt64 in [30_000, 1_000, 1] {
-            let justBefore = makeRoomRow(
-                roomID: "!before-\(offset):atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
-                createdBy: Self.me, createdAt: Self.attemptStart - offset
-            )
-            XCTAssertNil(botAttemptRoom(in: [justBefore], excluding: []), "\(offset) ms before the attempt")
-        }
-        let atStart = makeRoomRow(
-            roomID: "!at-start:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
-            createdBy: Self.me, createdAt: Self.attemptStart
-        )
-        XCTAssertEqual(botAttemptRoom(in: [oldBot, atStart], excluding: []), "!at-start:atum.test")
-    }
 
     // MARK: - R4: sign-out forgets every creation gate and bot-chat record
 
@@ -1058,7 +956,7 @@ final class RoomCreationRetryTests: XCTestCase {
         state.attemptedInvites = ["!invite:atum.test"]
         state.createdAppBotChats = [Self.bot: "!bot:atum.test"]
         state.attemptedAppBotChatTargets = [Self.bot]
-        state.appBotAttempts = [Self.bot: .init(startedAtMilliseconds: Self.attemptStart, baselineComplete: true)]
+        state.confirmedCreatedAppBotRooms = ["!bot:atum.test"]
         for controller in [state.direct, state.group, state.appBot] {
             _ = await controller.run(
                 key: "k",
@@ -1092,161 +990,94 @@ final class RoomCreationRetryTests: XCTestCase {
 
         state.clear()  // local sign-out
         state.clear()  // beginProduct for the next session
-        XCTAssertFalse(state.recordAppBotChat("!stale:atum.test", for: Self.bot, generation: startedIn))
+        XCTAssertFalse(state.recordAppBotChat("!stale:atum.test", for: Self.bot, generation: startedIn,
+                                              confirmedCreated: true))
         XCTAssertTrue(state.isEmpty, "the next session must not see the old room")
         XCTAssertNil(state.createdAppBotChats[Self.bot])
 
         // A call that started in the current generation records normally.
-        XCTAssertTrue(state.recordAppBotChat("!current:atum.test", for: Self.bot, generation: state.generation))
+        XCTAssertTrue(state.recordAppBotChat("!current:atum.test", for: Self.bot, generation: state.generation,
+                                             confirmedCreated: true))
         XCTAssertEqual(state.createdAppBotChats[Self.bot], "!current:atum.test")
     }
 
-    // MARK: - R5 P1: a phone clock behind the homeserver cannot pass an older bot DM off as new
+    // MARK: - R6 P1: arbitration may leave only a room this session confirmed it created
 
-    /// Sol's repro: `!old-bot` was created 30 s before the attempt in server
-    /// time, the phone's clock is 31 s behind, so the room's create timestamp
-    /// reads 1 s after the local attempt start. It was missing from the SDK
-    /// store when the attempt began, which means the roster was not complete.
-    func testPhoneClockBehindServerCannotRecoverALateSyncedOlderBotDM() {
-        let serverAttemptStart = Self.attemptStart + 31_000
-        let oldBot = makeRoomRow(
-            roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [Self.bot],
-            createdBy: Self.me, createdAt: serverAttemptStart - 30_000
-        )
-        XCTAssertEqual(oldBot.createdAtMilliseconds, Self.attemptStart + 1_000,
-                       "the timestamp alone would wrongly admit it")
-        let incomplete = RoomCreationSessionState.AppBotAttempt(
-            startedAtMilliseconds: Self.attemptStart, baselineComplete: false
-        )
-        XCTAssertNil(HomeAddFriendPolicy.appBotAttemptRoomID(
-            in: [oldBot], botUserID: Self.bot, excluding: [], createdBy: Self.me, attempt: incomplete
-        ), "without a complete roster at the baseline nothing is recovered, whatever the clocks say")
-        XCTAssertNil(HomeAddFriendPolicy.appBotAttemptRoomID(
-            in: [oldBot], botUserID: Self.bot, excluding: [], createdBy: Self.me, attempt: nil
-        ))
+    func testArbitrationMayLeaveOnlyAConfirmedCreatedBotRoom() {
+        let state = RoomCreationSessionState()
+        let generation = state.generation
+        XCTAssertFalse(state.mayLeaveAppBotRoom("!old-bot:atum.test"), "a room never confirmed is never left")
 
-        // With a complete roster the old room would already be in the
-        // baseline, and only a genuinely new room is recovered.
-        let complete = RoomCreationSessionState.AppBotAttempt(
-            startedAtMilliseconds: Self.attemptStart, baselineComplete: true
-        )
-        let landed = makeRoomRow(
-            roomID: "!landed:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [Self.bot],
-            createdBy: Self.me, createdAt: Self.attemptStart + 2_000
-        )
-        XCTAssertEqual(HomeAddFriendPolicy.appBotAttemptRoomID(
-            in: [oldBot, landed], botUserID: Self.bot, excluding: ["!old-bot:atum.test"],
-            createdBy: Self.me, attempt: complete
-        ), "!landed:atum.test")
+        XCTAssertTrue(state.recordAppBotChat("!legacy:atum.test", for: "@other-bot:atum.test",
+                                             generation: generation, confirmedCreated: false))
+        XCTAssertFalse(state.mayLeaveAppBotRoom("!legacy:atum.test"))
+
+        XCTAssertTrue(state.recordAppBotChat("!mine:atum.test", for: Self.bot,
+                                             generation: generation, confirmedCreated: true))
+        XCTAssertTrue(state.mayLeaveAppBotRoom("!mine:atum.test"))
+        state.forgetAppBotRoom("!mine:atum.test")
+        XCTAssertFalse(state.mayLeaveAppBotRoom("!mine:atum.test"))
+        XCTAssertNil(state.createdAppBotChats[Self.bot])
+
+        XCTAssertTrue(state.recordAppBotChat("!mine2:atum.test", for: Self.bot,
+                                             generation: generation, confirmedCreated: true))
+        state.clear()
+        XCTAssertFalse(state.mayLeaveAppBotRoom("!mine2:atum.test"), "sign-out forgets confirmed rooms")
     }
 
-    /// End to end through the retry gate: an ambiguous create taken from an
-    /// incomplete roster never hands `!old-bot` to arbitration; after the
-    /// cooldown it creates a fresh room instead.
-    func testIncompleteRosterAttemptNeverReturnsTheLateSyncedOlderBotDM() async {
+    /// Sol's R6 repro: the roster is synced, another device's DM with the bot
+    /// syncs in during an ambiguous create, and the phone clock lags 31 s.
+    /// Nothing unconfirmed is recovered, so arbitration gets nothing to
+    /// submit or leave until a confirmed create.
+    func testAmbiguousBotCreateNeverHandsArbitrationAnUnconfirmedRoom() async {
         let controller = RoomCreationRetryController()
-        let incomplete = RoomCreationSessionState.AppBotAttempt(
-            startedAtMilliseconds: Self.attemptStart, baselineComplete: false
-        )
-        var rooms: [LiveMatrixRoomRow] = []
-        var now: TimeInterval = 10
-        var createCalls = 0
-        var returned: [String] = []
-
-        func attempt() async -> String? {
-            let result = await controller.run(
-                key: Self.bot,
-                uptime: { now },
-                currentRoomIDs: { Set(rooms.map(\.roomID)) },
-                existingRoom: { baseline in
-                    HomeAddFriendPolicy.appBotAttemptRoomID(in: rooms, botUserID: Self.bot, excluding: baseline,
-                                                            createdBy: Self.me, attempt: incomplete)
-                },
-                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
-                isSessionCurrent: { true },
-                create: {
-                    createCalls += 1
-                    if createCalls == 1 {
-                        // !old-bot syncs in while the ambiguous create is in flight.
-                        rooms.append(self.makeRoomRow(
-                            roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true,
-                            memberUserIDs: [Self.bot], createdBy: Self.me, createdAt: Self.attemptStart + 1_000
-                        ))
-                        return .ambiguousFailure
-                    }
-                    return .created("!fresh:atum.test")
-                },
-                waitForRoom: { preferred, baseline in
-                    if let preferred { return preferred }
-                    return HomeAddFriendPolicy.appBotAttemptRoomID(in: rooms, botUserID: Self.bot,
-                                                                   excluding: baseline, createdBy: Self.me,
-                                                                   attempt: incomplete)
-                }
-            )
-            if let result { returned.append(result) }
-            return result
-        }
-
-        _ = await attempt()
-        now = 12
-        _ = await attempt()
-        now = 30
-        _ = await attempt()
-        XCTAssertFalse(returned.contains("!old-bot:atum.test"))
-        XCTAssertEqual(returned, ["!fresh:atum.test"])
-        XCTAssertEqual(createCalls, 2)
-    }
-
-    func testAppBotRetryWithLateSyncedOlderDMsCreatesFreshInsteadOfReturningThem() async {
-        let controller = RoomCreationRetryController()
-        let bot = Self.bot
-        // The SDK store knows !older even though the room list has not paged it in.
-        let knownIDs: Set<String> = ["!older:atum.test"]
-        var rooms: [LiveMatrixRoomRow] = []
-        var now: TimeInterval = 10
+        let state = RoomCreationSessionState()
+        var handed: [String] = []
+        var leaves: [String] = []
         var createCalls = 0
 
-        func attempt() async -> String? {
-            await controller.run(
-                key: bot,
-                uptime: { now },
-                currentRoomIDs: { knownIDs.union(rooms.map(\.roomID)) },
-                existingRoom: { baseline in self.botAttemptRoom(in: rooms, excluding: baseline) },
-                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
-                isSessionCurrent: { true },
-                create: {
-                    createCalls += 1
-                    return createCalls == 1 ? .ambiguousFailure : .created("!fresh:atum.test")
-                },
-                waitForRoom: { preferred, baseline in
-                    if let preferred { return preferred }
-                    return self.botAttemptRoom(in: rooms, excluding: baseline)
-                }
-            )
+        func arbitrate(_ mine: String?) {
+            guard let mine else { return }
+            handed.append(mine)
+            if mine != "!winner:atum.test", state.mayLeaveAppBotRoom(mine) { leaves.append(mine) }
         }
-
-        let first = await attempt()
-        XCTAssertNil(first)
-        // The paged-out older DM, a server-side older DM missing from the SDK
-        // store at the start, and a new encrypted DM all sync in. None is this
-        // attempt's room.
-        rooms = [
-            makeRoomRow(roomID: "!older:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
-                        createdBy: Self.me, createdAt: Self.attemptStart + 1),
-            makeRoomRow(roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
-                        createdBy: Self.me, createdAt: Self.attemptStart - 86_400_000),
-            makeRoomRow(roomID: "!enc:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
-                        isEncrypted: true, createdBy: Self.me, createdAt: Self.attemptStart + 1),
-        ]
-        now = 12
-        let early = await attempt()
-        XCTAssertNil(early, "before the cooldown nothing is returned and nothing is created")
+        for now in [10.0, 12.0] {
+            let mine = await arbitratedBotCreate(controller, now: now) {
+                createCalls += 1
+                return .ambiguousFailure  // !other-device-dm syncs in meanwhile
+            }
+            arbitrate(mine)
+        }
         XCTAssertEqual(createCalls, 1)
+        XCTAssertTrue(handed.isEmpty, "0 arbitration submissions")
+        XCTAssertTrue(leaves.isEmpty, "0 leaves")
+    }
 
-        now = 30
-        let retry = await attempt()
-        XCTAssertEqual(retry, "!fresh:atum.test")
-        XCTAssertEqual(createCalls, 2)
+    /// Sol's R6 repro: an ambiguous result arrives while sign-out awaits
+    /// `stop()`. The generation was bumped first, so the gate is not refilled.
+    func testAmbiguousResultDuringStopDoesNotRepopulateTheGate() async {
+        let state = RoomCreationSessionState()
+        let generation = state.generation
+        var release: CheckedContinuation<RoomCreationOutcome, Never>?
+        let pending = Task { @MainActor in
+            await state.appBot.run(
+                key: Self.bot,
+                uptime: { 0 },
+                currentRoomIDs: { [] },
+                existingRoom: { _ in nil },
+                containsRoom: { _ in false },
+                isSessionCurrent: { state.generation == generation },
+                create: { await withCheckedContinuation { release = $0 } },
+                waitForRoom: { preferred, _ in preferred }
+            )
+        }
+        while release == nil { await Task.yield() }
+        state.clear()  // detach + bump before `await stop()`
+        release?.resume(returning: .ambiguousFailure)
+        let result = await pending.value
+        XCTAssertNil(result)
+        XCTAssertTrue(state.appBot.gate.entries.isEmpty, "0 gate repopulation")
+        XCTAssertTrue(state.isEmpty)
     }
 
     // MARK: - R3 P1: an unresolved group candidate holds the retry gate
