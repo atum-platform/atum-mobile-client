@@ -1058,7 +1058,7 @@ final class RoomCreationRetryTests: XCTestCase {
         state.attemptedInvites = ["!invite:atum.test"]
         state.createdAppBotChats = [Self.bot: "!bot:atum.test"]
         state.attemptedAppBotChatTargets = [Self.bot]
-        state.appBotCreateStartedAt = [Self.bot: Self.attemptStart]
+        state.appBotAttempts = [Self.bot: .init(startedAtMilliseconds: Self.attemptStart, baselineComplete: true)]
         for controller in [state.direct, state.group, state.appBot] {
             _ = await controller.run(
                 key: "k",
@@ -1074,8 +1074,127 @@ final class RoomCreationRetryTests: XCTestCase {
         }
         XCTAssertFalse(state.isEmpty)
 
+        let before = state.generation
         state.clear()
         XCTAssertTrue(state.isEmpty)
+        XCTAssertNotEqual(state.generation, before)
+    }
+
+    // MARK: - R5 P1: a stale bot create cannot refill the next session
+
+    /// Sol's repro: `createChat` is suspended in the bot pointer write, the
+    /// account signs out and a new product session begins (both `clear()`),
+    /// then the old call resumes and tries to cache its room.
+    func testStaleAppBotCallCannotRefillAfterSignOutOrNewSession() {
+        let state = RoomCreationSessionState()
+        let startedIn = state.generation
+        state.attemptedAppBotChatTargets.insert(Self.bot)
+
+        state.clear()  // local sign-out
+        state.clear()  // beginProduct for the next session
+        XCTAssertFalse(state.recordAppBotChat("!stale:atum.test", for: Self.bot, generation: startedIn))
+        XCTAssertTrue(state.isEmpty, "the next session must not see the old room")
+        XCTAssertNil(state.createdAppBotChats[Self.bot])
+
+        // A call that started in the current generation records normally.
+        XCTAssertTrue(state.recordAppBotChat("!current:atum.test", for: Self.bot, generation: state.generation))
+        XCTAssertEqual(state.createdAppBotChats[Self.bot], "!current:atum.test")
+    }
+
+    // MARK: - R5 P1: a phone clock behind the homeserver cannot pass an older bot DM off as new
+
+    /// Sol's repro: `!old-bot` was created 30 s before the attempt in server
+    /// time, the phone's clock is 31 s behind, so the room's create timestamp
+    /// reads 1 s after the local attempt start. It was missing from the SDK
+    /// store when the attempt began, which means the roster was not complete.
+    func testPhoneClockBehindServerCannotRecoverALateSyncedOlderBotDM() {
+        let serverAttemptStart = Self.attemptStart + 31_000
+        let oldBot = makeRoomRow(
+            roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [Self.bot],
+            createdBy: Self.me, createdAt: serverAttemptStart - 30_000
+        )
+        XCTAssertEqual(oldBot.createdAtMilliseconds, Self.attemptStart + 1_000,
+                       "the timestamp alone would wrongly admit it")
+        let incomplete = RoomCreationSessionState.AppBotAttempt(
+            startedAtMilliseconds: Self.attemptStart, baselineComplete: false
+        )
+        XCTAssertNil(HomeAddFriendPolicy.appBotAttemptRoomID(
+            in: [oldBot], botUserID: Self.bot, excluding: [], createdBy: Self.me, attempt: incomplete
+        ), "without a complete roster at the baseline nothing is recovered, whatever the clocks say")
+        XCTAssertNil(HomeAddFriendPolicy.appBotAttemptRoomID(
+            in: [oldBot], botUserID: Self.bot, excluding: [], createdBy: Self.me, attempt: nil
+        ))
+
+        // With a complete roster the old room would already be in the
+        // baseline, and only a genuinely new room is recovered.
+        let complete = RoomCreationSessionState.AppBotAttempt(
+            startedAtMilliseconds: Self.attemptStart, baselineComplete: true
+        )
+        let landed = makeRoomRow(
+            roomID: "!landed:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [Self.bot],
+            createdBy: Self.me, createdAt: Self.attemptStart + 2_000
+        )
+        XCTAssertEqual(HomeAddFriendPolicy.appBotAttemptRoomID(
+            in: [oldBot, landed], botUserID: Self.bot, excluding: ["!old-bot:atum.test"],
+            createdBy: Self.me, attempt: complete
+        ), "!landed:atum.test")
+    }
+
+    /// End to end through the retry gate: an ambiguous create taken from an
+    /// incomplete roster never hands `!old-bot` to arbitration; after the
+    /// cooldown it creates a fresh room instead.
+    func testIncompleteRosterAttemptNeverReturnsTheLateSyncedOlderBotDM() async {
+        let controller = RoomCreationRetryController()
+        let incomplete = RoomCreationSessionState.AppBotAttempt(
+            startedAtMilliseconds: Self.attemptStart, baselineComplete: false
+        )
+        var rooms: [LiveMatrixRoomRow] = []
+        var now: TimeInterval = 10
+        var createCalls = 0
+        var returned: [String] = []
+
+        func attempt() async -> String? {
+            let result = await controller.run(
+                key: Self.bot,
+                uptime: { now },
+                currentRoomIDs: { Set(rooms.map(\.roomID)) },
+                existingRoom: { baseline in
+                    HomeAddFriendPolicy.appBotAttemptRoomID(in: rooms, botUserID: Self.bot, excluding: baseline,
+                                                            createdBy: Self.me, attempt: incomplete)
+                },
+                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
+                isSessionCurrent: { true },
+                create: {
+                    createCalls += 1
+                    if createCalls == 1 {
+                        // !old-bot syncs in while the ambiguous create is in flight.
+                        rooms.append(self.makeRoomRow(
+                            roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true,
+                            memberUserIDs: [Self.bot], createdBy: Self.me, createdAt: Self.attemptStart + 1_000
+                        ))
+                        return .ambiguousFailure
+                    }
+                    return .created("!fresh:atum.test")
+                },
+                waitForRoom: { preferred, baseline in
+                    if let preferred { return preferred }
+                    return HomeAddFriendPolicy.appBotAttemptRoomID(in: rooms, botUserID: Self.bot,
+                                                                   excluding: baseline, createdBy: Self.me,
+                                                                   attempt: incomplete)
+                }
+            )
+            if let result { returned.append(result) }
+            return result
+        }
+
+        _ = await attempt()
+        now = 12
+        _ = await attempt()
+        now = 30
+        _ = await attempt()
+        XCTAssertFalse(returned.contains("!old-bot:atum.test"))
+        XCTAssertEqual(returned, ["!fresh:atum.test"])
+        XCTAssertEqual(createCalls, 2)
     }
 
     func testAppBotRetryWithLateSyncedOlderDMsCreatesFreshInsteadOfReturningThem() async {

@@ -1232,6 +1232,7 @@ final class LiveAppModel {
             holdsRecoveryKey = false
             recoveryKeySavedOnThisPhone = false
             clearChatListSnapshot()
+            roomCreation.clear()
             if usesLiveAccountCleanup { await clearAccountCaches(accountID: nil) }
             signOutInProgress = false
             signInRetryUntil = nil
@@ -4685,6 +4686,7 @@ final class LiveAppModel {
             // A retry of this attempt names the room already made, not a second one.
             if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
             guard let bot = try? NativeMatrixUser(botUserID) else { return nil }
+            let generation = model.roomCreation.generation
             // The same retry-safe gate as people DMs. A confirmed room ID is
             // returned at once (the platform registers it by ID; no sync wait).
             // An ambiguous create keeps its baseline, so a retry looks for the
@@ -4693,14 +4695,18 @@ final class LiveAppModel {
             let model = model
             let session = session
             let ownUserID = session.runtime.ticket.session.userID
-            // A room counts as this attempt's only when it is new to this
-            // session AND its create event proves this account made it after
-            // the attempt began; an older DM that syncs in late never does.
+            // A room counts as this attempt's only when the baseline was taken
+            // from a complete roster (clock-independent: no older room can be
+            // missing from it), the room is new to that baseline, and its
+            // create event shows this account made it at or after the attempt
+            // began. Otherwise nothing is recovered: the gate creates again
+            // after the cooldown and arbitration settles the extra room, but
+            // an older conversation is never offered (and possibly left).
             let attemptRoom: @MainActor (Set<String>) -> String? = { baseline in
-                guard let startedAt = model.roomCreation.appBotCreateStartedAt[botUserID] else { return nil }
-                return HomeAddFriendPolicy.newPlainRoomID(
-                    in: session.rooms, matrixUserID: botUserID, excluding: baseline,
-                    createdBy: ownUserID, notBeforeMilliseconds: startedAt
+                guard model.roomCreation.generation == generation else { return nil }
+                return HomeAddFriendPolicy.appBotAttemptRoomID(
+                    in: session.rooms, botUserID: botUserID, excluding: baseline, createdBy: ownUserID,
+                    attempt: model.roomCreation.appBotAttempts[botUserID]
                 )
             }
             guard let roomID = await model.roomCreation.appBot.run(
@@ -4712,7 +4718,11 @@ final class LiveAppModel {
                 isSessionCurrent: { model.liveMatrix === session },
                 // Always a new room: an older DM is never handed to arbitration.
                 create: {
-                    model.roomCreation.appBotCreateStartedAt[botUserID] = UInt64(Date().timeIntervalSince1970 * 1_000)
+                    guard model.roomCreation.generation == generation else { return .definiteFailure }
+                    model.roomCreation.appBotAttempts[botUserID] = RoomCreationSessionState.AppBotAttempt(
+                        startedAtMilliseconds: UInt64(Date().timeIntervalSince1970 * 1_000),
+                        baselineComplete: session.roomRosterProvenance == .synced
+                    )
                     return await session.createDirectRoom(inviting: bot, reuseExisting: false)
                 },
                 waitForRoom: { preferredRoomID, baseline in
@@ -4722,7 +4732,10 @@ final class LiveAppModel {
                     )
                 }
             ) else { return nil }
-            model.roomCreation.createdAppBotChats[botUserID] = roomID
+            // A sign-out or a new session while this awaited: hand nothing back.
+            guard model.roomCreation.recordAppBotChat(roomID, for: botUserID, generation: generation) else {
+                return nil
+            }
             return roomID
         }
 
@@ -4732,7 +4745,9 @@ final class LiveAppModel {
         }
 
         func leave(roomID: String) async {
+            let generation = model.roomCreation.generation
             _ = await session.leave(roomID: roomID)
+            guard model.roomCreation.generation == generation else { return }
             model.roomCreation.createdAppBotChats = model.roomCreation.createdAppBotChats.filter { $0.value != roomID }
         }
 
@@ -4747,6 +4762,7 @@ final class LiveAppModel {
 
         func createChat(appID: String, botUserID: String) async -> String? {
             if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
+            let generation = model.roomCreation.generation
             guard model.roomCreation.attemptedAppBotChatTargets.insert(botUserID).inserted else {
                 // An earlier create may still be landing; observe sync, never re-issue.
                 return await model.waitForDirectRoom(with: botUserID, session: session)
@@ -4755,7 +4771,11 @@ final class LiveAppModel {
                   let roomID = await session.createAppBotChat(appID: appID, bot: bot) else {
                 return await model.waitForDirectRoom(with: botUserID, session: session)
             }
-            model.roomCreation.createdAppBotChats[botUserID] = roomID
+            // A sign-out or a new session while the create and its records
+            // were awaited: never cache a stale room for the next session.
+            guard model.roomCreation.recordAppBotChat(roomID, for: botUserID, generation: generation) else {
+                return nil
+            }
             return roomID
         }
     }
@@ -6335,6 +6355,7 @@ final class LiveAppModel {
         homeHoldTask = nil
         roomMutationQueue.cancelAll()
         pendingRoomMutations = [:]
+        roomCreation.clear()
         if let liveMatrix { await liveMatrix.stop() }
         liveMatrix = nil
         if let runtime = context?.runtime { await runtime.pause() }
@@ -6389,6 +6410,7 @@ final class LiveAppModel {
         homeHoldTask = nil
         roomMutationQueue.cancelAll()
         pendingRoomMutations = [:]
+        roomCreation.clear()
         if let liveMatrix { await liveMatrix.stop() }
         liveMatrix = nil
         if let runtime = context?.runtime { await runtime.pause() }

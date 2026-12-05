@@ -95,3 +95,30 @@ Tests:
 - Driving a full sign-out needs the `MatrixSecurityTests` fixtures. The wiring is the two direct `roomCreation.clear()` calls in those paths, verified by review.
 
 Verification (Step 6): no simulator runtime is installed, so the tests compiled but did not run. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings in the changed code. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` on a Mac with a simulator runtime.
+
+## Step 7: Cross-family R5 review fixes (`Verdict: HOLD`, two P1s)
+
+Both were genuine P1s (P0/P1 always block, past the round ceiling):
+
+1. **A phone clock behind the homeserver could still pass an older bot DM off as new.** In Sol's case `!old-bot` was made 30 s before the attempt in server time, with the phone 31 s behind, so its create timestamp read 1 s after the local start. A timestamp can't prove ordering across clock skew, so recovery now also needs a clock-independent proof.
+   - Each arbitrated attempt records `AppBotAttempt.baselineComplete`: whether the roster was `.synced` when the baseline was taken. `.synced` means initial sync completed, the SDK store holds exactly the server's joined/invited room count, and the published IDs match, so no pre-existing room can be missing from the baseline.
+   - `HomeAddFriendPolicy.appBotAttemptRoomID` recovers nothing without that proof. When it does recover, the room must be new to the baseline and also pass the creator and timestamp checks.
+   - Without proof, an ambiguous create recovers nothing. After the cooldown the gate creates a fresh room, and arbitration settles the extra room. An older conversation is never offered, and so never left.
+   - Residual: a room that this account's other device created in the seconds between the last room-list response and this attempt. The platform's own arbitration owns that room, and it is not this phone's to leave.
+2. **A stale bot create could refill the cache after sign-out.**
+   - `RoomCreationSessionState` now has a `generation` that every `clear()` bumps.
+   - `createPlainChat` and `createChat` capture it before they await, and cache their room only through `recordAppBotChat(_:for:generation:)`, which refuses a stale generation. `leave` and the attempt record check it too.
+   - `roomCreation.clear()` now also runs in the contextless `signOutFromStatus` path, `endStrandedSession` and `prepareRecoveryBootstrapRetry`, alongside `beginProduct`, the `.signedOut` path and the `.rollbackIncomplete` path.
+   - The retry gates were already protected: every gate write is behind `liveMatrix === session`, and their tokens keep increasing across `reset()`.
+
+Tests:
+- `testPhoneClockBehindServerCannotRecoverALateSyncedOlderBotDM`
+- `testIncompleteRosterAttemptNeverReturnsTheLateSyncedOlderBotDM`
+- `testStaleAppBotCallCannotRefillAfterSignOutOrNewSession`
+- The clear test now also checks the generation bump.
+
+Running the XCTests on this Mac's "Designed for iPad" destination was tried and refused. Ad-hoc signing is not allowed for the iOS 27.2 SDK, and there is no Apple Development identity or provisioning profile on this Mac. `-allowProvisioningUpdates` was not used, because it would change the owner's developer account.
+
+Instead, a standalone Swift probe ran on the macOS host. `make_probe.py` extracts the live `RoomCreationOutcome`, `RoomCreationRetryGate`, `RoomCreationRetryController` and `RoomCreationSessionState`, plus `HomeAddFriendPolicy.existingRoomID`, `appBotAttemptRoomID` and `newPlainRoomID`, from the sources, with a minimal row stub. It was compiled with `swiftc -swift-version 6 -parse-as-library`. Both exact R5 scenarios passed, including a control showing that the R4 timestamp-only rule admits `!old-bot`: `ALL PASS`, exit 0. The `createChat` flow in the probe mirrors `AppStartChatPort.createChat`, because the nested port can't be extracted on its own.
+
+Verification (Step 7): `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd -skipPackageUpdates -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` (the test target is `AtumMobileTests`) on a simulator runtime, or on a Mac with an Apple Development signing identity.

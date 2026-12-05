@@ -50,6 +50,21 @@ enum HomeAddFriendPolicy {
     /// only ever takes a plain room this attempt made, since arbitration may
     /// later leave it. The user may be known from the confirmed members or,
     /// while membership is still loading, from the sample.
+    /// The room an arbitrated bot create made, or nil. Recovery runs only
+    /// for an attempt whose baseline came from a complete roster
+    /// (`AppBotAttempt.baselineComplete`). That proof does not depend on the
+    /// phone's clock, so a phone running behind the homeserver cannot pass an
+    /// older room off as new. The room must then also be new to the baseline
+    /// and created by this account at or after the attempt start.
+    @MainActor
+    static func appBotAttemptRoomID(in rooms: [LiveMatrixRoomRow], botUserID: String,
+                                    excluding baseline: Set<String>, createdBy creatorUserID: String,
+                                    attempt: RoomCreationSessionState.AppBotAttempt?) -> String? {
+        guard let attempt, attempt.baselineComplete else { return nil }
+        return newPlainRoomID(in: rooms, matrixUserID: botUserID, excluding: baseline,
+                              createdBy: creatorUserID, notBeforeMilliseconds: attempt.startedAtMilliseconds)
+    }
+
     static func newPlainRoomID(in rooms: [LiveMatrixRoomRow], matrixUserID: String,
                                excluding baseline: Set<String>,
                                createdBy creatorUserID: String,
@@ -574,25 +589,50 @@ final class RoomCreationSessionState {
     /// bot is never sent a second create while the first may still be landing.
     var createdAppBotChats = [String: String]()
     var attemptedAppBotChatTargets = Set<String>()
-    /// When this session last dispatched an arbitrated bot create (bot user ID
-    /// to wall-clock milliseconds), so recovery accepts only a room whose
-    /// `m.room.create` this account sent at or after that moment.
-    var appBotCreateStartedAt = [String: UInt64]()
+    /// The last arbitrated bot create this session dispatched, per bot.
+    var appBotAttempts = [String: AppBotAttempt]()
+    /// Bumped by every `clear()`. Work that awaited across a sign-out or a
+    /// new product session compares the generation it started in before it
+    /// writes anything back, so a stale call never refills the next
+    /// session's memory.
+    private(set) var generation: UInt64 = 0
+
+    struct AppBotAttempt: Equatable, Sendable {
+        /// Wall-clock milliseconds just before the create was dispatched.
+        let startedAtMilliseconds: UInt64
+        /// The room roster was complete (`.synced`: initial sync done and the
+        /// SDK store holds exactly the server's room count) when the baseline
+        /// was taken, so no pre-existing joined or invited room was missing
+        /// from it. Without that proof, recovery is off for this attempt: a
+        /// room that syncs in later could be an older conversation, and
+        /// arbitration may leave the room it is given. Unlike the timestamp,
+        /// this does not depend on the phone's clock.
+        let baselineComplete: Bool
+    }
 
     var isEmpty: Bool {
         attemptedInvites.isEmpty && direct.gate.entries.isEmpty && group.gate.entries.isEmpty
             && appBot.gate.entries.isEmpty && createdAppBotChats.isEmpty
-            && attemptedAppBotChatTargets.isEmpty && appBotCreateStartedAt.isEmpty
+            && attemptedAppBotChatTargets.isEmpty && appBotAttempts.isEmpty
+    }
+
+    /// Remembers a bot chat this session made, only while `generation` is
+    /// still the one the caller started in. Returns false for a stale caller.
+    func recordAppBotChat(_ roomID: String, for botUserID: String, generation: UInt64) -> Bool {
+        guard generation == self.generation else { return false }
+        createdAppBotChats[botUserID] = roomID
+        return true
     }
 
     func clear() {
+        generation &+= 1
         attemptedInvites = []
         direct.reset()
         group.reset()
         appBot.reset()
         createdAppBotChats = [:]
         attemptedAppBotChatTargets = []
-        appBotCreateStartedAt = [:]
+        appBotAttempts = [:]
     }
 }
 
