@@ -35,6 +35,24 @@ enum HomeAddFriendPolicy {
             }
             .first?.roomID
     }
+
+    /// A plain direct room with this user that did not exist before an
+    /// attempt (`baseline` is every room ID the session knew then). Encrypted
+    /// or not-yet-known encryption is refused: the platform-arbitrated bot
+    /// start only ever takes a plain room this device made.
+    /// The user may be known from the confirmed members or, while membership
+    /// is still loading, from the sample.
+    static func newPlainRoomID(in rooms: [LiveMatrixRoomRow], matrixUserID: String,
+                               excluding baseline: Set<String>) -> String? {
+        rooms
+            .filter {
+                !baseline.contains($0.roomID) && $0.isEncrypted == false
+                    && $0.isDirect && $0.memberCount <= 2 && !TeamSpaceRoomType.isClaimed($0.roomType)
+                    && ($0.memberUserIDs.contains(matrixUserID) || $0.sampledMemberUserIDs.contains(matrixUserID))
+            }
+            .map(\.roomID)
+            .min()
+    }
 }
 
 struct HomeGroupCandidate: Identifiable, Equatable, Sendable {
@@ -285,19 +303,19 @@ enum HomeGroupPolicy {
     }
 
     /// The room's other joined/invited members are exactly `participants`.
-    /// `memberCount` includes this account. An unconfirmed member list is the
-    /// SDK's hero sample, which sliding sync caps at five, so a capped sample is
-    /// accepted only as a subset alongside the exact member count.
+    /// `memberCount` includes this account. A confirmed member list must
+    /// equal the selection. While membership is still loading, the room
+    /// needs the exact member count and a non-empty sample of known members
+    /// (`memberUserIDs` plus `sampledMemberUserIDs`) with no one outside the
+    /// selection.
     static func hasExactParticipants(_ room: LiveMatrixRoomRow, _ participants: Set<String>) -> Bool {
         guard !room.isDirect, !participants.isEmpty,
               room.memberCount == UInt64(participants.count + 1) else { return false }
         let members = Set(room.memberUserIDs)
-        if members == participants { return true }
-        return !room.membersConfirmed && members.count >= heroSampleLimit
-            && members.isSubset(of: participants)
+        if room.membersConfirmed { return members == participants }
+        let sample = members.union(room.sampledMemberUserIDs)
+        return !sample.isEmpty && sample.isSubset(of: participants)
     }
-
-    private static let heroSampleLimit = 5
 }
 
 /// Bounded retry policy for Matrix direct-room and group creation.

@@ -19,7 +19,9 @@ final class RoomCreationRetryTests: XCTestCase {
         displayName: String,
         isDirect: Bool,
         memberUserIDs: [String] = [],
-        memberCount: UInt64? = nil
+        memberCount: UInt64? = nil,
+        sampled: [String] = [],
+        isEncrypted: Bool? = false
     ) -> LiveMatrixRoomRow {
         LiveMatrixRoomRow(
             roomID: roomID,
@@ -41,9 +43,10 @@ final class RoomCreationRetryTests: XCTestCase {
             isMuted: false,
             isDirect: isDirect,
             memberUserIDs: memberUserIDs,
+            sampledMemberUserIDs: sampled,
             memberCount: memberCount ?? UInt64(memberUserIDs.count + 1),
             roomType: nil,
-            isEncrypted: false
+            isEncrypted: isEncrypted
         )
     }
 
@@ -530,7 +533,7 @@ final class RoomCreationRetryTests: XCTestCase {
         ), "Rooms visible before the attempt are never treated as the new group")
     }
 
-    func testGroupMatchAcceptsOnlyAnUnconfirmedHeroCappedSample() {
+    func testGroupMatchAcceptsAnUnconfirmedSampleOnlyAsASubsetWithExactCount() {
         let selected = Set((1...7).map { "@p\($0):atum.test" })
         let heroes = (1...5).map { "@p\($0):atum.test" }
         let capped = makeRoomRow(
@@ -869,5 +872,208 @@ final class RoomCreationRetryTests: XCTestCase {
         )
         XCTAssertEqual(confirmed, "!bot:atum.test")
         XCTAssertTrue(fresh.gate.entries.isEmpty)
+    }
+
+    // MARK: - R2 P1: a partial member sample identifies the new group
+
+    func testRosterSampleKeepsIncompleteMembersAndHeroesWithoutThisAccount() {
+        let partial = [
+            LiveMatrixMemberRow(userID: "@me:atum.test", displayName: "Me", avatarURL: nil),
+            LiveMatrixMemberRow(userID: "@lan:atum.test", displayName: "Lan", avatarURL: nil),
+        ]
+        XCTAssertEqual(
+            LiveMatrixRoomRow.sampledMembers(read: partial, heroes: ["@minh:atum.test", "@lan:atum.test"],
+                                             ownUserID: "@me:atum.test"),
+            ["@lan:atum.test", "@minh:atum.test"]
+        )
+        XCTAssertEqual(LiveMatrixRoomRow.sampledMembers(read: nil, heroes: [], ownUserID: "@me:atum.test"), [])
+    }
+
+    func testGroupWithPartialSampleBelowFiveAndExactCountMatches() {
+        let selected = Set((1...5).map { "@p\($0):atum.test" })
+        let partial = makeRoomRow(
+            roomID: "!new:atum.test", displayName: "Team", isDirect: false,
+            memberCount: 6, sampled: ["@p1:atum.test", "@p2:atum.test", "@p3:atum.test"]
+        )
+        XCTAssertEqual(HomeGroupPolicy.matchingRoomID(
+            in: [partial], named: "Team", participants: selected, excluding: []
+        ), "!new:atum.test")
+
+        let withStranger = makeRoomRow(
+            roomID: "!other:atum.test", displayName: "Team", isDirect: false,
+            memberCount: 6, sampled: ["@p1:atum.test", "@stranger:atum.test"]
+        )
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(withStranger, selected))
+        let noSample = makeRoomRow(roomID: "!blank:atum.test", displayName: "Team", isDirect: false, memberCount: 6)
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(noSample, selected))
+        let wrongCount = makeRoomRow(
+            roomID: "!big:atum.test", displayName: "Team", isDirect: false,
+            memberCount: 7, sampled: ["@p1:atum.test"]
+        )
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(wrongCount, selected))
+    }
+
+    func testAmbiguousGroupRetryReusesPartiallySyncedRoomInsteadOfCreatingAgain() async {
+        let controller = RoomCreationRetryController()
+        let selected = Set((1...5).map { "@p\($0):atum.test" })
+        let key = "Team\n" + selected.sorted().joined(separator: "\n")
+        var rooms: [LiveMatrixRoomRow] = []
+        var publication: UInt64 = 1
+        var createCalls = 0
+
+        func attempt() async -> String? {
+            await controller.run(
+                key: key,
+                uptime: { 10 },
+                roomPublication: { publication },
+                currentRoomIDs: { Set(rooms.map(\.roomID)) },
+                existingRoom: { baseline in
+                    HomeGroupPolicy.matchingRoomID(in: rooms, named: "Team", participants: selected,
+                                                   excluding: baseline)
+                },
+                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
+                isSessionCurrent: { true },
+                create: {
+                    createCalls += 1
+                    return createCalls == 1 ? .ambiguousFailure : .created("!duplicate:atum.test")
+                },
+                waitForRoom: { _, _ in nil }
+            )
+        }
+
+        let first = await attempt()
+        XCTAssertNil(first)
+        // Sync advances and publishes the room with 3 of 5 invitees known.
+        publication = 2
+        rooms.append(makeRoomRow(
+            roomID: "!team:atum.test", displayName: "Team", isDirect: false,
+            memberCount: 6, sampled: ["@p1:atum.test", "@p2:atum.test", "@p3:atum.test"]
+        ))
+        let retry = await attempt()
+        XCTAssertEqual(retry, "!team:atum.test")
+        XCTAssertEqual(createCalls, 1, "A partially synced group must not trigger a second createRoom")
+    }
+
+    // MARK: - R2 P1: cancelling a private DM or group never dispatches
+
+    /// Mirrors the private DM and private group paths: a shared unstructured
+    /// task whose last readiness check is followed by
+    /// `Task.checkCancellation()` and then `createRoom`.
+    @MainActor private final class PrivateCreationProbe {
+        var dispatches = 0
+        var readiness: CheckedContinuation<Void, Never>?
+    }
+
+    private func privateCreationTask(_ probe: PrivateCreationProbe) -> Task<String, Error> {
+        Task { @MainActor in
+            await withCheckedContinuation { probe.readiness = $0 }  // last readiness check
+            try Task.checkCancellation()
+            probe.dispatches += 1
+            return "!private:atum.test"
+        }
+    }
+
+    func testCancellingThePrivateCallerStopsDispatchForDirectAndGroup() async {
+        for path in ["private DM", "private group"] {
+            let probe = PrivateCreationProbe()
+            let inner = privateCreationTask(probe)
+            let caller = Task { @MainActor in
+                try await RoomCreationCancellation.value(of: inner, cancelsWithCaller: true)
+            }
+            while probe.readiness == nil { await Task.yield() }
+            caller.cancel()
+            probe.readiness?.resume()
+            let result = await caller.result
+            XCTAssertThrowsError(try result.get(), path)
+            XCTAssertEqual(probe.dispatches, 0, "\(path): a cancelled caller must not send createRoom or invites")
+            let innerResult = await inner.result
+            XCTAssertThrowsError(try innerResult.get(), path)
+        }
+    }
+
+    func testCancelledJoinerDoesNotCancelTheOwnersPrivateCreate() async {
+        let probe = PrivateCreationProbe()
+        let inner = privateCreationTask(probe)
+        let owner = Task { @MainActor in
+            try await RoomCreationCancellation.value(of: inner, cancelsWithCaller: true)
+        }
+        let joiner = Task { @MainActor in
+            try await RoomCreationCancellation.value(of: inner, cancelsWithCaller: false)
+        }
+        while probe.readiness == nil { await Task.yield() }
+        joiner.cancel()
+        probe.readiness?.resume()
+        let ownerResult = await owner.result
+        XCTAssertEqual(try ownerResult.get(), "!private:atum.test")
+        XCTAssertEqual(probe.dispatches, 1)
+        _ = await joiner.result
+    }
+
+    // MARK: - R2 P1: the app-bot retry never hands arbitration an older or encrypted DM
+
+    func testAppBotRecoveryRefusesPreexistingAndEncryptedRooms() {
+        let bot = "@app-bot:atum.test"
+        // Known to the SDK before the attempt but outside the paged room list.
+        let baseline: Set<String> = ["!older:atum.test"]
+        let olderNowLoaded = makeRoomRow(roomID: "!older:atum.test", displayName: "Bot", isDirect: true,
+                                         memberUserIDs: [bot])
+        let newEncrypted = makeRoomRow(roomID: "!enc:atum.test", displayName: "Bot", isDirect: true,
+                                       memberUserIDs: [bot], isEncrypted: true)
+        let newUnknownEncryption = makeRoomRow(roomID: "!unknown:atum.test", displayName: "Bot", isDirect: true,
+                                               memberUserIDs: [bot], isEncrypted: nil)
+        XCTAssertNil(HomeAddFriendPolicy.newPlainRoomID(
+            in: [olderNowLoaded, newEncrypted, newUnknownEncryption], matrixUserID: bot, excluding: baseline
+        ))
+
+        let newPlainSampled = makeRoomRow(roomID: "!landed:atum.test", displayName: "Bot", isDirect: true,
+                                          memberCount: 2, sampled: [bot])
+        XCTAssertEqual(HomeAddFriendPolicy.newPlainRoomID(
+            in: [olderNowLoaded, newEncrypted, newPlainSampled], matrixUserID: bot, excluding: baseline
+        ), "!landed:atum.test")
+    }
+
+    func testAppBotRetryWithLateLoadedOlderDMCreatesFreshInsteadOfReturningIt() async {
+        let controller = RoomCreationRetryController()
+        let bot = "@app-bot:atum.test"
+        // The SDK store knows !older even though the room list has not paged it in.
+        let knownIDs: Set<String> = ["!older:atum.test"]
+        var rooms: [LiveMatrixRoomRow] = []
+        var publication: UInt64 = 1
+        var createCalls = 0
+
+        func attempt() async -> String? {
+            await controller.run(
+                key: bot,
+                uptime: { 10 },
+                roomPublication: { publication },
+                currentRoomIDs: { knownIDs.union(rooms.map(\.roomID)) },
+                existingRoom: { baseline in
+                    HomeAddFriendPolicy.newPlainRoomID(in: rooms, matrixUserID: bot, excluding: baseline)
+                },
+                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
+                isSessionCurrent: { true },
+                create: {
+                    createCalls += 1
+                    return createCalls == 1 ? .ambiguousFailure : .created("!fresh:atum.test")
+                },
+                waitForRoom: { preferred, baseline in
+                    if let preferred { return preferred }
+                    return HomeAddFriendPolicy.newPlainRoomID(in: rooms, matrixUserID: bot, excluding: baseline)
+                }
+            )
+        }
+
+        let first = await attempt()
+        XCTAssertNil(first)
+        // The older DM and a new encrypted DM appear; neither came from this attempt.
+        publication = 2
+        rooms = [
+            makeRoomRow(roomID: "!older:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot]),
+            makeRoomRow(roomID: "!enc:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
+                        isEncrypted: true),
+        ]
+        let retry = await attempt()
+        XCTAssertEqual(retry, "!fresh:atum.test")
+        XCTAssertEqual(createCalls, 2)
     }
 }

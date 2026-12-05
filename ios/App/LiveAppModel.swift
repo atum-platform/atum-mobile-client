@@ -1879,7 +1879,7 @@ final class LiveAppModel {
             key: key,
             uptime: { ProcessInfo.processInfo.systemUptime },
             roomPublication: { session.roomPublication },
-            currentRoomIDs: { Set(session.rooms.map(\.roomID)) },
+            currentRoomIDs: { session.knownRoomIDs() },
             existingRoom: { _ in
                 HomeAddFriendPolicy.existingRoomID(in: session.rooms, matrixUserID: key)
             },
@@ -1953,7 +1953,7 @@ final class LiveAppModel {
             key: fingerprint,
             uptime: { ProcessInfo.processInfo.systemUptime },
             roomPublication: { session.roomPublication },
-            currentRoomIDs: { Set(session.rooms.map(\.roomID)) },
+            currentRoomIDs: { session.knownRoomIDs() },
             existingRoom: { baseline in
                 HomeGroupPolicy.matchingRoomID(
                     in: session.rooms, named: name, participants: participants, excluding: baseline
@@ -2096,10 +2096,12 @@ final class LiveAppModel {
     }
 
     /// With a confirmed `preferredRoomID`, waits for that exact room only.
-    /// Otherwise matches a direct room with this user outside `baseline`.
+    /// With `newPlainExcluding`, matches only a plain direct room with this
+    /// user outside that baseline (`HomeAddFriendPolicy.newPlainRoomID`).
+    /// Otherwise matches any direct room with this user.
     private func waitForDirectRoom(with matrixUserID: String,
                                    preferredRoomID: String? = nil,
-                                   excluding baseline: Set<String> = [],
+                                   newPlainExcluding baseline: Set<String>? = nil,
                                    session: LiveMatrixSession) async -> String? {
         let deadline = ProcessInfo.processInfo.systemUptime + 10
         while ProcessInfo.processInfo.systemUptime < deadline {
@@ -2108,9 +2110,17 @@ final class LiveAppModel {
                 if session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
                     return preferredRoomID
                 }
-            } else if let roomID = HomeAddFriendPolicy.existingRoomID(
-                in: session.rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: matrixUserID
-            ) { return roomID }
+            } else {
+                let match: String?
+                if let baseline {
+                    match = HomeAddFriendPolicy.newPlainRoomID(
+                        in: session.rooms, matrixUserID: matrixUserID, excluding: baseline
+                    )
+                } else {
+                    match = HomeAddFriendPolicy.existingRoomID(in: session.rooms, matrixUserID: matrixUserID)
+                }
+                if let match { return match }
+            }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
         }
         return nil
@@ -4697,19 +4707,20 @@ final class LiveAppModel {
                 key: botUserID,
                 uptime: { ProcessInfo.processInfo.systemUptime },
                 roomPublication: { session.roomPublication },
-                currentRoomIDs: { Set(session.rooms.map(\.roomID)) },
+                currentRoomIDs: { session.knownRoomIDs() },
                 existingRoom: { baseline in
-                    HomeAddFriendPolicy.existingRoomID(
-                        in: session.rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: botUserID
+                    HomeAddFriendPolicy.newPlainRoomID(
+                        in: session.rooms, matrixUserID: botUserID, excluding: baseline
                     )
                 },
                 containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
                 isSessionCurrent: { model.liveMatrix === session },
-                create: { await session.createDirectRoom(inviting: bot) },
+                // Always a new room: an older DM is never handed to arbitration.
+                create: { await session.createDirectRoom(inviting: bot, reuseExisting: false) },
                 waitForRoom: { preferredRoomID, baseline in
                     if let preferredRoomID { return preferredRoomID }
                     return await model.waitForDirectRoom(
-                        with: botUserID, excluding: baseline, session: session
+                        with: botUserID, newPlainExcluding: baseline, session: session
                     )
                 }
             ) else { return nil }

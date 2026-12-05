@@ -30,3 +30,28 @@ Tests added to `RoomCreationRetryTests` (`AtumMobileStateTests`): exact-particip
 Follow-ups: adding Korean to the design export (product decision); `ChatMenuModel.swift:47`, unchanged from Step 2; and the legacy non-arbitrated `createChat` path, which keeps its session-long `attemptedAppBotChatTargets` latch. That latch never duplicates a room, but it never retries either.
 
 Verification (Step 3): `xcrun simctl list runtimes` lists no runtimes on this Mac, so `xcodebuild test` cannot run, and these tests are compiled but not executed. `python3 scripts/design_lint.py` passed: `design lint: OK (552 baseline findings in 43 files)`, plus the existing `MediaViewer.swift` note. `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd -skipPackageUpdates -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings in the changed code or the new tests. A first attempt without `ARCHS=arm64` failed to link: the pinned `MatrixRustSDK` binary has no x86_64 simulator slice, so the `_uniffi_ruma_events_*` symbols were missing for x86_64. That failure is environmental. The throwaway DerivedData was deleted afterwards. `git diff --check 10a71382..HEAD` passes. Next: run `AtumMobileStateTests` on a Mac that has an iOS Simulator runtime, then the cross-family R2 review.
+
+## Step 4: Cross-family R2 review fixes (`Verdict: HOLD`, three P1s)
+
+R2 (Sol) confirmed that the attempt tokens and the Korean exclusion are correct (0 P0s). It raised three P1s against `bbf6d191`:
+
+1. **A group retry could create a duplicate before full membership synced.** The roster mapper threw away incomplete member reads, and the matcher demanded five sampled IDs. `LiveMatrixRoomRow` now carries `sampledMemberUserIDs`: the partial cache read plus the room's heroes, without this account, and empty once membership is confirmed. `retainConfirmedMembers` clears it. `HomeGroupPolicy.hasExactParticipants` has two rules. A confirmed member list must equal the selection. An unconfirmed room needs the exact `memberCount`, a non-empty sample, and no sampled member outside the selection. The five-ID minimum is gone. Sol's probe (count 6, 3 known invitees) now reuses the room.
+2. **Cancelling a private DM or group could still send the create and its invites.** Both private paths keep an unstructured task in a map, so a retry joins the same attempt. `RoomCreationCancellation.value(of:cancelsWithCaller:)` bridges the caller's cancellation into that task through `withTaskCancellationHandler`. Only the caller that started the attempt cancels it; a cancelled joiner never cancels someone else's create. Both paths call `try Task.checkCancellation()` before starting or joining. The private group task now calls it immediately before `createRoom`, as the DM path (`reuseOrCreateDirectRoom`) already did. `requirePrivateCreation` also refuses a cancelled task.
+3. **An app-bot retry could hand arbitration the wrong DM.**
+   - The baseline is now `LiveMatrixSession.knownRoomIDs()`: the published list plus every room in the SDK store, so a room counts as pre-existing even if the list never paged it in or its membership hadn't loaded. People DMs and groups use the same baseline.
+   - The arbitrated `createPlainChat` calls `createDirectRoom(inviting:reuseExisting: false)`. It always creates a new room, in its own single-flight lane (`<bot>\nfresh`), so the shared creator can never return an older DM.
+   - Recovery matching uses `HomeAddFriendPolicy.newPlainRoomID`. It takes only a direct room with at most two members, outside the baseline, with `isEncrypted == false`, so encrypted rooms and rooms whose encryption is still unknown are refused. It finds the bot through confirmed members or the sample.
+   - The non-arbitrated `createAppBotChat` keeps reuse.
+
+Tests added to `RoomCreationRetryTests`:
+- `testRosterSampleKeepsIncompleteMembersAndHeroesWithoutThisAccount`
+- `testGroupWithPartialSampleBelowFiveAndExactCountMatches`
+- `testAmbiguousGroupRetryReusesPartiallySyncedRoomInsteadOfCreatingAgain` (count 6, 3 of 5 invitees known, no second create)
+- `testCancellingThePrivateCallerStopsDispatchForDirectAndGroup`
+- `testCancelledJoinerDoesNotCancelTheOwnersPrivateCreate`
+- `testAppBotRecoveryRefusesPreexistingAndEncryptedRooms`
+- `testAppBotRetryWithLateLoadedOlderDMCreatesFreshInsteadOfReturningIt`
+
+`AppStart.swift` is untouched, and there is no overlap with PR #146.
+
+Verification (Step 4): no simulator runtime is installed, so the tests compiled but did not run. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` failed first on a test-only error (`sampledMembers` was declared on the listener type), and the app code compiled. After the helper moved onto `LiveMatrixRoomRow`, an incremental rerun (adding `-skipPackageUpdates -onlyUsePackageVersionsFromResolvedFile`) printed `** TEST BUILD SUCCEEDED **`. The changed app code produced no new warnings. The only test warnings are the existing capture-mutation pattern in Step 1's tests. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` on a Mac with a simulator runtime, then R3 verification.

@@ -36,6 +36,11 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
     /// Other joined/invited members from SDK state; excludes this account to
     /// preserve existing agent/app identity classification contracts.
     var memberUserIDs: [String]
+    /// Other joined/invited members seen while the member list is still
+    /// incomplete (a partial cache read plus the room's heroes); empty once
+    /// `membersConfirmed`. Only creation recovery reads it, as a sample that
+    /// must contain no one outside the expected participants.
+    var sampledMemberUserIDs: [String] = []
     /// Joined plus invited count from SDK room info, including named rooms.
     let memberCount: UInt64
     /// The custom room type from cached `m.room.create` state, when present.
@@ -80,6 +85,13 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
         membersConfirmed || latestIsOwn || latestSenderID == ownUserID ? nil : latestSenderID
     }
 
+    /// Other members known from an incomplete member read and the heroes,
+    /// sorted and without this account.
+    static func sampledMembers(read: [LiveMatrixMemberRow]?, heroes: [String],
+                               ownUserID: String) -> [String] {
+        Set((read ?? []).map(\.userID) + heroes).subtracting([ownUserID]).sorted()
+    }
+
     static func completeMembers(_ read: [LiveMatrixMemberRow]?, ownUserID: String,
                                 memberCount: UInt64) -> [LiveMatrixMemberRow]? {
         if let read, UInt64(read.count) == memberCount, read.contains(where: { $0.userID == ownUserID }) {
@@ -92,6 +104,7 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
         guard !membersConfirmed, let previous, previous.membersConfirmed,
               previous.roomID == roomID, previous.memberCount == memberCount else { return }
         memberUserIDs = previous.memberUserIDs
+        sampledMemberUserIDs = []
         memberProfiles = previous.memberProfiles
         heroAvatarURL = previous.heroAvatarURL
         membersConfirmed = true
@@ -240,6 +253,25 @@ final class RoomCreationSingleFlight<Key: Hashable & Sendable> {
 
     func reset() {
         inFlight.removeAll()
+    }
+}
+
+/// Bridges a caller's cancellation into a shared, unstructured creation task.
+/// The private DM and group paths keep their task in a map so a retry joins
+/// the same attempt instead of creating twice; the caller that started the
+/// attempt cancels it when that caller is cancelled, so the task's own
+/// `Task.checkCancellation()` right before `createRoom` stops the create and
+/// its invites. A joining caller never cancels another caller's attempt.
+enum RoomCreationCancellation {
+    static func value<Value: Sendable>(
+        of task: Task<Value, Error>, cancelsWithCaller: Bool
+    ) async throws -> Value {
+        guard cancelsWithCaller else { return try await task.value }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
 
@@ -432,17 +464,35 @@ final class LiveMatrixSession {
     ///
     /// Deduplicates overlapping callers while in flight and clears the entry
     /// once settled so a failed attempt is never permanently cached.
-    func createDirectRoom(inviting target: NativeMatrixUser) async -> RoomCreationOutcome {
-        await directCreations.run(key: target.rawValue) {
-            await self.runDirectRoomCreation(inviting: target)
+    ///
+    /// `reuseExisting: false` skips the reuse lookup and always creates a new
+    /// room: the platform-arbitrated bot start asks for a room this device
+    /// makes, never an older DM that arbitration might later leave.
+    func createDirectRoom(inviting target: NativeMatrixUser,
+                          reuseExisting: Bool = true) async -> RoomCreationOutcome {
+        let key = reuseExisting ? target.rawValue : target.rawValue + "\nfresh"
+        return await directCreations.run(key: key) {
+            await self.runDirectRoomCreation(inviting: target, reuseExisting: reuseExisting)
         }
     }
 
-    private func runDirectRoomCreation(inviting target: NativeMatrixUser) async -> RoomCreationOutcome {
+    /// Every room ID this session knows: the published room list plus all
+    /// rooms in the SDK store, whether or not the list has paged them in or
+    /// their membership has loaded. Creation recovery uses it as the
+    /// baseline of rooms that existed before an attempt.
+    func knownRoomIDs() -> Set<String> {
+        let listed = Set(rooms.map(\.roomID))
+        guard (try? runtime.requireCurrent()) != nil else { return listed }
+        return listed.union(runtime.client.rooms().map { $0.id() })
+    }
+
+    private func runDirectRoomCreation(inviting target: NativeMatrixUser,
+                                       reuseExisting: Bool) async -> RoomCreationOutcome {
         var dispatchedCreateRoom = false
         do {
             let roomID = try await reuseOrCreateDirectRoom(
                 inviting: target,
+                reuseExisting: reuseExisting,
                 onDispatchCreateRoom: { dispatchedCreateRoom = true }
             )
             return .created(roomID)
@@ -465,7 +515,9 @@ final class LiveMatrixSession {
         let targets = try PrivatePeopleChat.people([lookup], ownUserID: runtime.ticket.session.userID)
         guard let target = targets.first else { throw MatrixSecurityFailure.notHuman }
         try await requirePrivateCreation()
+        try Task.checkCancellation()
         let task: Task<String, Error>
+        let ownsAttempt = privateDirectCreations[target] == nil
         if let existing = privateDirectCreations[target] {
             task = existing.task
         } else {
@@ -496,7 +548,7 @@ final class LiveMatrixSession {
         }
         let roomID: String
         do {
-            roomID = try await task.value
+            roomID = try await RoomCreationCancellation.value(of: task, cancelsWithCaller: ownsAttempt)
         } catch let error as MatrixSecurityFailure {
             throw error
         } catch {
@@ -508,8 +560,27 @@ final class LiveMatrixSession {
 
     private func reuseOrCreateDirectRoom(inviting target: NativeMatrixUser,
                                          encrypted: Bool = false,
+                                         reuseExisting: Bool = true,
                                          onDispatchCreateRoom: (() -> Void)? = nil) async throws -> String {
         try runtime.requireCurrent()
+        if reuseExisting, let reused = try await reusableDirectRoom(with: target, encrypted: encrypted) {
+            return reused
+        }
+        if encrypted { try await requirePrivateCreation() }
+        let request = PrivatePeopleChat.parameters(
+            name: nil, isDirect: true, targets: [target], encrypted: encrypted
+        )
+        // An already-cancelled caller never sends the create (or its invites).
+        try Task.checkCancellation()
+        onDispatchCreateRoom?()
+        let roomID = try await runtime.client.createRoom(request: request)
+        try runtime.requireCurrent()
+        try? await rememberDirectRoom(roomID, for: target.rawValue)
+        if encrypted { try runtime.requireCurrent() }
+        return roomID
+    }
+
+    private func reusableDirectRoom(with target: NativeMatrixUser, encrypted: Bool) async throws -> String? {
         // m.direct is a candidate index, never membership authority.
         let raw: String?
         if let anchor = rooms.first {
@@ -550,18 +621,7 @@ final class LiveMatrixSession {
         if !encrypted, let existing = HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: target.rawValue) {
             return existing
         }
-        if encrypted { try await requirePrivateCreation() }
-        let request = PrivatePeopleChat.parameters(
-            name: nil, isDirect: true, targets: [target], encrypted: encrypted
-        )
-        // An already-cancelled caller never sends the create (or its invites).
-        try Task.checkCancellation()
-        onDispatchCreateRoom?()
-        let roomID = try await runtime.client.createRoom(request: request)
-        try runtime.requireCurrent()
-        try? await rememberDirectRoom(roomID, for: target.rawValue)
-        if encrypted { try runtime.requireCurrent() }
-        return roomID
+        return nil
     }
 
     /// A chat with a catalog app bot in the desktop's recipe (`openAppBotDm`): an
@@ -774,7 +834,9 @@ final class LiveMatrixSession {
         }
         let targets = try PrivatePeopleChat.people(lookups, ownUserID: runtime.ticket.session.userID)
         try await requirePrivateCreation()
+        try Task.checkCancellation()
         let task: Task<String, Error>
+        let ownsAttempt = privateGroupCreations[requestID] == nil
         if let existing = privateGroupCreations[requestID] {
             guard existing.name == name, existing.targets == Set(targets) else {
                 throw MatrixSecurityFailure.invalidParticipants
@@ -790,6 +852,9 @@ final class LiveMatrixSession {
                     let request = PrivatePeopleChat.parameters(
                         name: name, isDirect: false, targets: targets, encrypted: true
                     )
+                    // A cancelled caller (bridged by RoomCreationCancellation)
+                    // never sends the create or its invites.
+                    try Task.checkCancellation()
                     dispatchedCreateRoom = true
                     return try await runtime.client.createRoom(request: request)
                 } catch {
@@ -807,7 +872,7 @@ final class LiveMatrixSession {
         }
         let roomID: String
         do {
-            roomID = try await task.value
+            roomID = try await RoomCreationCancellation.value(of: task, cancelsWithCaller: ownsAttempt)
         } catch let error as MatrixSecurityFailure {
             throw error
         } catch {
@@ -2408,6 +2473,10 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                                  isMuted: info.cachedUserDefinedNotificationMode == .mute,
                                  isDirect: info.isDirect || info.isDm,
                                  memberUserIDs: profiles.map(\.userID).filter { $0 != ownUserID },
+                                 sampledMemberUserIDs: members == nil
+                                     ? LiveMatrixRoomRow.sampledMembers(read: read, heroes: info.heroes.map(\.userId),
+                                                           ownUserID: ownUserID)
+                                     : [],
                                  memberCount: info.activeMembersCount,
                                  roomType: type,
                                  hasCreateState: create != nil,
