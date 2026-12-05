@@ -874,14 +874,31 @@ struct ScriptedHomeHost: View {
         ))
     }
 
-    /// HC-3 captures: `-AtumDebugWorking` shows the first assistant at work,
-    /// as a typing agent does live (`HomeAssistantActivity`).
+    /// HC-3 and v1.0.1 roster typing captures: `-AtumDebugWorking` shows the
+    /// first assistant at work, the first person typing and two people typing
+    /// in the first group, as live typing does (`HomeAssistantActivity`).
     static func workingRows(_ rows: [HomeRow]) -> [HomeRow] {
-        guard ProcessInfo.processInfo.arguments.contains("-AtumDebugWorking"),
-              let first = rows.first(where: \.kind.isAssistant) else { return rows }
-        let participant = TypingParticipant(id: ScriptedCast.atum, name: first.name, isAgent: true)
-        let typing = RosterTypingState(kind: .assistant, participants: [participant])
-        return HomeRow.applyingLive(rows, typingByRoom: [first.roomID: typing].compactMapValues { $0 }, memberCounts: [:])
+        guard ProcessInfo.processInfo.arguments.contains("-AtumDebugWorking") else { return rows }
+        func participant(_ userID: String, agent: Bool = false) -> TypingParticipant {
+            TypingParticipant(id: userID, name: ScriptedCast.names[userID], isAgent: agent)
+        }
+        var typing = [String: RosterTypingState]()
+        if let assistant = rows.first(where: \.kind.isAssistant) {
+            typing[assistant.roomID] = RosterTypingState(kind: .assistant, participants: [
+                TypingParticipant(id: ScriptedCast.atum, name: assistant.name, isAgent: true)
+            ])
+        }
+        if let person = rows.first(where: { $0.kind == .person && !$0.isFounder }) {
+            typing[person.roomID] = RosterTypingState(kind: .person, participants: [
+                participant(person.partnerUserID ?? ScriptedCast.hoa)
+            ])
+        }
+        if let group = rows.first(where: { $0.kind == .group }) {
+            typing[group.roomID] = RosterTypingState(kind: .group, participants: [
+                participant(ScriptedCast.minh), participant(ScriptedCast.hoa)
+            ])
+        }
+        return HomeRow.applyingLive(rows, typingByRoom: typing, memberCounts: [:])
     }
 
     static func homeRows(_ roster: ScriptedRoster, productRows: [LiveProductRoom]) -> [HomeRow] {

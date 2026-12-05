@@ -144,3 +144,45 @@ final class TypingTests: XCTestCase {
         XCTAssertEqual(policy.tick(now: 20), .none)
     }
 }
+
+/// Desktop's `@keyframes atum-typing-dot`: 1.2 s, 160 ms stagger, resting
+/// at 0.34 and peaking at 30 % of the cycle.
+final class TypingDotsMotionTests: XCTestCase {
+    private func assertFrame(_ frame: TypingDotsMotion.Frame, _ expected: TypingDotsMotion.Frame,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(frame.opacity, expected.opacity, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(frame.offsetY, expected.offsetY, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(frame.scale, expected.scale, accuracy: 0.0001, file: file, line: line)
+    }
+
+    func testFirstDotRestsAtTheCycleEdgesAndPeaksAtThirtyPercent() {
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 0), .resting)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 0.36), .peak)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 0.72), .resting)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 1.0), .resting)
+        assertFrame(TypingDotsMotion.frame(index: 0, at: 1.2 + 0.36), .peak)
+    }
+
+    func testLaterDotsTrailBy160Milliseconds() {
+        assertFrame(TypingDotsMotion.frame(index: 1, at: 0.36 + 0.16), .peak)
+        assertFrame(TypingDotsMotion.frame(index: 2, at: 0.36 + 0.32), .peak)
+        // Before its delay the third dot is still at rest, as CSS draws it.
+        assertFrame(TypingDotsMotion.frame(index: 2, at: 0.1), .resting)
+    }
+
+    func testRiseIsEasedAndBounded() {
+        let quarter = TypingDotsMotion.frame(index: 0, at: 0.09)
+        XCTAssertGreaterThan(quarter.opacity, TypingDotsMotion.Frame.resting.opacity)
+        XCTAssertLessThan(quarter.opacity, 0.34 + (0.95 - 0.34) / 2, "ease-in starts slowly")
+        for step in 0..<240 {
+            let frame = TypingDotsMotion.frame(index: step % 3, at: Double(step) * 0.01)
+            XCTAssertTrue((0.34...0.95).contains(frame.opacity))
+            XCTAssertTrue((-2...0).contains(frame.offsetY))
+            XCTAssertTrue((0.92...1).contains(frame.scale))
+        }
+    }
+
+    func testReducedMotionHoldsStillAtDesktopOpacity() {
+        assertFrame(.reducedMotion, TypingDotsMotion.Frame(opacity: 0.68, offsetY: 0, scale: 1))
+    }
+}

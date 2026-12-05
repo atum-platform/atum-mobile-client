@@ -135,8 +135,8 @@ final class HomeChatsWave2StateTests: XCTestCase {
         for _ in 0..<200 where store.snapshot.rows.last?.id != Projection.typingRowID {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(store.typingLine, .nobody)
         XCTAssertEqual(store.snapshot.rows.last?.typingParticipants.map(\.name), ["Luna"])
+        XCTAssertEqual(store.snapshot.rows.last?.showsTypingDots, true)
         XCTAssertTrue(store.updateRoomInfo(info(ready)), "the app must reattach/remap on directory arrival")
         XCTAssertEqual(store.kind, .assistant)
         XCTAssertEqual(store.agentUserIDs, [agent])
@@ -153,7 +153,8 @@ final class HomeChatsWave2StateTests: XCTestCase {
         }
         XCTAssertEqual(displayedContent.map(\.id), [Projection.typingRowID])
         XCTAssertEqual(store.snapshot.rows.last?.item.body, "Đang chạy tác vụ…")
-        XCTAssertEqual(store.typingLine, .nobody, "assistant typing leaves the composer and uses the atom footer")
+        XCTAssertEqual(store.snapshot.rows.last?.showsTypingDots, true,
+                       "assistant typing draws the dots bubble above its working line")
         XCTAssertFalse(store.updateRoomInfo(info(ready)), "unchanged room publications must not reopen the timeline")
         XCTAssertEqual(store.draft, "Keep my draft")
     }

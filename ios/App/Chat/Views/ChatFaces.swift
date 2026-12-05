@@ -59,6 +59,30 @@ struct ChatFace: Equatable {
                         candidates: [], userID: userID)
     }
 
+    /// A typer's face in the typing footer (desktop `TypingParticipantAvatar`):
+    /// the member's own face once the member list has them, else the live
+    /// SDK avatar with the display-safe name. An unnamed typer keeps the
+    /// placeholder initial; its Matrix ID is only the face's identity.
+    static func typing(_ participant: TypingParticipant, kind: RoomKind, roomTitle: String,
+                       roomFace: ChatFace?, members: [String: ChatInfoMember]) -> ChatFace {
+        if let member = members[participant.id] {
+            var face = memberFace(member, kind: kind, roomFace: roomFace)
+            if face.name.isEmpty { face.name = participant.name ?? "" }
+            if face.matrixAvatarURI == nil { face.matrixAvatarURI = participant.avatarURI }
+            return face
+        }
+        if let roomFace, kind.senderWearsRoomFace {
+            return ChatFace(name: participant.name ?? roomTitle, kind: roomFace.kind,
+                            matrixAvatarURI: participant.avatarURI ?? roomFace.matrixAvatarURI,
+                            avatar: roomFace.avatar, sha256: roomFace.sha256,
+                            candidates: roomFace.candidates, userID: participant.id)
+        }
+        return ChatFace(name: participant.name ?? "",
+                        kind: participant.isAgent ? .assistant : .person,
+                        matrixAvatarURI: participant.avatarURI, avatar: nil, sha256: nil,
+                        candidates: [], userID: participant.id)
+    }
+
     /// TOUCH2 (spec H1): the face in the message menu's header, Element X's
     /// sender avatar. Anyone else's message uses `incoming`. My own uses my
     /// member photo, or else the profile the event carries, and never the

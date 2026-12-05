@@ -693,6 +693,37 @@ final class HomeShellUITests: TranscriptUITestCase {
         try auditIgnoringScrollEdges(app)
     }
 
+    /// v1.0.1 roster typing (desktop #245, #250): with `-AtumDebugWorking`
+    /// an assistant, a person and a group are typing. Each row swaps its
+    /// preview for the small dots (a group's names beside them), keeps the
+    /// time of its last message, and VoiceOver reads the typing sentence in
+    /// the preview's place.
+    @MainActor
+    func testRosterTypingReplacesPreviewAndKeepsTime() {
+        let app = XCUIApplication()
+        app.launchArguments = ScriptedScenarios.arguments(name: ScriptedScenario.homeRoster.rawValue)
+            + ["-AtumDebugWorking", "-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN"]
+        app.launch()
+        let list = app.descendants(matching: .any).matching(identifier: "home.list").firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 15), "Home list did not appear")
+        let typing = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH 'home.roster.row.' AND value CONTAINS 'typing'"))
+        XCTAssertTrue(typing.firstMatch.waitForExistence(timeout: 5), "no typing roster row")
+        let rows = typing.allElementsBoundByIndex
+        XCTAssertGreaterThanOrEqual(rows.count, 3, "assistant, person and group rows type")
+        for row in rows {
+            XCTAssertTrue(row.label.contains("đang soạn tin"), row.label)
+            XCTAssertFalse(row.label.contains("Nhắc mình gọi cho mẹ"), "stale preview read while typing: \(row.label)")
+        }
+        // The person's and the group's rows date a real message; typing
+        // never takes the time's place (an assistant with no message has none).
+        XCTAssertGreaterThanOrEqual(rows.filter { ($0.value as? String)?.contains("time") == true }.count, 2,
+                                    "typing keeps the last message's time")
+        XCTAssertTrue(rows.contains { $0.label.contains("Minh và Hoa đang soạn tin") },
+                      "the group names its typers")
+        keepScreenshot("roster-typing", of: app)
+    }
+
     /// Evidence for the tab bar's Liquid Glass: the long roster scrolled so
     /// rows pass beneath the bar, in light and dark. The bar's bottom scroll
     /// edge is the system default soft edge (no hard line above the bar).

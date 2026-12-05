@@ -10,10 +10,11 @@ import UniformTypeIdentifiers
 // The composer (revamp plan B6, B11, B20, B21, B25, B26, §3.4). One glass
 // pill in the chat screen's `.safeAreaBar(edge: .bottom)`: the field, which
 // grows from one to six lines and then scrolls inside, the ink send circle,
-// the reply or edit chip inside the pill, and the quiet people typing line
-// above it. Every chat has one controls row under the field: `+` at the
-// leading edge, then (assistant chats) the provider-backed model chip, the
-// dictation mic, and the send circle when there is something to send. While
+// and the reply or edit chip inside the pill. Who is typing shows as the
+// transcript's typing footer (`TypingRow`), never above the pill. Every
+// chat has one controls row under the field: `+` at the leading edge, then
+// (assistant chats) the provider-backed model chip, the dictation mic, and
+// the send circle when there is something to send. While
 // my assistant works on a turn (review C1) the composer knows it
 // (`AssistantTurnStop`): VoiceOver reads the pill as working, and in a host
 // that can reach the platform's stop route (`AssistantTurnStopActions`) the
@@ -24,7 +25,7 @@ import UniformTypeIdentifiers
 //
 // It talks to the chat only through the frozen `ConversationStore`
 // protocol: `draft`, `send()`, `replyTarget` / `cancelReply()`,
-// `editTarget` / `cancelEdit()`, `typingLine`, and `handle(_:)` for the two
+// `editTarget` / `cancelEdit()`, and `handle(_:)` for the two
 // follow inputs it owns (`.composerGrew`, `.keyboardWillShow`).
 
 /// The composer pill. The chat screen places it with
@@ -116,8 +117,6 @@ struct ChatComposer: View {
             } else if let line = turnLine {
                 // An honest stop state: only what the platform answered.
                 turnNotice(line)
-            } else {
-                ComposerTypingLine(store: store, design: design)
             }
             ComposerMentionPicker(store: store, design: design)
             composerSurface
@@ -130,14 +129,14 @@ struct ChatComposer: View {
                 }
         }
         // Polish P3 (audit issue 2): the lines above the pill (a refusal, the
-        // stop notice, the typing line, the @ picker) come and go with a quick
+        // stop notice, the @ picker) come and go with a quick
         // fade instead of popping.
         .chatMotion(.quick, value: lineState)
         .padding(.horizontal, design.kit.space(.s3))
         .padding(.top, 6)
         .padding(.bottom, design.kit.space(.s2))
         .coordinateSpace(.named(Self.space))
-        // B3: the composer growing (a new line, a chip, the typing line)
+        // B3: the composer growing (a new line, a chip, a notice line)
         // keeps the newest row visible while following. Handed over after
         // the layout pass: the store reads and writes its observed follow
         // state in `handle(_:)`, and doing that inside layout makes UIKit's
@@ -1050,37 +1049,6 @@ private struct ComposerModelChoiceButton: View {
         -> PhoneModelPickerProjection.WorkRelayGreyed? {
         guard case let .work(face)? = shown else { return nil }
         return PhoneModelPickerProjection.workRelayGreyed(face.plan, state: work?.value)
-    }
-}
-
-/// B11: "X đang soạn tin…" above the pill in every chat but my assistant's
-/// (desktop `MatrixTypingLine`, app bots included). My assistant's chat shows
-/// the working atom as the transcript's last row instead, and its
-/// `typingLine` is always `.nobody`.
-private struct ComposerTypingLine: View {
-    let store: any ConversationStore
-    let design: LiveDesign
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        if let copy = ComposerRules.typingCopy(store.typingLine, locale: Locale(identifier: design.locale)) {
-            // `soft`, the chat's colour for small secondary words: the
-            // accessibility audit fails `muted` at footnote sizes.
-            Text(text(copy))
-                .font(.footnote)
-                .foregroundStyle(design.color("soft", scheme: scheme))
-                .lineLimit(1)
-                .padding(.leading, 16)
-                .accessibilityIdentifier("composer.typing")
-        }
-    }
-
-    private func text(_ copy: TypingLineCopy) -> String {
-        switch copy {
-        case let .one(name): ChatCopy.text(design, ChatCopy.Key.typingOne, [.text(name)])
-        case let .some(names): ChatCopy.text(design, ChatCopy.Key.typingSome, [.text(names)])
-        case .many: ChatCopy.text(design, ChatCopy.Key.typingMany)
-        }
     }
 }
 

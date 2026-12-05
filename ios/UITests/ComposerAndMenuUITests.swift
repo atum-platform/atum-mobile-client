@@ -4,12 +4,12 @@ import XCTest
 /// WS3's U proofs (revamp plan §5.2 S1 acceptance): U4 and U4b (instant send,
 /// the clock, unread then Seen), U5 (a failed send: "Thử lại", "Xóa"), the
 /// composer parts of U7 and U8, and `chat.actions` (the menu per room kind,
-/// reply and quote, reaction toggles), plus B11's people line and the B30
+/// reply and quote, reaction toggles), plus B11's typing footer and the B30
 /// glyph. Scripted scenarios only, synthetic data, Vietnamese.
 ///
 /// They run on the real `ChatScreen` (`-AtumScripted`, `ScriptedChatHost`).
 /// Queries use the frozen accessibility IDs, the composer's control IDs
-/// (`composer.pill`, `composer.reply`, `composer.edit`, `composer.typing`),
+/// (`composer.pill`, `composer.reply`, `composer.edit`), `row.typing`,
 /// `chat.connection`, `selectText.*`, the rows' `send.failed`, `quote`,
 /// and `reaction.<key>`, or exported words. A bubble is one
 /// element read as sender, time, content and delivery (B16), so a row's
@@ -517,25 +517,25 @@ final class ComposerUITests: WS3UITestCase {
         keepScreenshot("U8-3-eight-lines-capped", of: app)
     }
 
-    /// B11: in a people chat, "Minh Anh đang soạn tin…" shows above the pill
-    /// (3 s to 6 s), never as a row.
+    /// B11 (v1.0.1, desktop #227): in a people chat, Minh Anh's typing is
+    /// the transcript's last row, the incoming dots bubble, read as "Minh Anh
+    /// đang soạn tin…" (3 s to 6 s); nothing shows above the pill.
     @MainActor
-    func testB11PeopleTypingIsALineAboveTheComposer() {
+    func testB11PeopleTypingIsTheTranscriptFooter() {
         let app = launchChat(.chatPeople)
         let composer = field(app)
         composer.tap()
         composer.typeText("Bạn còn đó không?")
         element(app, AccessibilityID.composerSend).tap()
-        let line = element(app, "composer.typing")
-        XCTAssertTrue(line.waitForExistence(timeout: 6))
-        // Read the line while it lasts: on a hosted runner the scripted
-        // typing ended during the slower row query below, and reading the
-        // frame after it found no line (r19 shard 3).
-        XCTAssertEqual(line.label, "Minh Anh đang soạn tin…")
-        XCTAssertLessThan(line.frame.maxY, composerTop(app) + Self.framePoints)
-        keepScreenshot("B11-people-line", of: app)
-        XCTAssertFalse(element(app, AccessibilityID.rowTyping).exists, "no typing row in people chats")
-        waitForAbsence(line, timeout: 6)
+        let footer = element(app, AccessibilityID.rowTyping)
+        XCTAssertTrue(footer.waitForExistence(timeout: 6))
+        // Read the footer while it lasts: on a hosted runner the scripted
+        // typing ended during a slower query (r19 shard 3).
+        XCTAssertEqual(footer.label, "Minh Anh đang soạn tin…")
+        XCTAssertLessThan(footer.frame.maxY, composerTop(app) + Self.framePoints)
+        keepScreenshot("B11-people-typing-footer", of: app)
+        XCTAssertFalse(element(app, "composer.typing").exists, "no typing line above the composer")
+        waitForAbsence(footer, timeout: 6)
     }
 
     /// B30: the glyph shows only while sync is offline or in error.

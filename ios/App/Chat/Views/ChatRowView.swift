@@ -47,12 +47,8 @@ struct ChatRowView: View, Equatable {
             ReadMarkerRow()
         case .timelineStart:
             TimelineStartRow()
-        case let .typing(names):
-            if row.item.body.isEmpty && row.item.progress?.presentation == nil {
-                TypingRow(names: names)
-            } else {
-                WorkingLineRow(row: row)
-            }
+        case .typing:
+            TypingRow(row: row, kind: kind, roomTitle: roomTitle)
         case .loadingEarlier:
             LoadingEarlierRow()
         case .roomState:

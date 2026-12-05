@@ -27,8 +27,11 @@ final class TranscriptUITests: TranscriptUITestCase {
     func testU2DotsThenAnswerStayInView() {
         let (app, start) = launchTimedChat(ScriptedScenario.chatLongAnswer.rawValue)
         wait(until: start.addingTimeInterval(2.0))
-        if let footer = assertSingleWorkingRow(app) {
+        // v1.0.1: my assistant's typing is the same incoming dots bubble as
+        // every chat's, with no faces or names, read as "Atum đang soạn tin…".
+        if let footer = assertSingleWorkingRow(app, containing: ["đang soạn tin"]) {
             assertVisible(footer, in: app, "U2 typing-only footer")
+            XCTAssertEqual(footer.value as? String, "faces:0;names:")
         }
         keepScreenshot("u2-dots", of: app)
         XCTAssertEqual(followValue(app), "following")
@@ -379,6 +382,23 @@ final class TranscriptUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, AccessibilityID.rowWorking).exists, "no separate progress notice row")
         XCTAssertFalse(latest(app).label.contains("Đang chạy tác vụ"), "latest remains a transcript message")
         keepScreenshot("working-line-step-card", of: app)
+    }
+
+    /// v1.0.1 (desktop #227): a group's typing footer is the incoming dots
+    /// bubble with the first three typers' faces and their compact names
+    /// ("Quân, Huy +2"), read as the "many" sentence; no composer line.
+    @MainActor
+    func testGroupTypingFooterShowsFacesCompactNamesAndDots() {
+        // `ScriptedChats.groupTypingFlag`.
+        let app = launchChat(ScriptedScenario.chatBubblesGroup.rawValue, extra: ["-AtumUITestGroupTyping"])
+        XCTAssertTrue(waitFor(10) { self.workingRow(app).exists }, "no group typing footer")
+        if let footer = assertSingleWorkingRow(app, containing: ["Nhiều người đang soạn tin…"]) {
+            XCTAssertEqual(footer.value as? String, "faces:3;names:Quân, Huy +2")
+            XCTAssertFalse(footer.label.contains("@"), "a typer is never read as a Matrix ID")
+            assertVisible(footer, in: app, "group typing footer")
+        }
+        XCTAssertFalse(element(app, "composer.typing").exists, "no typing line above the composer")
+        keepScreenshot("group-typing-footer", of: app)
     }
 
     /// The pinned reading phrase on a descriptor-only line, below the

@@ -236,7 +236,6 @@ final class LiveConversationStore: ConversationStore {
     private(set) var follow = FollowPolicy()
     private(set) var scrollRequest = ScrollRequest.initial
     private(set) var typingNames = [String]()
-    let typingLine = TypingLine.nobody
     @ObservationIgnored private var typingParticipants = [TypingParticipant]()
     private(set) var pagination = PaginationState.idle(hitTimelineStart: false)
     private(set) var actions = ChatActions.none

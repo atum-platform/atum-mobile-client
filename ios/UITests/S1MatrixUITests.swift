@@ -133,7 +133,8 @@ final class S1MatrixUITests: TranscriptUITestCase {
         try check(app, "answers")
     }
 
-    /// A people chat: bubbles, and the people typing line above the composer.
+    /// A people chat: bubbles, and the typing footer (the incoming dots
+    /// bubble) as the transcript's last row; the composer has no typing line.
     @MainActor
     func testPeopleChat() throws {
         let locale = cell.english ? "en_US" : "vi_VN"
@@ -141,13 +142,14 @@ final class S1MatrixUITests: TranscriptUITestCase {
                                            extra: ["-AppleLanguages", "(\(cell.language))",
                                                    "-AppleLocale", locale])
         wait(until: start.addingTimeInterval(3.5))
-        let line = element(app, "composer.typing")
-        XCTAssertTrue(line.waitForExistence(timeout: 2), "no typing line")
-        XCTAssertTrue(line.label.contains(word("đang soạn tin", "is typing")), line.label)
+        let footer = workingRow(app)
+        XCTAssertTrue(footer.waitForExistence(timeout: 2), "no typing footer")
+        XCTAssertTrue(footer.label.contains(word("đang soạn tin", "is typing")), footer.label)
+        XCTAssertFalse(element(app, "composer.typing").exists, "the composer typing line is gone")
         try check(app, "people", audits: false)
-        // The line goes at 6 s; the audit runs on the settled screen.
+        // The dots go at 6 s; the audit runs on the settled screen.
         wait(until: start.addingTimeInterval(8))
-        XCTAssertFalse(line.exists, "the typing line stays")
+        XCTAssertFalse(footer.exists, "the typing footer stays")
         wait(2)
         try auditIgnoringScrollEdges(app)
     }
@@ -179,8 +181,8 @@ final class S1MatrixUITests: TranscriptUITestCase {
         XCTAssertTrue(latest(app).descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", "ngày tốt")).firstMatch.waitForExistence(timeout: 8),
                       "Moon's answer")
-        XCTAssertFalse(workingRow(app).exists, "app-bot rooms never render an assistant working footer")
-        XCTAssertTrue(waitFor(3) { !self.element(app, "composer.typing").exists }, "Moon's composer typing line stays")
+        XCTAssertTrue(waitFor(3) { !self.workingRow(app).exists }, "Moon's typing footer stays after its answer")
+        XCTAssertFalse(element(app, "composer.typing").exists, "the composer typing line is gone")
         wait(1)
         try check(app, "bot")
     }
