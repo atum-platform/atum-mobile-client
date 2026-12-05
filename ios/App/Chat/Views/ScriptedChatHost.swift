@@ -108,12 +108,7 @@ struct ScriptedChatHost: View {
             ? Self.modelDestinations() : Self.subscriptionDestinations())
         _scriptedPresentation = State(initialValue: Self.presentation())
         if Self.appStoreCapture {
-            let routine = Self.routine(
-                title: AssistantRoutinePolishCopy.text(.routineSuggestBrief, locale: design.locale),
-                instruction: AssistantRoutinePolishCopy.text(.routineSuggestBriefInstruction, locale: design.locale),
-                timezone: TimeZone.current.identifier
-            )
-            _scriptedRoutines = State(initialValue: Self.routines(rows: [routine]))
+            _scriptedRoutines = State(initialValue: Self.routines(rows: Self.appStoreRoutines(locale: design.locale)))
         } else {
             _scriptedRoutines = State(initialValue: Self.routines())
         }
@@ -686,7 +681,9 @@ struct ScriptedChatHost: View {
             members: scriptedMembers,
             isPrimaryAssistant: script.context.kind == .assistant && !Self.isOtherAssistant,
             botHandle: script.context.kind == .assistant && !Self.isOtherAssistant ? "atum" : nil,
-            topic: script.context.kind == .group ? "Lên kế hoạch cuối tuần" : nil,
+            topic: script.context.kind == .group
+                ? (Self.appStoreCapture ? Self.appStoreGroupTopic(locale: design.locale) : "Lên kế hoạch cuối tuần")
+                : nil,
             isLowPriority: infoLowPriority,
             offersLowPriority: !infoPinned
                 && (script.context.kind == .person || script.context.kind == .group)
@@ -1197,18 +1194,120 @@ struct ScriptedChatHost: View {
         timezone: String = "Asia/Ho_Chi_Minh",
         enabled: Bool = true,
         notifications: Bool = true,
-        revision: Int64 = 1
+        revision: Int64 = 1,
+        nextRunAt: Date? = nil
     ) -> AgentRoutine {
         let scheduleObject = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(schedule))
         let value: [String: Any] = [
             "id": id, "title": title, "instruction": instruction,
             "schedule": scheduleObject, "timezone": timezone, "enabled": enabled,
             "notifications": notifications, "revision": revision,
-            "nextRunAt": enabled ? Int64(Date().addingTimeInterval(3_600).timeIntervalSince1970 * 1_000) : NSNull(),
+            "nextRunAt": enabled ? Int64((nextRunAt ?? Date().addingTimeInterval(3_600)).timeIntervalSince1970 * 1_000) : NSNull(),
             "lastRun": NSNull(),
         ]
         let data = try! JSONSerialization.data(withJSONObject: value)
         return try! NativeAPI.decode(AgentRoutine.self, from: data)
+    }
+
+    private static func nextScheduledRun(
+        for schedule: AgentRoutineSchedule,
+        timezone: String,
+        now: Date = Date()
+    ) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: timezone) ?? .current
+        switch schedule {
+        case let .daily(hour, minute):
+            let matching = DateComponents(hour: hour, minute: minute, second: 0)
+            return calendar.nextDate(after: now, matching: matching, matchingPolicy: .nextTime)
+                ?? now.addingTimeInterval(3_600)
+        case let .weekly(hour, minute, weekdays):
+            // AgentRoutineSchedule weekdays run 1 (Monday) ... 7 (Sunday);
+            // Gregorian Calendar.weekday runs 1 (Sunday), 2 (Monday) ... 7 (Saturday).
+            let candidates = weekdays.compactMap { day -> Date? in
+                let gregorianWeekday = (day % 7) + 1
+                let matching = DateComponents(hour: hour, minute: minute, second: 0, weekday: gregorianWeekday)
+                return calendar.nextDate(after: now, matching: matching, matchingPolicy: .nextTime)
+            }
+            return candidates.min() ?? now.addingTimeInterval(86_400)
+        default:
+            return now.addingTimeInterval(3_600)
+        }
+    }
+
+    private static func appStoreGroupTopic(locale: String) -> String {
+        switch locale {
+        case "vi": "Lên kế hoạch cuối tuần"
+        case "ja": "週末の予定づくり"
+        case "zh", "zh-Hans": "周末计划"
+        case "zh-Hant": "週末計畫"
+        default: "Weekend planning"
+        }
+    }
+
+    private static func appStoreRoutines(locale: String) -> [AgentRoutine] {
+        let zone = TimeZone.current.identifier
+        let weeklyTitle: String
+        let weeklyInstruction: String
+        let eveningTitle: String
+        let eveningInstruction: String
+        switch locale {
+        case "vi":
+            weeklyTitle = "Tổng kết tuần"
+            weeklyInstruction = "Tổng hợp những việc đã xong và ưu tiên cho tuần mới."
+            eveningTitle = "Tổng kết cuối ngày"
+            eveningInstruction = "Ghi lại các việc còn dang dở trước khi nghỉ."
+        case "ja":
+            weeklyTitle = "週次の振り返り"
+            weeklyInstruction = "先週の成果と今週の優先事項をまとめてください。"
+            eveningTitle = "夕方のふり返り"
+            eveningInstruction = "今日の残りのタスクを整理してください。"
+        case "zh", "zh-Hans":
+            weeklyTitle = "每周复盘"
+            weeklyInstruction = "总结上周进展并列出本周重点。"
+            eveningTitle = "晚间小结"
+            eveningInstruction = "整理今天未完成的事项。"
+        case "zh-Hant":
+            weeklyTitle = "每週回顧"
+            weeklyInstruction = "總結上週進度並整理本週重點。"
+            eveningTitle = "晚間小結"
+            eveningInstruction = "整理今天尚未完成的事項。"
+        default:
+            weeklyTitle = "Weekly review"
+            weeklyInstruction = "Review last week's progress and top priorities."
+            eveningTitle = "Evening wrap-up"
+            eveningInstruction = "List open follow-ups before wrapping up the day."
+        }
+        let morningSchedule: AgentRoutineSchedule = .daily(hour: 8, minute: 30)
+        let weeklySchedule: AgentRoutineSchedule = .weekly(hour: 9, minute: 0, weekdays: [1])
+        return [
+            routine(
+                id: "22800000-0000-4000-8000-000000000003",
+                title: AssistantRoutinePolishCopy.text(.routineSuggestBrief, locale: locale),
+                instruction: AssistantRoutinePolishCopy.text(.routineSuggestBriefInstruction, locale: locale),
+                schedule: morningSchedule,
+                timezone: zone,
+                enabled: true,
+                nextRunAt: nextScheduledRun(for: morningSchedule, timezone: zone)
+            ),
+            routine(
+                id: "22800000-0000-4000-8000-000000000005",
+                title: weeklyTitle,
+                instruction: weeklyInstruction,
+                schedule: weeklySchedule,
+                timezone: zone,
+                enabled: true,
+                nextRunAt: nextScheduledRun(for: weeklySchedule, timezone: zone)
+            ),
+            routine(
+                id: "22800000-0000-4000-8000-000000000006",
+                title: eveningTitle,
+                instruction: eveningInstruction,
+                schedule: .daily(hour: 18, minute: 30),
+                timezone: zone,
+                enabled: false
+            ),
+        ]
     }
 
     private static func routines(rows: [AgentRoutine] = [routine()]) -> AgentRoutinesSnapshot {
