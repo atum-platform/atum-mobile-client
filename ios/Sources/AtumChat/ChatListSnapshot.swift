@@ -135,6 +135,11 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
                 || !avatarCandidates.isEmpty
         }
 
+        public mutating func discardPreview() {
+            preview = .init(prefix: .none, value: .empty, sendState: .sent)
+            latestEventAt = nil
+        }
+
         public var hasSemanticPreview: Bool {
             if case .empty = preview.value { return false }
             return true
@@ -163,7 +168,7 @@ public extension ChatListSnapshot {
     /// Once the live list is authoritative its order and rows win outright;
     /// that is the one moment the cached projection is dropped.
     static func merged(cached: [Room], live: [Room],
-                       liveIsAuthoritative: Bool) -> [Room] {
+                       liveIsAuthoritative: Bool, livePreviewRowIDs: Set<String> = []) -> [Room] {
         guard !liveIsAuthoritative else { return authoritative(cached: cached, live: live) }
         guard !cached.isEmpty else { return live }
 
@@ -182,7 +187,7 @@ public extension ChatListSnapshot {
             if let value = liveRow.mark { row.mark = value }
             if let value = liveRow.verification { row.verification = value }
             row.latestWasDeliveryNotice = liveRow.latestWasDeliveryNotice
-            if liveRow.hasSemanticPreview {
+            if liveRow.hasSemanticPreview || livePreviewRowIDs.contains(liveRow.id) {
                 row.preview = liveRow.preview
                 row.latestEventAt = liveRow.latestEventAt
             }

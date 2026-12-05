@@ -141,6 +141,8 @@ struct LiveProductRoom: Identifiable, Equatable {
     /// The room's own `m.room.avatar`, never a member's (hero) photo: a
     /// company channel's is the company's logo.
     let roomAvatarURL: String?
+    let usesLiveRosterPreview: Bool
+    let isRetainedRosterPreview: Bool
 
     init(id: String, kind: LiveProductRoomKind, title: String,
          detail: String? = nil, previewContent: RowPreview.Content = .none,
@@ -159,8 +161,11 @@ struct LiveProductRoom: Identifiable, Equatable {
          isAwaitingRoom: Bool = false, isAppBotRoom: Bool = false,
          awaitsStart: Bool = false,
          isFounder: Bool = false, claimsConversationType: Bool = false,
-         roomAvatarURL: String? = nil) {
+         roomAvatarURL: String? = nil,
+         usesLiveRosterPreview: Bool = false, isRetainedRosterPreview: Bool = false) {
         self.roomAvatarURL = roomAvatarURL
+        self.usesLiveRosterPreview = usesLiveRosterPreview
+        self.isRetainedRosterPreview = isRetainedRosterPreview
         self.id = id
         self.kind = kind
         self.title = title
@@ -225,7 +230,8 @@ struct LiveProductRoom: Identifiable, Equatable {
             isAwaitingRoom: isAwaitingRoom, isAppBotRoom: isAppBotRoom,
             awaitsStart: awaitsStart, isFounder: isFounder,
             claimsConversationType: claimsConversationType,
-            roomAvatarURL: roomAvatarURL
+            roomAvatarURL: roomAvatarURL,
+            usesLiveRosterPreview: usesLiveRosterPreview, isRetainedRosterPreview: isRetainedRosterPreview
         )
     }
 }

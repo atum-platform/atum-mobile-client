@@ -169,6 +169,27 @@ final class ChatListSnapshotTests: XCTestCase {
         XCTAssertEqual(noBorrow[0].preview.value, .empty)
     }
 
+    func testPartialLiveRosterClearsAnEvictedCachedPreview() {
+        let cached = row("founder", preview: "Last real answer", founder: true)
+        var live = row("founder", founder: true)
+        live.discardPreview()
+        let merged = ChatListSnapshot.merged(cached: [cached], live: [live],
+                                             liveIsAuthoritative: false, livePreviewRowIDs: [live.id])
+        XCTAssertEqual(merged.first?.preview.value, .empty)
+        XCTAssertNil(merged.first?.latestEventAt)
+    }
+
+    func testRetentionOnlyPlaintextIsOmittedFromTheDisplaySnapshot() throws {
+        let plaintext = "Retention-only decrypted preview"
+        var retained = row("retained", preview: plaintext)
+        retained.discardPreview()
+        let live = row("live", preview: "Current display preview")
+        try store.save(accountID: "@owner:atum.test", rooms: [retained, live])
+        let json = try String(contentsOf: store.fileURL, encoding: .utf8)
+        XCTAssertFalse(json.contains(plaintext))
+        XCTAssertEqual(store.load(accountID: "@owner:atum.test")?.rooms, [retained, live])
+    }
+
     func testFounderIdentitySurvivesAPartialLiveRow() {
         let cached = row("founder", founder: true)
         var live = cached

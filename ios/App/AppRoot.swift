@@ -956,7 +956,13 @@ struct AppRoot: View {
         let liveRows = ordered.map { HomeRow(product: $0, locale: locale) }
         func eligibleCachedRows() -> [ChatListSnapshot.Room] {
             let exits = model.exitedPersonalChatRoomIDs
-            return model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
+            let matrix = model.liveMatrix
+            let joined = Set((matrix?.rooms ?? []).map(\.roomID))
+            return model.cachedChatList.filter { row in
+                guard !model.isPrivateCosHomeRow(row), !exits.contains(row.roomID) else { return false }
+                if joined.contains(row.roomID) || !row.roomID.hasPrefix("!") { return true }
+                return matrix?.isRoomAuthoritativelyUnavailable(row.roomID) != true
+            }
         }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
@@ -971,7 +977,8 @@ struct AppRoot: View {
             // newer messages move in place.
             rows = ChatListSnapshot.merged(cached: eligibleCachedRows(),
                                            live: liveRows.map(\.snapshotRow),
-                                           liveIsAuthoritative: false)
+                                           liveIsAuthoritative: false,
+                                           livePreviewRowIDs: Set(liveRows.filter(\.usesLiveRosterPreview).map(\.id)))
                 .map { HomeRow(snapshot: $0) }
             if rows.isEmpty, state == .loading { state = .empty }
         } else if !liveRows.isEmpty, !model.chatListHoldExpired,

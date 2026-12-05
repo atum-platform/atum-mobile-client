@@ -1,0 +1,302 @@
+import XCTest
+@testable import AtumChat
+
+final class RosterPreviewTests: XCTestCase {
+    private typealias Candidate = RowPreview.LatestEvent.Candidate
+    private let room = "!room:example.test"
+    private let assistant = "@assistant:example.test"
+
+    private func message(_ id: String, _ body: String = "The answer", time: UInt64 = 10,
+                         sender: String = "@assistant:example.test", notice: Bool = false,
+                         originalJSON: String? = nil, editJSON: String? = nil) -> Candidate {
+        Candidate(preview: .init(text: body, content: .text(body), senderID: sender,
+                                 senderName: "Atum", isNotice: notice, timestamp: time),
+                  originalJSON: originalJSON,
+                  backingEventIDs: RosterPreview.backingEventIDs(originalID: id, latestEditJSON: editJSON))
+    }
+
+    func testFullTimelineScanSkipsLongTailOfNonPreviewEventsAndProtocolNotices() {
+        XCTAssertEqual(RosterPreview.timelineLimit, 20)
+        let ended = #"{"unsigned":{"redacted_because":{"sender":"@assistant:example.test","content":{"reason":"Turn ended"}}}}"#
+        let fallback = #"{"type":"m.room.message","content":{"msgtype":"m.notice","body":"","m.relates_to":{"m.in_reply_to":{"event_id":"$answer"}},"io.atum.presentation":{"version":1,"code":"subscription_fallback","args":{"plan":"chatgpt","reason":"offline","servedBy":"atum-everyday"}}}}"#
+        let learning = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Learned it","io.atum.work_answer":{"learning":{"saved":true}}}}"#
+        XCTAssertTrue(ClearedWorkingLine.matches(json: ended, originalSender: assistant))
+        XCTAssertNotNil(ChatSubscriptionFallback.parse(json: fallback))
+        XCTAssertTrue(WorkProtocolFilter.isHiddenLearningEvent(json: learning))
+        let clear = Candidate(preview: .init(content: .redacted, senderID: assistant),
+                              originalJSON: ended, backingEventIDs: ["$working"])
+        let deletion = Candidate(preview: .init(content: .redacted), originalJSON: nil,
+                                 backingEventIDs: ["$deletion"])
+        let nondisplayable = Candidate(preview: .init(), originalJSON: nil, backingEventIDs: [])
+        let suppressed = message("$warning", "Please contact support@atumplatform.com", notice: true)
+        XCTAssertTrue(RowPreview.suppressesPreview(body: suppressed.preview.text ?? "", isOwn: false, isNotice: true))
+        let tail = [clear, deletion, nondisplayable, message("$fallback", "", notice: true, originalJSON: fallback),
+                    message("$learning", "Learned it", originalJSON: learning),
+                    message("$empty", " \n "), suppressed]
+        let answer = message("$answer", time: 1)
+        let events = [answer] + Array(repeating: tail, count: 20).flatMap { $0 }
+        var policy = RosterPreview()
+        let result = policy.resolve(roomID: room, joined: true, window: .init(candidates: events))
+        XCTAssertEqual(result.entry, answer.entry)
+        XCTAssertEqual(result.preview.timestamp, 1)
+        XCTAssertFalse(result.isRetained)
+        XCTAssertFalse(result.needsBackfill)
+    }
+
+    func testNewestDisplayableNonTextContentAndNoticeRemainEligible() {
+        let oneLineNotice = message("$notice", "That is complete", notice: true)
+        for content: RowPreview.Content in [.image, .file(name: "invoice.pdf"), .video, .audio,
+                                            .sticker, .undecryptable, .text("Poll title")] {
+            let media = Candidate(preview: .init(content: content, timestamp: 11), originalJSON: nil,
+                                  backingEventIDs: ["$item"])
+            var policy = RosterPreview()
+            XCTAssertEqual(policy.resolve(roomID: room, joined: true,
+                                          window: .init(candidates: [oneLineNotice, media])).preview.content, content)
+            XCTAssertEqual(policy.resolve(roomID: room, joined: true,
+                                          window: .init(candidates: [oneLineNotice])).entry, oneLineNotice.entry)
+        }
+    }
+
+    func testTruncatedWindowRetainsPreviewSenderEditIDsAndOriginalTime() {
+        var policy = RosterPreview()
+        let answer = message("$original", editJSON: #"{"event_id":"$edit","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}"#)
+        let live = policy.resolve(roomID: room, joined: true, window: .init(candidates: [answer]))
+        XCTAssertEqual(live.entry?.backingEventIDs, ["$original", "$edit"])
+        let warning = message("$warning", "Uncertain\nContact support@atumplatform.com", time: 999)
+        let truncated = policy.resolve(roomID: room, joined: true, window: .init(candidates: [warning]))
+        XCTAssertTrue(truncated.isRetained)
+        XCTAssertEqual(truncated.entry, live.entry)
+        XCTAssertEqual(truncated.entry?.timestamp, 10)
+        XCTAssertFalse(truncated.needsBackfill)
+    }
+
+    func testStartupPreviewSurvivesTheFirstLimitedSyncWithoutOverridingLiveState() {
+        let cached = message("$cached")
+        let live = message("$live", time: 20)
+        var policy = RosterPreview()
+        policy.restoreStartupEntry(cached.entry, for: room)
+        XCTAssertTrue(policy.resolve(roomID: room, joined: true, window: .init()).isRetained)
+        _ = policy.resolve(roomID: room, joined: true, window: .init(candidates: [live]))
+        policy.restoreStartupEntry(cached.entry, for: room)
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init()).entry, live.entry)
+        policy.recordRedactions(["$cached", "$live"], in: room)
+        policy.restoreStartupEntry(cached.entry, for: room)
+        XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init()).entry)
+    }
+
+    func testReachingRoomCreateEvictsPreviewAndKeepsTheFounderRoomEmpty() {
+        var policy = RosterPreview()
+        _ = policy.resolve(roomID: room, joined: true, window: .init(candidates: [message("$prev")]))
+        let createAtStart = RosterPreview.Window(reachesStart: true)
+        let founder = policy.resolve(roomID: room, joined: true, window: createAtStart)
+        XCTAssertNil(founder.preview.text)
+        XCTAssertEqual(founder.preview.content, .none) // FounderRoomRuntimePort's .absent predicate
+        XCTAssertNil(founder.preview.timestamp)
+        XCTAssertNil(founder.entry)
+        XCTAssertFalse(founder.needsBackfill)
+        XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init()).entry)
+    }
+
+    func testMembershipDepartureAndRemovalForgetThePreview() {
+        var policy = RosterPreview()
+        let window = RosterPreview.Window(candidates: [message("$message")])
+        _ = policy.resolve(roomID: room, joined: true, window: window)
+        let left = policy.resolve(roomID: room, joined: false, window: window)
+        XCTAssertNil(left.entry)
+        XCTAssertFalse(left.needsBackfill)
+        XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init()).entry)
+        _ = policy.resolve(roomID: room, joined: true, window: window)
+        policy.removeRoom(room)
+        XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init()).entry)
+    }
+
+    func testIgnoredUsersEvictRetainedAndSkipTheSameSenderInLiveHistory() {
+        var policy = RosterPreview()
+        let answer = message("$answer")
+        _ = policy.resolve(roomID: room, joined: true, window: .init(candidates: [answer]))
+        policy.updateIgnored([assistant])
+        XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init()).entry)
+        let other = message("$other", sender: "@other:example.test")
+        let window = RosterPreview.Window(candidates: [other, answer])
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: window).entry, other.entry)
+        policy.updateIgnored([])
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: window).entry, answer.entry)
+    }
+
+    func testRawRedactionsAfterLimitedSyncEvictEitherBackingID() {
+        let rawEvents = [
+            #"{"type":"m.room.redaction","redacts":"$original","content":{}}"#,
+            #"{"type":"m.room.redaction","content":{"redacts":"$edit"}}"#
+        ]
+        for (raw, id) in zip(rawEvents, ["$original", "$edit"]) {
+            var policy = RosterPreview()
+            let answer = message("$original", editJSON: #"{"event_id":"$edit"}"#)
+            let old = RosterPreview.Window(candidates: [answer])
+            _ = policy.resolve(roomID: room, joined: true, window: old)
+            XCTAssertTrue(policy.resolve(roomID: room, joined: true, window: .init()).isRetained)
+            guard let target = RosterPreview.redactionTarget(json: raw) else {
+                XCTFail("Expected a redaction target")
+                continue
+            }
+            XCTAssertEqual(target, id)
+            policy.recordRedactions([target], in: room)
+            let evicted = policy.resolve(roomID: room, joined: true, window: .init())
+            XCTAssertNil(evicted.entry)
+            XCTAssertTrue(evicted.needsBackfill)
+            XCTAssertNil(policy.resolve(roomID: room, joined: true, window: old).entry,
+                         "A stale SDK snapshot must not resurrect the backing event")
+        }
+        XCTAssertEqual(RosterPreview.redactionTarget(json: #"{"redacts":"$edit"}"#, contentOnly: true), "$edit")
+        XCTAssertNil(RosterPreview.redactionTarget(json: #"{"type":"m.room.message","content":{"redacts":"$a"}}"#))
+        XCTAssertNil(RosterPreview.redactionTarget(json: #"{"redacts":42}"#, contentOnly: true))
+        XCTAssertEqual(RosterPreview.backingEventIDs(originalID: "$original", latestEditJSON: "invalid"), ["$original"])
+    }
+
+    func testRedactedTimelineItemMatchesBackingEditAndPreservesUnrelatedRooms() {
+        var policy = RosterPreview()
+        let answer = message("$original", editJSON: #"{"event_id":"$edit"}"#)
+        let window = RosterPreview.Window(candidates: [answer])
+        _ = policy.resolve(roomID: room, joined: true, window: window)
+        _ = policy.resolve(roomID: "!other:example.test", joined: true, window: window)
+        let redacted = Candidate(preview: .init(content: .redacted), originalJSON: nil, backingEventIDs: ["$edit"])
+        XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(candidates: [redacted])).entry)
+        XCTAssertEqual(policy.resolve(roomID: "!other:example.test", joined: true, window: .init()).entry, answer.entry)
+    }
+
+    func testAnOlderUnredactedMessageCanReturnAfterItsLatestEditIsRemoved() {
+        var policy = RosterPreview()
+        let edited = message("$original", "A new version", editJSON: #"{"event_id":"$edit"}"#)
+        _ = policy.resolve(roomID: room, joined: true, window: .init(candidates: [edited]))
+        policy.recordRedactions(["$edit"], in: room)
+        let original = message("$original", "The original version")
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init(candidates: [original])).entry,
+                       original.entry)
+    }
+
+    func testOpeningARoomCanRecoverPreviewOrConfirmEmptyHistory() {
+        var policy = RosterPreview()
+        XCTAssertTrue(policy.resolve(roomID: room, joined: true, window: .init()).needsBackfill)
+        let recovered = message("$recovered")
+        let openWindow = RosterPreview.Window(candidates: [recovered])
+        let result = policy.resolve(roomID: room, joined: true, window: .init(), openWindow: openWindow)
+        XCTAssertEqual(result.entry, recovered.entry)
+        XCTAssertFalse(result.needsBackfill)
+        XCTAssertTrue(policy.resolve(roomID: room, joined: true, window: .init()).isRetained)
+        let emptyOpenWindow = RosterPreview.Window(reachesStart: true)
+        let empty = policy.resolve(roomID: room, joined: true, window: .init(), openWindow: emptyOpenWindow)
+        XCTAssertNil(empty.entry)
+        XCTAssertFalse(empty.needsBackfill)
+    }
+
+    func testPendingLocalEchoDoesNotOverwriteRetainedRemoteEntry() {
+        var policy = RosterPreview()
+        let answer = message("$remote")
+        let echo = Candidate(preview: .init(content: .text("Sending"), isOwn: true, sendState: .sending, timestamp: 11),
+                             originalJSON: nil, backingEventIDs: [], isLocalEcho: true)
+        let live = policy.resolve(roomID: room, joined: true, window: .init(candidates: [answer, echo]))
+        XCTAssertEqual(live.preview.sendState, .sending)
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init()).entry, answer.entry)
+    }
+
+    func testDeactivateClearsRetainedDecryptedTextAndRedactionHistory() {
+        var policy = RosterPreview()
+        let decrypted = message("$decrypted", "Decrypted in this native session")
+        let window = RosterPreview.Window(candidates: [decrypted])
+        _ = policy.resolve(roomID: room, joined: true, window: window)
+        policy.recordRedactions(["$old"], in: room)
+        XCTAssertTrue(policy.resolve(roomID: room, joined: true, window: .init()).isRetained)
+        policy.deactivate()
+        let nextSession = policy.resolve(roomID: room, joined: true, window: .init())
+        XCTAssertNil(nextSession.entry)
+        XCTAssertNil(nextSession.preview.text)
+        XCTAssertNil(nextSession.preview.timestamp)
+        XCTAssertTrue(nextSession.needsBackfill)
+        XCTAssertNotNil(policy.resolve(roomID: room, joined: true, window: .init(candidates: [message("$old")])).entry)
+    }
+}
+
+final class RosterPreviewBackfillTests: XCTestCase {
+    func testDebounceIs150MillisecondsAndAtMostTwoRoomsRun() throws {
+        var backfill = RosterPreviewBackfill()
+        for room in ["a", "b", "c"] { backfill.update(roomID: room, needsBackfill: true, now: 100) }
+        backfill.update(roomID: "a", needsBackfill: true, now: 200)
+        XCTAssertEqual(backfill.nextDeadline, 250)
+        XCTAssertNil(backfill.start(now: 249))
+        let first = try XCTUnwrap(backfill.start(now: 250))
+        let second = try XCTUnwrap(backfill.start(now: 250))
+        XCTAssertEqual(Set([first.roomID, second.roomID]), ["a", "b"])
+        XCTAssertNil(backfill.start(now: 1000))
+        backfill.finish(first)
+        XCTAssertEqual(backfill.start(now: 1000)?.roomID, "c")
+    }
+
+    func testThreePagesPerTimelineAndNoRetryUntilReset() throws {
+        var backfill = RosterPreviewBackfill()
+        backfill.update(roomID: "a", needsBackfill: true, now: 0)
+        let attempt = try XCTUnwrap(backfill.start(now: 150))
+        for _ in 0..<3 { XCTAssertTrue(backfill.beginPage(attempt)) }
+        XCTAssertFalse(backfill.beginPage(attempt))
+        backfill.finish(attempt)
+        backfill.update(roomID: "a", needsBackfill: true, now: 160)
+        XCTAssertNil(backfill.start(now: 1000))
+        backfill.reset(roomID: "a")
+        backfill.update(roomID: "a", needsBackfill: true, now: 1000)
+        let next = try XCTUnwrap(backfill.start(now: 1150))
+        XCTAssertNotEqual(next, attempt)
+        XCTAssertTrue(backfill.beginPage(next))
+    }
+
+    func testTimelineResetFencesResultsAndHoldsTheRoomSlotUntilCancellationFinishes() throws {
+        var backfill = RosterPreviewBackfill()
+        backfill.update(roomID: "a", needsBackfill: true, now: 0)
+        let old = try XCTUnwrap(backfill.start(now: 150))
+        XCTAssertTrue(backfill.beginPage(old))
+        backfill.reset(roomID: "a")
+        backfill.update(roomID: "a", needsBackfill: true, now: 151)
+        XCTAssertFalse(backfill.isCurrent(old))
+        XCTAssertFalse(backfill.beginPage(old))
+        XCTAssertNil(backfill.start(now: 301))
+        backfill.finish(old)
+        XCTAssertNotNil(backfill.start(now: 301))
+    }
+
+    func testEmptyAtCreateSkipsAndStartOrFirstPreviewStopsAnInFlightAttempt() throws {
+        let item = RowPreview.LatestEvent.Candidate(preview: .init(content: .text("Found it")),
+                                                    originalJSON: nil, backingEventIDs: ["$found"])
+        for finishedWindow in [RosterPreview.Window(reachesStart: true), .init(candidates: [item])] {
+            var policy = RosterPreview()
+            var backfill = RosterPreviewBackfill()
+            let resolved = policy.resolve(roomID: "create", joined: true, window: .init(reachesStart: true))
+            backfill.update(roomID: "create", needsBackfill: resolved.needsBackfill, now: 0)
+            XCTAssertNil(backfill.start(now: 150))
+            let truncated = policy.resolve(roomID: "a", joined: true, window: .init())
+            backfill.update(roomID: "a", needsBackfill: truncated.needsBackfill, now: 0)
+            let attempt = try XCTUnwrap(backfill.start(now: 150))
+            XCTAssertTrue(backfill.beginPage(attempt))
+            let page = policy.resolve(roomID: "a", joined: true, window: finishedWindow)
+            backfill.update(roomID: "a", needsBackfill: page.needsBackfill, now: 160)
+            XCTAssertFalse(backfill.beginPage(attempt))
+            backfill.finish(attempt)
+            XCTAssertNil(backfill.start(now: 1000))
+        }
+    }
+
+    func testMembershipLossAndSessionEndCancelQueuedAndInFlightWork() throws {
+        var backfill = RosterPreviewBackfill()
+        backfill.update(roomID: "left", needsBackfill: true, now: 0)
+        backfill.reset(roomID: "left")
+        XCTAssertNil(backfill.start(now: 150))
+        backfill.update(roomID: "running", needsBackfill: true, now: 150)
+        let old = try XCTUnwrap(backfill.start(now: 300))
+        backfill.update(roomID: "queued", needsBackfill: true, now: 300)
+        backfill.deactivate()
+        XCTAssertFalse(backfill.isCurrent(old))
+        XCTAssertFalse(backfill.beginPage(old))
+        XCTAssertNil(backfill.start(now: 1000))
+        backfill.finish(old)
+        backfill.update(roomID: "running", needsBackfill: true, now: 1000)
+        let current = try XCTUnwrap(backfill.start(now: 1150))
+        XCTAssertNotEqual(current, old)
+        XCTAssertTrue(backfill.beginPage(current))
+    }
+}

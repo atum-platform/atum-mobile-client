@@ -936,7 +936,8 @@ enum LiveRosterRows {
                     isLowPriority: room.isLowPriority,
                     isFounder: isFounder,
                     claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType),
-                    roomAvatarURL: room.avatarURL
+                    roomAvatarURL: room.avatarURL,
+                    usesLiveRosterPreview: true, isRetainedRosterPreview: room.isRetainedPreview
                 ))
                 continue
             }
@@ -1066,7 +1067,8 @@ enum LiveRosterRows {
                     isPinned: backingRoom?.isFavourite ?? false,
                     isMuted: backingRoom?.isMuted ?? false,
                     canOpen: true,
-                    awaitsStart: awaitsStart
+                    awaitsStart: awaitsStart,
+                    usesLiveRosterPreview: true, isRetainedRosterPreview: backingRoom?.isRetainedPreview == true
                 ))
             }
         }
@@ -1196,7 +1198,8 @@ enum LiveRosterRows {
             isPinned: room.isFavourite,
             isMuted: room.isMuted,
             isAppBotRoom: isBotRoom,
-            claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType)
+            claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType),
+            usesLiveRosterPreview: true, isRetainedRosterPreview: room.isRetainedPreview
         )
     }
 
