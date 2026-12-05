@@ -4707,6 +4707,52 @@ final class LiveAppModel {
 
     private enum AppOnboardingFlowFailure: Error { case stale, failed }
 
+    /// A synced room that can never be an app bot's chat: encrypted, a
+    /// conversation-type room, retired for this bot (and app, when known),
+    /// more than two members, or members other than the bot. A room whose
+    /// encryption state or direct flag has not arrived yet is not disqualified,
+    /// so a freshly created plain room is not rejected while sync catches up.
+    static func isSyncedAppBotRoomDisqualified(
+        _ room: LiveMatrixRoomRow,
+        appID: String?,
+        botUserID: String
+    ) -> Bool {
+        if room.isEncrypted == true { return true }
+        if TeamSpaceRoomType.isClaimed(room.roomType) { return true }
+        if let move = room.legacyAppBotMove,
+           move.botUserID == botUserID,
+           appID == nil || move.appID == appID {
+            return true
+        }
+        if room.memberCount > 2 { return true }
+        if !room.memberUserIDs.isEmpty && room.memberUserIDs != [botUserID] { return true }
+        return false
+    }
+
+    /// `AppStartChatPort.createChat`'s cached-room branch: the bot room this
+    /// session already made, unless sync shows it can never be the bot's chat.
+    /// Its missing records are written before it is returned.
+    static func repairCachedAppBotChat(
+        made: String,
+        appID: String,
+        botUserID: String,
+        roomCreation: RoomCreationSessionState,
+        generation: UInt64,
+        isCurrent: @MainActor () -> Bool,
+        syncedRoom: @MainActor (String) -> LiveMatrixRoomRow?,
+        writeRecords: @MainActor (String) async -> Bool
+    ) async -> String? {
+        guard isCurrent() else { return nil }
+        if let synced = syncedRoom(made),
+           isSyncedAppBotRoomDisqualified(synced, appID: appID, botUserID: botUserID) {
+            return nil
+        }
+        if !roomCreation.recordedAppBotChatRecords.contains(made), await writeRecords(made) {
+            roomCreation.noteAppBotRecordsWritten(made, generation: generation)
+        }
+        return isCurrent() ? made : nil
+    }
+
     /// The existing-chat decision of a bot start (`AppStartChatPort.existingChat`),
     /// with every effect passed in so tests drive the real code path.
     ///
@@ -4819,9 +4865,13 @@ final class LiveAppModel {
 
         func verifiedChat(appID: String, botUserID: String) async -> String? {
             guard isCurrent else { return nil }
-            // A room this session made counts once it shows in the room list.
+            // A room this session made counts once it shows in the room list,
+            // unless sync shows it can never be the bot's chat.
             if let made = model.roomCreation.createdAppBotChats[botUserID],
-               session.rooms.contains(where: { $0.roomID == made }) { return made }
+               let synced = session.rooms.first(where: { $0.roomID == made }),
+               !LiveAppModel.isSyncedAppBotRoomDisqualified(synced, appID: appID, botUserID: botUserID) {
+                return made
+            }
             // Only an open, joined, plain one-to-one chat is offered: the
             // candidate choice already refuses encrypted, group and invited rooms.
             guard let choice = model.botChatChoice(forBot: botUserID, appID: appID),
@@ -4838,8 +4888,15 @@ final class LiveAppModel {
         /// and arbitration settles the extra one.
         func createPlainChat(botUserID: String) async -> String? {
             guard isCurrent else { return nil }
-            // A retry of this attempt names the room already made, not a second one.
-            if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
+            // A retry of this attempt names the room already made, not a second
+            // one, unless sync shows it can never be the bot's chat.
+            if let made = model.roomCreation.createdAppBotChats[botUserID] {
+                if let synced = session.rooms.first(where: { $0.roomID == made }),
+                   LiveAppModel.isSyncedAppBotRoomDisqualified(synced, appID: nil, botUserID: botUserID) {
+                    return nil
+                }
+                return made
+            }
             guard let bot = try? NativeMatrixUser(botUserID) else { return nil }
             let port = self
             guard let roomID = await model.roomCreation.appBot.run(
@@ -4899,13 +4956,18 @@ final class LiveAppModel {
             let creationGeneration = generation
             if let made = roomCreation.createdAppBotChats[botUserID] {
                 // A retry while (or after) the first call wrote the records:
-                // the room exists, so finish its records instead of creating.
-                if !roomCreation.recordedAppBotChatRecords.contains(made),
-                   await session.writeAppBotChatRecords(roomID: made, appID: appID, bot: bot,
-                                                        isCurrent: { port.isCurrent }) {
-                    roomCreation.noteAppBotRecordsWritten(made, generation: creationGeneration)
-                }
-                return isCurrent ? made : nil
+                // the room exists, so finish its records instead of creating,
+                // unless sync shows it can never be the bot's chat.
+                return await LiveAppModel.repairCachedAppBotChat(
+                    made: made, appID: appID, botUserID: botUserID,
+                    roomCreation: roomCreation, generation: creationGeneration,
+                    isCurrent: { port.isCurrent },
+                    syncedRoom: { roomID in session.rooms.first { $0.roomID == roomID } },
+                    writeRecords: { roomID in
+                        await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot,
+                                                             isCurrent: { port.isCurrent })
+                    }
+                )
             }
             // A room an ambiguous create may have made: once an eligible one
             // (joined, plain, not retired) shows in sync, write both records

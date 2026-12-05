@@ -24,7 +24,8 @@ final class RoomCreationRetryTests: XCTestCase {
         sampled: [String] = [],
         isEncrypted: Bool? = false,
         membersConfirmed: Bool? = nil,
-        membersCurrent: Bool? = nil
+        membersCurrent: Bool? = nil,
+        roomType: String? = nil
     ) -> LiveMatrixRoomRow {
         // In production `memberUserIDs` is filled only from a confirmed
         // member list, so a row that names members is confirmed by default.
@@ -50,7 +51,7 @@ final class RoomCreationRetryTests: XCTestCase {
             memberUserIDs: memberUserIDs,
             sampledMemberUserIDs: sampled,
             memberCount: memberCount ?? UInt64(memberUserIDs.count + 1),
-            roomType: nil,
+            roomType: roomType,
             isEncrypted: isEncrypted
         )
         let isConfirmed = membersConfirmed ?? !memberUserIDs.isEmpty
@@ -2016,5 +2017,153 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertEqual(result, "!encrypted:atum.test", "pre-existing existingChat behavior is unchanged")
         XCTAssertEqual(harness.writes, [])
         XCTAssertEqual(harness.unhides, ["!encrypted:atum.test"])
+    }
+
+    // MARK: - R14 P1: a cached ineligible room is never repaired or reopened
+
+    /// A Bot API app (`transport_mode: bot_api`, no guest start), decoded the
+    /// same way the catalog is.
+    private func botAPIDescriptor() throws -> AppDescriptor {
+        let icon: [String: Any] = ["url": "https://cdn.atumplatform.com/apps/acme.png",
+                                   "sha256": String(repeating: "a", count: 64)]
+        let app: [String: Any] = [
+            "app": "acme", "app_id": "00000000-0000-4000-8000-f6222a1106ee",
+            "app_version_id": "00000000-0000-4000-8000-f1d11edf5c5c",
+            "name": ["en": "Acme"], "subtitle": ["en": "Plan with clarity"],
+            "description": NSNull(), "icon": icon, "accent": NSNull(), "affiliation": NSNull(),
+            "verified": false, "availability": "available", "roster_default": true,
+            "roster_order": 5, "supported_modes": ["direct"], "has_surface": false,
+            "link": ["mode": "external_account", "state": "never_linked"],
+            "bot": [
+                "v": 1, "user_id": "@app-acme:atumplatform.com", "handle": "acme_bot",
+                "display_name": "Acme", "avatar": icon, "device_generation": 1,
+                "device": ["device_id": "X.1", "ed25519": String(repeating: "A", count: 43),
+                           "curve25519": String(repeating: "B", count: 43)],
+                "state": "active", "groups": false, "consent": "required",
+                "disclosure_version": 1, "open_route_id": "open",
+                "open_shared_memory": false, "purchase_route_id": "purchase",
+                "transport_mode": "bot_api",
+            ] as [String: Any],
+        ]
+        let body = try JSONSerialization.data(withJSONObject: ["profile": "atum.app-catalog/1", "apps": [app]])
+        return try NativeAPI.decode(AppCatalogResponse.self, from: body).apps[0]
+    }
+
+    /// A Bot API start port wired to the real `resolveExistingAppBotChat` and
+    /// `repairCachedAppBotChat`, the real resolver, selector and session state.
+    @MainActor private final class DirectStartPort: AppBotChatPort {
+        let state = RoomCreationSessionState()
+        var rooms: [LiveMatrixRoomRow] = []
+        var pointers: [String: String] = [:]
+        var writes: [String] = []
+        var opens: [String] = []
+        var unhides: [String] = []
+
+        func existingChat(appID: String, botUserID: String) async -> String? {
+            await LiveAppModel.resolveExistingAppBotChat(
+                botUserID: botUserID, roomCreation: state, generation: state.generation,
+                isCurrent: { true }, refreshPointer: {},
+                currentChoice: {
+                    LiveRosterRows.botChatChoice(forBot: botUserID, appID: appID, rooms: self.rooms, invites: [],
+                                                 pointers: self.pointers, catalogBotUserIDs: [botUserID])
+                },
+                pointerRoomID: { self.pointers[appID] },
+                join: { _ in true },
+                appears: { roomID in self.rooms.contains { $0.roomID == roomID } },
+                writeRecords: { roomID in self.writes.append(roomID); return true },
+                unhide: { self.unhides.append($0) }
+            )
+        }
+
+        func createChat(appID: String, botUserID: String) async -> String? {
+            // These cases cover the cached-room branch only.
+            guard let made = state.createdAppBotChats[botUserID] else { return nil }
+            return await LiveAppModel.repairCachedAppBotChat(
+                made: made, appID: appID, botUserID: botUserID,
+                roomCreation: state, generation: state.generation,
+                isCurrent: { true },
+                syncedRoom: { roomID in self.rooms.first { $0.roomID == roomID } },
+                writeRecords: { roomID in self.writes.append(roomID); return true }
+            )
+        }
+
+        func verifiedChat(appID: String, botUserID: String) async -> String? { nil }
+        func createPlainChat(botUserID: String) async -> String? { nil }
+        func writeChatRecords(roomID: String, appID: String, botUserID: String) async {}
+        func leave(roomID: String) async {}
+        func open(roomID: String) async -> Bool {
+            opens.append(roomID)
+            return true
+        }
+    }
+
+    private func cachedPort(_ app: AppDescriptor, made: String, pointer: String?,
+                            synced: LiveMatrixRoomRow?) throws -> DirectStartPort {
+        let port = DirectStartPort()
+        let bot = try XCTUnwrap(app.bot).userID.rawValue
+        port.state.noteLegacyAppBotCreate(.created(made), for: bot, generation: port.state.generation)
+        if let pointer { port.pointers[app.appID.rawValue] = pointer }
+        if let synced { port.rooms = [synced] }
+        return port
+    }
+
+    func testBotAPIStartRejectsACachedEncryptedOrRetiredRoom() async throws {
+        let app = try botAPIDescriptor()
+        let bot = try XCTUnwrap(app.bot).userID.rawValue
+        var retired = makeRoomRow(roomID: "!ret:atum.test", displayName: "Acme", isDirect: true, memberUserIDs: [bot])
+        retired.legacyAppBotMove = MobileLegacyAppBotMove(appID: app.appID.rawValue, botUserID: bot, movedAt: 1)
+        let encrypted = makeRoomRow(roomID: "!enc:atum.test", displayName: "Acme", isDirect: true,
+                                    memberUserIDs: [bot], isEncrypted: true)
+        for room in [encrypted, retired] {
+            let port = try cachedPort(app, made: room.roomID, pointer: room.roomID, synced: room)
+            do {
+                _ = try await AppBotDirectStart.run(app: app, chats: port)
+                XCTFail("\(room.roomID) must not be opened")
+            } catch let failure as AppStartFailure {
+                XCTAssertEqual(failure, .noChat, room.roomID)
+            }
+            XCTAssertEqual(port.writes, [], "\(room.roomID): no records")
+            XCTAssertEqual(port.opens, [], "\(room.roomID): not opened")
+            XCTAssertEqual(port.unhides, [], "\(room.roomID): not unhidden")
+        }
+    }
+
+    func testBotAPIStartRepairsAndOpensACachedFreshPlainRoom() async throws {
+        let app = try botAPIDescriptor()
+        // Not synced yet, and synced while `m.direct` and encryption metadata are pending.
+        let pending = makeRoomRow(roomID: "!new:atum.test", displayName: "Acme", isDirect: false, isEncrypted: nil)
+        for synced in [nil, pending] {
+            let port = try cachedPort(app, made: "!new:atum.test", pointer: nil, synced: synced)
+            let roomID = try await AppBotDirectStart.run(app: app, chats: port)
+            let label = synced == nil ? "unsynced" : "pending metadata"
+            XCTAssertEqual(roomID, "!new:atum.test", label)
+            XCTAssertEqual(port.writes, ["!new:atum.test"], "\(label): records written once")
+            XCTAssertTrue(port.state.recordedAppBotChatRecords.contains("!new:atum.test"), label)
+            XCTAssertEqual(port.opens, ["!new:atum.test"], label)
+        }
+    }
+
+    func testSyncedAppBotRoomDisqualification() {
+        let bot = Self.bot
+        func row(encrypted: Bool? = false, members: [String] = [bot], count: UInt64? = nil,
+                 roomType: String? = nil) -> LiveMatrixRoomRow {
+            makeRoomRow(roomID: "!r:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: members,
+                        memberCount: count, isEncrypted: encrypted, roomType: roomType)
+        }
+        func disqualified(_ room: LiveMatrixRoomRow) -> Bool {
+            LiveAppModel.isSyncedAppBotRoomDisqualified(room, appID: "app", botUserID: bot)
+        }
+        XCTAssertTrue(disqualified(row(encrypted: true)))
+        var retired = row()
+        retired.legacyAppBotMove = MobileLegacyAppBotMove(appID: "app", botUserID: bot, movedAt: 1)
+        XCTAssertTrue(disqualified(retired))
+        XCTAssertTrue(LiveAppModel.isSyncedAppBotRoomDisqualified(retired, appID: nil, botUserID: bot),
+                      "without an app ID, any retirement for this bot counts")
+        XCTAssertTrue(disqualified(row(roomType: TeamSpaceRoomType.channel)))
+        XCTAssertTrue(disqualified(row(members: [bot, "@friend:atum.test"], count: 3)))
+        XCTAssertTrue(disqualified(row(members: ["@friend:atum.test"])))
+
+        XCTAssertFalse(disqualified(row()))
+        XCTAssertFalse(disqualified(row(encrypted: nil, members: [])), "pending metadata is not disqualifying")
     }
 }

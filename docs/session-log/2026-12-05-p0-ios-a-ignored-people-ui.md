@@ -325,3 +325,26 @@ Verification:
 - `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `git diff --check` passed, and `git diff --exit-code origin/main -- ios/Sources/AtumNativeAPI/AppStart.swift` exited 0.
 - A throwaway Swift 6 probe compiled and passed (`ALL PASS`, deleted afterwards). It built the live `resolveExistingAppBotChat`, the live `AppBotChatResolver`, the `LiveRosterRows.botChatChoice` chain and `RoomCreationSessionState`, together with `AtumNativeAPI`'s bot-room files unchanged, and ran all five cases.
 - `xcodebuild` was not run: about 2 GiB was free, below the floor.
+
+## Step 16: Cross-family R14 review fix (coordinator Round-15 ruling, one P1)
+
+**A Bot API retry could repair and reopen an ineligible room through DM reuse and `createChat`'s cached-room branch.** The legacy create reused DMs, and `reusableDirectRoom` checks encryption only for private rooms. So it could cache an encrypted or retired DM, and a retry repaired and opened that room once `existingChat` (correctly) declined it.
+
+- **Root cause:** `LiveMatrixSession.createAppBotChat` now calls `createDirectRoom(inviting:reuseExisting: false, …)`. It always creates a fresh plain direct room, as `createPlainChat` does. The existing-chat step already checked the eligible local and pointer rooms, and generic DM reuse doesn't reject encrypted or retired bot rooms.
+- **Second line of defence:**
+  - New `LiveAppModel.isSyncedAppBotRoomDisqualified(_:appID:botUserID:)`. It disqualifies encrypted rooms, claimed conversation types, rooms retired for this bot (and app, when known), rooms with more than two members, and rooms with members other than the bot. Rooms whose encryption state or direct flag hasn't arrived yet are not disqualified.
+  - New `LiveAppModel.repairCachedAppBotChat(...)`, which `createChat`'s cached-room branch now calls. It returns nil for a synced, disqualified room (no writes, no open). Otherwise it writes the missing records once and returns the room.
+  - `verifiedChat` offers a cached room only when its synced row isn't disqualified. `createPlainChat` returns nil instead of a cached room whose synced row is disqualified.
+
+Tests:
+- Two end-to-end tests drive the real `AppBotDirectStart.run` through a port wired to the real `resolveExistingAppBotChat` and `repairCachedAppBotChat`, with the real resolver, selector and session state.
+  - A cached encrypted room and a cached retired room (each named by the pointer and synced) make the start throw `AppStartFailure.noChat`, with 0 record writes, 0 opens and 0 unhides.
+  - A cached fresh plain room, either unsynced or synced with metadata still pending, gets its records written once, is opened and is returned.
+- `testSyncedAppBotRoomDisqualification` covers every rule.
+- `makeRoomRow` gains a `roomType` parameter.
+
+Verification:
+- `xcrun --no-cache swiftc -frontend -parse -swift-version 6` passed on `LiveMatrixSession.swift`, `LiveAppModel.swift` and `RoomCreationRetryTests.swift`.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `git diff --check` passed, and `git diff --exit-code origin/main -- ios/Sources/AtumNativeAPI/AppStart.swift` exited 0.
+- A throwaway Swift 6 probe compiled and passed (`ALL PASS`, deleted afterwards). It built the live `AppBotDirectStart`, `AppBotChatPort` and `AppBotChatResolver` from `AppStart.swift`, the three live `LiveAppModel` helpers, `RoomCreationSessionState` and the selector chain, together with `AtumNativeAPI`'s bot-room files unchanged, and ran the end-to-end and disqualification cases.
+- `xcodebuild` was not run, as the ruling asked; XCTest runs in hosted CI.

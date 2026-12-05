@@ -725,9 +725,13 @@ final class LiveMatrixSession {
                           onRecordsWritten: (@MainActor (String) -> Void)? = nil,
                           onDispatchCreateRoom: (@MainActor () -> Void)? = nil) async -> RoomCreationOutcome {
         guard !Task.isCancelled, isCurrent() else { return .definiteFailure }
-        // `onCreated` also runs as `onRoomCreated` the moment `createRoom`
-        // returns, and again below (idempotent) so a reused room is reported.
-        let outcome = await createDirectRoom(inviting: bot, isCurrent: isCurrent,
+        // Always a fresh plain direct room, as `createPlainChat` does: the
+        // existing-chat step already checked the eligible local and pointer
+        // rooms, and generic DM reuse (`reusableDirectRoom`: `m.direct` and
+        // `HomeAddFriendPolicy.existingRoomID`) does not reject encrypted or
+        // retired bot rooms. `onCreated` also runs as `onRoomCreated` the
+        // moment `createRoom` returns, and again below (idempotent).
+        let outcome = await createDirectRoom(inviting: bot, reuseExisting: false, isCurrent: isCurrent,
                                              onDispatchCreateRoom: onDispatchCreateRoom,
                                              onRoomCreated: onCreated)
         guard case let .created(roomID) = outcome else { return outcome }
