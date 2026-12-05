@@ -589,6 +589,10 @@ final class LiveAppModel {
     /// bot is never sent a second create while the first may still be landing.
     @ObservationIgnored private var createdAppBotChats = [String: String]()
     @ObservationIgnored private var attemptedAppBotChatTargets = Set<String>()
+    /// Retry gate for the platform-arbitrated bot create (`createPlainChat`),
+    /// keyed by bot user ID. An ambiguous create is remembered so a retry
+    /// observes sync for the room instead of dispatching a duplicate create.
+    @ObservationIgnored private let appBotCreationRetry = RoomCreationRetryController()
     /// Bounded retry gate for group creation keyed by group fingerprint.
     @ObservationIgnored private let groupCreationRetry = RoomCreationRetryController()
     private var suppressedInvitationIDs = Set<String>()
@@ -1944,13 +1948,16 @@ final class LiveAppModel {
         guard targets.allSatisfy({ $0.rawValue != ownUserID }) else { return .failed }
 
         let fingerprint = HomeGroupPolicy.fingerprint(name: name, selected: selected)
+        let participants = Set(targets.map(\.rawValue))
         guard let roomID = await groupCreationRetry.run(
             key: fingerprint,
             uptime: { ProcessInfo.processInfo.systemUptime },
             roomPublication: { session.roomPublication },
             currentRoomIDs: { Set(session.rooms.map(\.roomID)) },
             existingRoom: { baseline in
-                HomeGroupPolicy.matchingRoomID(in: session.rooms, named: name, excluding: baseline)
+                HomeGroupPolicy.matchingRoomID(
+                    in: session.rooms, named: name, participants: participants, excluding: baseline
+                )
             },
             containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
             isSessionCurrent: { [weak self] in self?.liveMatrix === session },
@@ -1958,7 +1965,8 @@ final class LiveAppModel {
             waitForRoom: { [weak self] preferredRoomID, baseline in
                 guard let self else { return nil }
                 return await self.waitForGroup(
-                    named: name, preferredRoomID: preferredRoomID, excluding: baseline, session: session
+                    named: name, participants: participants, preferredRoomID: preferredRoomID,
+                    excluding: baseline, session: session
                 )
             }
         ) else { return .failed }
@@ -2051,19 +2059,24 @@ final class LiveAppModel {
         }
     }
 
+    /// With a confirmed `preferredRoomID`, waits for that exact room only: a
+    /// newer group with the same name is never opened in its place. Without
+    /// one (an ambiguous create), matches a new room by name AND exact
+    /// participants.
     private func waitForGroup(named name: String,
+                              participants: Set<String>,
                               preferredRoomID: String? = nil,
                               excluding baseline: Set<String>,
                               session: LiveMatrixSession) async -> String? {
         let deadline = ProcessInfo.processInfo.systemUptime + 10
         while ProcessInfo.processInfo.systemUptime < deadline {
             guard liveMatrix === session, !Task.isCancelled else { return nil }
-            if let preferredRoomID,
-               session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
-                return preferredRoomID
-            }
-            if let roomID = HomeGroupPolicy.matchingRoomID(
-                in: session.rooms, named: name, excluding: baseline
+            if let preferredRoomID {
+                if session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
+                    return preferredRoomID
+                }
+            } else if let roomID = HomeGroupPolicy.matchingRoomID(
+                in: session.rooms, named: name, participants: participants, excluding: baseline
             ) { return roomID }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
         }
@@ -2082,18 +2095,21 @@ final class LiveAppModel {
         return false
     }
 
+    /// With a confirmed `preferredRoomID`, waits for that exact room only.
+    /// Otherwise matches a direct room with this user outside `baseline`.
     private func waitForDirectRoom(with matrixUserID: String,
                                    preferredRoomID: String? = nil,
+                                   excluding baseline: Set<String> = [],
                                    session: LiveMatrixSession) async -> String? {
         let deadline = ProcessInfo.processInfo.systemUptime + 10
         while ProcessInfo.processInfo.systemUptime < deadline {
             guard liveMatrix === session, !Task.isCancelled else { return nil }
-            if let preferredRoomID,
-               session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
-                return preferredRoomID
-            }
-            if let roomID = HomeAddFriendPolicy.existingRoomID(
-                in: session.rooms, matrixUserID: matrixUserID
+            if let preferredRoomID {
+                if session.rooms.contains(where: { $0.roomID == preferredRoomID }) {
+                    return preferredRoomID
+                }
+            } else if let roomID = HomeAddFriendPolicy.existingRoomID(
+                in: session.rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: matrixUserID
             ) { return roomID }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
         }
@@ -4669,8 +4685,34 @@ final class LiveAppModel {
         func createPlainChat(botUserID: String) async -> String? {
             // A retry of this attempt names the room already made, not a second one.
             if let made = model.createdAppBotChats[botUserID] { return made }
-            guard let bot = try? NativeMatrixUser(botUserID),
-                  case let .created(roomID) = await session.createDirectRoom(inviting: bot) else { return nil }
+            guard let bot = try? NativeMatrixUser(botUserID) else { return nil }
+            // The same retry-safe gate as people DMs. A confirmed room ID is
+            // returned at once (the platform registers it by ID; no sync wait).
+            // An ambiguous create keeps its baseline, so a retry looks for the
+            // bot's new direct room and only creates again once sync advanced
+            // without it or the bounded cooldown passed.
+            let model = model
+            let session = session
+            guard let roomID = await model.appBotCreationRetry.run(
+                key: botUserID,
+                uptime: { ProcessInfo.processInfo.systemUptime },
+                roomPublication: { session.roomPublication },
+                currentRoomIDs: { Set(session.rooms.map(\.roomID)) },
+                existingRoom: { baseline in
+                    HomeAddFriendPolicy.existingRoomID(
+                        in: session.rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: botUserID
+                    )
+                },
+                containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
+                isSessionCurrent: { model.liveMatrix === session },
+                create: { await session.createDirectRoom(inviting: bot) },
+                waitForRoom: { preferredRoomID, baseline in
+                    if let preferredRoomID { return preferredRoomID }
+                    return await model.waitForDirectRoom(
+                        with: botUserID, excluding: baseline, session: session
+                    )
+                }
+            ) else { return nil }
             model.createdAppBotChats[botUserID] = roomID
             return roomID
         }
@@ -7545,6 +7587,7 @@ final class LiveAppModel {
         directCreationRetry.reset()
         createdAppBotChats = [:]
         attemptedAppBotChatTargets = []
+        appBotCreationRetry.reset()
         groupCreationRetry.reset()
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []

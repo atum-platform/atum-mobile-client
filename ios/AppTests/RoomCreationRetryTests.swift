@@ -18,7 +18,8 @@ final class RoomCreationRetryTests: XCTestCase {
         roomID: String,
         displayName: String,
         isDirect: Bool,
-        memberUserIDs: [String] = []
+        memberUserIDs: [String] = [],
+        memberCount: UInt64? = nil
     ) -> LiveMatrixRoomRow {
         LiveMatrixRoomRow(
             roomID: roomID,
@@ -40,7 +41,7 @@ final class RoomCreationRetryTests: XCTestCase {
             isMuted: false,
             isDirect: isDirect,
             memberUserIDs: memberUserIDs,
-            memberCount: UInt64(memberUserIDs.count + 1),
+            memberCount: memberCount ?? UInt64(memberUserIDs.count + 1),
             roomType: nil,
             isEncrypted: false
         )
@@ -269,7 +270,9 @@ final class RoomCreationRetryTests: XCTestCase {
             roomPublication: { publication },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { baseline in
-                HomeGroupPolicy.matchingRoomID(in: rooms, named: "Lunch", excluding: baseline)
+                HomeGroupPolicy.matchingRoomID(
+                    in: rooms, named: "Lunch", participants: ["@lan:atum.test"], excluding: baseline
+                )
             },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
             isSessionCurrent: { true },
@@ -291,7 +294,10 @@ final class RoomCreationRetryTests: XCTestCase {
         // Retry MUST check baseline diff FIRST and reuse it without calling createRoom again!
         publication = 6
         now = 205
-        rooms.append(makeRoomRow(roomID: "!lunch-new:atum.test", displayName: "Lunch", isDirect: false))
+        rooms.append(makeRoomRow(
+            roomID: "!lunch-new:atum.test", displayName: "Lunch", isDirect: false,
+            memberUserIDs: ["@lan:atum.test"]
+        ))
 
         let retry = await controller.run(
             key: groupKey,
@@ -299,7 +305,9 @@ final class RoomCreationRetryTests: XCTestCase {
             roomPublication: { publication },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { baseline in
-                HomeGroupPolicy.matchingRoomID(in: rooms, named: "Lunch", excluding: baseline)
+                HomeGroupPolicy.matchingRoomID(
+                    in: rooms, named: "Lunch", participants: ["@lan:atum.test"], excluding: baseline
+                )
             },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
             isSessionCurrent: { true },
@@ -390,7 +398,7 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertTrue(controller.gate.entries.isEmpty)
     }
 
-    func testAmbiguousFailureExpiresAfterCooldownWithoutSyncAdvance() {
+    func testAmbiguousFailureExpiresAfterCooldownWithoutSyncAdvance() throws {
         var gate = RoomCreationRetryGate()
         gate.recordAmbiguousFailure(
             key: "@an:atum.test",
@@ -407,7 +415,8 @@ final class RoomCreationRetryTests: XCTestCase {
             existingRoom: { _ in nil },
             containsRoom: { _ in false }
         )
-        XCTAssertEqual(beforeExpiry, .observeAmbiguous(baseline: ["!old:atum.test"]))
+        let token = try XCTUnwrap(gate.token(for: "@an:atum.test"))
+        XCTAssertEqual(beforeExpiry, .observeAmbiguous(baseline: ["!old:atum.test"], token: token))
 
         // At 15s cooldown: expires and permits a fresh createRoom.
         let atExpiry = gate.nextAction(
@@ -481,5 +490,384 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertEqual(createCalls, 1, "Must never call createRoom a second time once roomID is known")
         XCTAssertEqual(observedPreferredIDs, ["!new:test", "!new:test"])
         XCTAssertTrue(controller.gate.entries.isEmpty)
+    }
+
+    // MARK: - R1 P1: a confirmed group room ID is authoritative
+
+    func testGroupMatchRequiresTheExactSelectedParticipants() {
+        let selected: Set<String> = ["@lan:atum.test", "@minh:atum.test"]
+        let sameNameOtherPeople = makeRoomRow(
+            roomID: "!other:atum.test", displayName: "Lunch", isDirect: false,
+            memberUserIDs: ["@lan:atum.test", "@hoa:atum.test"]
+        )
+        let sameNameSubset = makeRoomRow(
+            roomID: "!subset:atum.test", displayName: "Lunch", isDirect: false,
+            memberUserIDs: ["@lan:atum.test"]
+        )
+        let sameNameExtraMember = makeRoomRow(
+            roomID: "!extra:atum.test", displayName: "Lunch", isDirect: false,
+            memberUserIDs: ["@lan:atum.test", "@minh:atum.test", "@hoa:atum.test"]
+        )
+        let exact = makeRoomRow(
+            roomID: "!mine:atum.test", displayName: "Lunch", isDirect: false,
+            memberUserIDs: ["@minh:atum.test", "@lan:atum.test"]
+        )
+        let otherName = makeRoomRow(
+            roomID: "!dinner:atum.test", displayName: "Dinner", isDirect: false,
+            memberUserIDs: ["@lan:atum.test", "@minh:atum.test"]
+        )
+
+        XCTAssertNil(HomeGroupPolicy.matchingRoomID(
+            in: [sameNameOtherPeople, sameNameSubset, sameNameExtraMember, otherName],
+            named: "Lunch", participants: selected, excluding: []
+        ), "A same-name group with different people must never match")
+        XCTAssertEqual(HomeGroupPolicy.matchingRoomID(
+            in: [sameNameOtherPeople, sameNameSubset, exact],
+            named: "Lunch", participants: selected, excluding: []
+        ), "!mine:atum.test")
+        XCTAssertNil(HomeGroupPolicy.matchingRoomID(
+            in: [exact], named: "Lunch", participants: selected, excluding: ["!mine:atum.test"]
+        ), "Rooms visible before the attempt are never treated as the new group")
+    }
+
+    func testGroupMatchAcceptsOnlyAnUnconfirmedHeroCappedSample() {
+        let selected = Set((1...7).map { "@p\($0):atum.test" })
+        let heroes = (1...5).map { "@p\($0):atum.test" }
+        let capped = makeRoomRow(
+            roomID: "!big:atum.test", displayName: "Team", isDirect: false,
+            memberUserIDs: heroes, memberCount: 8
+        )
+        XCTAssertTrue(HomeGroupPolicy.hasExactParticipants(capped, selected))
+
+        var confirmed = capped
+        confirmed.membersConfirmed = true
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(confirmed, selected),
+                       "A confirmed member list must equal the selection exactly")
+
+        let wrongCount = makeRoomRow(
+            roomID: "!big2:atum.test", displayName: "Team", isDirect: false,
+            memberUserIDs: heroes, memberCount: 9
+        )
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(wrongCount, selected))
+
+        let stranger = makeRoomRow(
+            roomID: "!big3:atum.test", displayName: "Team", isDirect: false,
+            memberUserIDs: Array(heroes.dropLast()) + ["@stranger:atum.test"], memberCount: 8
+        )
+        XCTAssertFalse(HomeGroupPolicy.hasExactParticipants(stranger, selected))
+    }
+
+    func testConfirmedCreatedRoomIsNeverSwappedForAnotherMatchingRoom() {
+        var gate = RoomCreationRetryGate()
+        let token = gate.recordCreatedAwaitingSync(key: "Lunch\n@lan", roomID: "!mine:atum.test", baseline: [])
+
+        // Another group with the same name (even the same people) is visible,
+        // but the confirmed room is not yet synced: keep waiting for it.
+        let decision = gate.nextAction(
+            for: "Lunch\n@lan",
+            uptime: 0,
+            roomPublication: 99,
+            existingRoom: { _ in "!other:atum.test" },
+            containsRoom: { $0 == "!other:atum.test" }
+        )
+        XCTAssertEqual(decision, .awaitCreated(roomID: "!mine:atum.test", baseline: [], token: token))
+        XCTAssertEqual(gate.entries["Lunch\n@lan"], .created(roomID: "!mine:atum.test", baseline: []))
+
+        let synced = gate.nextAction(
+            for: "Lunch\n@lan",
+            uptime: 0,
+            roomPublication: 100,
+            existingRoom: { _ in "!other:atum.test" },
+            containsRoom: { _ in true }
+        )
+        XCTAssertEqual(synced, .openExisting("!mine:atum.test"))
+        XCTAssertTrue(gate.entries.isEmpty)
+    }
+
+    // MARK: - R1 P1: an older attempt cannot erase a newer confirmed create
+
+    func testAmbiguousResultNeverReplacesAConfirmedRoomAndStaleTokensDoNotClear() throws {
+        var gate = RoomCreationRetryGate()
+        let ambiguousToken = try XCTUnwrap(gate.recordAmbiguousFailure(
+            key: "k", baseline: [], failedAt: 0, roomPublication: 1
+        ))
+        let createdToken = gate.recordCreatedAwaitingSync(key: "k", roomID: "!new:atum.test", baseline: [])
+        XCTAssertNotEqual(ambiguousToken, createdToken)
+
+        XCTAssertNil(gate.recordAmbiguousFailure(key: "k", baseline: [], failedAt: 1, roomPublication: 2))
+        gate.clear(key: "k", token: ambiguousToken)
+        XCTAssertEqual(gate.entries["k"], .created(roomID: "!new:atum.test", baseline: []))
+
+        gate.clear(key: "k", token: createdToken)
+        XCTAssertTrue(gate.entries.isEmpty)
+    }
+
+    func testOlderAmbiguousWaiterCannotEraseNewerConfirmedCreate() async {
+        let controller = RoomCreationRetryController()
+        let key = "Lunch\n@lan:atum.test"
+        var now: TimeInterval = 100
+        var resumeOlderWaiter: CheckedContinuation<String?, Never>?
+        var createCalls = 0
+
+        let older = Task { @MainActor in
+            await controller.run(
+                key: key,
+                uptime: { now },
+                roomPublication: { 1 },
+                currentRoomIDs: { [] },
+                existingRoom: { _ in nil },
+                containsRoom: { _ in false },
+                isSessionCurrent: { true },
+                create: {
+                    createCalls += 1
+                    return .ambiguousFailure
+                },
+                waitForRoom: { _, _ in
+                    await withCheckedContinuation { resumeOlderWaiter = $0 }
+                }
+            )
+        }
+        while resumeOlderWaiter == nil { await Task.yield() }
+
+        // The cooldown passes; a newer attempt creates and gets a confirmed ID,
+        // but its own sync wait times out.
+        now = 120
+        let newer = await controller.run(
+            key: key,
+            uptime: { now },
+            roomPublication: { 1 },
+            currentRoomIDs: { [] },
+            existingRoom: { _ in nil },
+            containsRoom: { _ in false },
+            isSessionCurrent: { true },
+            create: {
+                createCalls += 1
+                return .created("!confirmed:atum.test")
+            },
+            waitForRoom: { _, _ in nil }
+        )
+        XCTAssertNil(newer)
+        XCTAssertEqual(createCalls, 2)
+        XCTAssertEqual(controller.gate.entries[key], .created(roomID: "!confirmed:atum.test", baseline: []))
+
+        // The older attempt's sync waiter now returns: it must not clear the
+        // newer confirmed record.
+        resumeOlderWaiter?.resume(returning: "!confirmed:atum.test")
+        _ = await older.value
+        XCTAssertEqual(controller.gate.entries[key], .created(roomID: "!confirmed:atum.test", baseline: []))
+    }
+
+    func testDefiniteFailureDoesNotClearAConcurrentAttemptsRecord() async {
+        let controller = RoomCreationRetryController()
+        let key = "@lan:atum.test"
+        var releaseCreate: CheckedContinuation<RoomCreationOutcome, Never>?
+
+        let pending = Task { @MainActor in
+            await controller.run(
+                key: key,
+                uptime: { 0 },
+                roomPublication: { 1 },
+                currentRoomIDs: { [] },
+                existingRoom: { _ in nil },
+                containsRoom: { _ in false },
+                isSessionCurrent: { true },
+                create: { await withCheckedContinuation { releaseCreate = $0 } },
+                waitForRoom: { _, _ in nil }
+            )
+        }
+        while releaseCreate == nil { await Task.yield() }
+
+        // A concurrent attempt confirms a room while the first is in flight.
+        _ = await controller.run(
+            key: key,
+            uptime: { 0 },
+            roomPublication: { 1 },
+            currentRoomIDs: { [] },
+            existingRoom: { _ in nil },
+            containsRoom: { _ in false },
+            isSessionCurrent: { true },
+            create: { .created("!confirmed:atum.test") },
+            waitForRoom: { _, _ in nil }
+        )
+        releaseCreate?.resume(returning: .definiteFailure)
+        _ = await pending.value
+        XCTAssertEqual(controller.gate.entries[key], .created(roomID: "!confirmed:atum.test", baseline: []))
+    }
+
+    // MARK: - R1 P1: a cancelled caller never dispatches a create
+
+    func testAlreadyCancelledCallerNeverStartsOrJoinsACreate() async {
+        let singleFlight = RoomCreationSingleFlight<String>()
+        var invocations = 0
+
+        let cancelled = Task { @MainActor in
+            await singleFlight.run(key: "@lan:atum.test") {
+                invocations += 1
+                return .created("!unexpected:atum.test")
+            }
+        }
+        cancelled.cancel()
+        let outcome = await cancelled.value
+        XCTAssertEqual(outcome, .definiteFailure)
+        XCTAssertEqual(invocations, 0)
+        XCTAssertEqual(singleFlight.activeCount, 0)
+
+        // A cancelled caller also never joins someone else's attempt.
+        var release: CheckedContinuation<RoomCreationOutcome, Never>?
+        let owner = Task { @MainActor in
+            await singleFlight.run(key: "@lan:atum.test") {
+                invocations += 1
+                return await withCheckedContinuation { release = $0 }
+            }
+        }
+        while release == nil { await Task.yield() }
+        let joiner = Task { @MainActor in
+            await singleFlight.run(key: "@lan:atum.test") {
+                invocations += 1
+                return .created("!unexpected:atum.test")
+            }
+        }
+        joiner.cancel()
+        let joined = await joiner.value
+        XCTAssertEqual(joined, .definiteFailure)
+        release?.resume(returning: .created("!dm:atum.test"))
+        let owned = await owner.value
+        XCTAssertEqual(owned, .created("!dm:atum.test"))
+        XCTAssertEqual(invocations, 1)
+    }
+
+    func testOwnerCancellationReachesTheOperationBeforeDispatch() async {
+        let singleFlight = RoomCreationSingleFlight<String>()
+        var dispatched = false
+        var resumePreDispatchRead: CheckedContinuation<Void, Never>?
+
+        let owner = Task { @MainActor in
+            await singleFlight.run(key: "Lunch") {
+                // Stands in for the pre-dispatch reads, then the
+                // `Task.checkCancellation()` placed right before `createRoom`.
+                await withCheckedContinuation { resumePreDispatchRead = $0 }
+                do {
+                    try Task.checkCancellation()
+                } catch {
+                    return RoomCreationFailureClassifier.outcome(for: error, dispatchedCreateRoom: false)
+                }
+                dispatched = true
+                return .created("!lunch:atum.test")
+            }
+        }
+        while resumePreDispatchRead == nil { await Task.yield() }
+        owner.cancel()
+        resumePreDispatchRead?.resume()
+        let outcome = await owner.value
+        XCTAssertEqual(outcome, .definiteFailure)
+        XCTAssertFalse(dispatched, "The caller's cancellation must reach the create path")
+        XCTAssertEqual(singleFlight.activeCount, 0)
+    }
+
+    func testCancelledCallerNeverCallsCreateThroughTheRetryGate() async {
+        let controller = RoomCreationRetryController()
+        var createCalls = 0
+        let cancelled = Task { @MainActor in
+            await controller.run(
+                key: "@lan:atum.test",
+                uptime: { 0 },
+                roomPublication: { 1 },
+                currentRoomIDs: { [] },
+                existingRoom: { _ in nil },
+                containsRoom: { _ in false },
+                isSessionCurrent: { true },
+                create: {
+                    createCalls += 1
+                    return .created("!unexpected:atum.test")
+                },
+                waitForRoom: { preferred, _ in preferred }
+            )
+        }
+        cancelled.cancel()
+        let result = await cancelled.value
+        XCTAssertNil(result)
+        XCTAssertEqual(createCalls, 0)
+        XCTAssertTrue(controller.gate.entries.isEmpty)
+    }
+
+    // MARK: - R1 P1: the arbitrated app-bot create keeps duplicate protection
+
+    /// Mirrors `AppStartChatPort.createPlainChat`: a confirmed ID is returned
+    /// without a sync wait; an ambiguous create is remembered so a retry finds
+    /// the bot's new room instead of dispatching a second create.
+    func testAppBotAmbiguousCreateIsNotDuplicatedOnRetry() async {
+        let controller = RoomCreationRetryController()
+        let bot = "@app-bot:atum.test"
+        let olderDM = makeRoomRow(
+            roomID: "!older:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot]
+        )
+        var rooms = [olderDM]
+        var now: TimeInterval = 50
+        var publication: UInt64 = 3
+        var createCalls = 0
+
+        func attempt(_ outcome: RoomCreationOutcome) async -> String? {
+            await controller.run(
+                key: bot,
+                uptime: { now },
+                roomPublication: { publication },
+                currentRoomIDs: { Set(rooms.map(\.roomID)) },
+                existingRoom: { baseline in
+                    HomeAddFriendPolicy.existingRoomID(
+                        in: rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: bot
+                    )
+                },
+                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
+                isSessionCurrent: { true },
+                create: {
+                    createCalls += 1
+                    return outcome
+                },
+                waitForRoom: { preferred, baseline in
+                    if let preferred { return preferred }
+                    return HomeAddFriendPolicy.existingRoomID(
+                        in: rooms.filter { !baseline.contains($0.roomID) }, matrixUserID: bot
+                    )
+                }
+            )
+        }
+
+        // The create reached Matrix but the response was lost; the older DM
+        // with the bot (visible before the attempt) is never handed back.
+        let first = await attempt(.ambiguousFailure)
+        XCTAssertNil(first)
+        XCTAssertEqual(createCalls, 1)
+
+        // Retry before sync advanced or the cooldown passed: no second create.
+        now = 55
+        let early = await attempt(.created("!duplicate:atum.test"))
+        XCTAssertNil(early)
+        XCTAssertEqual(createCalls, 1)
+
+        // Sync delivers the room the lost response created: reuse it.
+        publication = 4
+        rooms.append(makeRoomRow(
+            roomID: "!landed:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot]
+        ))
+        let reused = await attempt(.created("!duplicate:atum.test"))
+        XCTAssertEqual(reused, "!landed:atum.test")
+        XCTAssertEqual(createCalls, 1)
+        XCTAssertTrue(controller.gate.entries.isEmpty)
+
+        // A clean create returns its confirmed ID at once, without a sync wait.
+        let fresh = RoomCreationRetryController()
+        let confirmed = await fresh.run(
+            key: bot,
+            uptime: { 0 },
+            roomPublication: { 1 },
+            currentRoomIDs: { [] },
+            existingRoom: { _ in nil },
+            containsRoom: { _ in false },
+            isSessionCurrent: { true },
+            create: { .created("!bot:atum.test") },
+            waitForRoom: { preferred, _ in preferred }
+        )
+        XCTAssertEqual(confirmed, "!bot:atum.test")
+        XCTAssertTrue(fresh.gate.entries.isEmpty)
     }
 }

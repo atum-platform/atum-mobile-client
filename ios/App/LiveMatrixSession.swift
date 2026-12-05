@@ -202,13 +202,18 @@ enum RoomCreationFailureClassifier {
 }
 
 /// Single-flight deduplicator for in-flight room creation attempts. Overlapping
-/// callers share one task while it runs, and the entry is cleared as soon as
-/// the task settles so failed tasks are never permanently cached.
+/// callers share one attempt while it runs, and the entry is cleared as soon as
+/// it settles so failed attempts are never permanently cached.
+///
+/// The first caller runs the operation inline, in its own task, so its
+/// cancellation reaches the operation's pre-dispatch checks; later callers
+/// wait for that caller's outcome. A caller that is already cancelled neither
+/// starts nor joins an attempt.
 @MainActor
 final class RoomCreationSingleFlight<Key: Hashable & Sendable> {
-    private struct Attempt {
-        let id: UUID
-        let task: Task<RoomCreationOutcome, Never>
+    @MainActor
+    private final class Attempt {
+        var waiters: [CheckedContinuation<RoomCreationOutcome, Never>] = []
     }
 
     private var inFlight: [Key: Attempt] = [:]
@@ -217,21 +222,20 @@ final class RoomCreationSingleFlight<Key: Hashable & Sendable> {
 
     func run(
         key: Key,
-        operation: @escaping @MainActor () async -> RoomCreationOutcome
+        operation: @MainActor () async -> RoomCreationOutcome
     ) async -> RoomCreationOutcome {
+        guard !Task.isCancelled else { return .definiteFailure }
         if let pending = inFlight[key] {
-            return await pending.task.value
+            return await withCheckedContinuation { pending.waiters.append($0) }
         }
-        let attemptID = UUID()
-        let task = Task<RoomCreationOutcome, Never> { @MainActor [weak self] in
-            let outcome = await operation()
-            if self?.inFlight[key]?.id == attemptID {
-                self?.inFlight[key] = nil
-            }
-            return outcome
-        }
-        inFlight[key] = Attempt(id: attemptID, task: task)
-        return await task.value
+        let attempt = Attempt()
+        inFlight[key] = attempt
+        let outcome = await operation()
+        if inFlight[key] === attempt { inFlight[key] = nil }
+        let waiters = attempt.waiters
+        attempt.waiters = []
+        for waiter in waiters { waiter.resume(returning: outcome) }
+        return outcome
     }
 
     func reset() {
@@ -429,9 +433,8 @@ final class LiveMatrixSession {
     /// Deduplicates overlapping callers while in flight and clears the entry
     /// once settled so a failed attempt is never permanently cached.
     func createDirectRoom(inviting target: NativeMatrixUser) async -> RoomCreationOutcome {
-        await directCreations.run(key: target.rawValue) { [weak self] in
-            guard let self else { return .definiteFailure }
-            return await self.runDirectRoomCreation(inviting: target)
+        await directCreations.run(key: target.rawValue) {
+            await self.runDirectRoomCreation(inviting: target)
         }
     }
 
@@ -551,6 +554,8 @@ final class LiveMatrixSession {
         let request = PrivatePeopleChat.parameters(
             name: nil, isDirect: true, targets: [target], encrypted: encrypted
         )
+        // An already-cancelled caller never sends the create (or its invites).
+        try Task.checkCancellation()
         onDispatchCreateRoom?()
         let roomID = try await runtime.client.createRoom(request: request)
         try runtime.requireCurrent()
@@ -725,9 +730,8 @@ final class LiveMatrixSession {
               targets.count <= HomeGroupPolicy.maximumInvites,
               Set(targets.map(\.rawValue)).count == targets.count else { return .definiteFailure }
         let key = name + "\n" + targets.map(\.rawValue).sorted().joined(separator: "\n")
-        return await groupCreations.run(key: key) { [weak self] in
-            guard let self else { return .definiteFailure }
-            return await self.runGroupCreation(name: name, inviting: targets)
+        return await groupCreations.run(key: key) {
+            await self.runGroupCreation(name: name, inviting: targets)
         }
     }
 
@@ -738,6 +742,8 @@ final class LiveMatrixSession {
             let request = PrivatePeopleChat.parameters(
                 name: name, isDirect: false, targets: targets
             )
+            // An already-cancelled caller never sends the create (or its invites).
+            try Task.checkCancellation()
             dispatchedCreateRoom = true
             let roomID = try await runtime.client.createRoom(request: request)
             try runtime.requireCurrent()

@@ -269,15 +269,35 @@ enum HomeGroupPolicy {
         name + "\n" + selected.map(\.id).sorted().joined(separator: "\n")
     }
 
+    /// A newly visible group (not in `baseline`) with this name AND exactly the
+    /// selected participants. A name alone never identifies a group: another
+    /// group with the same display name must never be opened in its place.
     static func matchingRoomID(
         in rooms: [LiveMatrixRoomRow],
         named name: String,
+        participants: Set<String>,
         excluding baseline: Set<String>
     ) -> String? {
         rooms.first(where: {
-            !baseline.contains($0.roomID) && !$0.isDirect && $0.displayName == name
+            !baseline.contains($0.roomID) && $0.displayName == name
+                && hasExactParticipants($0, participants)
         })?.roomID
     }
+
+    /// The room's other joined/invited members are exactly `participants`.
+    /// `memberCount` includes this account. An unconfirmed member list is the
+    /// SDK's hero sample, which sliding sync caps at five, so a capped sample is
+    /// accepted only as a subset alongside the exact member count.
+    static func hasExactParticipants(_ room: LiveMatrixRoomRow, _ participants: Set<String>) -> Bool {
+        guard !room.isDirect, !participants.isEmpty,
+              room.memberCount == UInt64(participants.count + 1) else { return false }
+        let members = Set(room.memberUserIDs)
+        if members == participants { return true }
+        return !room.membersConfirmed && members.count >= heroSampleLimit
+            && members.isSubset(of: participants)
+    }
+
+    private static let heroSampleLimit = 5
 }
 
 /// Bounded retry policy for Matrix direct-room and group creation.
@@ -285,6 +305,11 @@ enum HomeGroupPolicy {
 /// immediately, confirmed-but-unsynced rooms reuse their known room ID without
 /// creating duplicates, and ambiguous post-dispatch transport failures observe
 /// sync for a bounded window before expiring.
+///
+/// Every recorded entry carries an attempt token. Code that finishes waiting
+/// later clears an entry only when the token still matches, so an older
+/// attempt can never erase a newer attempt's record (for example a confirmed
+/// room ID recorded while the older attempt was still observing sync).
 struct RoomCreationRetryGate: Equatable, Sendable {
     static let ambiguousCooldown: TimeInterval = 15
 
@@ -299,21 +324,35 @@ struct RoomCreationRetryGate: Equatable, Sendable {
         case ambiguous(PendingAmbiguousCreate)
     }
 
+    typealias Token = UInt64
+
     enum Decision: Equatable, Sendable {
         case openExisting(String)
         case create
-        case awaitCreated(roomID: String, baseline: Set<String>)
-        case observeAmbiguous(baseline: Set<String>)
+        case awaitCreated(roomID: String, baseline: Set<String>, token: Token)
+        case observeAmbiguous(baseline: Set<String>, token: Token)
     }
 
-    private(set) var entries: [String: Entry] = [:]
+    private struct Record: Equatable, Sendable {
+        let token: Token
+        let entry: Entry
+    }
+
+    private var records: [String: Record] = [:]
+    private var lastToken: Token = 0
+
+    var entries: [String: Entry] { records.mapValues(\.entry) }
+
+    func token(for key: String) -> Token? { records[key]?.token }
 
     /// Evaluates whether a retry for `key` should open a synced room, await a
     /// known created room ID, observe sync for a still-active ambiguous create,
     /// or issue a fresh creation attempt.
     ///
-    /// Always checks whether sync already delivered the room BEFORE expiring an
-    /// ambiguous guard on `roomPublication` advance or `ambiguousCooldown`.
+    /// A confirmed room ID is authoritative: it is opened only once that exact
+    /// room is visible and never swapped for another room that merely matches.
+    /// An ambiguous record checks whether sync already delivered a matching
+    /// room BEFORE expiring on `roomPublication` advance or `ambiguousCooldown`.
     mutating func nextAction(
         for key: String,
         uptime: TimeInterval,
@@ -321,59 +360,72 @@ struct RoomCreationRetryGate: Equatable, Sendable {
         existingRoom: (_ baseline: Set<String>) -> String?,
         containsRoom: (_ roomID: String) -> Bool
     ) -> Decision {
-        guard let entry = entries[key] else { return .create }
-        switch entry {
+        guard let record = records[key] else { return .create }
+        switch record.entry {
         case let .created(roomID, baseline):
             if containsRoom(roomID) {
-                entries[key] = nil
+                records[key] = nil
                 return .openExisting(roomID)
             }
-            if let matched = existingRoom(baseline) {
-                entries[key] = nil
-                return .openExisting(matched)
-            }
-            return .awaitCreated(roomID: roomID, baseline: baseline)
+            return .awaitCreated(roomID: roomID, baseline: baseline, token: record.token)
         case let .ambiguous(pending):
             if let matched = existingRoom(pending.baseline) {
-                entries[key] = nil
+                records[key] = nil
                 return .openExisting(matched)
             }
             if roomPublication > pending.roomPublication
                 || uptime - pending.failedAt >= Self.ambiguousCooldown {
-                entries[key] = nil
+                records[key] = nil
                 return .create
             }
-            return .observeAmbiguous(baseline: pending.baseline)
+            return .observeAmbiguous(baseline: pending.baseline, token: record.token)
         }
     }
 
+    /// A confirmed room ID always supersedes an ambiguous record.
+    @discardableResult
     mutating func recordCreatedAwaitingSync(
         key: String,
         roomID: String,
         baseline: Set<String>
-    ) {
-        entries[key] = .created(roomID: roomID, baseline: baseline)
+    ) -> Token {
+        record(.created(roomID: roomID, baseline: baseline), for: key)
     }
 
+    /// Records an ambiguous outcome unless the key already holds a confirmed
+    /// room ID, which an ambiguous result must never replace. Returns nil then.
+    @discardableResult
     mutating func recordAmbiguousFailure(
         key: String,
         baseline: Set<String>,
         failedAt: TimeInterval,
         roomPublication: UInt64
-    ) {
-        entries[key] = .ambiguous(PendingAmbiguousCreate(
+    ) -> Token? {
+        if case .created? = records[key]?.entry { return nil }
+        return record(.ambiguous(PendingAmbiguousCreate(
             baseline: baseline,
             failedAt: failedAt,
             roomPublication: roomPublication
-        ))
+        )), for: key)
+    }
+
+    /// Clears `key` only while it still holds the record `token` names.
+    mutating func clear(key: String, token: Token) {
+        if records[key]?.token == token { records[key] = nil }
     }
 
     mutating func clear(key: String) {
-        entries[key] = nil
+        records[key] = nil
     }
 
     mutating func reset() {
-        entries.removeAll()
+        records.removeAll()
+    }
+
+    private mutating func record(_ entry: Entry, for key: String) -> Token {
+        lastToken &+= 1
+        records[key] = Record(token: lastToken, entry: entry)
+        return lastToken
     }
 }
 
@@ -391,6 +443,9 @@ final class RoomCreationRetryController {
         gate.reset()
     }
 
+    /// `waitForRoom(preferredRoomID, baseline)` must, when `preferredRoomID`
+    /// is non-nil, wait for that exact room only; with nil it may match a new
+    /// room (outside `baseline`) by the caller's exact identity rule.
     func run(
         key: String,
         uptime: @escaping @MainActor () -> TimeInterval,
@@ -412,36 +467,44 @@ final class RoomCreationRetryController {
         switch decision {
         case let .openExisting(roomID):
             return roomID
-        case let .awaitCreated(roomID, baseline):
+        case let .awaitCreated(roomID, baseline, token):
             guard let published = await waitForRoom(roomID, baseline) else { return nil }
-            if isSessionCurrent() { gate.clear(key: key) }
+            if isSessionCurrent() { gate.clear(key: key, token: token) }
             return published
-        case let .observeAmbiguous(baseline):
+        case let .observeAmbiguous(baseline, token):
             guard let roomID = await waitForRoom(nil, baseline) else { return nil }
-            if isSessionCurrent() { gate.clear(key: key) }
+            if isSessionCurrent() { gate.clear(key: key, token: token) }
             return roomID
         case .create:
+            // A caller that is already cancelled never dispatches a create.
+            guard !Task.isCancelled else { return nil }
             let baseline = currentRoomIDs()
             switch await create() {
             case let .created(roomID):
                 guard isSessionCurrent() else { return nil }
-                gate.recordCreatedAwaitingSync(key: key, roomID: roomID, baseline: baseline)
+                let token = gate.recordCreatedAwaitingSync(key: key, roomID: roomID, baseline: baseline)
                 guard let published = await waitForRoom(roomID, baseline) else { return nil }
-                if isSessionCurrent() { gate.clear(key: key) }
+                if isSessionCurrent() { gate.clear(key: key, token: token) }
                 return published
             case .definiteFailure:
-                if isSessionCurrent() { gate.clear(key: key) }
+                // Nothing was recorded for this attempt, so there is nothing
+                // to clear; a concurrent attempt's record stays intact.
                 return nil
             case .ambiguousFailure:
                 guard isSessionCurrent() else { return nil }
-                gate.recordAmbiguousFailure(
+                guard let token = gate.recordAmbiguousFailure(
                     key: key,
                     baseline: baseline,
                     failedAt: uptime(),
                     roomPublication: roomPublication()
-                )
+                ) else {
+                    // Another attempt already confirmed a room ID: wait for
+                    // that exact room and leave its record to its owner.
+                    guard case let .created(roomID, createdBaseline)? = gate.entries[key] else { return nil }
+                    return await waitForRoom(roomID, createdBaseline)
+                }
                 guard let roomID = await waitForRoom(nil, baseline) else { return nil }
-                if isSessionCurrent() { gate.clear(key: key) }
+                if isSessionCurrent() { gate.clear(key: key, token: token) }
                 return roomID
             }
         }

@@ -515,6 +515,22 @@ final class AccountSettingsStateTests: XCTestCase {
         }
     }
 
+    /// Korean is not one of the export's five locales (`manifest.json`
+    /// `locales`, pinned by `scripts/import-design-exports`), so a Korean
+    /// device negotiates to English for every screen, the P0-iOS-A ignored
+    /// people and retry copy included. Adding `ko` is a catalog-wide export
+    /// change, not a per-key edit.
+    func testKoreanDeviceNegotiatesToTheEnglishExport() {
+        for identifier in ["ko", "ko-KR", "ko_KR"] {
+            XCTAssertEqual(LiveDesignLocaleSelection.selectedLocale(preferredLanguages: [identifier],
+                                                                    supported: Set(Self.locales)),
+                           "en", identifier)
+        }
+        XCTAssertEqual(LiveDesignLocaleSelection.selectedLocale(preferredLanguages: ["ko-KR", "ja-JP"],
+                                                                supported: Set(Self.locales)),
+                       "en", "the first preferred language wins, as on every other screen")
+    }
+
     @MainActor
     func testDrivePlacesReadTheDesktopsWordsInAllFiveLocales() throws {
         let design = try LiveDesign()
