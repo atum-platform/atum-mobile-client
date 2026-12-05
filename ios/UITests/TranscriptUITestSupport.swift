@@ -238,32 +238,20 @@ class TranscriptUITestCase: AtumUITestCase {
     /// XCTest's implicit scroll during tap can consume the tap or dismiss a
     /// sheet. Existence alone also includes controls outside the viewport.
     /// Pass `up: nil` to scroll toward the target's current position.
-    /// Pass `requireHittable: false` to inspect a disabled control.
     @MainActor
     func revealByScrolling(_ target: XCUIElement, in container: XCUIElement,
                            up: Bool? = true, maxSwipes: Int = 6, verticalInset: CGFloat = 0,
-                           above ceiling: XCUIElement? = nil, requireHittable: Bool = true) -> Bool {
+                           above ceiling: XCUIElement? = nil) -> Bool {
         func visible() -> Bool {
-            guard target.exists, (!requireHittable || target.isHittable), !target.frame.isEmpty else {
-                return false
-            }
-            var bounds = container.frame.insetBy(dx: 0, dy: verticalInset)
-            if let ceiling, ceiling.exists {
-                let maxY = min(bounds.maxY, ceiling.frame.minY)
-                guard maxY > bounds.minY else { return false }
-                bounds = CGRect(x: bounds.minX, y: bounds.minY,
-                                width: bounds.width, height: maxY - bounds.minY)
-            }
-            return bounds.contains(target.frame)
+            target.exists && target.isHittable && !target.frame.isEmpty
+                && container.frame.insetBy(dx: 0, dy: verticalInset).contains(target.frame)
         }
         // `swipeUp()` starts at the container's centre. A form that runs under
         // the keyboard and a pinned bottom control (the new-assistant sheet's
         // Create button) can have that centre on the control, which does not
-        // scroll. With a `ceiling`, drag in the visible band above that
-        // control along the right gutter so multiline text fields cannot
-        // capture the drag and the left-edge navigation back gesture is never
-        // triggered. Bound downward travel so reaching the top of a sheet
-        // cannot pull-dismiss it.
+        // scroll. With a `ceiling`, drag in the visible rows above that
+        // control. The return drag starts in the form's side gutter so the
+        // multiline persona and task fields cannot consume the gesture.
         func swipe(up: Bool) {
             let band = ceiling.map { $0.exists ? min($0.frame.minY, container.frame.maxY) - container.frame.minY : 0 } ?? 0
             guard band > 88 else {
@@ -271,16 +259,12 @@ class TranscriptUITestCase: AtumUITestCase {
                 return
             }
             let width = container.frame.width
-            let x = max(12, width - 10)
-            let startY = up ? band * 0.8 : max(band * 0.35, min(band * 0.55, 80))
-            let travel = up ? min(220, band * 0.45) : min(180, band * 0.30)
-            let endY = up ? max(band * 0.25, startY - travel) : min(band * 0.9, startY + travel)
+            let x = up ? width / 2 : width - 8
             let start = container.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: x, dy: startY))
-            let end = container.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: x, dy: endY))
-            start.press(forDuration: 0.05, thenDragTo: end,
-                        withVelocity: .slow, thenHoldForDuration: 0.1)
+                .withOffset(CGVector(dx: x, dy: band * (up ? 0.8 : 0.5)))
+            let distance = band * (up ? -0.5 : 0.45)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
         }
         for _ in 0..<maxSwipes {
             if visible() { return true }

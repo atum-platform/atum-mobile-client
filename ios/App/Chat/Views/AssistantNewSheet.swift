@@ -140,7 +140,6 @@ struct AssistantNewSheet: View {
                 if shelf.isEmpty { introText }
                 TextField(copy("desktop.atum.agents.namePlaceholder"), text: $name)
                     .focused($nameFocused)
-                    .onSubmit { nameFocused = false }
                     .disabled(actions.pending || locked || phase == .starting)
                     .accessibilityLabel(copy(AssistantCardCopyKey.nameField.rawValue))
                     .accessibilityIdentifier("home.newAssistant.name")
@@ -541,7 +540,6 @@ struct AssistantNewSheet: View {
             return
         }
         task?.cancel()
-        nameFocused = false
         phase = .creating
         nameProblem = nil
         let submitted = normalizedName

@@ -662,26 +662,19 @@ final class HomeShellUITests: TranscriptUITestCase {
             XCTFail("no new-assistant form\n\(boundedHierarchy(app))")
             return
         }
-        // Fill the visible name field and end editing so the keyboard clears
-        // the form before scrolling to the disclosure and pinned Create button.
+        // The form runs under the keyboard and the pinned Create button, so
+        // its centre is on that button. Drag in the visible rows above it.
+        let submit = app.buttons.matching(identifier: "home.newAssistant.create").firstMatch
+        XCTAssertTrue(revealByScrolling(disclosure, in: form, above: submit), boundedHierarchy(app))
+        XCTAssertTrue(revealByScrolling(name, in: form, up: false, above: submit), boundedHierarchy(app))
         name.tap()
         // Not "Alfred": the scripted roster already has one, and the sheet
         // refuses a duplicate before anything is created (AS-3, desktop
         // `isDuplicateAssistantName`).
-        name.typeText("Mây\n")
-        XCTAssertTrue(waitFor(5) { !app.keyboards.firstMatch.exists }, boundedHierarchy(app))
-        let submit = app.buttons.matching(identifier: "home.newAssistant.create").firstMatch
-        XCTAssertTrue(revealByScrolling(disclosure, in: form, maxSwipes: 10, above: submit),
-                      boundedHierarchy(app))
+        name.typeText("Mây")
         XCTAssertTrue(submit.isEnabled)
         submit.tap()
-        XCTAssertTrue(waitFor(3) { submit.label == "Thử lại" })
-        // Reveal the top row if scrolling unloaded it so its disabled state is
-        // checked before Retry.
-        XCTAssertTrue(revealByScrolling(name, in: form, up: false, maxSwipes: 10,
-                                        above: submit, requireHittable: false),
-                      boundedHierarchy(app))
-        XCTAssertFalse(name.isEnabled)
+        XCTAssertTrue(waitFor(3) { submit.label == "Thử lại" && !name.isEnabled })
         submit.tap()
         XCTAssertTrue(waitFor(3) { self.probeLines("home-actions.txt").count == 2 })
         XCTAssertEqual(probeLines("home-actions.txt").map(\.text),
