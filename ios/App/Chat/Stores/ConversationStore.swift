@@ -395,21 +395,12 @@ final class LiveConversationStore: ConversationStore {
         mentionPicks.register(token: inserted.token, userID: candidate.userID)
     }
 
-    /// Text the store puts back (a refused send): not an edit, so no typing
-    /// notice goes out for it.
-    private func restoreDraft(_ text: String) {
+    /// Restore saved or refused text without emitting a typing notice.
+    func restoreDraft(_ text: String) {
         guard text != draftValue else { return }
         draftValue = text
         core.draft = text
         mentionPicks.draftChanged(to: text)
-    }
-
-    /// W4 E3: the open chat shows messages this phone could not open and the
-    /// account offers recovery, so the chat's info offers the quiet recovery
-    /// row (`RecoveryOffer.inChat`; the app sets `accountOffersRecovery`).
-    private(set) var offersRecovery = false
-    @ObservationIgnored var accountOffersRecovery = false {
-        didSet { if accountOffersRecovery != oldValue { sync() } }
     }
 
     var replyTarget: String? {
@@ -443,11 +434,17 @@ final class LiveConversationStore: ConversationStore {
         var text: String
         var replyToEventID: String?
         var attachments: [OutgoingChatAttachment] = []
+
+        func discardAttachments() {
+            for attachment in attachments {
+                Task { await AttachmentPreparer.shared.remove(attachment) }
+            }
+        }
     }
 
     /// A send refused (or held) after the chat closed: the app keeps the
     /// whole item for the room's or thread's next composer (B8: never lost).
-    /// Nil: the item is restored into this store's own composer.
+    /// If no draft owner remains, discard the staging files.
     @ObservationIgnored var onUnsentAfterClose: (@MainActor (UnsentSend) -> Void)?
     /// One accepted send, for the app's first-message product event.
     @ObservationIgnored var onMessageSent: (@MainActor () -> Void)?
@@ -750,6 +747,14 @@ final class LiveConversationStore: ConversationStore {
     /// (or kept for this room's next composer): text, reply target and media
     /// come back, nothing twice.
     func restoreUnsent(_ item: UnsentSend) {
+        guard !isClosed else {
+            if let keep = onUnsentAfterClose {
+                keep(item)
+            } else {
+                item.discardAttachments()
+            }
+            return
+        }
         if !item.text.isEmpty {
             restoreDraft(MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: draftValue,
                                                                          sentBody: item.text,
@@ -902,8 +907,7 @@ final class LiveConversationStore: ConversationStore {
 
     /// The parsed markdown for a row, if its body has not changed since.
     func parsedBody(for row: ChatRow) -> AttributedString? {
-        guard let parsed = parsedBodies[row.id], parsed.body == row.item.body,
-              parsed.markdownBody == row.item.markdownBody else { return nil }
+        guard let parsed = parsedBodies[row.id], parsed.matches(row.item) else { return nil }
         return parsed.attributed
     }
 
@@ -1137,7 +1141,7 @@ final class LiveConversationStore: ConversationStore {
         identityAliases = publication.echoAliases
         mappedSenderIDs = publication.mappedSenderIDs
         rebuildsAfterFailure = 0
-        if parsedBodies.mapValues(\.body) != publication.parsedBodies.mapValues(\.body) {
+        if parsedBodies != publication.parsedBodies {
             parsedBodies = publication.parsedBodies
         }
         let effects = core.receive(projected, now: clock(),
@@ -1421,8 +1425,6 @@ final class LiveConversationStore: ConversationStore {
                                               caption: index == 0 ? caption : nil,
                                               replyToEventID: index == 0 ? replyToEventID : nil)
                 } catch {
-                    let remainingIDs = Set(attachments[index...].map(\.id))
-                    localMediaDraft.removePending(ids: remainingIDs)
                     restoreAttachments(Array(attachments[index...]),
                                        caption: index == 0 ? caption : nil,
                                        replyToEventID: index == 0 ? replyToEventID : nil,
@@ -1443,26 +1445,20 @@ final class LiveConversationStore: ConversationStore {
 
     private func restoreAttachments(_ attachments: [OutgoingChatAttachment],
                                     caption: String?, replyToEventID: String?, outcome: String) {
-        localMediaDraft.removePending(ids: Set(attachments.map(\.id)))
-        // F6: after Back the app keeps the whole item for the next composer
-        // (the room's shared media composer is restored there, once).
-        if isClosed, let keep = onUnsentAfterClose {
-            LiveFlowLog.send(outcome: outcome + "_kept_in_draft", roomKind: info.context.kind.rawValue,
-                             roomID: roomID)
-            keep(UnsentSend(text: caption ?? "", replyToEventID: replyToEventID, attachments: attachments))
+        let item = UnsentSend(text: caption ?? "", replyToEventID: replyToEventID, attachments: attachments)
+        if isClosed {
+            localMediaDraft.removePending(ids: Set(attachments.map(\.id)))
+            if let keep = onUnsentAfterClose {
+                keep(item)
+            } else {
+                item.discardAttachments()
+            }
+            LiveFlowLog.send(outcome: outcome + "_after_close", roomKind: info.context.kind.rawValue, roomID: roomID)
             return
         }
-        mediaComposer.restore(attachments)
-        if let caption, !caption.isEmpty {
-            let restored = MobileComposerDraftPolicy.draftAfterRefusedSend(
-                currentDraft: draftValue, sentBody: caption, sameRoomOpen: true
-            ).draft
-            restoreDraft(restored)
-        }
-        if replyTargetValue == nil, let replyToEventID { core.setReplyTarget(replyToEventID) }
+        restoreUnsent(item)
         LiveFlowLog.send(outcome: outcome, roomKind: info.context.kind.rawValue,
                          roomID: roomID)
-        sync()
     }
 
     private func sendLostTimeline(_ text: String, replyToEventID: String?, roomKind: String) {
@@ -1609,8 +1605,6 @@ final class LiveConversationStore: ConversationStore {
             mentionPicks.draftChanged(to: core.draft)
         }
         if core.bottomVisible != bottomVisibleValue { bottomVisibleValue = core.bottomVisible }
-        let offers = RecoveryOffer.inChat(kind: kind, rows: next.rows, accountOffersRecovery: accountOffersRecovery)
-        if offers != offersRecovery { offersRecovery = offers }
     }
 
     private func markProbes(_ snapshot: Snapshot) {
@@ -1633,42 +1627,5 @@ final class LiveConversationStore: ConversationStore {
             tapSeenShown = true
             ProbeLog.mark(.seenShown, id: tapID)
         }
-    }
-}
-
-/// R19 consent round 2 (F6): a thread host's unsent items, keyed like its
-/// drafts (`room#root`). A refused or held thread send after Back lands in
-/// the thread's open composer, or waits whole for its next one: text in the
-/// host's draft, reply target and media here until the next store opens.
-@MainActor
-final class ThreadUnsentDrafts {
-    private var kept = [String: LiveConversationStore.UnsentSend]()
-    private let open = NSMapTable<NSString, LiveConversationStore>.strongToWeakObjects()
-
-    /// The host made `store` for `key`: it takes any kept reply and media,
-    /// and later refusals after it closes come back here.
-    func adopt(_ store: LiveConversationStore, key: String, drafts: @escaping @MainActor (String) -> String?,
-               setDraft: @escaping @MainActor (String) -> Void) {
-        open.setObject(store, forKey: key as NSString)
-        if let item = kept.removeValue(forKey: key) { store.restoreUnsent(item) }
-        store.onUnsentAfterClose = { [weak self] item in
-            self?.keep(item, key: key, drafts: drafts, setDraft: setDraft)
-        }
-    }
-
-    private func keep(_ item: LiveConversationStore.UnsentSend, key: String,
-                      drafts: @MainActor (String) -> String?, setDraft: @MainActor (String) -> Void) {
-        if let store = open.object(forKey: key as NSString), !store.isClosed {
-            store.restoreUnsent(item)
-            return
-        }
-        if !item.text.isEmpty {
-            setDraft(MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: drafts(key) ?? "",
-                                                                     sentBody: item.text, sameRoomOpen: true).draft)
-        }
-        var next = kept[key] ?? LiveConversationStore.UnsentSend(text: "")
-        if next.replyToEventID == nil { next.replyToEventID = item.replyToEventID }
-        next.attachments += item.attachments
-        if next.replyToEventID != nil || !next.attachments.isEmpty { kept[key] = next }
     }
 }

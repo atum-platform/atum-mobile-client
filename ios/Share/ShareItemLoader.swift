@@ -61,7 +61,7 @@ final class ShareItemLoader {
                             let scoped = url.startAccessingSecurityScopedResource()
                             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                             let actualType = UTType(filenameExtension: url.pathExtension)
-                            continuation.resume(returning: try queue.copyFile(url, jobID: jobID, kind: actualType?.conforms(to: .image) == true ? .image : (actualType?.conforms(to: .movie) == true ? .video : .file),
+                            continuation.resume(returning: try queue.copyProviderFile(url, jobID: jobID, kind: actualType?.conforms(to: .image) == true ? .image : (actualType?.conforms(to: .movie) == true ? .video : .file),
                                                                               type: actualType?.identifier, name: name ?? url.lastPathComponent))
                             return
                         }
@@ -86,7 +86,7 @@ final class ShareItemLoader {
                     var filename = name ?? url.lastPathComponent
                     if (filename as NSString).pathExtension.isEmpty,
                        let ext = UTType(type)?.preferredFilenameExtension { filename += "." + ext }
-                    continuation.resume(returning: try queue.copyFile(url, jobID: jobID, kind: kind, type: type, name: filename))
+                    continuation.resume(returning: try queue.copyProviderFile(url, jobID: jobID, kind: kind, type: type, name: filename))
                 } catch { continuation.resume(throwing: error) }
             }
         }

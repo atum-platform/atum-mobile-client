@@ -1,17 +1,101 @@
 import AtumChat
 import Foundation
 import MatrixRustSDK
-import Network
 import XCTest
 @testable import AtumMobile
 
 @MainActor
 final class ChatActionsSDKTests: XCTestCase {
+    func testRevocationSupersedesAnInFlightWakeBeforeAnyScopeHasApplied() async {
+        for fromServer in [false, true] {
+            let phases = LiveScenePhaseRelay()
+            let client = LifecycleFixtureClient(noHandle: .init())
+            let service = LifecycleFixtureService(noHandle: .init())
+            let entered = expectation(description: "The original scope read is suspended")
+            let restricted = expectation(description: "Revocation disables the queues")
+            let release = AsyncStream<Void>.makeStream()
+            let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: phases,
+                sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+                sendQueueWakeScope: { readsServer in
+                    guard readsServer else { return .rooms([]) }
+                    entered.fulfill()
+                    for await _ in release.stream { break }
+                    return .all
+                })
+            client.onWake = {
+                if client.wakes == [false] { restricted.fulfill() }
+            }
+            lifecycle.start()
+            let oldWake = lifecycle.wakeSendQueues(reason: "test")
+            await fulfillment(of: [entered], timeout: 2)
+            if fromServer { lifecycle.consentAnswerRead(allowed: false) }
+            else { lifecycle.reevaluateSendQueues(answerChanged: true) }
+            await fulfillment(of: [restricted], timeout: 2)
+            release.continuation.finish()
+            await oldWake.value
+            await lifecycle.waitForScheduledSDKActions()
+            XCTAssertEqual(client.wakes, [false])
+            client.onWake = nil
+            await lifecycle.stop()
+        }
+    }
+
+    func testRevocationDuringAnSDKWakeAppliesItsScopeAfterTheSDKReturns() async {
+        let client = LifecycleFixtureClient(noHandle: .init())
+        let service = LifecycleFixtureService(noHandle: .init())
+        let restricted = expectation(description: "The newer consent answer disables the queues")
+        let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: LiveScenePhaseRelay(),
+            sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+            sendQueueWakeScope: { $0 ? .all : .rooms([]) })
+        client.onWake = { [weak client, weak lifecycle] in
+            guard let client else { return }
+            if client.wakes == [true] { lifecycle?.consentAnswerRead(allowed: false) }
+            if client.wakes == [true, false] { restricted.fulfill() }
+        }
+        lifecycle.start()
+        await lifecycle.wakeSendQueues(reason: "test").value
+        await fulfillment(of: [restricted], timeout: 2)
+        await lifecycle.waitForScheduledSDKActions()
+        XCTAssertEqual(client.wakes, [true, false])
+        await lifecycle.stop()
+    }
+
+    func testQueuedForegroundWorkRechecksTheSessionBeforeCallingMatrix() async {
+        enum Scenario: CaseIterable { case current, roomScoped, expired, expiresDuringStart, retired }
+        for scenario in Scenario.allCases {
+            let phases = LiveScenePhaseRelay()
+            let client = LifecycleFixtureClient(noHandle: .init())
+            let service = LifecycleFixtureService(noHandle: .init())
+            var current = true
+            service.onStart = { if scenario == .expiresDuringStart { current = false } }
+            let admittedWake = scenario == .current || scenario == .roomScoped
+                ? expectation(description: "Apply the admitted scope for \(scenario)") : nil
+            client.onWake = { admittedWake?.fulfill() }
+            let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: phases,
+                sessionIsCurrent: { current }, refreshDomainReads: {}, transportChanged: { _ in },
+                sendQueueWakeScope: { _ in scenario == .roomScoped ? .rooms([]) : .all })
+            lifecycle.start()
+            phases.deliver(.active)
+            // The eligibility check at enqueue time already passed. Retirement
+            // drains the actions after stop, expiration drains them while started.
+            current = scenario != .expired
+            if let admittedWake { await fulfillment(of: [admittedWake], timeout: 2) }
+            if scenario != .retired {
+                await lifecycle.waitForScheduledSDKActions()
+            }
+            await lifecycle.stop() // Drains all queued SDK work before inspecting calls.
+            let shouldStart = admittedWake != nil || scenario == .expiresDuringStart
+            XCTAssertEqual(service.starts, shouldStart ? 1 : 0, "\(scenario)")
+            XCTAssertEqual(client.wakes, admittedWake == nil ? [] : [scenario == .current], "\(scenario)")
+            XCTAssertEqual(service.stops, 1, "\(scenario)")
+        }
+    }
+
     func testPinnedSDKForwardAndReadbackAndPlainOnlyPreviews() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
         defer { server.stop() }
-        let client = try await fixtureClient(endpoint: endpoint)
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
         let room = try await client.joinRoomById(roomId: "!fixture:example.test")
         let original = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Visible text","m.mentions":{"room":true}}}"#
         let projected = try ForwardContent(originalEvent: original, latestEvent: original)
@@ -54,7 +138,7 @@ final class ChatActionsSDKTests: XCTestCase {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
         defer { server.stop() }
-        let client = try await fixtureClient(endpoint: endpoint)
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
         let joined = try await client.joinRoomById(roomId: "!fixture:example.test")
         let timeline = try await joined.timeline()
         let demoted: RoomMessageEventContentWithoutRelation
@@ -88,11 +172,86 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
+    func testLostAcknowledgmentRetriesTheSameTransactionBeforeTheNextSend() async throws {
+        let server = try ChatActionsHomeserver(dropFirstSendAcknowledgment: true)
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
+        let roomID = "!fixture:example.test"
+        let room = try await client.joinRoomById(roomId: roomID)
+        let mapper = ItemMapperRoom(roomID: roomID, context: RoomContext(kind: .person, ownUserID: room.ownUserId()),
+                                    isEncrypted: false, knownNames: [:], catalogBotUserIDs: [], languageCode: "en")
+        let source = try await SDKTimelineSource.make(room: room, mapperRoom: mapper, aliases: [:])
+        let errors = QueueErrorRecorder()
+        let subscription = client.subscribeToSendQueueStatus(listener: errors)
+        defer { subscription.cancel() }
+
+        try await SendQueueRules.send(text: "First message", replyTo: nil, on: source)
+        try await SendQueueRules.send(text: "Second message", replyTo: nil, on: source)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        var repaired = 0
+        while server.sendCount < 2, ContinuousClock.now < deadline {
+            if errors.count > repaired {
+                repaired = errors.count
+                try await SendQueueRules.repair(.enableRoomQueue, on: source)
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let attempts = server.transactionAttempts
+        XCTAssertGreaterThanOrEqual(attempts.count, 3, "the first accepted PUT must be retried")
+        XCTAssertEqual(Set(attempts).count, 2, "a retry must keep its original transaction ID")
+        if let first = attempts.first, let last = attempts.last {
+            XCTAssertNotEqual(first, last)
+            let firstAttempts = attempts.prefix { $0 == first }.count
+            XCTAssertGreaterThanOrEqual(firstAttempts, 2, "the second message overtook the retry")
+            XCTAssertTrue(attempts.dropFirst(firstAttempts).allSatisfy { $0 == last })
+        }
+        XCTAssertEqual(server.acceptedBodies, ["First message", "Second message"])
+        await source.stop()
+        try await client.pause()
+    }
+
+    func testRestoredClientDeliversPersistedQueueWithoutOpeningTheRoom() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bodies = ["Queued first", "Queued second"]
+
+        func queueWhileOffline() async throws {
+            let writer = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-writer")
+            let room = try await writer.joinRoomById(roomId: "!fixture:example.test")
+            let timeline = try await room.timeline()
+            await writer.enableAllSendQueues(enable: false)
+            for body in bodies {
+                _ = try await timeline.send(msg: RoomMentionMatrix.message(body, mentions: .none, in: room))
+            }
+            XCTAssertTrue(server.transactionAttempts.isEmpty)
+            try await writer.pause()
+        }
+        try await queueWhileOffline()
+
+        // Use the foreground wake that SessionLifecycle sends. Opening the
+        // room or creating a timeline here would wake its queue on its own.
+        let reader = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-restored")
+        await reader.enableAllSendQueues(enable: true)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while server.sendCount < bodies.count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(server.acceptedBodies, bodies)
+        XCTAssertEqual(server.acceptedByRestoredClient, bodies.count)
+        XCTAssertEqual(Set(server.transactionAttempts).count, bodies.count)
+        try await reader.pause()
+    }
+
     func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
         defer { server.stop() }
-        let client = try await fixtureClient(endpoint: endpoint)
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
         let room = try await client.joinRoomById(roomId: "!fixture:example.test")
         let cached = try await room.latestEncryptionState()
         XCTAssertEqual(cached, .notEncrypted)
@@ -158,7 +317,7 @@ final class ChatActionsSDKTests: XCTestCase {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
         defer { server.stop() }
-        let client = try await fixtureClient(endpoint: endpoint)
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
         let sync = try await SessionLifecycle.makeSyncService(client: client)
         await sync.start()
         let until = ContinuousClock.now.advanced(by: .seconds(6))
@@ -177,20 +336,39 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(new?.predecessorRoom()?.roomId, oldID)
         try await client.pause()
     }
+}
 
-    private func fixtureClient(endpoint: String) async throws -> Client {
-        let client = try await ClientBuilder().homeserverUrl(url: endpoint)
-            .disableWellKnownLookup(disableWellKnownLookup: true)
-            .autoEnableCrossSigning(autoEnableCrossSigning: false)
-            .autoEnableBackups(autoEnableBackups: false)
-            .requestConfig(config: RequestConfig(retryLimit: 0, timeout: 10_000,
-                                                  maxConcurrentRequests: 2, maxRetryTime: 10_000))
-            .build()
-        try await client.restoreSession(session: Session(
-            accessToken: "fixture", refreshToken: nil, userId: "@me:example.test", deviceId: "PHONE",
-            homeserverUrl: endpoint, oauthData: nil, slidingSyncVersion: .native
-        ))
-        return client
+private final class LifecycleFixtureHandle: TaskHandle, @unchecked Sendable {
+    override func cancel() {}
+}
+
+private final class LifecycleFixtureService: SyncService, @unchecked Sendable {
+    @MainActor private(set) var starts = 0
+    @MainActor private(set) var stops = 0
+    @MainActor var onStart: (() -> Void)?
+    override func state(listener: SyncServiceStateObserver) -> TaskHandle { LifecycleFixtureHandle(noHandle: .init()) }
+    override func start() async {
+        await MainActor.run {
+            starts += 1
+            onStart?()
+        }
+    }
+    override func stop() async { await MainActor.run { stops += 1 } }
+}
+
+private final class LifecycleFixtureClient: Client, @unchecked Sendable {
+    @MainActor private(set) var wakes = [Bool]()
+    @MainActor var onWake: (() -> Void)?
+
+    override func rooms() -> [Room] { [] }
+    override func subscribeToSendQueueStatus(listener: SendQueueRoomErrorListener) -> TaskHandle {
+        LifecycleFixtureHandle(noHandle: .init())
+    }
+    override func enableAllSendQueues(enable: Bool) async {
+        await MainActor.run {
+            wakes.append(enable)
+            onWake?()
+        }
     }
 }
 
@@ -243,163 +421,4 @@ private final class FixturePowers: RoomPowerLevels, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
     override func canUserTriggerRoomNotification(userId: String) throws -> Bool { canNotify }
     override func canUserSendMessage(userId: String, message: MessageLikeEventType) throws -> Bool { true }
-}
-
-private final class ChatActionsHomeserver: @unchecked Sendable {
-    private let listener: NWListener
-    private let queue = DispatchQueue(label: "ChatActionsHomeserver")
-    private var sends = [[String: Any]]()
-    private var uploaded: Data?
-    private var previews = 0
-
-    init() throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        listener = try NWListener(using: parameters)
-    }
-
-    var latestUpload: Data? { queue.sync { uploaded } }
-    var latestSend: [String: Any]? { queue.sync { sends.last } }
-    var sendCount: Int { queue.sync { sends.count } }
-    var authenticatedPreviews: Int { queue.sync { previews } }
-    var mentionFlags: [String: String] {
-        queue.sync {
-            sends.reduce(into: [:]) { result, content in
-                guard let body = content["body"] as? String else { return }
-                let mentions = content["m.mentions"] as? [String: Any]
-                result[body] = mentions == nil ? "absent" : (mentions?["room"] as? Bool == true ? "room" : "empty")
-            }
-        }
-    }
-
-    func start() async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            listener.newConnectionHandler = { [weak self] connection in
-                guard let self else { connection.cancel(); return }
-                connection.start(queue: queue)
-                receive(connection, bytes: Data())
-            }
-            listener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    listener.stateUpdateHandler = nil
-                    guard let port = listener.port else {
-                        continuation.resume(throwing: URLError(.cannotConnectToHost))
-                        return
-                    }
-                    continuation.resume(returning: "http://127.0.0.1:\(port.rawValue)")
-                case .failed(let error):
-                    listener.stateUpdateHandler = nil
-                    continuation.resume(throwing: error)
-                default: break
-                }
-            }
-            listener.start(queue: queue)
-        }
-    }
-
-    func stop() { listener.cancel() }
-
-    private func receive(_ connection: NWConnection, bytes: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, done, error in
-            guard let self, error == nil else { connection.cancel(); return }
-            var request = bytes
-            if let data { request.append(data) }
-            if let separator = request.range(of: Data("\r\n\r\n".utf8)) {
-                let head = String(decoding: request[..<separator.lowerBound], as: UTF8.self)
-                let lines = head.components(separatedBy: "\r\n")
-                let length = lines.first(where: { $0.lowercased().hasPrefix("content-length:") })
-                    .flatMap { Int($0.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) } ?? 0
-                if request.count - separator.upperBound >= length {
-                    let body = request[separator.upperBound..<(separator.upperBound + length)]
-                    respond(connection, headers: lines, body: Data(body))
-                    return
-                }
-            }
-            if done || request.count > 1_000_000 { connection.cancel() }
-            else { receive(connection, bytes: request) }
-        }
-    }
-
-    private func respond(_ connection: NWConnection, headers: [String], body: Data) {
-        let request = headers.first?.split(separator: " ") ?? []
-        let path = request.dropFirst().first.map(String.init) ?? ""
-        let method = request.first
-        var response = [String: Any]()
-        var status = "200 OK"
-        if path.hasSuffix("/versions") {
-            response = ["versions": ["v1.11", "v1.12"], "unstable_features": ["org.matrix.simplified_msc3575": true]]
-        } else if path.contains("/sync"), method == "POST" {
-            response = Self.upgradeSync
-        } else if path.split(separator: "?").first?.hasSuffix("/media/config") == true {
-            // Newer SDK pins read the upload limit before uploading media.
-            response = ["m.upload.size": 52_428_800]
-        } else if path.contains("/join/") || path.hasSuffix("/join") {
-            response = ["room_id": "!fixture:example.test"]
-        } else if path.split(separator: "?").first?.hasSuffix("/upload") == true,
-                  path.contains("/media/"), method == "POST" {
-            uploaded = body
-            response = ["content_uri": "mxc://example.test/voice"]
-        } else if path.contains("/download/"), path.contains("/media/"), let uploaded {
-            reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)
-            return
-        } else if path.contains("/send/m.room.message/"), method == "PUT" {
-            if let content = try? JSONSerialization.jsonObject(with: body) as? [String: Any] { sends.append(content) }
-            response = ["event_id": sends.count == 1 ? "$forwarded" : "$message\(sends.count)"]
-        } else if path.contains("/event/"), let content = sends.first {
-            response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
-                        "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]
-        } else if path.contains("/context/"), let content = sends.first {
-            // Newer SDK pins read a single event back through /context.
-            let event: [String: Any] = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
-                                        "event_id": "$forwarded", "room_id": "!fixture:example.test",
-                                        "origin_server_ts": 1]
-            response = ["event": event, "events_before": [], "events_after": [], "state": [],
-                        "start": "fixture-start", "end": "fixture-end"]
-        } else if path.contains("/preview_url?"),
-                  headers.contains(where: { $0.lowercased() == "authorization: bearer fixture" }) {
-            previews += 1
-            response = ["og:title": "Preview fixture"]
-        } else if path.hasSuffix("/members") {
-            response = ["chunk": []]
-        } else if path.contains("/keys/upload") {
-            response = ["one_time_key_counts": ["signed_curve25519": 50]]
-        } else if path.contains("/keys/query") {
-            response = ["device_keys": [:], "failures": [:]]
-        } else {
-            status = "404 Not Found"
-            response = ["errcode": "M_NOT_FOUND", "error": "Fixture endpoint unavailable: \(method ?? "") \(path)"]
-        }
-        guard let json = try? JSONSerialization.data(withJSONObject: response) else { connection.cancel(); return }
-        reply(connection, status: status, mimeType: "application/json", body: json)
-    }
-
-    private func reply(_ connection: NWConnection, status: String, mimeType: String, body: Data) {
-        let head = "HTTP/1.1 \(status)\r\nContent-Type: \(mimeType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
-    }
-
-    private static var upgradeSync: [String: Any] {
-        let old = "!old:example.test"
-        let new = "!new:example.test"
-        let me = "@me:example.test"
-        func state(_ id: String, _ type: String, _ content: [String: Any], key: String = "") -> [String: Any] {
-            ["type": type, "event_id": id, "state_key": key, "sender": me, "origin_server_ts": 1, "content": content]
-        }
-        let member = state("$joined", "m.room.member", ["membership": "join"], key: me)
-        return [
-            "pos": "next", "lists": ["all_rooms": ["count": 2]],
-            "rooms": [
-                old: ["initial": true, "name": "Old room", "timeline": [], "required_state": [
-                    member, state("$old", "m.room.create", ["creator": me, "room_version": "11"]),
-                    state("$tombstone", "m.room.tombstone", ["body": "", "replacement_room": new])
-                ]],
-                new: ["initial": true, "name": "New room", "timeline": [], "required_state": [
-                    member, state("$new", "m.room.create", ["creator": me, "room_version": "11",
-                                                          "predecessor": ["room_id": old, "event_id": "$old"]])
-                ]]
-            ]
-        ]
-    }
 }

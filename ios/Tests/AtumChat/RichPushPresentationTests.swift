@@ -60,4 +60,102 @@ final class RichPushPresentationTests: XCTestCase {
     func testOwnEventsAreSuppressed() {
         XCTAssertEqual(RichPushPresentation.map(item(.text("mine"), sender: "me"), ownUserID: "me", copy: copy), .suppress)
     }
+
+    // MARK: Messaging slice 2: passive cold invitations
+
+    func testInvitesArePassiveAndSilentInDirectAndGroupLayouts() throws {
+        for direct in [true, false] {
+            let value = try content(item(.invite, direct: direct))
+            XCTAssertEqual(value.interruption, .passive, "direct: \(direct)")
+            XCTAssertEqual(value.body, "Invited you to chat")
+        }
+    }
+
+    func testUnnamedAndSanitizedGroupInvitesStayPassiveInsteadOfGeneric() throws {
+        for room in [nil, "", "evil.com", "!room:evil.org", "#room:evil.org", "@mai:example.test"] as [String?] {
+            let value = try content(item(.invite, direct: false, room: room))
+            XCTAssertEqual(value.interruption, .passive, room ?? "nil")
+            XCTAssertEqual(value.title, "Mai", room ?? "nil")
+            XCTAssertEqual(value.subtitle, "", room ?? "nil")
+            XCTAssertNil(value.roomName, room ?? "nil")
+            XCTAssertEqual(value.body, "Invited you to chat", room ?? "nil")
+        }
+        let noFallback = RichPushPresentation.Copy(generic: "New message")
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.invite, direct: false, name: nil, room: "evil.com"),
+                                     ownUserID: "@me:example.test", copy: noFallback),
+            .passiveGeneric
+        )
+    }
+
+    func testTeamSpaceAuthorityDenialOnDecodedInviteReturnsPassiveGeneric() {
+        let allowsRich = TeamSpacePushAuthority.allowsRichContent(
+            roomID: "!team:example.test",
+            claimsTeamSpaceType: true,
+            directory: nil,
+            ownUserID: "@me:example.test",
+            now: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        XCTAssertFalse(allowsRich)
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.invite, direct: false), ownUserID: "@me:example.test",
+                                     copy: copy, allowsRichContent: allowsRich),
+            .passiveGeneric,
+            "decoded invite denied rich content must stay passiveGeneric instead of loud generic"
+        )
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.invite, direct: false, sender: "@spam:example.test"),
+                                     ownUserID: "@me:example.test", copy: copy,
+                                     ignoredUserIDs: ["@spam:example.test"],
+                                     allowsRichContent: allowsRich),
+            .suppress,
+            "blocked inviter stays suppressed even when rich content is denied"
+        )
+        XCTAssertEqual(
+            RichPushPresentation.map(item(.text("Hello"), direct: false), ownUserID: "@me:example.test",
+                                     copy: copy, allowsRichContent: allowsRich),
+            .generic,
+            "accepted room messages denied rich content keep normal generic fallback"
+        )
+    }
+
+    func testAcceptedChatMessagesStayActiveAndLoud() throws {
+        for kind in [RichPushItem.Kind.text("Hello"), .notice("Hi"), .emote("waves"), .image, .video,
+                     .audio, .file, .sticker, .location] {
+            for direct in [true, false] {
+                let value = try content(item(kind, direct: direct))
+                XCTAssertEqual(value.interruption, .active, "\(kind) direct: \(direct)")
+            }
+        }
+        XCTAssertEqual(RichPushPresentation.interruption(for: .invite), .passive)
+        XCTAssertEqual(RichPushPresentation.interruption(for: .text("x")), .active)
+    }
+
+    func testBlockedInvitersAreSuppressedLocally() {
+        let ignored: Set<String> = ["@spam-bot:example.test"]
+        XCTAssertEqual(RichPushPresentation.map(item(.invite, sender: "@spam-bot:example.test"),
+                                                ownUserID: "@me:example.test", copy: copy, ignoredUserIDs: ignored),
+                       .suppress)
+        guard case .content = RichPushPresentation.map(item(.invite), ownUserID: "@me:example.test", copy: copy,
+                                                       ignoredUserIDs: ignored)
+        else { return XCTFail("an invitation from someone not blocked still shows") }
+    }
+
+    func testIgnoredUserListParsesContentOrEventAndFailsClosedToEmpty() {
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(
+            accountDataJSON: #"{"ignored_users":{"@a:example.test":{},"@b:example.test":{}}}"#),
+            ["@a:example.test", "@b:example.test"])
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(
+            accountDataJSON: #"{"type":"m.ignored_user_list","content":{"ignored_users":{"@a:example.test":{}}}}"#),
+            ["@a:example.test"])
+        for raw in [nil, "", "not json", "[]", #"{"ignored_users":[]}"#, #"{"content":{}}"#] as [String?] {
+            XCTAssertEqual(RichPushPresentation.ignoredUserIDs(accountDataJSON: raw), [], raw ?? "nil")
+        }
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(
+            accountDataJSON: #"{"ignored_users":{"not-a-user":{},"@ok:example.test":{}}}"#), ["@ok:example.test"])
+        let padding = String(repeating: " ", count: RichPushPresentation.maxIgnoredUserListBytes)
+        let oversized = #"{"ignored_users":{"@ok:example.test":{}}}"# + padding
+        XCTAssertEqual(RichPushPresentation.ignoredUserIDs(accountDataJSON: oversized), [],
+                       "oversized ignored-user-list JSON must be rejected before parsing")
+    }
 }

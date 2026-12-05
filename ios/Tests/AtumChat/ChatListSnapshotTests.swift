@@ -165,6 +165,19 @@ final class ChatListSnapshotTests: XCTestCase {
         XCTAssertTrue(merged[0].isFounder)
     }
 
+    func testDeliveryNoticeUsesTheFirstCachedMatchAndChangesOnlyThePreview() {
+        var notice = row("bot", kind: .app, unread: 4)
+        notice.latestWasDeliveryNotice = true
+        let empty = row("bot", kind: .app)
+        let earlier = row("bot", kind: .app, preview: "Earlier", unread: 1)
+        let live = [row("other", preview: "Live"), notice, notice]
+        XCTAssertEqual(ChatListSnapshot.authoritative(cached: [empty, earlier], live: live), live)
+        var expected = live
+        expected[1].preview = earlier.preview
+        expected[2].preview = earlier.preview
+        XCTAssertEqual(ChatListSnapshot.authoritative(cached: [earlier, empty], live: live), expected)
+    }
+
     func testUncertainDeliveryNoticesAreNeverPreviews() {
         let vi = "Demoza có thể đã nhận tin này nhưng câu trả lời không về được đây. "
             + "Lượt nhắn có thể đã được tính và Atum đang kiểm tra lại. "

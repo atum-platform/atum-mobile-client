@@ -157,19 +157,11 @@ struct MediaImageContent: View {
             phase = .failed
             return
         }
-        let key = [media.thumbnailSourceHandle ?? media.sourceHandle,
-                   String(identity.width), String(identity.height)].joined(separator: "|")
-        if let cached = await ChatMediaMemoryCache.shared.value(for: key) {
-            guard isCurrent(identity) else { return }
-            remember(cached, identity: identity)
-            phase = .loaded(cached)
-            return
-        }
+        // Read bytes through the current session’s SDK media repository.
         guard let data = await access.thumbnail(media, identity.width, identity.height) else {
             if isCurrent(identity) { phase = .failed }
             return
         }
-        await ChatMediaMemoryCache.shared.insert(data, for: key)
         guard isCurrent(identity) else { return }
         remember(data, identity: identity)
         phase = .loaded(data)

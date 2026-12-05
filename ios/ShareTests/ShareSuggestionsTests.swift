@@ -53,7 +53,7 @@ final class ShareComposerModelTests: XCTestCase {
         let model = ShareComposerModel(queue: q)
         await model.load(providers: [provider], intent: ShareSuggestions.interaction(chat: chat, account: account).intent)
         XCTAssertEqual(model.phase, .ready); XCTAssertTrue(model.canSend)
-        model.caption = "caption"; model.send()
+        model.caption = "caption"; await model.send()
         XCTAssertEqual(model.phase, .queued); XCTAssertFalse(model.canSend)
         XCTAssertEqual(try q.jobs(account: account).first?.caption, "caption")
     }
@@ -71,12 +71,12 @@ final class ShareComposerModelTests: XCTestCase {
         await model.load(providers: [provider], intent: nil); model.toggle(chat)
         let current = ShareAccount(userID: "@other:example.com", generation: UUID())
         try q.publish(ShareDirectory(account: current, chats: [chat]))
-        model.send()
+        await model.send()
         XCTAssertNotNil(model.error); XCTAssertTrue(try q.jobs(account: account).isEmpty)
     }
     func testCancelDoesNotCommit() async throws {
         let (q, account, _) = try fixture(); let model = ShareComposerModel(queue: q)
-        await model.load(providers: [provider], intent: nil); model.cancel()
+        await model.load(providers: [provider], intent: nil); await model.cancel()
         XCTAssertTrue(try q.jobs(account: account).isEmpty)
     }
 }

@@ -121,11 +121,18 @@ public enum RosterProjection {
 
     public struct Output: Equatable, Sendable {
         public var assistants: [Row]
+        /// Joined conversations only. An invitation never sits among the
+        /// person's active chats (Element X's separate invites list).
         public var chats: [Row]
+        /// The Requests inbox: person and group invitations the session did
+        /// not auto-handle, newest first. Own-assistant and catalog-bot
+        /// invitations are accepted before projection and never land here.
+        public var requests: [Row]
 
-        public init(assistants: [Row], chats: [Row]) {
+        public init(assistants: [Row], chats: [Row], requests: [Row] = []) {
             self.assistants = assistants
             self.chats = chats
+            self.requests = requests
         }
     }
 
@@ -140,7 +147,23 @@ public enum RosterProjection {
         var usedRoomIDs = Set<String>()
         let assistantRows = assistantRows(input.assistants, roomsByID: roomsByID, used: &usedRoomIDs)
         let chatRows = chatRows(input, roomsByID: roomsByID, excluding: usedRoomIDs)
-        return Output(assistants: assistantRows, chats: chatRows)
+        let requestRows = requestRows(roomsByID: roomsByID, excluding: usedRoomIDs)
+        return Output(assistants: assistantRows, chats: chatRows, requests: requestRows)
+    }
+
+    /// Invited person and group rooms, newest invitation first. Assistant and
+    /// app rooms never become requests: an invited one waits for the
+    /// session's automatic acceptance (or stays out when it is not ours).
+    private static func requestRows(roomsByID: [String: Room], excluding used: Set<String>) -> [Row] {
+        roomsByID.values.filter { room in
+            guard room.membership == .invited, !used.contains(room.id), !room.isHiddenOnThisDevice else { return false }
+            switch room.kind {
+            case .person, .group: return true
+            case .assistant, .app: return false
+            }
+        }
+        .sorted(by: recencyOrder)
+        .map { Row(id: $0.id, roomID: $0.id, kind: .invitation) }
     }
 
     /// S2's five joined-room ceiling. The requested room is eligible only
@@ -191,16 +214,17 @@ public enum RosterProjection {
         let catalog = deduplicatedApps(input.apps)
         let catalogIDs = Set(catalog.map(\.id))
         let candidates = roomsByID.values.filter { room in
-            guard !used.contains(room.id), !room.isHiddenOnThisDevice else { return false }
+            // Invitations go to `requests`; Chats lists joined rooms only.
+            guard !used.contains(room.id), !room.isHiddenOnThisDevice, room.membership == .joined else { return false }
             switch room.kind {
             case .assistant: return false
             case .person, .group: return true
-            case let .app(appID): return catalogIDs.contains(appID) && !room.isLegacyEncrypted && room.membership == .joined
+            case let .app(appID): return catalogIDs.contains(appID) && !room.isLegacyEncrypted
             }
         }
 
         let founder = input.founderRoomID.flatMap { id in candidates.first { $0.id == id } }
-        let pinned = candidates.filter { $0.id != founder?.id && $0.isFavourite && $0.membership == .joined }
+        let pinned = candidates.filter { $0.id != founder?.id && $0.isFavourite }
             .sorted { pinOrder($0, $1, fallbackLeft: 0, fallbackRight: 0) }
         let pinnedIDs = Set(pinned.map(\.id))
 
@@ -231,14 +255,14 @@ public enum RosterProjection {
         }
         func row(_ room: Room) -> Row {
             switch room.kind {
-            case .person: return Row(id: room.id, roomID: room.id, kind: room.membership == .invited ? .invitation : .person)
-            case .group: return Row(id: room.id, roomID: room.id, kind: room.membership == .invited ? .invitation : .group)
+            case .person: return Row(id: room.id, roomID: room.id, kind: .person)
+            case .group: return Row(id: room.id, roomID: room.id, kind: .group)
             case let .app(appID): return Row(id: room.id, roomID: room.id, kind: .app(appID: appID, reopensHiddenRoom: false))
             case .assistant: preconditionFailure("assistant rooms do not reach chatRows")
             }
         }
         let ordinary = candidates.filter { room in
-            room.id != founder?.id && !(room.isFavourite && room.membership == .joined) && !isApp(room)
+            room.id != founder?.id && !room.isFavourite && !isApp(room)
         }.map { (room: $0, row: row($0)) }
         let conversations = (ordinary + appChats).sorted { ordinaryOrder($0.room, $1.room) }.map(\.row)
         return ([founder].compactMap { $0 } + pinned).map(row) + conversations + appsWithoutChat

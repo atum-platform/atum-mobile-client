@@ -75,7 +75,8 @@ final class ShareIntake {
         let account = directory.account
         let delivery = ShareQueueDelivery()
         do {
-            try queue.publish(directory)
+            try await queue.performIO { try $0.publish(directory) }
+            try Task.checkCancellation()
             await suggestions.reconcile(directory: directory)
             try Task.checkCancellation()
             let outcome = try await drainer.drain(
@@ -115,16 +116,16 @@ final class ShareIntake {
 
     /// Runs before the irreversible part of sign-out. A concurrent extension
     /// commit either wins before this fence and gets cleared, or is refused.
-    func suspendIntake() throws {
-        if let queue = try? ShareQueue() { try queue.suspendIntake() }
+    func suspendIntake() async throws {
         scope = nil
         worker?.cancel()
+        if let queue = try? ShareQueue() { try await queue.performIO { try $0.suspendIntake() } }
     }
 
     func clearAccount() async {
         scope = nil
         worker?.cancel()
-        do { if let queue = try? ShareQueue() { try queue.clear() } }
+        do { if let queue = try? ShareQueue() { try await queue.performIO { try $0.clear() } } }
         catch { log.error("Share queue cleanup needs another attempt") }
         await suggestions.reconcile(directory: nil)
     }

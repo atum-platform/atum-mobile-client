@@ -32,39 +32,45 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
         guard shouldStart else { delivery.expire(onDelivery: { Self.log(.systemExpiry) }); return }
         let copy = Self.copy(bundle: .main)
+        #if DEBUG && targetEnvironment(simulator)
         let scripted = Self.scriptedFixture(request.content.userInfo)
+        #endif
         delivery.start(waitForDeadline: {
             try await Task.sleep(for: .seconds(20))
         }, onDeadline: { Self.log(.fetchTimeout) }, onFailure: {
             Self.log(NotificationFallbackReason.classify($0))
         }) {
             let fetched: FetchedNotification
+            #if DEBUG && targetEnvironment(simulator)
             if let scripted {
                 fetched = await ScriptedNotificationFixtures.fetched(scripted, roomID: payload.roomID.rawValue)
             } else {
                 fetched = try await MatrixNotificationFetcher.shared.fetch(
                     roomID: payload.roomID.rawValue, eventID: payload.eventID.rawValue, copy: copy)
             }
+            #else
+            fetched = try await MatrixNotificationFetcher.shared.fetch(
+                roomID: payload.roomID.rawValue, eventID: payload.eventID.rawValue, copy: copy)
+            #endif
             let rich = Self.content(fetched.result, generic: generic.content)
             guard let face = fetched.face else { return NotificationSnapshot(rich) }
             let communication = await CommunicationNotification.apply(face, to: rich, log: Self.log)
             if communication != nil { Self.logCommunication(face) }
-            return NotificationSnapshot(communication ?? rich)
+            // The intent update returns new content; keep a cold invite quiet.
+            return NotificationSnapshot(communication.map { Self.keepingInterruption(of: rich, on: $0) } ?? rich)
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
     /// Debug simulator builds only: `atum_scripted_notification` picks a
     /// compiled-in fixture so `xcrun simctl push` can show the communication
     /// layout without a live Matrix session. The key selects a fixture; no
     /// display string, image or URI is read from the push. Release and device
     /// builds compile this out.
     static func scriptedFixture(_ userInfo: [AnyHashable: Any]) -> ScriptedNotificationFixtures.Fixture? {
-        #if DEBUG && targetEnvironment(simulator)
-        return (userInfo["atum_scripted_notification"] as? String).flatMap(ScriptedNotificationFixtures.Fixture.init)
-        #else
-        return nil
-        #endif
+        (userInfo["atum_scripted_notification"] as? String).flatMap(ScriptedNotificationFixtures.Fixture.init)
     }
+    #endif
 
     override func serviceExtensionTimeWillExpire() {
         let deliveries = lock.withLock {
@@ -110,6 +116,10 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     static func content(_ result: RichPushPresentation.Result, generic: UNNotificationContent) -> UNNotificationContent {
         switch result {
         case .generic: return generic
+        case .passiveGeneric:
+            guard let content = generic.mutableCopy() as? UNMutableNotificationContent else { return generic }
+            apply(.passive, to: content)
+            return content
         case .suppress:
             // Element X discards filtered/self/redacted events with an empty
             // alert, retaining the badge so unread state can still reconcile.
@@ -119,8 +129,33 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         case let .content(presentation):
             guard let content = generic.mutableCopy() as? UNMutableNotificationContent else { return generic }
             content.title = presentation.title; content.subtitle = presentation.subtitle; content.body = presentation.body
+            apply(presentation.interruption, to: content)
             return content
         }
+    }
+
+    /// A cold invitation arrives passively and silently (no Telegram-style
+    /// buzz for someone the person has not accepted); accepted chats keep the
+    /// generic content's sound and the active level.
+    static func apply(_ interruption: RichPushPresentation.Interruption, to content: UNMutableNotificationContent) {
+        switch interruption {
+        case .active:
+            content.interruptionLevel = .active
+        case .passive:
+            content.interruptionLevel = .passive
+            content.sound = nil
+        }
+    }
+
+    /// Re-applies `source`'s passive level and silence to `updated` when the
+    /// communication-intent update dropped them.
+    static func keepingInterruption(of source: UNNotificationContent,
+                                    on updated: UNNotificationContent) -> UNNotificationContent {
+        guard source.interruptionLevel == .passive,
+              updated.interruptionLevel != .passive || updated.sound != nil,
+              let content = updated.mutableCopy() as? UNMutableNotificationContent else { return updated }
+        apply(.passive, to: content)
+        return content
     }
 
     static func copy(bundle: Bundle) -> RichPushPresentation.Copy {

@@ -572,6 +572,29 @@ import XCTest
         c.bind(accountID: nil, api: nil)
     }
 
+    func testCatalogueLoadAfterOfflineLaunchReplaysUnfinishedWithOpenOrClosedCheckout() async {
+        for closed in [false, true] {
+            let store = PurchaseStoreStub()
+            let api = PurchaseAPIStub()
+            api.closed = closed
+            api.offline = true
+            var finishes = 0
+            store.queue = [transaction { finishes += 1 }]
+            let c = await make(store, api)
+            XCTAssertEqual(c.state, .unavailable)
+            XCTAssertNil(c.acceptedEnvironment)
+            XCTAssertEqual(api.posts, 0)
+            XCTAssertEqual(finishes, 0)
+
+            api.offline = false
+            await c.load()
+            await settled { finishes == 1 }
+            XCTAssertEqual(api.posts, 1)
+            XCTAssertEqual(c.checkoutOpen, !closed)
+            c.bind(accountID: nil, api: nil)
+        }
+    }
+
     func testRestoreKeepsDifferentPacksOutcomesSeparateDuringWalletRefresh() async throws {
         let otherPack = "com.atum.mobile.protons.500k"
         let c = try await settleInterleavedRestore(first: .revoked, then: .credited, productID: otherPack)
@@ -981,6 +1004,7 @@ import XCTest
     var sample = ApplePurchaseTestData.Case.transactionCredited
     var catalogData: Data?
     var blockCatalog = false
+    var offline = false
     var catalogBlocked: CheckedContinuation<AppleProductsResponse, Never>?
     var catalogEnvironment = ApplePurchaseEnvironment.sandbox
     var replyData: Data?
@@ -990,6 +1014,7 @@ import XCTest
     var blockPost = false
     var blocked: CheckedContinuation<AppleTransactionResponse, Never>?
     func appleProducts() async throws -> AppleProductsResponse {
+        if offline { throw NativeDomainClientFailure.transportUnavailable }
         if blockCatalog { return await withCheckedContinuation { catalogBlocked = $0 } }
         if let catalogData { return try NativeAPI.decode(AppleProductsResponse.self, from: catalogData) }
         var value = ApplePurchaseTestData.object(closed ? .productsClosed : .productsOpen, ownerProducts: true)

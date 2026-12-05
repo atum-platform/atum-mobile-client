@@ -93,7 +93,7 @@ final class SharePickerTests: XCTestCase {
         gate.continuation.yield(); gate.continuation.finish()
         await loading.value
         XCTAssertEqual(model.phase, .ready); XCTAssertTrue(model.canSend)
-        model.send()
+        await model.send()
         XCTAssertEqual(model.phase, .queued)
         XCTAssertEqual(try q.jobs(account: account).first?.caption, "while loading")
     }
@@ -118,7 +118,7 @@ final class SharePickerTests: XCTestCase {
         XCTAssertEqual(model.chats.map(\.id), [all[2].id])
         model.search = ""
         XCTAssertEqual(model.selection, [all[0].id, all[2].id])
-        model.send(); XCTAssertEqual(model.phase, .queued)
+        await model.send(); XCTAssertEqual(model.phase, .queued)
         model.toggle(all[3])
         XCTAssertEqual(model.selection, [all[0].id, all[2].id])
         XCTAssertNil(model.stagedFile(for: model.items[0]), "no previews after queueing")

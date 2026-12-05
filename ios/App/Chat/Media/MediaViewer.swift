@@ -12,22 +12,39 @@ struct MediaViewer: View {
     let dismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var decoder = ViewerImageDecoder()
     @State private var imageData: Data?
     @State private var shareFile: LiveMediaFile?
     @State private var ownedShareDirectory: URL?
     @State private var failed = false
     @State private var controlsVisible = true
     @State private var zoomScale = 1.0
+    @State private var viewerHeight: CGFloat = 0
+
+    private var kit: AtumKit { design.kit }
+    private var showsFailureBanner: Bool {
+        failed && (imageData != nil || request.initialImageData != nil)
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 design.color("viewerGround", scheme: .dark).ignoresSafeArea()
                 content
-                if failed, imageData != nil || request.initialImageData != nil {
-                    failureOverlay
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { _, height in
+                viewerHeight = height
+            }
+            .overlay(alignment: .bottom) {
+                if showsFailureBanner || controlsVisible {
+                    VStack(spacing: kit.space(.s3)) {
+                        if showsFailureBanner {
+                            failureBanner
+                                .padding(.bottom, controlsVisible ? 0 : kit.space(.s6))
+                        }
+                        if controlsVisible { details }
+                    }
                 }
-                if controlsVisible { details }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar(controlsVisible ? .visible : .hidden, for: .navigationBar)
@@ -70,7 +87,7 @@ struct MediaViewer: View {
 
     @ViewBuilder private var content: some View {
         if let data = imageData ?? request.initialImageData,
-           let image = Self.decodedImage(data, animated: request.media.isAnimated && !reduceMotion) {
+           let image = decoder.image(for: data, animated: request.media.isAnimated && !reduceMotion) {
             ZoomableMediaImage(image: image, zoomScale: $zoomScale,
                                controlsVisible: $controlsVisible)
                 .ignoresSafeArea()
@@ -107,54 +124,73 @@ struct MediaViewer: View {
     }
 
     private var details: some View {
-        VStack {
-            Spacer()
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(verbatim: request.sender).font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(request.timestamp.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
-                        .locale(Locale(identifier: design.locale))))
-                        .font(.footnote)
-                        .opacity(0.7)
-                }
-                if !request.caption.isEmpty {
+        let maxCaptionHeight = viewerHeight > 0 ? viewerHeight * 0.35 : 220
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: request.sender).font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(request.timestamp.formatted(Date.FormatStyle(date: .omitted, time: .shortened)
+                    .locale(Locale(identifier: design.locale))))
+                    .font(.footnote)
+                    .opacity(0.7)
+            }
+            .allowsHitTesting(false)
+            if !request.caption.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    Text(verbatim: request.caption)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     ScrollView {
                         Text(verbatim: request.caption)
                             .font(.body)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .containerRelativeFrame(.vertical) { length, _ in length * 0.35 }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: maxCaptionHeight)
                 }
+                .frame(maxHeight: maxCaptionHeight)
             }
-            .foregroundStyle(design.color("viewerInk", scheme: .dark))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .padding(.top, 48)
-            .background(
-                LinearGradient(colors: [.clear, design.color("mediaScrim", scheme: .dark)],
-                               startPoint: .top, endPoint: .bottom)
-            )
         }
-        .allowsHitTesting(false)
+        .foregroundStyle(design.color("viewerInk", scheme: .dark))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .padding(.top, 48)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(colors: [.clear, design.color("mediaScrim", scheme: .dark)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+        )
     }
 
-    private var failureOverlay: some View {
-        VStack(spacing: 8) {
-            Spacer()
+    private var failureBanner: some View {
+        VStack(spacing: kit.space(.s2)) {
             Text(copy(.mediaOriginalFailed))
                 .font(.footnote)
-            Button(copy(.retry)) {
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
                 failed = false
                 Task { await load() }
+            } label: {
+                Text(copy(.retry))
+                    .padding(.horizontal, kit.space(.s2))
+                    .frame(minHeight: 44)
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .tint(design.color("viewerInk", scheme: .dark))
-            .frame(minHeight: 44)
-            Spacer().frame(height: 150)
+            .contentShape(Capsule())
         }
         .foregroundStyle(design.color("viewerInk", scheme: .dark))
+        .padding(.horizontal, kit.space(.s4))
+        .padding(.vertical, kit.space(.s3))
+        .background(
+            RoundedRectangle(cornerRadius: kit.phoneRadius(.lg), style: .continuous)
+                .fill(design.color("viewerGround", scheme: .dark).opacity(0.84))
+        )
+        .padding(.horizontal, kit.space(.s4))
     }
 
     private func load() async {
@@ -228,7 +264,22 @@ struct MediaViewer: View {
 
     private func copy(_ key: ChatCopyKey) -> String { ChatCopy.text(design, key) }
 
-    private static func decodedImage(_ data: Data, animated: Bool) -> UIImage? {
+}
+
+/// A viewer owns one decoded image. Zoom and toolbar updates must hand UIKit the same object.
+@MainActor
+final class ViewerImageDecoder {
+    private var previous: (data: Data, animated: Bool, image: UIImage?)?
+
+    func image(for data: Data, animated: Bool) -> UIImage? {
+        if let previous, previous.animated == animated, previous.data == data { return previous.image }
+        previous = nil
+        let image = Self.decode(data, animated: animated)
+        previous = (data, animated, image)
+        return image
+    }
+
+    private static func decode(_ data: Data, animated: Bool) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let count = CGImageSourceGetCount(source)
         guard animated, count > 1, animatedDecodeIsBounded(source: source, count: count) else {
@@ -334,8 +385,8 @@ struct ZoomableMediaImage: UIViewRepresentable {
         context.coordinator.parent = self
         if context.coordinator.imageView?.image !== image {
             scroll.setZoomScale(1, animated: false)
+            context.coordinator.imageView?.image = image
         }
-        context.coordinator.imageView?.image = image
     }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {

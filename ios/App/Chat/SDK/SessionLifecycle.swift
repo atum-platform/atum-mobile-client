@@ -60,6 +60,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     @ObservationIgnored private let client: Client
     @ObservationIgnored private let syncService: SyncService
+    @ObservationIgnored private let scenePhases: LiveScenePhaseRelay
     @ObservationIgnored private let sessionIsCurrent: @MainActor () -> Bool
     @ObservationIgnored private let refreshDomainReads: @MainActor () -> Void
     @ObservationIgnored private let transportChanged: @MainActor (SessionLifecyclePolicy.SyncState) -> Void
@@ -78,10 +79,14 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private var sdkTail: Task<Void, Never>?
     @ObservationIgnored private var started = false
     /// F2: the app's consent fence for queue wakes. `readsServer` asks for a
-    /// fresh read of the account's answer (wakes and answer changes); a
-    /// members or roster change re-evaluates without one.
+    /// fresh read of the account's answer for a wake. Consent, member and
+    /// roster changes reevaluate using the inputs already on the device.
     @ObservationIgnored private let sendQueueWakeScope: @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope
-    /// The scope the last wake applied; nil before the first wake.
+    @ObservationIgnored private var wakeGeneration: UInt64 = 0
+    /// A consent answer may supersede the wake's scope while its server read
+    /// is in flight. It must still perform the requested SDK wake.
+    @ObservationIgnored private var pendingWakeReason: String?
+    /// The last fully applied scope, if the SDK baseline is known.
     @ObservationIgnored private var lastWake: SendQueueWakeScope?
     /// Rooms whose SDK queue the last admitted-only wake registered (a
     /// room's synchronous queue call must never meet a cold queue).
@@ -92,7 +97,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     ///   expire (the model's `MobileMatrixSessionKeepAlivePolicy` check).
     /// - `refreshDomainReads`: agents, apps, store and wallet, on every return
     ///   to the foreground (B30).
-    init(client: Client, syncService: SyncService,
+    init(client: Client, syncService: SyncService, scenePhases: LiveScenePhaseRelay = .shared,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
          refreshDomainReads: @escaping @MainActor () -> Void,
          transportChanged: @escaping @MainActor (SessionLifecyclePolicy.SyncState) -> Void,
@@ -100,6 +105,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         self.sendQueueWakeScope = sendQueueWakeScope
         self.client = client
         self.syncService = syncService
+        self.scenePhases = scenePhases
         self.sessionIsCurrent = sessionIsCurrent
         self.refreshDomainReads = refreshDomainReads
         self.transportChanged = transportChanged
@@ -120,7 +126,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         let logger = SessionSendQueueLogger()
         queueLogger = logger
         queueHandle = client.subscribeToSendQueueStatus(listener: logger)
-        scenePhaseToken = LiveScenePhaseRelay.shared.observe { [weak self] phase in
+        scenePhaseToken = scenePhases.observe { [weak self] phase in
             self?.scenePhaseChanged(phase)
         }
     }
@@ -129,7 +135,10 @@ final class SessionLifecycle: SessionLifecycleControlling {
     func stop() async {
         guard started else { return }
         started = false
-        if let scenePhaseToken { LiveScenePhaseRelay.shared.remove(scenePhaseToken) }
+        wakeGeneration &+= 1
+        pendingWakeReason = nil
+        lastWake = nil
+        if let scenePhaseToken { scenePhases.remove(scenePhaseToken) }
         scenePhaseToken = nil
         stateHandle?.cancel()
         stateHandle = nil
@@ -139,8 +148,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         queueLogger = nil
         backgroundStop?.cancel()
         backgroundStop = nil
-        let pending = sdkTail
-        await pending?.value
+        await waitForScheduledSDKActions()
         await syncService.stop()
         backgroundTask?.end()
         backgroundTask = nil
@@ -191,12 +199,16 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     // MARK: Actions
 
+    func waitForScheduledSDKActions() async {
+        await sdkTail?.value
+    }
+
     private func run(_ actions: [SessionLifecyclePolicy.Action]) {
         for action in actions {
             switch action {
             case .startSync:
                 let service = syncService
-                enqueue { await service.start() }
+                enqueueWhileCurrent { await service.start() }
             case .stopSync:
                 let service = syncService
                 enqueue { await service.stop() }
@@ -234,30 +246,46 @@ final class SessionLifecycle: SessionLifecycleControlling {
     /// queued. New sends still wake their room after the fence
     /// (`SendQueueRules.send`). The consent read runs outside the SDK call
     /// queue, so `stop()` (sign-out) never waits for it.
-    private func wakeSendQueues(reason: String) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+    @discardableResult
+    func wakeSendQueues(reason: String) -> Task<Void, Never> {
+        wakeGeneration &+= 1
+        let generation = wakeGeneration
+        pendingWakeReason = reason
+        return Task { @MainActor [weak self] in
+            guard let self, self.isCurrentWake(generation) else { return }
             let scope = await self.sendQueueWakeScope(true)
-            guard self.started else { return }
-            self.enqueue { [weak self] in await self?.apply(scope, reason: reason) }
+            guard self.isCurrentWake(generation) else { return }
+            self.enqueueWhileCurrent { [weak self] in
+                await self?.apply(scope, reason: reason, generation: generation)
+            }
         }
     }
 
-    private func apply(_ scope: SendQueueWakeScope, reason: String) async {
-        guard started else { return }
+    private func isCurrentWake(_ generation: UInt64) -> Bool {
+        started && wakeGeneration == generation && sessionIsCurrent()
+    }
+
+    private func apply(_ scope: SendQueueWakeScope, reason: String, generation: UInt64) async {
+        guard isCurrentWake(generation) else { return }
+        // If a new answer arrives during the SDK call, it must apply its
+        // scope in full because the previous baseline has been disturbed.
+        lastWake = nil
         switch scope {
         case .all:
             await client.enableAllSendQueues(enable: true)
+            guard isCurrentWake(generation) else { return }
             registeredQueueRoomIDs = []
             LiveFlowLog.sendQueue(.allEnabled, outcome: reason, roomID: nil)
         case let .rooms(admitted):
             await client.enableAllSendQueues(enable: false)
+            guard isCurrentWake(generation) else { return }
             let rooms = client.rooms()
             registeredQueueRoomIDs = Set(rooms.map { $0.id() })
             for room in rooms where admitted.contains(room.id()) { room.enableSendQueue(enable: true) }
             LiveFlowLog.sendQueue(.allEnabled, outcome: reason + "_admitted_only", roomID: nil)
         }
         lastWake = scope
+        pendingWakeReason = nil
     }
 
     /// F2: the consent inputs changed, judged without a server read (the
@@ -267,20 +295,25 @@ final class SessionLifecycle: SessionLifecycleControlling {
     /// back to admitted rooms only. A room that now reaches an assistant
     /// without Allow goes back to sleep.
     func reevaluateSendQueues(answerChanged: Bool) {
-        guard started, let previous = lastWake else { return }
+        guard started else { return }
+        if answerChanged { wakeGeneration &+= 1 }
+        reevaluateSendQueues(generation: wakeGeneration, answerChanged: answerChanged)
+    }
+
+    private func reevaluateSendQueues(generation: UInt64, answerChanged: Bool) {
         // Without a fresh read nothing can reach `all`; an `all` stays until
         // the answer changes or the next wake reads again.
         if !answerChanged {
-            guard previous != .all, !reevaluationQueued else { return }
+            guard pendingWakeReason == nil, let lastWake, lastWake != .all, !reevaluationQueued else { return }
             reevaluationQueued = true
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if !answerChanged { self.reevaluationQueued = false } }
-            guard self.started, self.sessionIsCurrent() else { return }
+            guard self.isCurrentWake(generation) else { return }
             let scope = await self.sendQueueWakeScope(false)
-            guard self.started else { return }
-            self.enqueue { [weak self] in await self?.transition(to: scope) }
+            guard self.isCurrentWake(generation) else { return }
+            self.enqueueWhileCurrent { [weak self] in await self?.transition(to: scope, generation: generation) }
         }
     }
 
@@ -289,19 +322,25 @@ final class SessionLifecycle: SessionLifecycleControlling {
     /// session could read it); anything else takes an `all` back to
     /// admitted rooms only.
     func consentAnswerRead(allowed: Bool) {
-        guard started, let previous = lastWake else { return }
+        guard started else { return }
+        wakeGeneration &+= 1
+        let generation = wakeGeneration
         if allowed {
-            guard previous != .all, sessionIsCurrent() else { return }
-            enqueue { [weak self] in await self?.transition(to: .all) }
-        } else if previous == .all {
-            reevaluateSendQueues(answerChanged: true)
+            enqueueWhileCurrent { [weak self] in await self?.transition(to: .all, generation: generation) }
+        } else {
+            reevaluateSendQueues(generation: generation, answerChanged: true)
         }
     }
 
-    private func transition(to scope: SendQueueWakeScope) async {
-        guard started, let previous = lastWake, scope != previous else { return }
-        switch (previous, scope) {
-        case let (.rooms(old), .rooms(new)):
+    private func transition(to scope: SendQueueWakeScope, generation: UInt64) async {
+        guard isCurrentWake(generation) else { return }
+        if let reason = pendingWakeReason {
+            await apply(scope, reason: reason, generation: generation)
+            return
+        }
+        guard scope != lastWake else { return }
+        switch (lastWake, scope) {
+        case let (.some(.rooms(old)), .rooms(new)):
             for room in client.rooms() {
                 let id = room.id()
                 guard registeredQueueRoomIDs.contains(id) else { continue }
@@ -314,7 +353,16 @@ final class SessionLifecycle: SessionLifecycleControlling {
             lastWake = scope
             LiveFlowLog.sendQueue(.roomEnabled, outcome: "consent_reevaluated", roomID: nil)
         default:
-            await apply(scope, reason: "consent_changed")
+            await apply(scope, reason: "consent_changed", generation: generation)
+        }
+    }
+
+    /// A foreground or reconnect action can wait behind an earlier SDK call
+    /// until after sign-out, token expiry or runtime replacement.
+    private func enqueueWhileCurrent(_ work: @escaping @MainActor @Sendable () async -> Void) {
+        enqueue { [weak self] in
+            guard let self, self.started, self.sessionIsCurrent() else { return }
+            await work()
         }
     }
 

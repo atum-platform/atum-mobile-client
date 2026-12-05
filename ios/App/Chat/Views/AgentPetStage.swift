@@ -248,14 +248,10 @@ final class AgentPetSheet {
 /// and take no room; nothing draws before the first read resolves. Reduce
 /// Motion holds her still (desktop `still`), as does anything covering the chat.
 struct AgentPetStage: View {
-    let roomID: String
+    let store: LiveConversationStore
     let design: LiveDesign
     /// Something covers the chat (a sheet, a page, the message menu).
     var away = false
-    /// The assistant is answering (desktop `usePetWork`: `working`).
-    var working = false
-    /// Changes whenever the person does something in the chat; it keeps her awake.
-    var activity = 0
     /// PET-SEAT: the composer's measured drop from its top to its glass.
     var floorDrop: CGFloat = 0
 
@@ -273,15 +269,13 @@ struct AgentPetStage: View {
     @Environment(\.assistantCompanions) private var companions
 
     var body: some View {
-        let reader = companions.reader(roomID)
+        let reader = companions.reader(store.roomID)
         let companion = reader?.shownCompanion
-        let art = companion.flatMap { AgentPetArt.art(for: $0.asset) }
-        let tuning = AgentPetArt.tuning
         VStack(spacing: 0) {
-            if let reader, let companion, let art, let tuning {
-                AgentPetLane(roomID: roomID, reader: reader, companion: companion, art: art, tuning: tuning,
-                             design: design,
-                             away: away, working: working, activity: activity, floorDrop: floorDrop,
+            if let reader, let companion, let art = AgentPetArt.art(for: companion.asset),
+               let tuning = AgentPetArt.tuning {
+                AgentPetLane(store: store, reader: reader, companion: companion, art: art, tuning: tuning,
+                             design: design, away: away, floorDrop: floorDrop,
                              openStore: companions.openStore)
                     .id(companion.id)
                     .chatMotionTransition(.move(edge: .bottom).combined(with: .opacity))
@@ -487,14 +481,13 @@ final class AgentPetStageDriver {
 /// by a flexible frame (whose height grows to the cell and sank her by
 /// `cell − lane` in r17).
 private struct AgentPetLane: View {
+    let store: LiveConversationStore
     let reader: AgentPetReader
     let companion: AgentPetProjection.Companion
     let art: AgentPetArt.Art
     let tuning: PetStageTuning
     let design: LiveDesign
     let away: Bool
-    let working: Bool
-    let activity: Int
     let floorDrop: CGFloat
     let openStore: (@MainActor @Sendable (StoreSectionKind) -> Void)?
 
@@ -508,20 +501,19 @@ private struct AgentPetLane: View {
     @State private var carry: PetCarry?
     @State private var pickups = 0
 
-    init(roomID: String, reader: AgentPetReader, companion: AgentPetProjection.Companion, art: AgentPetArt.Art,
-         tuning: PetStageTuning, design: LiveDesign, away: Bool, working: Bool, activity: Int,
+    init(store: LiveConversationStore, reader: AgentPetReader, companion: AgentPetProjection.Companion,
+         art: AgentPetArt.Art, tuning: PetStageTuning, design: LiveDesign, away: Bool,
          floorDrop: CGFloat, openStore: (@MainActor @Sendable (StoreSectionKind) -> Void)?) {
+        self.store = store
         self.reader = reader
         self.companion = companion
         self.art = art
         self.tuning = tuning
         self.design = design
         self.away = away
-        self.working = working
-        self.activity = activity
         self.floorDrop = floorDrop
         self.openStore = openStore
-        _driver = State(initialValue: AgentPetStageDriver(restKey: roomID, tuning: tuning))
+        _driver = State(initialValue: AgentPetStageDriver(restKey: store.roomID, tuning: tuning))
     }
 
     var body: some View {
@@ -534,7 +526,7 @@ private struct AgentPetLane: View {
                 // Desktop holds her still while her menu or picker is open (`stage.tsx:412`).
                 reducedMotion: reduceMotion, actionsPresented: actionsPresented,
                 away: away || scenePhase != .active,
-                work: working ? .working : .idle)
+                work: store.typingNames.isEmpty ? .idle : .working)
             let resting = PetSeat.cellTop(laneHeight: Double(proxy.size.height), floorDrop: Double(floorDrop),
                                           footY: Double(layout.footY))
             let top = resting - (carry?.lift ?? 0)
@@ -552,7 +544,7 @@ private struct AgentPetLane: View {
                 .opacity(driver.x != nil && driver.visible ? 1 : 0)
                 .onAppear { driver.update(input) }
                 .onChange(of: input) { _, next in driver.update(next) }
-                .onChange(of: activity) { _, _ in driver.active() }
+                .onChange(of: store.snapshot.rows.count &* 31 &+ store.draft.count) { _, _ in driver.active() }
                 .onChange(of: away) { _, covered in if covered { release(openingActions: false) } }
                 .onChange(of: scenePhase) { _, phase in if phase != .active { release(openingActions: false) } }
                 .onDisappear {

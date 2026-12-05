@@ -11,8 +11,12 @@ final class ShareViewController: UIViewController {
         // behind; Cancel and Done are the two ways out.
         isModalInPresentation = true
         let cancel: () -> Void = { [weak self] in
-            self?.loading?.cancel(); self?.model?.cancel()
-            self?.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
+            guard let self else { return }
+            Task {
+                if let model = self.model, !(await model.cancel()) { return }
+                self.loading?.cancel()
+                self.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
+            }
         }
         guard let kit = SharePickerDesign.kit(), let queue = try? ShareQueue() else {
             host(SharePickerUnavailable(cancel: cancel)); return

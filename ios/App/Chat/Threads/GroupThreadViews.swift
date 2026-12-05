@@ -180,7 +180,6 @@ struct GroupThreadScreen: View {
     @State private var followFailed = 0
 
     private var copy: GroupThreadsCopy { GroupThreadsCopy(design: design) }
-    private var draftKey: String { roomID + "#" + rootID }
     private var live: GroupRoomLive? { coordinator.live(for: roomID) }
 
     private struct SessionKey: Equatable {
@@ -198,7 +197,7 @@ struct GroupThreadScreen: View {
                 GroupThreadsMessage(design: design, text: copy.threadUnavailable)
                     .accessibilityIdentifier("chat.thread.unavailable")
             } else if let store {
-                ChatScreen(store: store, design: design, mediaAccess: model.groupThreadMediaAccess,
+                ChatScreen(store: store, design: design, mediaAccess: .live { [weak model] in model },
                            loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
                            thread: chrome,
                            // REL-B2: a thread in a group an assistant reads
@@ -252,23 +251,20 @@ struct GroupThreadScreen: View {
             store?.detach()
             return
         }
+        let scope = model.accountScopeGeneration
         do {
             let opened = try await model.openGroupThread(roomID: roomID, rootID: rootID,
-                                                         draft: store?.draft ?? coordinator.drafts[draftKey] ?? "",
                                                          focusEventID: focusEventID)
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, model.accountScopeGeneration == scope else {
                 opened.close()
                 return
             }
-            store?.close()
-            let coordinator = coordinator
-            coordinator.unsent.adopt(opened, key: draftKey,
-                                     drafts: { [weak coordinator] in coordinator?.drafts[$0] },
-                                     setDraft: { [weak coordinator, key = draftKey] in coordinator?.drafts[key] = $0 })
+            if let store { model.threadDrafts.close(store, rootID: rootID) }
+            model.threadDrafts.present(opened, rootID: rootID)
             store = opened
             unavailable = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.accountScopeGeneration == scope else { return }
             unavailable = store == nil
         }
     }
@@ -302,9 +298,7 @@ struct GroupThreadScreen: View {
 
     private func close() {
         if let store {
-            // Closing first returns any held send to the draft (F6).
-            store.close()
-            coordinator.drafts[draftKey] = store.draft
+            model.threadDrafts.close(store, rootID: rootID)
         }
         store = nil
         // A thread just read or answered changes the list's unread state.
@@ -584,22 +578,5 @@ extension LiveAppModel {
     /// The group's name under "Thread" and "Threads".
     func groupThreadPlace(roomID: String) -> String {
         liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.displayName ?? ""
-    }
-
-    /// The same media access the chat uses, for a thread's rows and composer.
-    var groupThreadMediaAccess: ChatMediaAccess {
-        ChatMediaAccess(
-            thumbnail: { [weak self] media, width, height in
-                await self?.mediaThumbnail(sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                                           pixelWidth: width, pixelHeight: height)
-            },
-            content: { [weak self] media in await self?.mediaContent(sourceHandle: media.sourceHandle) },
-            file: { [weak self] media in
-                await self?.mediaFile(sourceHandle: media.sourceHandle, filename: media.filename,
-                                      mimetype: media.mimetype ?? "application/octet-stream")
-            },
-            uploadLimit: { [weak self] in
-                await self?.maximumMediaUploadSize() ?? MediaAttachmentPolicy.fallbackUploadLimit
-            })
     }
 }

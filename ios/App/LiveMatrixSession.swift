@@ -135,11 +135,13 @@ struct LiveMatrixInvite: Equatable, Sendable {
     var roomType: String? = nil
     var avatarURL: String? = nil
     var isDirect: Bool = false
+    /// The inviter's own avatar from SDK member state, for the invite preview.
+    var inviterAvatarURL: String? = nil
 
     init(roomID: String, inviterID: String?, displayName: String? = nil,
          inviterDisplayName: String? = nil, latestTimestamp: UInt64? = nil,
          isEncrypted: Bool? = nil, roomType: String? = nil,
-         avatarURL: String? = nil, isDirect: Bool = false) {
+         avatarURL: String? = nil, isDirect: Bool = false, inviterAvatarURL: String? = nil) {
         self.roomID = roomID
         self.inviterID = inviterID
         self.displayName = displayName
@@ -149,6 +151,7 @@ struct LiveMatrixInvite: Equatable, Sendable {
         self.roomType = roomType
         self.avatarURL = avatarURL
         self.isDirect = isDirect
+        self.inviterAvatarURL = inviterAvatarURL
     }
 }
 
@@ -778,21 +781,106 @@ final class LiveMatrixSession {
 
     /// Declines a human invitation by leaving its invited room. Agent and app
     /// invites are handled by the automatic acceptance policy and never call
-    /// this path.
+    /// this path. An invitation already left or removed from the local store
+    /// succeeds idempotently on retry, while a joined room is never left here.
     func declineInvite(roomID: String) async -> Bool {
         do {
             try runtime.requireCurrent()
             guard let room = try runtime.client.getRoom(roomId: roomID) else {
-                throw LiveMatrixAdapterFailure.unavailable
+                return true
             }
             let info = try await room.roomInfo()
-            guard info.membership == .invited else { return false }
             try runtime.requireCurrent()
-            try await room.leave()
-            try runtime.requireCurrent()
-            return true
+            switch info.membership {
+            case .invited:
+                try await room.leave()
+                try runtime.requireCurrent()
+                return true
+            case .left:
+                return true
+            default:
+                return false
+            }
         } catch {
             return false
+        }
+    }
+
+    /// Authoritative SDK invite state for decline / Decline & Block, read
+    /// directly from the SDK room rather than Home's projected roster.
+    enum InviteDeclineState: Equatable, Sendable {
+        case invited(inviterID: String?)
+        case leftOrAbsent
+        case joined
+        case unavailable
+    }
+
+    /// Maps authoritative SDK room membership and `RoomInfo.inviter?.userId`
+    /// into `InviteDeclineState`. Deliberately ignores the published `invites`
+    /// roster when `sdkInviterID` is nil so fresh Decline & Block fails closed
+    /// without trusting a stale inviter from an earlier invite.
+    nonisolated static func inviteDeclineState(
+        membership: Membership,
+        sdkInviterID: String?
+    ) -> InviteDeclineState {
+        switch membership {
+        case .invited:
+            .invited(inviterID: sdkInviterID)
+        case .left:
+            .leftOrAbsent
+        case .joined:
+            .joined
+        default:
+            .unavailable
+        }
+    }
+
+    /// Reads the room's current SDK membership and (when still `.invited`) its
+    /// authoritative SDK inviter ID, for defense-in-depth verification before
+    /// blocking or leaving. Never falls back to the published `invites` roster
+    /// when `RoomInfo.inviter` is nil.
+    func inviteDeclineState(roomID: String) async -> InviteDeclineState {
+        do {
+            try runtime.requireCurrent()
+            guard let room = try runtime.client.getRoom(roomId: roomID) else {
+                return .leftOrAbsent
+            }
+            let info = try await room.roomInfo()
+            try runtime.requireCurrent()
+            return Self.inviteDeclineState(membership: info.membership, sdkInviterID: info.inviter?.userId)
+        } catch {
+            return .unavailable
+        }
+    }
+
+    /// The invite preview's read (Element X's invite screen): who invited
+    /// this account to which room, from the SDK's local room info and
+    /// stripped invite state. Never joins. A room the session cannot read
+    /// fails as `.unavailable` (shown with Retry, never as an empty preview);
+    /// one that is no longer an invitation fails as `.noLongerInvited`.
+    /// Attribution is the app model's (it knows the account's assistants).
+    func invitePreview(roomID: String) async -> InvitePreview.LoadResult {
+        do {
+            try runtime.requireCurrent()
+            guard let room = try runtime.client.getRoom(roomId: roomID) else { return .failure(.unavailable) }
+            let info = try await room.roomInfo()
+            try runtime.requireCurrent()
+            guard info.membership == .invited else { return .failure(.noLongerInvited) }
+            let listed = invites.first { $0.roomID == roomID }
+            let inviterID = info.inviter?.userId ?? listed?.inviterID
+            return .success(InvitePreview.Details(
+                roomID: roomID,
+                roomName: [info.displayName, info.rawName, listed?.displayName]
+                    .lazy.compactMap(MatrixPersonName.readableRoomName).first,
+                isDirect: info.isDirect,
+                inviterID: inviterID,
+                inviterName: info.inviter.flatMap { MatrixPersonName.name($0.displayName, userID: $0.userId) }
+                    ?? listed?.inviterDisplayName,
+                inviterAvatarURL: info.inviter?.avatarUrl ?? listed?.inviterAvatarURL,
+                roomAvatarURL: info.avatarUrl ?? listed?.avatarURL
+            ))
+        } catch {
+            return .failure(.unavailable)
         }
     }
 
@@ -2112,7 +2200,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             isEncrypted: encrypted(info.encryptionState),
             roomType: type,
             avatarURL: info.avatarUrl ?? (info.isDirect ? info.inviter?.avatarUrl : nil),
-            isDirect: info.isDirect
+            isDirect: info.isDirect,
+            inviterAvatarURL: info.inviter?.avatarUrl
         )
     }
 

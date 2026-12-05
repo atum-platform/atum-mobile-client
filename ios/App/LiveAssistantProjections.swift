@@ -33,7 +33,8 @@ final class LiveAssistantProjections {
     }
 
     func pet(for agent: AgentsResponse.Agent, client: NativeDomainClient,
-             isCurrent: @escaping NativeDispatchGate) -> AgentPetReader {
+             isCurrent: @escaping NativeDispatchGate,
+             prepareWrite: (@MainActor () async -> NativeDispatchGate?)? = nil) -> AgentPetReader {
         let key = AgentKey(agent)
         if let pet = pets[key] { return pet }
         let cache = displayCache
@@ -42,9 +43,19 @@ final class LiveAssistantProjections {
                                  readSelection: { try await client.agentPet(assistantID: agent.id) },
                                  readCatalog: { try await client.agentPetCatalog(assistantID: agent.id) },
                                  writeSelection: { revision, pet in
-                                     try await client.writeAgentPet(
+                                     let dispatchCurrent: NativeDispatchGate
+                                     if let prepareWrite {
+                                         guard let gate = await prepareWrite() else {
+                                             throw NativeDomainClientFailure.cancelled
+                                         }
+                                         dispatchCurrent = gate
+                                     } else {
+                                         dispatchCurrent = isCurrent
+                                     }
+                                     return try await client.writeAgentPet(
                                          assistantID: agent.id, agent: agent.principal.rawValue,
-                                         value: try AgentPetWrite(expectedRevision: revision, pet: pet))
+                                         value: try AgentPetWrite(expectedRevision: revision, pet: pet),
+                                         isCurrent: dispatchCurrent)
                                  },
                                  seed: cachedPet(for: key),
                                  cacheDisplay: { entry in

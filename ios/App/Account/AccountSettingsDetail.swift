@@ -258,24 +258,30 @@ struct AccountSettingsDetail: View {
     }
 
     @ViewBuilder private var walletContent: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: kit.space(.s2)))
+            : AnyLayout(HStackLayout(spacing: kit.space(.s3)))
         Section {
-            HStack(spacing: kit.space(.s3)) {
-                ProtonMark(.regular)
-                    .frame(width: 28)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: kit.space(.s1)) {
-                    Text(copy("desktop.atum.protons.title"))
-                        .font(.body)
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    Text(protonsHelp)
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .fixedSize(horizontal: false, vertical: true)
+            layout {
+                HStack(spacing: kit.space(.s3)) {
+                    ProtonMark(.regular)
+                        .frame(width: 28)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                        Text(copy("desktop.atum.protons.title"))
+                            .font(.body)
+                            .foregroundStyle(atum.color(.ink, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(protonsHelp)
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(atum.color(.soft, scheme: scheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("account.settings.protons.balance")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("account.settings.protons.balance")
                 // ST-5: the one Proton top-up entry (the shared pack sheet), or a
                 // host-provided opener. Neither: no button.
                 if let openTopUp = callbacks.openTopUp {
@@ -548,13 +554,15 @@ struct AccountSettingsDetail: View {
         }
     }
 
-    /// Memory is not a setting yet: one honest row and the disclosure.
+    /// Memory is not a toggleable setting on phone: one quiet explanatory row
+    /// (with no "Not available yet" badge), the AI consent switch, and the
+    /// disclosure footer.
     @ViewBuilder private var memoryContent: some View {
         Section {
             helpRow(glyph: .history,
                     title: text(.remembers),
                     help: text(.remembersHelp),
-                    value: capabilityMessage(presentation.settingsCapabilities.memory),
+                    value: nil,
                     identifier: "account.settings.privacy.memory")
             if let consent = actions.aiProviderConsent {
                 // REL-B2: the post-sign-in answer, changeable either way.
@@ -948,7 +956,7 @@ struct AccountSettingsDetail: View {
     /// data and tools every assistant has, then Google and the apps used in
     /// your chats. Work on this Mac, browser logins and this Mac's switch are
     /// the Mac's own and stay there. Without the account read wired, the
-    /// subscription row says "Not available yet" (plan v2 AC-5, wave 3 S8).
+    /// subscription row stays neutral with no placeholder status text.
     @ViewBuilder private var connectionsContent: some View {
         if let connections = actions.accountConnections {
             AccountConnectionsSections(design: design, actions: connections, model: connectionsModel)
@@ -957,7 +965,7 @@ struct AccountSettingsDetail: View {
                 helpRow(glyph: .sparkles,
                         title: text(.yourSubscription),
                         help: text(.subscriptionHelp),
-                        value: text(.notAvailableYet),
+                        value: nil,
                         identifier: "account.settings.connections.subscription")
                     // `aiPlans` lands here while the account read is not wired.
                     .id(AccountSettingsRow.plans)
@@ -1065,8 +1073,8 @@ struct AccountSettingsDetail: View {
                         identifier: "account.settings.privacy.recovery-key",
                         action: callbacks.openRecoveryKey)
         case nil:
-            // On, or Not set up, as the desktop says; nothing known yet keeps
-            // "Not available yet". Setting a key up here is a later slice.
+            // On, or Not set up, as the desktop says; pre-sync/unknown stays
+            // quiet (`nil`) rather than showing placeholder status copy.
             disabledRow(glyph: .keyRound,
                         title: copy("src.matrix.security-copy.copies.recoveryTitle"),
                         value: recoveryStatusText,
@@ -1085,11 +1093,11 @@ struct AccountSettingsDetail: View {
         }
     }
 
-    private var recoveryStatusText: String {
+    private var recoveryStatusText: String? {
         switch presentation.recoveryStatus {
         case .on: copy(SecurityCopyKey.recoveryOn)
         case .off: copy(SecurityCopyKey.recoveryOff)
-        case .unknown: text(.notAvailableYet)
+        case .unknown: nil
         }
     }
 
@@ -1195,12 +1203,12 @@ struct AccountSettingsDetail: View {
                   value: capabilityMessage(capability), identifier: identifier)
     }
 
-    /// Nil once the capability is live: the row then says nothing about it.
+    /// Nil except while loading: never render "Not available yet" on Settings rows
+    /// (APPSTORE-2 #3 / OPT-3 P1 #1).
     private func capabilityMessage(_ capability: AccountSettingsCapability) -> String? {
-        switch AccountSettingsCapabilityStatus(capability) {
-        case .loading: copy("desktop.common.loading")
-        case .notAvailableYet: text(.notAvailableYet)
-        case .live: nil
+        switch capability {
+        case .unknown: copy("desktop.common.loading")
+        case .unavailable, .available: nil
         }
     }
 
@@ -1338,7 +1346,7 @@ struct AccountSettingsDetail: View {
 
     private func disabledRow(glyph: AtumGlyph,
                              title: String,
-                             value: String,
+                             value: String?,
                              identifier: String) -> some View {
         statusRow(glyph: glyph, title: title, value: value, identifier: identifier)
     }

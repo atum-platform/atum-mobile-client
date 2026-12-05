@@ -139,9 +139,7 @@ final class LiveAppModel {
     /// True while the Matrix runtime is being replaced with a renewed token.
     /// The open chat keeps its transcript; the reconnect notice stays hidden.
     private(set) var isRenewingMatrixSession = false
-    private(set) var matrixRecoverySnapshot: MatrixLiveRecoverySnapshot? {
-        didSet { conversation?.accountOffersRecovery = offersHistoryRecovery }
-    }
+    private(set) var matrixRecoverySnapshot: MatrixLiveRecoverySnapshot?
     private(set) var recoveryInProgress = false
     /// The one-time "allow notifications?" card on the chat list.
     private(set) var notificationPromptVisible = false
@@ -179,6 +177,7 @@ final class LiveAppModel {
     /// (back, or the swipe once the system toolbar lands) closes the chat.
     /// Each room keeps its draft while the app runs (B25).
     @ObservationIgnored private var drafts = [String: String]()
+    @ObservationIgnored let threadDrafts = ThreadUnsentDrafts()
     @ObservationIgnored private var mediaDrafts = [String: ChatMediaComposerState]()
     @ObservationIgnored private var localMediaDrafts = [String: ConversationLocalMediaDraft]()
     private struct TurnStopScope: Hashable {
@@ -306,7 +305,7 @@ final class LiveAppModel {
     @ObservationIgnored private let sdkMatrixExchanges: MatrixSDKExchangeStore?
     @ObservationIgnored private weak var domainRefreshForClient: OIDCGrantRefresh?
     /// The vendored copy pack, read once for the roster's waiting line.
-    private let copyCatalog = try? AtumCopy()
+    private let copyCatalog: AtumCopy?
     private var clients: MASPublicClients?
     private var metadata: MASMetadata?
     private var context: Context? {
@@ -371,7 +370,8 @@ final class LiveAppModel {
         applyWalletRefresh(result, request: request, client: client)
     }
 
-    init(domainClient: NativeDomainClient? = nil) {
+    init(domainClient: NativeDomainClient? = nil, copyCatalog: AtumCopy? = try? AtumCopy()) {
+        self.copyCatalog = copyCatalog
         let marker = OIDCInstallationMarker()
         self.marker = marker
         recovery = MatrixRecoveryKeychain()
@@ -426,6 +426,7 @@ final class LiveAppModel {
              PhoneApprovalSignOutResult(keysDeleted: true, revocationRecorded: false, serverRevoked: false,
                                         unresolvedAttempt: false, keysSuffice: true)
          }) {
+        copyCatalog = try? AtumCopy()
         self.marker = marker
         self.recovery = recovery
         self.strandedArchive = strandedArchive
@@ -602,6 +603,10 @@ final class LiveAppModel {
     @ObservationIgnored private var attemptedGroupBaselines = [String: Set<String>]()
     private var suppressedInvitationIDs = Set<String>()
     private var invitationDeclinesAwaitingReplacement = Set<String>()
+    /// Verified invite-decline attempts in this session (roomID -> blocked
+    /// inviterID if any), so a retry after a partial failure succeeds
+    /// idempotently even if sync already removed the invite row.
+    @ObservationIgnored private var inviteDeclineRetryInviters = [String: String?]()
     private var pendingRoomMutations = [RoomMutationKey: PendingRoomMutation]()
     @ObservationIgnored private var nextRoomMutationGeneration: UInt64 = 0
     @ObservationIgnored private var roomPublicationRevision: UInt64 = 0
@@ -705,7 +710,7 @@ final class LiveAppModel {
         return LiveProductPresentation(
             rooms: LiveProductRoomList(availability: roomAvailability(rows: rows),
                                        rooms: rows),
-            store: storePresentation,
+            store: storePresentation(rooms: rows),
             notificationPrompt: notificationPromptVisible
         )
     }
@@ -1093,8 +1098,9 @@ final class LiveAppModel {
             await (domainRefreshForClient ?? current.domainRefresh)?.stopRefreshForLocalTeardown()
             await current.domainStore.stopBindingRefreshForLocalTeardown()
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
+            if usesLiveAccountCleanup { try await shareIntake.suspendIntake() }
+            guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
             let recoverySavePresent = try checkedReceipt()
-            if usesLiveAccountCleanup { try shareIntake.suspendIntake() }
             if preserveHistory {
                 _ = try strandedArchive.archive(revocations: oidcRevocations, expectedInstallation: current.installation)
                 try localSignOut?.archiveJournalAfterRecovery()
@@ -1226,7 +1232,7 @@ final class LiveAppModel {
             retireDisplayScopes(clear: true)
             if usesLiveAccountCleanup {
                 await withdrawContextlessDrive(reason: .signOut)
-                try shareIntake.suspendIntake()
+                try await shareIntake.suspendIntake()
             }
             _ = try strandedArchive.archive(revocations: oidcRevocations,
                                              expectedInstallation: installation)
@@ -2203,23 +2209,148 @@ final class LiveAppModel {
     }
 
     func declineInvitation(_ roomID: String) {
-        guard let liveMatrix,
-              productRooms().contains(where: { $0.id == roomID && $0.isInvitation }) else { return }
-        suppressedInvitationIDs.insert(roomID)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let succeeded = await liveMatrix.declineInvite(roomID: roomID)
-            // A replacement session will authoritatively republish invitations;
-            // keep the row suppressed until that publication resolves the
-            // unknown outcome instead of flashing it with a false error.
-            guard self.liveMatrix === liveMatrix else {
-                self.invitationDeclinesAwaitingReplacement.insert(roomID)
-                return
+            _ = await self?.declineInvitationAndWait(roomID, reportsFailure: true)
+        }
+    }
+
+    /// Shared protected-account guard for `m.ignored_user_list` writes and the
+    /// invite preview's Decline & Block button. Fails closed until agents, apps,
+    /// and official accounts have loaded, and refuses self, own assistants,
+    /// catalog app bots, and official accounts (including Founder).
+    func canBlockUser(_ userID: String?) -> Bool {
+        let assistants = agentsRead.value.map { Set($0.agents.compactMap { $0.matrixUser?.rawValue }) }
+        let bots = appsRead.value.map { Set($0.apps.compactMap { $0.bot?.userID.rawValue }) }
+        let officials = officialAccountsRead.value.map { response in
+            var ids = Set(response.accounts.map(\.userID))
+            if let founderID = response.founder?.userID { ids.insert(founderID) }
+            return ids
+        }
+        return InvitePreview.canBlock(
+            userID: userID,
+            ownUserID: context?.runtime.ticket.session.userID,
+            ownAssistantUserIDs: assistants,
+            catalogBotUserIDs: bots,
+            officialAccountUserIDs: officials
+        )
+    }
+
+    /// Declines an invitation (Matrix leave) and reports the outcome, for the
+    /// invite preview, which shows its own failure. With `blocking`, SDK
+    /// membership (`.invited`, never `.joined`) and the room's inviter are
+    /// verified first, then the inviter is added via guarded `setIgnored`
+    /// before leaving: blocking is idempotent, so a retry after a failed leave
+    /// succeeds when the SDK already reports `.left` or absent, even if Home's
+    /// roster still lags.
+    @discardableResult
+    func declineInvitationAndWait(_ roomID: String, blocking inviterID: String? = nil,
+                                  reportsFailure: Bool = false,
+                                  onBlocked: (@MainActor (String) -> Void)? = nil) async -> Bool {
+        guard let liveMatrix else { return false }
+        return await performDeclineInvitation(
+            roomID: roomID,
+            blocking: inviterID,
+            reportsFailure: reportsFailure,
+            onBlocked: onBlocked,
+            isCurrentSession: { [weak self, weak liveMatrix] in
+                guard let self, let liveMatrix else { return false }
+                return self.liveMatrix === liveMatrix
+            },
+            inviteState: { [weak liveMatrix] in
+                await liveMatrix?.inviteDeclineState(roomID: roomID) ?? .unavailable
+            },
+            setIgnored: { [weak self] in
+                await self?.setIgnored(userID: $0, ignored: true) ?? false
+            },
+            declineInvite: { [weak liveMatrix] in
+                await liveMatrix?.declineInvite(roomID: roomID) ?? false
             }
-            if !succeeded {
-                self.suppressedInvitationIDs.remove(roomID)
-                self.recordRoomActionFailure(roomID)
+        )
+    }
+
+    func performDeclineInvitation(
+        roomID: String,
+        blocking inviterID: String? = nil,
+        reportsFailure: Bool = false,
+        onBlocked: (@MainActor (String) -> Void)? = nil,
+        isCurrentSession: @MainActor () -> Bool,
+        inviteState: @MainActor () async -> LiveMatrixSession.InviteDeclineState,
+        setIgnored: @MainActor (String) async -> Bool,
+        declineInvite: @MainActor () async -> Bool
+    ) async -> Bool {
+        guard isCurrentSession() else { return false }
+        let state = await inviteState()
+        guard isCurrentSession() else { return false }
+
+        let prior = inviteDeclineRetryInviters[roomID]
+        switch state {
+        case .joined:
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+            return false
+        case .unavailable:
+            if reportsFailure { recordRoomActionFailure(roomID) }
+            return false
+        case .leftOrAbsent:
+            guard let prior else { return false }
+            if let inviterID {
+                guard prior == inviterID else { return false }
             }
+            suppressedInvitationIDs.insert(roomID)
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+            return true
+        case let .invited(resolvedInviterID):
+            if let inviterID {
+                let alreadyIgnored = prior.flatMap { $0 } == inviterID
+                if let resolvedInviterID {
+                    guard resolvedInviterID == inviterID else { return false }
+                } else {
+                    guard alreadyIgnored else { return false }
+                }
+                if !alreadyIgnored {
+                    guard await setIgnored(inviterID), isCurrentSession() else { return false }
+                    inviteDeclineRetryInviters[roomID] = inviterID
+                    onBlocked?(inviterID)
+                }
+            } else if prior == nil {
+                inviteDeclineRetryInviters.updateValue(nil, forKey: roomID)
+            }
+        }
+
+        suppressedInvitationIDs.insert(roomID)
+        let succeeded = await declineInvite()
+        // A replacement session will authoritatively republish invitations;
+        // keep the row suppressed until that publication resolves the
+        // unknown outcome, and return false so the sheet never pretends
+        // the decline succeeded or dismisses prematurely.
+        guard isCurrentSession() else {
+            invitationDeclinesAwaitingReplacement.insert(roomID)
+            return false
+        }
+        if succeeded {
+            inviteDeclineRetryInviters.removeValue(forKey: roomID)
+        } else {
+            suppressedInvitationIDs.remove(roomID)
+            if reportsFailure { recordRoomActionFailure(roomID) }
+        }
+        return succeeded
+    }
+
+    /// The invite preview's read, with homeserver-checked inviter attribution
+    /// and fail-closed block eligibility.
+    func invitePreview(_ roomID: String) async -> InvitePreview.LoadResult {
+        guard let liveMatrix else { return .failure(.unavailable) }
+        let result = await liveMatrix.invitePreview(roomID: roomID)
+        guard self.liveMatrix === liveMatrix else { return .failure(.unavailable) }
+        let ownerUserID = context?.runtime.ticket.session.userID
+        return result.map { details in
+            var details = details
+            details.attribution = InviterAttribution.classify(
+                inviterID: details.inviterID,
+                ownerUserID: ownerUserID,
+                knownAssistantUserIDs: knownAgentAndBotUserIDs
+            )
+            details.canBlockInviter = canBlockUser(details.inviterID)
+            return details
         }
     }
 
@@ -2241,7 +2372,31 @@ final class LiveAppModel {
     /// Ignore or unignore a person (Matrix `m.ignored_user_list`).
     func setIgnored(userID: String, ignored: Bool) async -> Bool {
         guard let liveMatrix else { return false }
-        return await liveMatrix.setIgnored(userID: userID, ignored: ignored)
+        return await performSetIgnored(
+            userID: userID,
+            ignored: ignored,
+            isCurrentSession: { [weak self, weak liveMatrix] in
+                guard let self, let liveMatrix else { return false }
+                return self.liveMatrix === liveMatrix
+            },
+            canBlock: { [weak self] in self?.canBlockUser($0) ?? false },
+            write: { [weak liveMatrix] uid, flag in
+                await liveMatrix?.setIgnored(userID: uid, ignored: flag) ?? false
+            }
+        )
+    }
+
+    func performSetIgnored(
+        userID: String,
+        ignored: Bool,
+        isCurrentSession: @MainActor () -> Bool,
+        canBlock: @MainActor (String) -> Bool,
+        write: @MainActor (String, Bool) async -> Bool
+    ) async -> Bool {
+        guard isCurrentSession() else { return false }
+        if ignored, !canBlock(userID) { return false }
+        let succeeded = await write(userID, ignored)
+        return succeeded && isCurrentSession()
     }
 
     func ignoredPeople() async -> [IgnoredPerson]? {
@@ -2496,7 +2651,17 @@ final class LiveAppModel {
     /// One observable companion reader per assistant, shared by the card and chat.
     func assistantPet(roomID: String) -> AgentPetReader? {
         guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
-        return assistantProjections.pet(for: binding.agent, client: binding.client, isCurrent: binding.isCurrent)
+        let scopeCurrent = binding.isCurrent
+        return assistantProjections.pet(for: binding.agent, client: binding.client, isCurrent: scopeCurrent) { [weak self] in
+            guard let self, await self.aiConsentFreshAnswer() == .allowed, scopeCurrent() else { return nil }
+            let consentRevision = self.aiConsentRevision
+            return { [weak self] in
+                guard let self else { return false }
+                return scopeCurrent()
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+        }
     }
 
     /// The loaded place for this assistant, suitable for the card, chat title and roster.
@@ -2635,12 +2800,41 @@ final class LiveAppModel {
                 makeConnectionsPoll: { Self.accountPlanPoll(client: client, isCurrent: current) }
             ),
             makeWorkSelection: { [weak self] in
-                guard let self, current() else { return nil }
-                let calls = WorkSelectionCalls(client: client, readsMachines: true, didSave: { [weak self] in
-                    guard current() else { return }
-                    self?.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal)
-                })
-                let picker = PhoneModelPickerWorkSelection(agentPrincipal: agent.principal, calls: calls,
+                guard let self, current(),
+                      AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent) else { return nil }
+                let principal = agent.principal
+                let calls = WorkSelectionCalls(
+                    read: { targetPrincipal, isCurrent in
+                        try await client.workSelection(agentPrincipal: targetPrincipal, isCurrent: isCurrent)
+                    },
+                    readEligibility: { targetPrincipal, isCurrent in
+                        try await client.workPlanEligibility(agentPrincipal: targetPrincipal, isCurrent: isCurrent)
+                    },
+                    write: { [weak self] targetPrincipal, selection, revision, isCurrent in
+                        guard let self, await self.aiConsentFreshAnswer() == .allowed, isCurrent() else {
+                            throw NativeDomainClientFailure.cancelled
+                        }
+                        let consentRevision = self.aiConsentRevision
+                        let result = try await client.setWorkSelection(
+                            agentPrincipal: targetPrincipal, selection: selection,
+                            expectedRevision: revision,
+                            isCurrent: { [weak self] in
+                                guard let self else { return false }
+                                return isCurrent()
+                                    && self.aiConsentRevision == consentRevision
+                                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                            }
+                        )
+                        if case .saved = result, current() {
+                            self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal)
+                        }
+                        return result
+                    },
+                    readMachines: { plan, isCurrent in
+                        try await client.workPlanMachines(plan: plan, isCurrent: isCurrent)
+                    }
+                )
+                let picker = PhoneModelPickerWorkSelection(agentPrincipal: principal, calls: calls,
                                                            isCurrent: current)
                 self.workModelPickers.add(picker)
                 return picker
@@ -2752,9 +2946,20 @@ final class LiveAppModel {
     private func retireAssistant(roomID: String, assistantID: NativeID) async -> AssistantRetireResult {
         guard let current = context, !signOutInProgress, let client = domainClient, let agent = agentForRoom(roomID),
               agent.id == assistantID, !agent.isDefault else { return .failed }
+        let installation = current.installation
+        guard await aiConsentFreshAnswer() == .allowed,
+              context?.installation == installation, !signOutInProgress,
+              domainClient === client, agentForRoom(roomID)?.id == assistantID else { return .failed }
+        let consentRevision = aiConsentRevision
         let oneToOne: Bool = (liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.memberCount ?? 3) <= 2
         do {
-            _ = try await client.retireAgent(assistantID: assistantID)
+            _ = try await client.retireAgent(assistantID: assistantID) { [weak self] in
+                guard let self else { return false }
+                return self.context?.installation == installation && !self.signOutInProgress
+                    && self.domainClient === client && self.agentForRoom(roomID)?.id == assistantID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
         } catch {
             LiveFlowLog.creation(.assistant, outcome: "retire_failed")
             return .failed
@@ -2807,8 +3012,34 @@ final class LiveAppModel {
             assistantID: assistantID,
             current: { try await client().aliasCurrent(assistantID: assistantID) },
             check: { try await client().aliasCheck(handle: $0, assistantID: assistantID) },
-            claim: { try await client().aliasClaim($0) },
-            rename: { try await client().aliasRename($0) }
+            claim: { [weak self] input in
+                guard let self else { throw NativeDomainClientFailure.cancelled }
+                let liveClient = try client()
+                guard await self.aiConsentFreshAnswer() == .allowed, self.domainClient === liveClient else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                let consentRevision = self.aiConsentRevision
+                return try await liveClient.aliasClaim(input) { [weak self] in
+                    guard let self else { return false }
+                    return self.domainClient === liveClient
+                        && self.aiConsentRevision == consentRevision
+                        && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                }
+            },
+            rename: { [weak self] input in
+                guard let self else { throw NativeDomainClientFailure.cancelled }
+                let liveClient = try client()
+                guard await self.aiConsentFreshAnswer() == .allowed, self.domainClient === liveClient else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                let consentRevision = self.aiConsentRevision
+                return try await liveClient.aliasRename(input) { [weak self] in
+                    guard let self else { return false }
+                    return self.domainClient === liveClient
+                        && self.aiConsentRevision == consentRevision
+                        && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                }
+            }
         )
     }
 
@@ -2901,15 +3132,24 @@ final class LiveAppModel {
         async -> AssistantDefinitionSaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.assistant.id == agent.id else { return .failed }
+        let agentID = agent.id
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             let write = try AgentDefinitionWrite(snapshot: snapshot, definition: definition)
-            let value = try await client.writeAgentDefinition(assistantID: agent.id, value: write)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let value = try await client.writeAgentDefinition(assistantID: agentID, value: write) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .saved(value)
         } catch let failure as NativeDomainClientFailure {
             guard case let .http(http) = failure, http.response.error == .conflict else { return .failed }
-            let latest = try? await client.agentDefinition(assistantID: agent.id)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let latest = try? await client.agentDefinition(assistantID: agentID)
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .conflict(latest)
         } catch {
             return .failed
@@ -2922,19 +3162,28 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.assistant.id == agent.id,
               let definition = snapshot.definition else { return .failed }
+        let agentID = agent.id
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             let write = try AgentDefinitionWrite(snapshot: snapshot, displayName: name,
                                                  definition: definition)
-            let value = try await client.writeAgentDefinition(assistantID: agent.id, value: write)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let value = try await client.writeAgentDefinition(assistantID: agentID, value: write) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .renamed(value)
         } catch let failure as NativeDomainClientFailure {
             switch failure {
             case let .assistantName(reason):
                 return .refused(reason)
             case let .http(http) where http.response.error == .conflict:
-                let latest = try? await client.agentDefinition(assistantID: agent.id)
-                guard domainClient === client, agentForRoom(roomID)?.id == agent.id else {
+                let latest = try? await client.agentDefinition(assistantID: agentID)
+                guard domainClient === client, agentForRoom(roomID)?.id == agentID else {
                     return .failed
                 }
                 return .conflict(latest)
@@ -2974,11 +3223,19 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.agentPrincipal == agent.principal else { return .failed }
         let current = modelPickerScope(client: client, roomID: roomID, principal: agent.principal)
+        guard await aiConsentFreshAnswer() == .allowed, current() else { return .failed }
+        let consentRevision = aiConsentRevision
+        let consentGatedSelection: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return selectionIsCurrent()
+                && self.aiConsentRevision == consentRevision
+                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+        }
         let result = await modelOfferState(for: agent.principal).save(
             from: snapshot, choice: .offer(model: model, effort: effort), requestID: requestID,
             refreshAfterSecondConflict: false,
             isCurrent: current, fetch: { try await client.managedModels(agentPrincipal: agent.principal) },
-            isSelectionCurrent: selectionIsCurrent
+            isSelectionCurrent: consentGatedSelection
         ) { fence, id, isCurrent in
             let write = try ManagedModelWrite(requestId: id, snapshot: fence, model: model, effort: effort)
             if let work {
@@ -3068,11 +3325,25 @@ final class LiveAppModel {
               input.agentPrincipal == agent.principal else {
             return .failure(NativeDomainClientFailure.invalidRequest)
         }
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
+            return .failure(NativeDomainClientFailure.cancelled)
+        }
+        let consentRevision = aiConsentRevision
         do {
-            let result = try await client.preflightAgentHomeMove(input, requestID: requestID)
+            let result = try await client.preflightAgentHomeMove(input, requestID: requestID) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.principal == agent.principal
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal,
                   result.common.agentPrincipal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
+            }
+            guard aiConsentRevision == consentRevision,
+                  AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
+                return .failure(NativeDomainClientFailure.cancelled)
             }
             return .success(result)
         } catch { return .failure(error) }
@@ -3085,14 +3356,31 @@ final class LiveAppModel {
               input.agentPrincipal == agent.principal else {
             return .failure(NativeDomainClientFailure.invalidRequest)
         }
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
+            return .failure(NativeDomainClientFailure.cancelled)
+        }
+        let consentRevision = aiConsentRevision
         do {
-            let result = try await client.moveAgentHome(input, requestID: requestID)
+            let result = try await client.moveAgentHome(input, requestID: requestID) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.principal == agent.principal
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
             }
-            if case let .progress(progress) = result, progress.baseStatus == .committed {
-                refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
-                                                 update: .moved(progress))
+            if case let .progress(progress) = result {
+                if progress.baseStatus == .committed {
+                    refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
+                                                     update: .moved(progress))
+                }
+                return .success(result)
+            }
+            guard aiConsentRevision == consentRevision,
+                  AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
+                return .failure(NativeDomainClientFailure.cancelled)
             }
             return .success(result)
         } catch { return .failure(error) }
@@ -3144,10 +3432,24 @@ final class LiveAppModel {
               input.agentPrincipal == agent.principal else {
             return .failure(NativeDomainClientFailure.invalidRequest)
         }
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
+            return .failure(NativeDomainClientFailure.cancelled)
+        }
+        let consentRevision = aiConsentRevision
         do {
-            let result = try await client.writeAgentHomeModelChoice(input, requestID: requestID)
+            let result = try await client.writeAgentHomeModelChoice(input, requestID: requestID) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.principal == agent.principal
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
             guard domainClient === client, agentForRoom(roomID)?.principal == agent.principal else {
                 return .failure(NativeDomainClientFailure.invalidResponse)
+            }
+            guard aiConsentRevision == consentRevision,
+                  AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else {
+                return .failure(NativeDomainClientFailure.cancelled)
             }
             return .success(result)
         } catch { return .failure(error) }
@@ -3237,9 +3539,15 @@ final class LiveAppModel {
     /// read. A sign-out, account switch or scope change mid-flight is "unavailable".
     private func confirmChatGPTTraining(client: NativeDomainClient, connectionID: String,
                                         isCurrent: @MainActor () -> Bool) async -> ChatGPTTrainingConfirmResult {
-        guard isCurrent() else { return .unavailable }
-        let result = await client.confirmChatGPTTraining(connectionID: connectionID, isCurrent: isCurrent)
-        guard isCurrent() else { return .unavailable }
+        guard isCurrent(), await aiConsentFreshAnswer() == .allowed, isCurrent() else { return .unavailable }
+        let consentRevision = aiConsentRevision
+        let result = await client.confirmChatGPTTraining(connectionID: connectionID) {
+            isCurrent()
+                && self.aiConsentRevision == consentRevision
+                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+        }
+        guard isCurrent(), aiConsentRevision == consentRevision,
+              AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return .unavailable }
         return result
     }
 
@@ -3306,10 +3614,18 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.agentPrincipal == agent.principal else { return .failed }
         let current = modelPickerScope(client: client, roomID: roomID, principal: agent.principal)
+        guard await aiConsentFreshAnswer() == .allowed, current() else { return .cancelled }
+        let consentRevision = aiConsentRevision
+        let consentGatedSelection: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return isSelectionCurrent()
+                && self.aiConsentRevision == consentRevision
+                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+        }
         let result = await modelDestinationState(for: agent.principal).save(
             from: snapshot, choice: choice, requestID: requestID, refreshAfterSecondConflict: true,
             isCurrent: current, fetch: { try await client.managedModelDestinations(agentPrincipal: agent.principal) },
-            isSelectionCurrent: isSelectionCurrent, revalidate: revalidate
+            isSelectionCurrent: consentGatedSelection, revalidate: revalidate
         ) { fence, id, isCurrent in
             try await write(client, agent.principal, fence, id, isCurrent)
         }
@@ -3329,12 +3645,22 @@ final class LiveAppModel {
     private func saveAssistantAvatar(roomID: String,
                                      image: AgentAvatarImage?) async -> AssistantAvatarSaveResult {
         guard let client = domainClient, let agent = agentForRoom(roomID) else { return .failed }
+        let agentID = agent.id
+        let agentPrincipal = agent.principal
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             _ = try await client.writeAgentAvatar(
-                assistantID: agent.id,
-                value: AgentAvatarWrite(targetPrincipal: agent.principal, avatar: image)
-            )
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+                assistantID: agentID,
+                value: AgentAvatarWrite(targetPrincipal: agentPrincipal, avatar: image)
+            ) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             await refreshProduct()
             return .saved
         } catch {
@@ -3361,17 +3687,27 @@ final class LiveAppModel {
         guard let client = domainClient, let agent = agentForRoom(roomID),
               snapshot.assistantID == agent.id,
               snapshot.assistantPrincipal == agent.principal else { return .failed }
+        let agentID = agent.id
+        let agentPrincipal = agent.principal
+        guard await aiConsentFreshAnswer() == .allowed,
+              domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+        let consentRevision = aiConsentRevision
         do {
             let write = try AgentPresentationWrite(snapshot: snapshot, title: title, mark: mark)
-            let value = try await client.writeAgentPresentation(assistantID: agent.id, value: write)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id,
-                  value.assistantPrincipal == agent.principal else { return .failed }
+            let value = try await client.writeAgentPresentation(assistantID: agentID, value: write) { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID,
+                  value.assistantPrincipal == agentPrincipal else { return .failed }
             await refreshProduct()
             return .saved(value)
         } catch let failure as NativeDomainClientFailure {
             guard case let .http(http) = failure, http.response.error == .conflict else { return .failed }
-            let latest = try? await client.agentPresentation(assistantID: agent.id)
-            guard domainClient === client, agentForRoom(roomID)?.id == agent.id else { return .failed }
+            let latest = try? await client.agentPresentation(assistantID: agentID)
+            guard domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
             return .conflict(latest)
         } catch {
             return .failed
@@ -3391,31 +3727,31 @@ final class LiveAppModel {
 
     private func createAssistantRoutine(roomID: String, value: AgentRoutineCreate)
         async -> AssistantRoutineMutationResult {
-        await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
-            .upsert(try await client.createAgentRoutine(assistantID: assistantID, value: value))
+        await mutateAssistantRoutine(roomID: roomID) { client, assistantID, isCurrent in
+            .upsert(try await client.createAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent))
         }
     }
 
     private func updateAssistantRoutine(roomID: String, value: AgentRoutineUpdate)
         async -> AssistantRoutineMutationResult {
-        await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
-            .upsert(try await client.updateAgentRoutine(assistantID: assistantID, value: value))
+        await mutateAssistantRoutine(roomID: roomID) { client, assistantID, isCurrent in
+            .upsert(try await client.updateAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent))
         }
     }
 
     private func runAssistantRoutine(roomID: String, value: AgentRoutineAction)
         async -> AssistantRoutineMutationResult {
         guard value.operation == .run else { return .failed }
-        return await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
-            .upsert(try await client.runAgentRoutine(assistantID: assistantID, value: value))
+        return await mutateAssistantRoutine(roomID: roomID) { client, assistantID, isCurrent in
+            .upsert(try await client.runAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent))
         }
     }
 
     private func deleteAssistantRoutine(roomID: String, value: AgentRoutineAction)
         async -> AssistantRoutineMutationResult {
         guard value.operation == .delete else { return .failed }
-        return await mutateAssistantRoutine(roomID: roomID) { client, assistantID in
-            try await client.deleteAgentRoutine(assistantID: assistantID, value: value)
+        return await mutateAssistantRoutine(roomID: roomID, requiresAIConsent: false) { client, assistantID, isCurrent in
+            try await client.deleteAgentRoutine(assistantID: assistantID, value: value, isCurrent: isCurrent)
             return .delete(value.routineId)
         }
     }
@@ -3424,11 +3760,30 @@ final class LiveAppModel {
 
     private func mutateAssistantRoutine(
         roomID: String,
-        operation: (NativeDomainClient, NativeID) async throws -> RoutineCacheChange
+        requiresAIConsent: Bool = true,
+        operation: (NativeDomainClient, NativeID, @escaping NativeDispatchGate) async throws -> RoutineCacheChange
     ) async -> AssistantRoutineMutationResult {
         guard let client = domainClient, let agent = agentForRoom(roomID) else { return .failed }
+        let agentID = agent.id
+        let canDispatch: NativeDispatchGate
+        if requiresAIConsent {
+            guard await aiConsentFreshAnswer() == .allowed,
+                  domainClient === client, agentForRoom(roomID)?.id == agentID else { return .failed }
+            let consentRevision = aiConsentRevision
+            canDispatch = { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+                    && self.aiConsentRevision == consentRevision
+                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            }
+        } else {
+            canDispatch = { [weak self] in
+                guard let self else { return false }
+                return self.domainClient === client && self.agentForRoom(roomID)?.id == agentID
+            }
+        }
         do {
-            let change = try await operation(client, agent.id)
+            let change = try await operation(client, agentID, canDispatch)
             let latest: AgentRoutinesSnapshot
             do {
                 latest = try await client.agentRoutines(assistantID: agent.id)
@@ -3533,8 +3888,15 @@ final class LiveAppModel {
                     guard self.knownAgentAndBotUserIDs == nonPeople else { throw VoiceNoteMatrixError.unavailable }
                     provider = nil
                 case let .assistant(userID):
-                    switch try await matrix.voiceNoteConsent(room: room, assistantID: userID,
-                                                            confirmed: confirmed, isCurrent: isCurrent) {
+                    let consent = try await Self.assistantVoiceNoteConsent(admitsDispatch: {
+                        await self.aiConsentAdmitsDispatch(roomID: store.roomID, context: store.aiConsentContext)
+                    }, isCurrent: {
+                        isCurrent() && self.aiProviderConsent == .allowed
+                    }, load: { current in
+                        try await matrix.voiceNoteConsent(room: room, assistantID: userID,
+                                                          confirmed: confirmed, isCurrent: current)
+                    })
+                    switch consent {
                     case .unavailable: return .transcriptionUnavailable
                     case let .required(value): return .transcriptionRequired(value)
                     case let .allowed(value): provider = value
@@ -3549,6 +3911,15 @@ final class LiveAppModel {
         )
         store.voiceNoteEngine = engine
         return engine
+    }
+
+    static func assistantVoiceNoteConsent(
+        admitsDispatch: @MainActor () async -> Bool,
+        isCurrent: @escaping @MainActor () -> Bool,
+        load: @MainActor (@MainActor () -> Bool) async throws -> VoiceNoteTranscription.Decision
+    ) async throws -> VoiceNoteTranscription.Decision {
+        guard await admitsDispatch(), isCurrent() else { throw VoiceNoteMatrixError.unavailable }
+        return try await load(isCurrent)
     }
 
     private func voiceNoteDestination(for store: LiveConversationStore) -> VoiceNoteDestination? {
@@ -4684,6 +5055,23 @@ final class LiveAppModel {
         syncOpenedRoomState(opened, with: live)
     }
 
+    /// Accepts an invitation and waits for the joined room to publish before
+    /// any navigation or sheet dismissal occurs, so a failed join stays inline
+    /// in the invite preview with Retry.
+    func acceptInvitationAndWait(_ roomID: String,
+                                 stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        guard !signOutInProgress, stillCurrent(),
+              !companyWorkspace.isWithheldTeamSpaceRoom(roomID),
+              let session = liveMatrix else { return false }
+        let rows = productRooms()
+        guard let row = rows.first(where: { $0.id == roomID && $0.canOpen }) else { return false }
+        if !row.isInvitation { return true }
+        guard await session.acceptInvite(roomID: roomID),
+              liveMatrix === session, !signOutInProgress, stillCurrent() else { return false }
+        clearPersonalChatExit(roomID)
+        return await waitForJoinedRoom(roomID, session: session, stillCurrent: stillCurrent)
+    }
+
     /// Opens a chat from a roster row and pushes it (B31). An app row opens
     /// the bot room this phone already has (the same room as the Mac); a
     /// Moon or Andy row without a room is not listed at all (§4.2 item 1).
@@ -4697,12 +5085,7 @@ final class LiveAppModel {
         let rows = productRooms()
         guard let row = rows.first(where: { $0.id == roomID && $0.canOpen }) else { return nil }
         if row.isInvitation {
-            guard let session = liveMatrix, stillCurrent(),
-                  await session.acceptInvite(roomID: roomID), liveMatrix === session else { return nil }
-            clearPersonalChatExit(roomID)
-            guard stillCurrent(),
-                  await waitForJoinedRoom(roomID, session: session, stillCurrent: stillCurrent)
-            else { return nil }
+            guard await acceptInvitationAndWait(roomID, stillCurrent: stillCurrent) else { return nil }
             let joinedRow = productRooms().first(where: { $0.id == roomID }) ?? row
             guard stillCurrent() else { return nil }
             openConversation(roomID: roomID, row: joinedRow)
@@ -4904,12 +5287,12 @@ final class LiveAppModel {
         mediaDrafts[roomID] = mediaComposer
         let localMediaDraft = localMediaDrafts[roomID] ?? ConversationLocalMediaDraft()
         localMediaDrafts[roomID] = localMediaDraft
-        let store = LiveConversationStore(info: info, draft: drafts[roomID] ?? "", history: .onScroll,
+        let store = LiveConversationStore(info: info, draft: savedDraft(for: roomID), history: .onScroll,
                                           mediaComposer: mediaComposer,
                                           localMediaDraft: localMediaDraft,
                                           turnStop: turnStopController(roomID: roomID, ownUserID: info.context.ownUserID),
                                           makeTyping: Self.typingFactory(for: info))
-        store.onUnsentAfterClose = { [weak self] item in self?.keepUnsent(item, roomID: roomID) }
+        store.onUnsentAfterClose = unsentRestorer(for: roomID)
         registerAIConsentFence(store, roomID: roomID)
         if let reply = unsentReplies.removeValue(forKey: roomID) {
             store.restoreUnsent(.init(text: "", replyToEventID: reply))
@@ -4919,7 +5302,6 @@ final class LiveAppModel {
             LiveReporting.shared.messageSent()
             if let outgoingShareAccount { self?.shareIntake.sent(roomID: roomID, account: outgoingShareAccount) }
         }
-        store.accountOffersRecovery = offersHistoryRecovery
         store.openTrace = trace
         conversation = store
         conversationAvatar = row.avatar
@@ -5049,8 +5431,20 @@ final class LiveAppModel {
         return room
     }
 
-    /// A send refused after its chat was closed: its text joins the room's
-    /// draft (the open chat's composer if it was reopened meanwhile).
+    func savedDraft(for roomID: String) -> String { drafts[roomID] ?? "" }
+
+    /// A send can be refused after Back, even after its account has retired.
+    func unsentRestorer(for roomID: String) -> @MainActor (LiveConversationStore.UnsentSend) -> Void {
+        let generation = accountScopeGeneration
+        return { [weak self] item in
+            guard let self, self.accountScopeGeneration == generation else {
+                item.discardAttachments()
+                return
+            }
+            self.keepUnsent(item, roomID: roomID)
+        }
+    }
+
     /// F6: an item refused (or held) after its chat closed goes to the
     /// room's open composer, or waits whole for the next one: text in the
     /// room's draft, media in its media composer, the reply target for the
@@ -5260,6 +5654,8 @@ final class LiveAppModel {
 
     private func discardRoomDrafts(_ roomID: String) {
         drafts[roomID] = nil
+        unsentReplies[roomID] = nil
+        threadDrafts.discard(roomID: roomID)
         mediaDrafts.removeValue(forKey: roomID)?.discardAll()
         localMediaDrafts[roomID] = nil
     }
@@ -5578,6 +5974,8 @@ final class LiveAppModel {
         // belong to the account; another account's are dropped here.
         AtumAvatarArtMemo.shared.beginAccountScope(accountID)
         guard companyAccountID != accountID else { return }
+        threadDrafts.clear()
+        unsentReplies.removeAll()
         retireWorkModelPickers()
         companyWorkspace.beginAccountScope(accountID)
         companyAccountID = accountID
@@ -5587,6 +5985,8 @@ final class LiveAppModel {
     }
 
     private func clearCompanyAccountScope() {
+        threadDrafts.clear()
+        unsentReplies.removeAll()
         retireWorkModelPickers()
         // Retire both avatar caches together on every account-ending route.
         MatrixAvatarThumbnailCache.shared.endAccountScope()
@@ -6145,7 +6545,7 @@ final class LiveAppModel {
         if let runtime = context?.runtime { await runtime.pause() }
         if let current = context { await withdrawDrive(current, reason: .forcedSessionEnd) }
         else { await withdrawContextlessDrive(reason: .forcedSessionEnd) }
-        try? shareIntake.suspendIntake()
+        try? await shareIntake.suspendIntake()
         context = nil
         domainClient = nil
         clearCompanyAccountScope()
@@ -6482,21 +6882,23 @@ final class LiveAppModel {
             let notice = rememberRetryWindow(Self.initialNotice(error) ?? .failed)
             if notice == .cancelled { LiveReporting.shared.signInCancelled() }
             else { LiveReporting.shared.signInFailed() }
-            // Browser cancellation happens before the SDK begins the exchange.
-            // Any uncertain journal or custody state still needs recovery.
-            if (error as? MASWebAuthFailure) == .cancelled, !custodyOwnsGrant, let unadmittedInstallation {
+            // Discovery and authorization can fail before custody owns a grant.
+            // Only a clean namespace can return directly to Welcome.
+            if !custodyOwnsGrant {
                 do {
-                    guard let sdkMatrixExchanges, try sdkMatrixExchanges.pending() == nil else {
+                    guard try sdkMatrixExchanges?.pending() == nil else {
                         throw MatrixCustodyFailure.recoveryRequired
                     }
-                    try unadmittedInstallation.reader.requireAbsent()
-                    try marker.remove(unadmittedInstallation.installation)
+                    if let unadmittedInstallation {
+                        try unadmittedInstallation.reader.requireAbsent()
+                        try marker.remove(unadmittedInstallation.installation)
+                    }
                     try requireCleanSignInNamespace()
                     launchFailureOutcome = nil
-                    stage = .signedOut(.cancelled)
+                    stage = .signedOut(notice)
                     return
                 } catch {
-                    LiveAuthDiagnostics.record(phase: "sdk_matrix_cancel_cleanup", error: error)
+                    LiveAuthDiagnostics.record(phase: "sdk_matrix_pre_custody_cleanup", error: error)
                 }
             }
             if !custodyOwnsGrant {
@@ -6912,17 +7314,6 @@ final class LiveAppModel {
                     LiveAuthDiagnostics.record(phase: "sdk_matrix_archived_exchange_recovery", error: error)
                 }
             }
-        }
-    }
-
-    /// A recovery-key record from an earlier sign-in is kept untouched (it may
-    /// be the only copy) and never blocks signing in again.
-    private func logRecoveryJournalSurvivor() {
-        do {
-            try recovery.requireAbsentForExplicitSignIn()
-            LiveFlowLog.session(.recoveryJournal, outcome: "absent")
-        } catch {
-            LiveFlowLog.session(.recoveryJournal, outcome: "survivor_kept")
         }
     }
 
@@ -7377,6 +7768,7 @@ final class LiveAppModel {
         }
         closeConversation()
         drafts = [:]
+        unsentReplies.removeAll()
         for mediaDraft in mediaDrafts.values { mediaDraft.discardAll() }
         mediaDrafts = [:]
         localMediaDrafts = [:]
@@ -7416,6 +7808,7 @@ final class LiveAppModel {
         attemptedGroupBaselines = [:]
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []
+        inviteDeclineRetryInviters = [:]
         pendingRoomMutations = [:]
         roomMutationQueue.cancelAll()
         roomPublicationRevision = 0
@@ -8491,6 +8884,7 @@ final class LiveAppModel {
                                              combinedAccount: current.combinedAccount)
             context = replacementContext
             liveMatrix = replacement
+            inviteDeclineRetryInviters = [:]
             activateDisplayScopes(replacementContext)
             if let catalog = appsRead.value { appWorkspaceReads.updateCatalog(catalog) }
             refreshDisplayProfile(replacementContext)
@@ -9220,7 +9614,12 @@ final class LiveAppModel {
     /// an assistant without Allow sleep). Coalesced to one pass per turn of
     /// the main actor.
     func aiConsentInputsChanged(answerChanged: Bool = false) {
-        if answerChanged { liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: true) }
+        if answerChanged {
+            if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
+                retireWorkModelPickers()
+            }
+            liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: true)
+        }
         guard aiConsentInputsTask == nil else { return }
         aiConsentInputsTask = Task { @MainActor [weak self] in
             await Task.yield()
@@ -9430,7 +9829,7 @@ final class LiveAppModel {
     }
 
     /// The chat list's rows (`LiveRosterRows`, pure) from the live values.
-    private func productRooms() -> [LiveProductRoom] {
+    func productRooms() -> [LiveProductRoom] {
         let output = LiveRosterRows.rows(LiveRosterRows.Input(
             agents: agentsRead.value?.agents ?? [],
             privateCosBindings: companyWorkspace.privateCosBindings,
@@ -9456,24 +9855,18 @@ final class LiveAppModel {
         for (groupKey, count) in output.agentDuplicatePlainRoomCounts {
             logDuplicatePlainAgentRooms(groupKey: groupKey, count: count)
         }
-        return output.rows
-            .filter { !$0.isInvitation || !suppressedInvitationIDs.contains($0.id) }
-            .map { room in
-                room.withRosterState(
-                    unreadOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .unread)
-                    ]?.desired,
-                    pinnedOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .pinned)
-                    ]?.desired,
-                    mutedOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .muted)
-                    ]?.desired,
-                    lowPriorityOverride: pendingRoomMutations[
-                        RoomMutationKey(roomID: room.id, kind: .lowPriority)
-                    ]?.desired
-                )
-            }
+        let rows = suppressedInvitationIDs.isEmpty ? output.rows : output.rows.filter {
+            !$0.isInvitation || !suppressedInvitationIDs.contains($0.id)
+        }
+        guard !pendingRoomMutations.isEmpty else { return rows }
+        return rows.map { room in
+            room.withRosterState(
+                unreadOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .unread)]?.desired,
+                pinnedOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .pinned)]?.desired,
+                mutedOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .muted)]?.desired,
+                lowPriorityOverride: pendingRoomMutations[RoomMutationKey(roomID: room.id, kind: .lowPriority)]?.desired
+            )
+        }
     }
 
     private func reconcileRoomMutations(with rooms: [LiveMatrixRoomRow], revision: UInt64,
@@ -9604,8 +9997,8 @@ final class LiveAppModel {
             }
     }
 
-    private var storePresentation: LiveProductStoreRead {
-        let openableRooms = Set(productRooms().filter {
+    private func storePresentation(rooms: [LiveProductRoom]) -> LiveProductStoreRead {
+        let openableRooms = Set(rooms.lazy.filter {
             $0.canOpen && !$0.isInvitation && !$0.id.hasPrefix("app:")
         }.map(\.id))
         let items = (storeCatalogRead.value?.items ?? [])
@@ -9643,11 +10036,13 @@ final class LiveAppModel {
         let catalogApps = appsRead.value?.apps ?? []
         let shortcutAppIDs = Set(MobileAppRosterPolicy.entries(from: catalogApps, shortcuts: appShortcuts)
             .map { $0.app.appID })
-        let apps = Self.storeListedApps(catalogApps)
+        let listedApps = Self.storeListedApps(catalogApps)
+        let choices = LiveRosterRows.botChatChoices(for: listedApps, rooms: liveMatrix?.rooms ?? [],
+                                                   invites: liveMatrix?.invites ?? [], pointers: appBotPointers,
+                                                   catalogBotUserIDs: LiveRosterRows.catalogBotUserIDs(catalogApps))
+        let apps = listedApps
             .map { app in
-                let choice = app.bot.flatMap {
-                    botChatChoice(forBot: $0.userID.rawValue, appID: app.appID.rawValue)
-                }
+                let choice = choices[app.appID]
                 let roomID = choice.flatMap {
                     $0.action == .open && openableRooms.contains($0.roomID) ? $0.roomID : nil
                 }
@@ -9702,10 +10097,6 @@ final class LiveAppModel {
             return LiveProductStoreRead(availability: .offline)
         }
         return LiveProductStoreRead(availability: .unavailable)
-    }
-
-    private func matrixAvailability(for error: LiveMatrixSessionError?) -> LiveProductAvailability {
-        error == .offline ? .offline : .unavailable
     }
 
     private func availability<Value>(for condition: NativeRead<Value>.Condition) -> LiveProductAvailability {

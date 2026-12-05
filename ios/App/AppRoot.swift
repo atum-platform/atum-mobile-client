@@ -109,15 +109,17 @@ struct AppRoot: View {
     @State private var appliedAccountScopeGeneration: UInt64?
     /// The account the applied scope belongs to; nil before the first one.
     @State private var appliedAccountScopeID: String?
-    /// TS-6b: the one thread panel and the thread drafts.
+    /// TS-6b: the one company thread panel.
     @State private var companyThreads = CompanyThreadsCoordinator()
     /// Chat parity S4/S5: pushed group threads and shared pins (`GroupThreadsHost`).
     @State private var groupThreads = GroupThreadsCoordinator()
-    private let design = try! LiveDesign()
+    private let design: LiveDesign
     @Environment(\.colorScheme) private var scheme
 
     init(model: LiveAppModel? = nil) {
-        _model = State(initialValue: model ?? LiveAppModel())
+        let design = try! LiveDesign()
+        self.design = design
+        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy))
     }
 
     var body: some View {
@@ -202,10 +204,13 @@ struct AppRoot: View {
                                    retry: beginSignInAgain, signOut: beginStatusSignOut)
                 } else {
                     S6StatusScreen(design: design, kind: .cannotConnect,
-                                   busy: false,
+                                   busy: signInAttempt.isInProgress,
                                    retry: {
+                                       guard signInAttempt.begin() else { return }
                                        Task {
-                                           if await model.retryFromStatus() { beginStatusSignOut() }
+                                           let needsConfirmation = await model.retryFromStatus()
+                                           signInAttempt.finish(signInOutcome)
+                                           if needsConfirmation { beginStatusSignOut() }
                                        }
                                    },
                                    signOut: beginStatusSignOut)
@@ -217,6 +222,12 @@ struct AppRoot: View {
         .atumDesign(design)
         // The account's beta features for every Store under the shell (W4-Z2).
         .environment(\.atumBetaFeatures, model.betaFeatures)
+        // REL-B2 / OPT-3: propagate third-party AI provider consent to every
+        // assistant management surface under the shell (persona, handle,
+        // routines, model picker, Desk).
+        .environment(\.atumAIProviderConsentAllowed,
+                     AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
+        .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
         .focusEffectDisabled()
         .task {
             configureRouter()
@@ -916,8 +927,9 @@ struct AppRoot: View {
             : RosterProjection.project(snapshot.projectionInput)
         // A company channel opens from its company, not from the ordinary
         // chat list; the room itself stays in `productRooms()` so the
-        // existing chat can open it.
-        let ordered = (projection.assistants + projection.chats)
+        // existing chat can open it. Requests (invitations) follow the chats;
+        // Home draws them in their own inbox above Chats.
+        let ordered = (projection.assistants + projection.chats + projection.requests)
             .compactMap { roomsByID[$0.roomID] }
             .filter { room in
                 // A conversation (or a room that claims to be one) is never a Home row,
@@ -931,22 +943,22 @@ struct AppRoot: View {
             }
         let locale = Locale(identifier: design.locale)
         let liveRows = ordered.map { HomeRow(product: $0, locale: locale) }
-        let exits = model.exitedPersonalChatRoomIDs
-        let cached = model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
+        func eligibleCachedRows() -> [ChatListSnapshot.Room] {
+            let exits = model.exitedPersonalChatRoomIDs
+            return model.cachedChatList.filter { !model.isPrivateCosHomeRow($0) && !exits.contains($0.roomID) }
+        }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
             // All three sources settled: the live projection is the truth,
             // including a genuinely empty list. The one exception is a
             // delivery-outcome notice at the head of a chat: its warning was
             // suppressed, so keep the last real message the cache holds.
-            rows = ChatListSnapshot.authoritative(cached: cached,
-                                                  live: liveRows.map(\.snapshotRow))
-                .map { HomeRow(snapshot: $0) }
+            rows = ChatListSnapshot.restoringDeliveryPreviews(in: liveRows, cachedRows: eligibleCachedRows)
         } else if model.hasCachedChatList {
             // Cold launch or a partial refresh: paint the last complete list
             // with its photos and real previews, and let live counts and
             // newer messages move in place.
-            rows = ChatListSnapshot.merged(cached: cached,
+            rows = ChatListSnapshot.merged(cached: eligibleCachedRows(),
                                            live: liveRows.map(\.snapshotRow),
                                            liveIsAuthoritative: false)
                 .map { HomeRow(snapshot: $0) }
@@ -1123,24 +1135,7 @@ struct AppRoot: View {
                 onOpenAppBotRoute: model.openAppRoute,
                 onOpenAppBotTerms: model.openAppTerms,
                 appOnboardingPresented: model.appOnboarding != nil,
-                mediaAccess: ChatMediaAccess(
-                    thumbnail: { media, width, height in
-                        await model.mediaThumbnail(
-                            sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                            pixelWidth: width,
-                            pixelHeight: height
-                        )
-                    },
-                    content: { media in
-                        await model.mediaContent(sourceHandle: media.sourceHandle)
-                    },
-                    file: { media in
-                        await model.mediaFile(sourceHandle: media.sourceHandle,
-                                              filename: media.filename,
-                                              mimetype: media.mimetype ?? "application/octet-stream")
-                    },
-                    uploadLimit: { await model.maximumMediaUploadSize() }
-                ),
+                mediaAccess: .live { [model] in model },
                 voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
                                            engine: { model.voiceNoteEngine(for: $0) }),
                 loadMatrixThumbnail: { uri, pixelSide in
@@ -1265,6 +1260,16 @@ struct AppRoot: View {
         actions.blockablePeer = { model.blockablePeer(roomID: $0) }
         actions.blockedUserIDs = { await model.blockedUserIDs() }
         actions.setBlocked = { await model.setIgnored(userID: $0, ignored: $1) }
+        // Messaging slice 2: the safe invite preview. Accept joins and waits
+        // for the joined room before routing/dismissing the sheet.
+        actions.invitePreview = HomeInvitePreviewActions(
+            load: { await model.invitePreview($0) },
+            accept: { await acceptInviteAndRoute($0) },
+            decline: { await model.declineInvitationAndWait($0) },
+            declineAndBlock: { roomID, inviterID, onBlocked in
+                await model.declineInvitationAndWait(roomID, blocking: inviterID, onBlocked: onBlocked)
+            }
+        )
         // Home search's Channels, Messages and Files (desktop roster global search).
         if let matrix = model.liveMatrix {
             actions.globalSearch = HomeGlobalSearchActions(
@@ -1455,6 +1460,34 @@ struct AppRoot: View {
         }
     }
 
+    /// Messaging slice 2: join the invitation and wait for the joined room
+    /// BEFORE calling `openRoomAndRoute` (`router.showHomeRoot()`), so a failed
+    /// join stays inline inside the preview sheet with Retry and never triggers
+    /// premature sheet dismissal.
+    private func acceptInviteAndRoute(_ roomID: String) async -> Bool {
+        await Self.acceptInviteAndRoute(
+            roomID: roomID,
+            router: router,
+            join: { id, stillCurrent in await model.acceptInvitationAndWait(id, stillCurrent: stillCurrent) },
+            route: { id in await openRoomAndRoute(id) }
+        )
+    }
+
+    static func acceptInviteAndRoute(
+        roomID: String,
+        router: Router,
+        join: @escaping @MainActor (_ roomID: String, _ stillCurrent: @escaping @MainActor () -> Bool) async -> Bool,
+        route: @escaping @MainActor (String) async -> Bool
+    ) async -> Bool {
+        let startGeneration = router.navigationGeneration
+        let startTab = router.selectedTab
+        let stillCurrent: @MainActor () -> Bool = {
+            !Task.isCancelled && router.navigationGeneration == startGeneration && router.selectedTab == startTab
+        }
+        guard await join(roomID, stillCurrent), stillCurrent() else { return false }
+        return await route(roomID)
+    }
+
     private func openRoomAndRoute(_ roomID: String, stagedCold: Bool = false,
                                   requiringCompany: String? = nil) async -> Bool {
         await routeRoom(roomID, stagedCold: stagedCold, requiringCompany: requiringCompany) == .opened
@@ -1561,7 +1594,7 @@ struct AppRoot: View {
     }
 
     private func roomDestination(for roomID: String) -> RoomRootDestination? {
-        guard let room = model.presentation().rooms.rooms.first(where: { $0.id == roomID }) else {
+        guard let room = model.productRooms().first(where: { $0.id == roomID }) else {
             return nil
         }
         return RoomRootDestination.authoritative(
@@ -1687,7 +1720,7 @@ struct AppRoot: View {
     /// The signed-in room list's classification input; nil without an account.
     private var roomClassificationInput: RoomClassificationInput? {
         guard case .signedIn = model.stage else { return nil }
-        let rooms = model.presentation().rooms.rooms
+        let rooms = model.productRooms()
         return RoomClassificationInput(
             roomIDs: rooms.map(\.id).sorted(),
             typeClaims: rooms.filter(\.claimsConversationType).map(\.id).sorted(),

@@ -317,36 +317,7 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
 
     func send(attachment: OutgoingChatAttachment, caption: String?,
               replyTo eventID: String?) async throws {
-        let source = UploadSource.file(filename: attachment.filePath)
-        let parameters = UploadParameters(source: source,
-                                          caption: caption,
-                                          formattedCaption: nil,
-                                          mentions: nil,
-                                          inReplyTo: eventID)
-        let kind: AttachmentKind
-        switch attachment.kind {
-        case let .image(width, height, isAnimated):
-            let thumbnailSource = attachment.thumbnailPath.map { UploadSource.file(filename: $0) }
-            let thumbnailInfo = attachment.thumbnailPath.flatMap { path -> ThumbnailInfo? in
-                guard let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber
-                else { return nil }
-                return ThumbnailInfo(height: nil, width: nil, mimetype: "image/jpeg",
-                                     size: size.uint64Value)
-            }
-            kind = .image(
-                imageInfo: ImageInfo(height: height, width: width,
-                                     mimetype: attachment.mimetype, size: attachment.byteSize,
-                                     thumbnailInfo: thumbnailInfo, thumbnailSource: nil,
-                                     blurhash: nil, isAnimated: isAnimated),
-                thumbnailSource: thumbnailSource
-            )
-        case .file:
-            kind = .file(fileInfo: FileInfo(mimetype: attachment.mimetype,
-                                            size: attachment.byteSize,
-                                            thumbnailInfo: nil,
-                                            thumbnailSource: nil))
-        }
-        let handle = try timeline.sendAttachment(params: parameters, attachment: kind)
+        let handle = try timeline.sendPreparedAttachment(attachment, caption: caption, mentions: nil, replyTo: eventID)
         let paths = [attachment.filePath, attachment.thumbnailPath].compactMap { $0 }
         Task.detached {
             do {
@@ -477,5 +448,42 @@ private final class TimelinePaginationListener: PaginationStatusListener {
         case .paginating: .paginating
         }
         continuation.yield(.pagination(state))
+    }
+}
+
+extension Timeline {
+    /// Enqueue the prepared bytes. Each caller owns how long it waits and when it removes staging files.
+    func sendPreparedAttachment(_ attachment: OutgoingChatAttachment, caption: String?,
+                                mentions: Mentions?, replyTo eventID: String?) throws -> SendAttachmentJoinHandle {
+        let source = UploadSource.file(filename: attachment.filePath)
+        let parameters = UploadParameters(source: source,
+                                          caption: caption,
+                                          formattedCaption: nil,
+                                          mentions: mentions,
+                                          inReplyTo: eventID)
+        let kind: AttachmentKind
+        switch attachment.kind {
+        case let .image(width, height, isAnimated):
+            let thumbnailSource = attachment.thumbnailPath.map { UploadSource.file(filename: $0) }
+            let thumbnailInfo = attachment.thumbnailPath.flatMap { path -> ThumbnailInfo? in
+                guard let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber
+                else { return nil }
+                return ThumbnailInfo(height: nil, width: nil, mimetype: "image/jpeg",
+                                     size: size.uint64Value)
+            }
+            kind = .image(
+                imageInfo: ImageInfo(height: height, width: width,
+                                     mimetype: attachment.mimetype, size: attachment.byteSize,
+                                     thumbnailInfo: thumbnailInfo, thumbnailSource: nil,
+                                     blurhash: nil, isAnimated: isAnimated),
+                thumbnailSource: thumbnailSource
+            )
+        case .file:
+            kind = .file(fileInfo: FileInfo(mimetype: attachment.mimetype,
+                                            size: attachment.byteSize,
+                                            thumbnailInfo: nil,
+                                            thumbnailSource: nil))
+        }
+        return try sendAttachment(params: parameters, attachment: kind)
     }
 }

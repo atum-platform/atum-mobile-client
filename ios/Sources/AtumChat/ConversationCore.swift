@@ -851,7 +851,7 @@ public struct ConversationCore: Sendable {
     private mutating func readStep(now: Date) -> [ConversationEffect] {
         let seconds = Self.seconds(now)
         read.setBottomVisible(bottomVisible && isAttached, now: seconds)
-        read.latestEventChanged(ReadPolicy.latestSettledEventID(in: displayRows.map(\.item),
+        read.latestEventChanged(ReadPolicy.latestSettledEventID(in: displayRows.lazy.map(\.item),
                                                                 mainOnly: context.showsGroupThreads), now: seconds)
         return readDue(now: now)
     }

@@ -114,7 +114,8 @@ private struct IncomingVerificationBanner: View {
             Button(action: decline) {
                 Image(atum.symbol(.close))
                     .foregroundStyle(atum.color(.muted, scheme: scheme))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(copy.exported(AtumCopyKey.notNow.rawValue))

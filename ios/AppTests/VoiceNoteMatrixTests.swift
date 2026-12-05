@@ -4,6 +4,34 @@ import MatrixRustSDK
 import XCTest
 
 final class VoiceNoteMatrixTests: XCTestCase {
+    @MainActor
+    func testConfirmedAssistantVoiceNoteChecksB2BeforeWritingTranscriptionConsent() async throws {
+        var admitted = false
+        var events = [String]()
+        let provider = try XCTUnwrap(VoiceNoteProvider.allCases.first)
+        func consent() async throws -> VoiceNoteTranscription.Decision {
+            try await LiveAppModel.assistantVoiceNoteConsent(admitsDispatch: {
+                events.append("B2")
+                return admitted
+            }, isCurrent: { true }, load: { _ in
+                try await VoiceNoteTranscription.decide(
+                    assistantID: "@assistant:test", currentProvider: provider, confirmed: provider,
+                    read: { _ in XCTFail("Confirmation should not look up a previous grant"); return nil },
+                    writeGrant: { _ in events.append("write") })
+            })
+        }
+        do {
+            _ = try await consent()
+            XCTFail("The voice note should fail before writing consent")
+        } catch VoiceNoteMatrixError.unavailable {}
+        XCTAssertEqual(events, ["B2"])
+
+        admitted = true
+        let decision = try await consent()
+        XCTAssertEqual(decision, .allowed(provider))
+        XCTAssertEqual(events, ["B2", "B2", "write"])
+    }
+
     func testAssistantTurnAdmissionMatchesDesktopSelection() throws {
         let legacy = try XCTUnwrap(assistantRoom("!legacy:test"))
         let earlier = try XCTUnwrap(assistantRoom("!earlier:test", role: "earlier", main: "!a:test"))

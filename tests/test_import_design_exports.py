@@ -19,7 +19,7 @@ def exports():
     files = {path: b"{}\n" for path in importer.REQUIRED}
     files["ATTRIBUTION.md"] = b"Test assets; no third-party content.\n"
     files["fixtures/phone.json"] = b'{"schemaVersion":1}\n'
-    files["marks/eclipse.json"] = b'{"viewBox":[0,0,64,64]}\n'
+    files["marks/eclipse.json"] = importer.json_bytes({"viewBox": [0, 0, 64, 64], "svg": "<svg/>"})
     files["Localizable.xcstrings"] = importer.json_bytes({
         "sourceLanguage": "vi", "version": "1.0", "strings": {
             "phone.trust": {"localizations": {
@@ -97,6 +97,15 @@ class ImportDesignTests(unittest.TestCase):
         self.assertEqual((self.mobile / "atum-design.lock").read_bytes(), old_pin)
         self.assertEqual(importer.verify(self.mobile)["revision"], revision)
 
+    def test_compiled_mark_source_follows_the_export(self):
+        files = exports()
+        importer.install(self.mobile, files, "a" * 40)
+        mark = self.mobile / importer.ECLIPSE_ASSET
+        self.assertEqual(mark.read_bytes(), b"<svg/>")
+        mark.write_bytes(b"stale")
+        with self.assertRaisesRegex(importer.ImportFailure, "Eclipse image asset"):
+            importer.verify(self.mobile)
+
     def test_kit_tokens_are_required(self):
         files = exports()
         del files["atum-kit-tokens.json"]
@@ -104,23 +113,27 @@ class ImportDesignTests(unittest.TestCase):
         with self.assertRaisesRegex(importer.ImportFailure, "Incomplete design-export manifest"):
             importer.validate(files)
 
-    def test_interrupted_lock_replace_rolls_back_resources_and_pin(self):
+    def test_interrupted_install_restores_resources_pin_and_mark(self):
         original = exports()
         revision = self.commit(original)
         importer.install(self.mobile, original, revision)
         changed = dict(original)
         changed["colors.json"] = b'{"changed":true}\n'
+        changed["marks/eclipse.json"] = importer.json_bytes({"viewBox": [0, 0, 64, 64], "svg": "<svg><g/></svg>"})
         remanifest(changed)
         real_replace = importer.os.replace
-        def interrupted(source, target):
-            if Path(source).name == "lock":
-                raise OSError("Injected write interruption")
-            return real_replace(source, target)
-        with patch.object(importer.os, "replace", interrupted):
-            with self.assertRaises(OSError):
-                importer.install(self.mobile, changed, "b" * 40)
-        self.assertEqual(importer.verify(self.mobile)["revision"], revision)
-        self.assertEqual((self.mobile / "ios/Vendor/AtumDesign/colors.json").read_bytes(), original["colors.json"])
+        for filename in ["lock", "eclipse.svg"]:
+            with self.subTest(filename=filename):
+                def interrupted(source, target):
+                    if Path(source).name == filename:
+                        raise OSError("Injected write interruption")
+                    return real_replace(source, target)
+                with patch.object(importer.os, "replace", interrupted):
+                    with self.assertRaises(OSError):
+                        importer.install(self.mobile, changed, "b" * 40)
+                self.assertEqual(importer.verify(self.mobile)["revision"], revision)
+                self.assertEqual((self.mobile / "ios/Vendor/AtumDesign/colors.json").read_bytes(), original["colors.json"])
+                self.assertEqual((self.mobile / importer.ECLIPSE_ASSET).read_bytes(), b"<svg/>")
 
     def test_unsafe_paths_unlisted_files_symlinks_and_wrong_origin_are_refused(self):
         for path in ("../escape", "/absolute", "marks/../../escape", "marks\\escape", ".git/config"):
