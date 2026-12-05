@@ -2,6 +2,21 @@ import AtumChat
 import Foundation
 import Security
 
+/// Tri-state result of inspecting a bundled copy export's `<slug>TermsURL`
+/// across all shipped locales.
+/// - `absent`: no locale declares `<slug>TermsURL`, so non-first-party apps may
+///   use a valid `https://` catalog legal URL.
+/// - `valid(URL)`: every shipped locale declares a valid `https://`
+///   `<slug>TermsURL` (holding the active locale's validated URL).
+/// - `invalid`: `<slug>TermsURL` is present in at least one locale or contract
+///   entry, incomplete across locales, or fails `AppOnboardingPolicy.validLegalURL`.
+///   Always fails closed even when the catalog supplies a valid legal URL.
+public enum AppCopyTermsState: Equatable, Sendable {
+    case absent
+    case valid(URL)
+    case invalid
+}
+
 /// Typed consumer of the frozen `atum.mobile-native-api/1.3`,
 /// `atum.app-bots/1.1`, and `atum.claims/2.1` phone surface.
 public enum AppOnboardingPolicy {
@@ -12,6 +27,177 @@ public enum AppOnboardingPolicy {
     /// catalog app on any other version keeps the continue-on-computer handoff
     /// until the phone ships a reader for it.
     public static let genericDisclosureVersion: Int64 = 1
+
+    /// First-party catalog apps whose legal pages ship in the app's own copy export.
+    public static let firstPartySlugs: Set<String> = ["moon", "andy"]
+
+    public static func isFirstParty(_ slug: String) -> Bool {
+        firstPartySlugs.contains(slug)
+    }
+
+    /// Strict `https://` validation for Terms/Privacy URLs using `Foundation.URL`.
+    /// Rejects empty values, whitespace/control characters, non-`https` schemes,
+    /// missing hosts, embedded credentials, and URL fragments.
+    public static func validLegalURL(_ raw: String) -> URL? {
+        guard (1...2_048).contains(raw.count),
+              !raw.unicodeScalars.contains(where: {
+                  CharacterSet.whitespacesAndNewlines.contains($0)
+                      || CharacterSet.controlCharacters.contains($0)
+              }),
+              let url = URL(string: raw),
+              url.absoluteString == raw,
+              url.scheme == "https",
+              let host = url.host, !host.isEmpty,
+              url.user == nil,
+              url.password == nil,
+              url.fragment == nil else {
+            return nil
+        }
+        return url
+    }
+
+    /// Resolves the effective `https://` legal URL for an app using the same
+    /// precedence as `AppOnboardingCopy`: validated copy-export `<slug>TermsURL`
+    /// first, else catalog `legalURL` (`terms_url` then `privacy_url`).
+    /// Any malformed catalog legal URL or `.invalid` copy state fails closed (`nil`).
+    public static func resolvedLegalURL(for app: AppDescriptor, copyTerms: AppCopyTermsState = .absent) -> URL? {
+        guard !app.hasMalformedLegalURL else { return nil }
+        switch copyTerms {
+        case .invalid:
+            return nil
+        case .valid(let url):
+            return validLegalURL(url.absoluteString)
+        case .absent:
+            return app.legalURL.flatMap { validLegalURL($0.absoluteString) }
+        }
+    }
+
+    /// Non-first-party catalog apps must declare a valid `https://` Terms or
+    /// Privacy URL via the copy export (`<slug>TermsURL`) or authenticated catalog
+    /// (with no malformed legal URL) before onboarding can start.
+    /// First-party apps (Moon, Andy) preserve their pinned copy-export legal pages,
+    /// while still failing closed if any catalog legal URL is malformed or if the
+    /// copy export's `<slug>TermsURL` is `.invalid`.
+    public static func hasRequiredLegalURL(for app: AppDescriptor, copyTerms: AppCopyTermsState = .absent) -> Bool {
+        guard !app.hasMalformedLegalURL else { return false }
+        switch copyTerms {
+        case .invalid:
+            return false
+        case .valid(let url):
+            return validLegalURL(url.absoluteString) != nil
+        case .absent:
+            return isFirstParty(app.app) || resolvedLegalURL(for: app, copyTerms: .absent) != nil
+        }
+    }
+
+    /// Verifies that a live catalog entry still matches a pinned onboarding
+    /// attempt across version, intake profile, bot identity, disclosure version,
+    /// and legal URLs. A refresh that withdraws, mutates, or invalidates a legal
+    /// URL invalidates the attempt.
+    public static func catalogEntryMatchesAttempt(
+        live: AppDescriptor,
+        pinned: AppDescriptor,
+        pinnedLegalURL: URL? = nil,
+        copyTerms: AppCopyTermsState = .absent
+    ) -> Bool {
+        guard live.appID == pinned.appID,
+              live.app == pinned.app,
+              live.appVersionID == pinned.appVersionID,
+              live.intakeProfile == pinned.intakeProfile,
+              live.bot?.userID == pinned.bot?.userID,
+              live.bot?.disclosureVersion == pinned.bot?.disclosureVersion,
+              !live.hasMalformedLegalURL,
+              !pinned.hasMalformedLegalURL,
+              live.termsURL == pinned.termsURL,
+              live.privacyURL == pinned.privacyURL,
+              live.legalURL == pinned.legalURL,
+              hasRequiredLegalURL(for: live, copyTerms: copyTerms) else {
+            return false
+        }
+        if let pinnedLegalURL {
+            guard resolvedLegalURL(for: live, copyTerms: copyTerms) == pinnedLegalURL else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Whether a direct-intake onboarding attempt may skip the disclosure screen
+    /// when the server reports the current disclosure version as already accepted.
+    /// A post-409 cutover restart (`requiresExplicitDisclosure == true`) always
+    /// stays on `.consent` until the user explicitly presses Start.
+    public static func shouldResumeAcceptedConsent(
+        isDirectIntake: Bool,
+        requiresExplicitDisclosure: Bool,
+        consentState: AppBotSetupStatus.Consent.State
+    ) -> Bool {
+        isDirectIntake && !requiresExplicitDisclosure && consentState == .accepted
+    }
+
+    /// Pure retry transition for a failed onboarding attempt.
+    public enum OnboardingRetryDecision: Equatable, Sendable {
+        /// Resume an already-started provider direct intake link from status.
+        case resumeProviderIntake
+        /// Restart the pinned attempt (continuing automatically only when the
+        /// person already pressed Start on a non-refused legacy flow).
+        case retryPinned(automaticallyContinue: Bool)
+        /// Start a clean onboarding attempt from disclosure (`automaticallyContinue: false`)
+        /// using the refreshed live catalog descriptor.
+        case restartFromDisclosure(AppDescriptor)
+        /// Keep the onboarding sheet in `.failed` without restarting legacy intake;
+        /// refresh the catalog when requested.
+        case stayFailed(refreshCatalog: Bool)
+    }
+
+    /// Decides how `retryAppOnboarding` proceeds after a failure.
+    /// Once the server refuses legacy intake with `HTTP 409 direct_intake_required`,
+    /// legacy retries are terminal: onboarding may only restart cleanly from
+    /// disclosure once a fresh catalog confirms `ProviderDirectIntake.profile`.
+    public static func retryDecision(
+        pinned: AppDescriptor,
+        pinnedLegalURL: URL? = nil,
+        legacyIntakeRefused: Bool,
+        providerIntakeStarted: Bool,
+        consentStarted: Bool,
+        catalogIsFresh: Bool,
+        live: AppDescriptor?,
+        copyTerms: AppCopyTermsState = .absent
+    ) -> OnboardingRetryDecision {
+        if legacyIntakeRefused {
+            guard catalogIsFresh,
+                  let live,
+                  live.appID == pinned.appID,
+                  live.app == pinned.app,
+                  live.intakeProfile == ProviderDirectIntake.profile,
+                  AppStartPolicy.action(for: live, existingRoomID: nil, copyTerms: copyTerms) == .startChat else {
+                return .stayFailed(refreshCatalog: true)
+            }
+            return .restartFromDisclosure(live)
+        }
+        guard let live,
+              catalogEntryMatchesAttempt(
+                  live: live,
+                  pinned: pinned,
+                  pinnedLegalURL: pinnedLegalURL,
+                  copyTerms: copyTerms
+              ) else {
+            if let live,
+               live.appID == pinned.appID,
+               live.app == pinned.app,
+               let bot = live.bot,
+               live.intakeProfile == nil
+                   || AppStartPolicy.action(for: live, existingRoomID: nil, copyTerms: copyTerms) == .startChat,
+               supports(disclosureVersion: bot.disclosureVersion, for: live.app),
+               hasRequiredLegalURL(for: live, copyTerms: copyTerms) {
+                return .restartFromDisclosure(live)
+            }
+            return .stayFailed(refreshCatalog: !catalogIsFresh)
+        }
+        if providerIntakeStarted {
+            return .resumeProviderIntake
+        }
+        return .retryPinned(automaticallyContinue: pinned.intakeProfile == nil && consentStarted)
+    }
 
     /// Moon and Andy ship a contained first-contact reader at their own
     /// version (atum.app-bots/1.1); every other catalog app is read at the
@@ -488,6 +674,20 @@ public struct AppIntakeSubmission: Encodable, Equatable, Sendable {
 
 public enum AppIntakeSubmissionFailure: Error, Equatable, Sendable {
     case invalid(field: String?)
+    /// Server-side cutover refusal (`HTTP 409 {"error":"direct_intake_required","action":"upgrade_client"}`)
+    /// returned on the legacy intake route once direct intake is active.
+    case directIntakeRequired
+}
+
+struct DirectIntakeRequiredResponse: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try c.closed(["error", "action"])
+        guard try c.value("error", as: String.self) == "direct_intake_required",
+              try c.value("action", as: String.self) == "upgrade_client" else {
+            throw ContractViolation.invalidValue
+        }
+    }
 }
 
 struct AppIntakeErrorResponse: Decodable {
@@ -551,6 +751,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
 
     public let slug: String
     public let appVersionID: AppCatalogID
+    public let intakeProfile: String?
     public let routes: [Route]
     public let supportsLaunch: Bool
     /// The optional `atum.app-panel/1` sibling: the app's declared panel pages.
@@ -580,6 +781,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
               descriptor.appVersionID == manifest.appVersionID else { throw ContractViolation.invariant }
         slug = descriptor.slug
         appVersionID = descriptor.appVersionID
+        intakeProfile = manifest.intakeProfile
         hasLookProjection = descriptor.hasLookProjection
         look = descriptor.look
         routes = manifest.routes
@@ -604,6 +806,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         self.supportsLaunch = supportsLaunch
         self.panel = panel
         self.webOrigin = webOrigin
+        intakeProfile = nil
         hasLookProjection = false
         look = nil
     }
@@ -652,6 +855,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         let appVersionID: AppCatalogID
         let routes: [Route]
         let supportsLaunch: Bool
+        let intakeProfile: String?
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
             guard try c.value("profile", as: String.self) == "atum.remote-app-manifest/1" else {
@@ -662,6 +866,7 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
             appVersionID = app.appVersionID
             routes = try c.value("routes")
             supportsLaunch = !(try c.decodeNil(forKey: Field("launch")))
+            intakeProfile = try c.optional("intake_profile")
         }
     }
 

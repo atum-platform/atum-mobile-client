@@ -702,6 +702,10 @@ enum LiveRosterRows {
         /// missing entry is `unknown`; callers must pass a successful read's
         /// result, never guess a default.
         var appShortcuts: [AppCatalogID: MobileAppShortcutState] = [:]
+        /// Tri-state `<slug>TermsURL` validation from the bundled copy export,
+        /// keyed by app slug, so Store, Roster, and `AppOnboardingCopy` share
+        /// identical absent/valid/invalid semantics.
+        var copyTerms: [String: AppCopyTermsState] = [:]
         /// The language for catalog names (`Locale.current`'s, as the model).
         var locale: String
         /// The localized "Getting ready" line for an agent whose room is not
@@ -1027,7 +1031,10 @@ enum LiveRosterRows {
                 // opens that app's own flow, whatever the app is.
                 guard app.bot != nil else { continue }
                 let awaitsStart = botChoices[app.appID] == nil
-                if awaitsStart, !AppStartPolicy.canStartChat(app) { continue }
+                if awaitsStart,
+                   !AppStartPolicy.canStartChat(app, copyTerms: input.copyTerms[app.app] ?? .absent) {
+                    continue
+                }
                 let backingRoom = botChoices[app.appID].flatMap { choice in
                     botAndAgentRooms.first(where: { $0.roomID == choice.roomID })
                 }

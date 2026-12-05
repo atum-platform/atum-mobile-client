@@ -2033,6 +2033,7 @@ final class RoomCreationRetryTests: XCTestCase {
             "description": NSNull(), "icon": icon, "accent": NSNull(), "affiliation": NSNull(),
             "verified": false, "availability": "available", "roster_default": true,
             "roster_order": 5, "supported_modes": ["direct"], "has_surface": false,
+            "terms_url": "https://acme.example/terms",
             "link": ["mode": "external_account", "state": "never_linked"],
             "bot": [
                 "v": 1, "user_id": "@app-acme:atumplatform.com", "handle": "acme_bot",
