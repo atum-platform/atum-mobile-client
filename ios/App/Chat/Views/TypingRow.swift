@@ -122,6 +122,7 @@ struct TypingRow: View {
 
 /// The exported typing sentences for a `TypingLine` (B11): one name, two or
 /// three joined in the app's language, or "many". Nil for nobody.
+@MainActor
 enum TypingCopyText {
     static func text(_ line: TypingLine, design: LiveDesign) -> String? {
         guard let copy = ComposerRules.typingCopy(line, locale: Locale(identifier: design.locale)) else {
