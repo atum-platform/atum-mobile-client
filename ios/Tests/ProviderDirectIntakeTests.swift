@@ -422,6 +422,100 @@ final class ProviderDirectIntakeTests: XCTestCase {
         XCTAssertEqual(evidence.errors, [])
     }
 
+    func testThirdPartyDirectIntakeFailsClosedWithoutValidHTTPSLegalURLAndLegacyCutover409Surfaces() async throws {
+        let fixture = try IntakeHTTPFixture()
+        defer { fixture.stop() }
+        let client = fixture.client
+
+        func decodeThirdParty(slug: String, termsURL: Any?, privacyURL: Any? = nil) throws -> AppDescriptor {
+            var app: [String: Any] = [
+                "app": slug,
+                "app_id": "00000000-0000-4000-8000-000000000099",
+                "app_version_id": "00000000-0000-4000-8000-000000000001",
+                "name": ["en": slug.capitalized],
+                "subtitle": NSNull(),
+                "description": NSNull(),
+                "icon": NSNull(),
+                "accent": NSNull(),
+                "affiliation": NSNull(),
+                "verified": true,
+                "availability": "available",
+                "roster_default": true,
+                "roster_order": 5,
+                "supported_modes": ["direct"],
+                "has_surface": true,
+                "intake_profile": ProviderDirectIntake.profile,
+                "link": ["mode": "external_account", "state": "never_linked"],
+                "bot": [
+                    "v": 1,
+                    "user_id": "@app-\(slug):atumplatform.com",
+                    "handle": "\(slug)_bot",
+                    "display_name": slug.capitalized,
+                    "avatar": ["url": "https://example.invalid/bot.png", "sha256": String(repeating: "0", count: 64)],
+                    "device_generation": 1,
+                    "device": ["device_id": "FIXTURE", "ed25519": String(repeating: "A", count: 43),
+                               "curve25519": String(repeating: "B", count: 43)],
+                    "state": "active",
+                    "groups": false,
+                    "consent": "required",
+                    "disclosure_version": 1,
+                    "open_route_id": "chat",
+                    "open_shared_memory": false,
+                    "purchase_route_id": "purchase",
+                    "transport_mode": "bot_api",
+                ] as [String: Any],
+            ]
+            if let termsURL { app["terms_url"] = termsURL }
+            if let privacyURL { app["privacy_url"] = privacyURL }
+            let data = try JSONSerialization.data(withJSONObject: ["profile": "atum.app-catalog/1", "apps": [app]])
+            return try NativeAPI.decode(AppCatalogResponse.self, from: data).apps[0]
+        }
+
+        // Valid https:// terms_url or privacy_url is eligible.
+        let validTerms = try decodeThirdParty(slug: "validterms", termsURL: "https://provider.example.invalid/terms")
+        XCTAssertEqual(AppStartPolicy.action(for: validTerms, existingRoomID: nil), .startChat)
+        let validPrivacy = try decodeThirdParty(slug: "validprivacy", termsURL: nil,
+                                                privacyURL: "https://provider.example.invalid/privacy")
+        XCTAssertEqual(AppStartPolicy.action(for: validPrivacy, existingRoomID: nil), .startChat)
+
+        // Missing, http://, empty, or malformed URLs fail closed before any setup/authority HTTP call.
+        let blockedCases: [Any?] = [nil, "http://provider.example.invalid/terms", "", "not a url",
+                                    "https://provider.example.invalid/terms#frag"]
+        for raw in blockedCases {
+            let blocked = try decodeThirdParty(slug: "blocked", termsURL: raw)
+            XCTAssertEqual(AppStartPolicy.action(for: blocked, existingRoomID: nil), .none)
+            await expectFailure(NativeDomainClientFailure.invalidRequest) {
+                try await client.providerIntakeSetup(app: blocked, isCurrent: { true })
+            }
+            await expectFailure(NativeDomainClientFailure.invalidRequest) {
+                try await client.beginProviderIntake(app: blocked, initiationID: fixture.initiation,
+                                                     locale: .english, isCurrent: { true })
+            }
+        }
+
+        // First-party Moon and Andy remain allowed without catalog terms_url/privacy_url.
+        let catalog = try await client.apps()
+        let moon = try XCTUnwrap(catalog.apps.first { $0.app == "moon" })
+        let andy = try XCTUnwrap(catalog.apps.first { $0.app == "andy" })
+        XCTAssertNil(moon.legalURL)
+        XCTAssertNil(andy.legalURL)
+        XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: moon))
+        XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: andy))
+
+        // Server-side HTTP 409 direct_intake_required on legacy POST /bot/intake surfaces cleanly.
+        let intake = try NativeAPI.decode(AppIntakeStatus.self, from: Data("""
+            {"complete":false,"missing":["name"],"fields":[{"name":"name","type":"text"}]}
+            """.utf8))
+        let submission = try AppIntakeSubmission(values: ["name": "Fixture"], fields: intake.missingFields)
+        await expectFailure(AppIntakeSubmissionFailure.directIntakeRequired) {
+            try await client.submitAppIntake(slug: "cutover", value: submission, dispatchGate: { true })
+        }
+
+        let evidence = try await fixture.evidence()
+        XCTAssertEqual(evidence.errors, [])
+        XCTAssertFalse(evidence.requests.contains { $0.contains("/blocked/") })
+    }
+
     private func readFixtureState(_ key: String, data: (String) throws -> Data) throws -> ProviderIntakeState {
         let response = try NativeAPI.decode(ProviderIntakeResponse.self, from: data(key))
         guard case let .state(state) = response.outcome else { throw IntakeFixtureError.unexpectedState }

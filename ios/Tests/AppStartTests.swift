@@ -22,7 +22,10 @@ final class AppStartTests: XCTestCase {
                          disclosure: Int = 1,
                          availability: String = "available",
                          rosterState: String? = nil,
-                         transportMode: Any? = nil) throws -> AppDescriptor {
+                         transportMode: Any? = nil,
+                         intakeProfile: String? = nil,
+                         termsURL: Any? = "__default__",
+                         privacyURL: Any? = nil) throws -> AppDescriptor {
         var bot: [String: Any] = [
             "v": 1,
             "user_id": "@app-\(slug):atumplatform.com",
@@ -67,6 +70,15 @@ final class AppStartTests: XCTestCase {
                      "state": "never_linked"],
             "bot": bot,
         ]
+        if let intakeProfile { app["intake_profile"] = intakeProfile }
+        if let defaultSentinel = termsURL as? String, defaultSentinel == "__default__" {
+            if !AppOnboardingPolicy.isFirstParty(slug) {
+                app["terms_url"] = "https://\(slug).example/terms"
+            }
+        } else if let termsURL {
+            app["terms_url"] = termsURL
+        }
+        if let privacyURL { app["privacy_url"] = privacyURL }
         if let rosterState {
             app["roster_state"] = rosterState
             app["link"] = ["mode": "none", "state": "never_linked"]
@@ -194,9 +206,99 @@ final class AppStartTests: XCTestCase {
             try catalog(disclosure: 2),
             try catalog(directProfile: nil),
             try catalog(rosterState: "coming_soon"),
+            try catalog(termsURL: nil),
         ] {
             XCTAssertEqual(AppStartPolicy.action(for: refused, existingRoomID: nil), .none)
         }
+    }
+
+    func testNonFirstPartyAppsRequireAValidHTTPSLegalURLWhileFirstPartyAppsKeepPinnedHandling() async throws {
+        // Valid https:// Terms URL or Privacy URL admits third-party onboarding.
+        let withTerms = try catalog(termsURL: "https://acme.example/terms", privacyURL: nil)
+        XCTAssertEqual(withTerms.legalURL?.absoluteString, "https://acme.example/terms")
+        XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: withTerms))
+        XCTAssertEqual(AppStartPolicy.action(for: withTerms, existingRoomID: nil), .startChat)
+
+        let withPrivacy = try catalog(termsURL: nil, privacyURL: "https://acme.example/privacy")
+        XCTAssertEqual(withPrivacy.legalURL?.absoluteString, "https://acme.example/privacy")
+        XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: withPrivacy))
+        XCTAssertEqual(AppStartPolicy.action(for: withPrivacy, existingRoomID: nil), .startChat)
+
+        let withDirectIntake = try catalog(guest: false, directProfile: nil,
+                                           intakeProfile: ProviderDirectIntake.profile,
+                                           termsURL: "https://acme.example/terms")
+        XCTAssertEqual(AppStartPolicy.action(for: withDirectIntake, existingRoomID: nil), .startChat)
+
+        // Missing legal URL fails closed across legacy, Bot API, and direct intake.
+        let missingLegacy = try catalog(termsURL: nil, privacyURL: nil)
+        XCTAssertNil(missingLegacy.legalURL)
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: missingLegacy))
+        XCTAssertEqual(AppStartPolicy.action(for: missingLegacy, existingRoomID: nil), .none)
+        do {
+            _ = try await AppGuestStart.run(app: missingLegacy, consent: try consent(),
+                                            backend: Backend(script: [try status(consent: "accepted", guest: (true, "ready"))]),
+                                            chats: Chats(), retryDelays: [], sleep: { _ in })
+            XCTFail("third-party guest start without a legal URL must fail closed")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+
+        let missingBotAPI = try catalog(guest: false, directProfile: nil, disclosure: 99,
+                                        transportMode: "bot_api", termsURL: nil, privacyURL: nil)
+        XCTAssertEqual(AppStartPolicy.action(for: missingBotAPI, existingRoomID: nil), .none)
+        do {
+            _ = try await AppBotDirectStart.run(app: missingBotAPI, chats: Chats())
+            XCTFail("third-party Bot API start without a legal URL must fail closed")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+
+        let missingDirect = try catalog(guest: false, directProfile: nil,
+                                        intakeProfile: ProviderDirectIntake.profile,
+                                        termsURL: nil, privacyURL: nil)
+        XCTAssertEqual(AppStartPolicy.action(for: missingDirect, existingRoomID: nil), .none)
+
+        // Non-HTTPS, empty, whitespace, malformed, credentials, fragment, and wrong-type values fail closed.
+        let badValues: [Any] = [
+            "http://acme.example/terms",
+            "",
+            "   ",
+            "not a url",
+            "https:///terms",
+            "https://user:pass@acme.example/terms",
+            "https://acme.example/terms#section",
+            "javascript:alert(1)",
+            "HTTPS://acme.example/terms",
+            123,
+        ]
+        for bad in badValues {
+            let badTerms = try catalog(termsURL: bad, privacyURL: nil)
+            XCTAssertTrue(badTerms.hasMalformedLegalURL, "\(bad)")
+            XCTAssertNil(badTerms.legalURL, "\(bad)")
+            XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: badTerms), "\(bad)")
+            XCTAssertEqual(AppStartPolicy.action(for: badTerms, existingRoomID: nil), .none, "\(bad)")
+
+            // A malformed terms_url still fails closed even if privacy_url is valid.
+            let mixed = try catalog(termsURL: bad, privacyURL: "https://acme.example/privacy")
+            XCTAssertTrue(mixed.hasMalformedLegalURL, "\(bad)")
+            XCTAssertNil(mixed.legalURL, "\(bad)")
+            XCTAssertEqual(AppStartPolicy.action(for: mixed, existingRoomID: nil), .none, "\(bad)")
+        }
+
+        // First-party Moon and Andy preserve their pinned copy-export handling without catalog URLs.
+        let moon = try catalog(slug: "moon", appID: "00000000-0000-4000-8000-000000000002",
+                               guest: false, directProfile: nil, disclosure: 3,
+                               termsURL: nil, privacyURL: nil)
+        XCTAssertTrue(AppOnboardingPolicy.isFirstParty(moon.app))
+        XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: moon))
+        XCTAssertEqual(AppStartPolicy.action(for: moon, existingRoomID: nil), .startChat)
+
+        let andy = try catalog(slug: "andy", appID: "00000000-0000-4000-8000-000000000003",
+                               guest: false, directProfile: nil, disclosure: 2,
+                               termsURL: nil, privacyURL: nil)
+        XCTAssertTrue(AppOnboardingPolicy.isFirstParty(andy.app))
+        XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: andy))
+        XCTAssertEqual(AppStartPolicy.action(for: andy, existingRoomID: nil), .startChat)
     }
 
     // MARK: Status

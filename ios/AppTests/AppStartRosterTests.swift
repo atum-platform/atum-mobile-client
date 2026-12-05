@@ -10,10 +10,11 @@ final class AppStartRosterTests: XCTestCase {
 
     private func descriptor(slug: String = "acme", id: String = "00000000-0000-4000-8000-f6222a1106ee",
                             botState: String = "active", disclosure: Int = 1,
-                            rosterDefault: Bool = true) throws -> AppDescriptor {
+                            rosterDefault: Bool = true,
+                            termsURL: Any? = "https://acme.example/terms") throws -> AppDescriptor {
         let icon: [String: Any] = ["url": "https://cdn.atumplatform.com/apps/\(slug).png",
                                    "sha256": String(repeating: "a", count: 64)]
-        let app: [String: Any] = [
+        var app: [String: Any] = [
             "app": slug, "app_id": id,
             "app_version_id": "00000000-0000-4000-8000-f1d11edf5c5c",
             "name": ["en": slug.capitalized], "subtitle": ["en": "Skin guidance"],
@@ -32,6 +33,7 @@ final class AppStartRosterTests: XCTestCase {
                 "guest_enabled": true, "direct_profile": "atum.turn-memory/2",
             ] as [String: Any],
         ]
+        if let termsURL { app["terms_url"] = termsURL }
         let body = try JSONSerialization.data(
             withJSONObject: ["profile": "atum.app-catalog/1", "apps": [app]])
         return try NativeAPI.decode(AppCatalogResponse.self, from: body).apps[0]
@@ -86,6 +88,8 @@ final class AppStartRosterTests: XCTestCase {
             try descriptor(botState: "unavailable"),
             try descriptor(disclosure: 2),
             try descriptor(rosterDefault: false),
+            try descriptor(termsURL: nil),
+            try descriptor(termsURL: "http://acme.example/terms"),
         ] {
             XCTAssertFalse(LiveRosterRows.rows(input([refused])).rows
                 .contains { $0.id.hasPrefix("app:") }, "\(refused.bot?.state ?? .unavailable)")

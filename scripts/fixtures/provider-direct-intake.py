@@ -58,6 +58,8 @@ def draft(slug):
                description=None, icon=None, accent=None, affiliation=None, verified=True, availability="available",
                roster_default=True, roster_order=1, supported_modes=["direct"], has_surface=True,
                link=dict(mode="external_account", state="never_linked"))
+    if slug not in {"moon", "andy"}:
+        app["terms_url"] = f"https://{slug}.example.invalid/terms"
     if slug in GRANTS:
         app["intake_profile"] = PROFILE
     if slug in registered_ids:
@@ -252,6 +254,8 @@ class Wire(BaseHTTPRequestHandler):
             if self.command == "POST" and slug == "legacy":
                 legacy_posts.append(auth)
                 return self.reply(401, {"error": "matrix_401"})
+            if self.command == "POST" and slug == "cutover":
+                return self.reply(409, {"error": "direct_intake_required", "action": "upgrade_client"})
             assert self.command == "GET" and body is None and slug in {"andy", "skinexa"}
             return self.reply(200, dict(complete=True, missing=[], fields=[]))
         raise AssertionError("unexpected platform route")

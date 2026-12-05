@@ -3975,10 +3975,12 @@ final class LiveAppModel {
         let name = app.name.localized(locale: appLanguage, fallback: app.bot?.displayName ?? app.app)
         let onboardingCopy: AppOnboardingCopy?
         if let bot = app.bot,
-           AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app) {
+           AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app),
+           AppOnboardingPolicy.hasRequiredLegalURL(for: app) {
             onboardingCopy = copyCatalog.flatMap {
                 AppOnboardingCopy(catalog: $0, locale: appLanguage, slug: app.app, appName: name,
-                                  usesLegacyIntake: app.intakeProfile == nil)
+                                  usesLegacyIntake: app.intakeProfile == nil,
+                                  catalogTermsURL: app.legalURL)
             }
         } else {
             onboardingCopy = nil
@@ -4019,11 +4021,13 @@ final class LiveAppModel {
               descriptor.intakeProfile == nil || AppStartPolicy.action(for: descriptor, existingRoomID: nil) == .startChat,
               AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion,
                                            for: descriptor.app),
+              AppOnboardingPolicy.hasRequiredLegalURL(for: descriptor),
               let app = appBotPresentation(descriptor),
               let copy = copyCatalog.flatMap({
                   AppOnboardingCopy(catalog: $0, locale: appLanguage,
                                     slug: descriptor.app, appName: app.name,
-                                    usesLegacyIntake: descriptor.intakeProfile == nil)
+                                    usesLegacyIntake: descriptor.intakeProfile == nil,
+                                    catalogTermsURL: descriptor.legalURL)
               }), let locale = AppBotConsentLocale(designLocale: appLanguage),
               case .signedIn = stage else { return false }
         var knownSetupNotices = Set<AppBotSetupNotice>()

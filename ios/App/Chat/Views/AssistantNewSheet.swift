@@ -540,6 +540,7 @@ struct AssistantNewSheet: View {
             return
         }
         task?.cancel()
+        nameFocused = false
         phase = .creating
         nameProblem = nil
         let submitted = normalizedName

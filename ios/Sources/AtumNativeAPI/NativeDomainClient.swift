@@ -585,7 +585,7 @@ public struct AgentsRead: Sendable {
                                           method: "POST", body: body,
                                           maximumRequestBodyBytes: 16_384,
                                           maximumResponseBodyBytes: 262_144,
-                                          acceptedStatuses: [200, 400], dispatchGate: dispatchGate)
+                                          acceptedStatuses: [200, 400, 409], dispatchGate: dispatchGate)
         if response.status == 200 { return try decode(AppIntakeStatus.self, data: response.body) }
         if response.status == 400 {
             let failure: AppIntakeErrorResponse
@@ -593,12 +593,19 @@ public struct AgentsRead: Sendable {
             catch { throw NativeDomainClientFailure.invalidResponse }
             throw AppIntakeSubmissionFailure.invalid(field: failure.field)
         }
+        if response.status == 409,
+           (try? NativeAPI.decode(DirectIntakeRequiredResponse.self, from: response.body)) != nil {
+            throw AppIntakeSubmissionFailure.directIntakeRequired
+        }
         throw NativeDomainClientFailure.http(try httpFailure(response))
     }
 
     public func providerIntakeSetup(app: AppDescriptor,
                                     isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeSetup {
-        guard app.intakeProfile == ProviderDirectIntake.profile else { throw NativeDomainClientFailure.invalidRequest }
+        guard app.intakeProfile == ProviderDirectIntake.profile,
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
         let setup = try await request(ProviderIntakeSetupResponse.self,
             url: try appURL(app.app, suffix: "bot/intake/setup"), method: "GET", body: nil,
             acceptsAssistantNameRefusal: false, maximumResponseBodyBytes: 4_096, dispatchGate: isCurrent)
@@ -612,7 +619,8 @@ public struct AgentsRead: Sendable {
     public func beginProviderIntake(app: AppDescriptor, initiationID: NativeID,
                                     locale: AppBotConsentLocale, resuming: ProviderIntakeSession? = nil,
                                     isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeSession {
-        guard app.intakeProfile == ProviderDirectIntake.profile else {
+        guard app.intakeProfile == ProviderDirectIntake.profile,
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app) else {
             throw NativeDomainClientFailure.invalidRequest
         }
         let workspace = try await appWorkspace(slug: app.app, intakeDispatchGate: isCurrent)

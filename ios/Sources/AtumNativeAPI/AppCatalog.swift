@@ -90,11 +90,21 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
     /// A registered native intake profile. Preserve unknown values so a
     /// newer declaration cannot silently select the legacy submission path.
     public let intakeProfile: String?
+    /// Optional additive legal URLs declared by the authenticated catalog.
+    /// Non-`https://` or malformed values are dropped (fail-closed) without
+    /// invalidating the containing catalog response.
+    public let termsURL: URL?
+    public let privacyURL: URL?
+    public let hasMalformedLegalURL: Bool
     /// Negotiated presentation from the catalog, independent of launch authority.
     public let hasLookProjection: Bool
     public let look: LookPack?
 
     public var id: AppCatalogID { appID }
+
+    /// The catalog-declared `https://` legal page for this app (Terms first,
+    /// then Privacy), or `nil` when absent or when any declared legal URL was malformed.
+    public var legalURL: URL? { hasMalformedLegalURL ? nil : (termsURL ?? privacyURL) }
 
     /// Absent legacy presentation is available. A coming-soon entry is never
     /// promoted to available here.
@@ -131,6 +141,21 @@ public struct AppDescriptor: Decodable, Equatable, Identifiable, Sendable {
         hasSurface = try c.value("has_surface")
         intakeProfile = try c.contains(Field("intake_profile"))
             ? c.string("intake_profile", minimum: 1, maximum: 128) : nil
+        func optionalLegalURL(_ key: String) -> (url: URL?, malformed: Bool) {
+            let field = Field(key)
+            guard c.contains(field) else { return (nil, false) }
+            if (try? c.decodeNil(forKey: field)) == true { return (nil, false) }
+            guard let raw = try? c.decode(String.self, forKey: field),
+                  let parsed = AppOnboardingPolicy.validLegalURL(raw) else {
+                return (nil, true)
+            }
+            return (parsed, false)
+        }
+        let parsedTerms = optionalLegalURL("terms_url")
+        let parsedPrivacy = optionalLegalURL("privacy_url")
+        termsURL = parsedTerms.url
+        privacyURL = parsedPrivacy.url
+        hasMalformedLegalURL = parsedTerms.malformed || parsedPrivacy.malformed
         link = try c.value("link")
         hasLookProjection = c.contains(Field("look"))
         look = c.lossyNullable("look")

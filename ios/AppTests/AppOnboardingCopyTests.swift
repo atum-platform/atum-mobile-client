@@ -3,9 +3,9 @@ import XCTest
 @testable import AtumMobile
 
 /// The disclosure copy a catalog app's start flow shows. Moon and Andy keep
-/// their pinned terms pages; an app the phone has never heard of (`acme`) gets
-/// the same consent, connecting and failure lines from the export, a terms link
-/// only when the export ships `<slug>TermsURL`, and no Moon-shaped intake copy.
+/// their pinned terms pages; a non-first-party app (`acme`) fails closed unless
+/// it supplies a valid `https://` Terms/Privacy URL via `<slug>TermsURL` or the
+/// authenticated catalog, and never receives Moon-shaped intake copy.
 final class AppOnboardingCopyTests: XCTestCase {
     private let termsRoot = "src.matrix.mobile-copy.mobileChatCopy.appBot.onboarding."
 
@@ -24,18 +24,31 @@ final class AppOnboardingCopyTests: XCTestCase {
         XCTAssertTrue(andy.fieldLabels.isEmpty)
     }
 
-    func testANewAppReadsTheGenericDisclosureInEveryLocaleWithoutATermsPage() throws {
+    func testANewAppFailsClosedWithoutAValidHTTPSLegalURLAndLoadsWhenCatalogSuppliesOne() throws {
         let catalog = try AtumCopy()
+        let validCatalogURL = try XCTUnwrap(URL(string: "https://acme.example/terms"))
         for locale in catalog.locales {
+            XCTAssertNil(AppOnboardingCopy(catalog: catalog, locale: locale,
+                                           slug: "acme", appName: "Acme"),
+                         "a non-first-party app without a Terms/Privacy URL must fail closed in \(locale)")
             let acme = try XCTUnwrap(AppOnboardingCopy(catalog: catalog, locale: locale,
-                                                       slug: "acme", appName: "Acme"),
+                                                       slug: "acme", appName: "Acme",
+                                                       catalogTermsURL: validCatalogURL),
                                      "acme has no disclosure copy in \(locale)")
             XCTAssertTrue(acme.consent.contains("Acme"), "\(locale): the consent names the app")
             XCTAssertTrue(acme.connecting.contains("Acme"), locale)
             XCTAssertFalse(acme.failure.isEmpty, locale)
-            XCTAssertNil(acme.termsURL, "no terms page is invented for an app the export does not carry")
+            XCTAssertEqual(acme.termsURL, validCatalogURL, locale)
             XCTAssertTrue(acme.fieldLabels.isEmpty)
             XCTAssertNil(acme.birthTimeHelper)
+        }
+
+        for bad in ["http://acme.example/terms", "https://u:p@acme.example/terms",
+                    "https://acme.example/terms#frag"] {
+            let badURL = try XCTUnwrap(URL(string: bad))
+            XCTAssertNil(AppOnboardingCopy(catalog: catalog, locale: "en",
+                                           slug: "acme", appName: "Acme",
+                                           catalogTermsURL: badURL), bad)
         }
     }
 

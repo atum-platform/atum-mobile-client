@@ -34,12 +34,16 @@ public enum AppStartPolicy {
         if let profile = app.intakeProfile {
             return profile == ProviderDirectIntake.profile && app.supportedModes.contains(.direct)
                 && AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app)
+                && AppOnboardingPolicy.hasRequiredLegalURL(for: app)
                 ? .startChat : .none
         }
         if bot.transportMode == .botAPI {
-            return app.supportedModes.contains(.direct) ? .startDirect : .none
+            return app.supportedModes.contains(.direct)
+                && AppOnboardingPolicy.hasRequiredLegalURL(for: app)
+                ? .startDirect : .none
         }
-        guard AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app)
+        guard AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app),
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app)
         else { return .none }
         // A bot that advertises guest chat without the v2 turn profile is an
         // incoherent producer: refuse rather than guess a mode.
@@ -91,6 +95,7 @@ public enum AppBotDirectStart {
               app.availability == .available,
               app.intakeProfile == nil,
               app.supportedModes.contains(.direct),
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app),
               let bot = app.bot, bot.isStartable, bot.transportMode == .botAPI else {
             throw AppStartFailure.unavailable
         }
@@ -295,7 +300,8 @@ public enum AppGuestStart {
         startRetryDelays: [Duration] = [.milliseconds(500), .seconds(2)],
         sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async throws -> String {
-        guard let bot = app.bot, bot.isStartable, bot.supportsGuestChat else {
+        guard let bot = app.bot, bot.isStartable, bot.supportsGuestChat,
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app) else {
             throw AppStartFailure.unavailable
         }
         let accepted = try await backend.acceptAppBotConsent(slug: app.app, value: consent)

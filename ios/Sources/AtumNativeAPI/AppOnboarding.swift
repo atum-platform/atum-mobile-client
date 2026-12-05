@@ -13,6 +13,42 @@ public enum AppOnboardingPolicy {
     /// until the phone ships a reader for it.
     public static let genericDisclosureVersion: Int64 = 1
 
+    /// First-party catalog apps whose legal pages ship in the app's own copy export.
+    public static let firstPartySlugs: Set<String> = ["moon", "andy"]
+
+    public static func isFirstParty(_ slug: String) -> Bool {
+        firstPartySlugs.contains(slug)
+    }
+
+    /// Strict `https://` validation for Terms/Privacy URLs using `Foundation.URL`.
+    /// Rejects empty values, whitespace/control characters, non-`https` schemes,
+    /// missing hosts, embedded credentials, and URL fragments.
+    public static func validLegalURL(_ raw: String) -> URL? {
+        guard (1...2_048).contains(raw.count),
+              !raw.unicodeScalars.contains(where: {
+                  CharacterSet.whitespacesAndNewlines.contains($0)
+                      || CharacterSet.controlCharacters.contains($0)
+              }),
+              let url = URL(string: raw),
+              url.absoluteString == raw,
+              url.scheme == "https",
+              let host = url.host, !host.isEmpty,
+              url.user == nil,
+              url.password == nil,
+              url.fragment == nil else {
+            return nil
+        }
+        return url
+    }
+
+    /// Non-first-party catalog apps must declare a valid `https://` Terms or
+    /// Privacy URL (with no malformed legal URL) before onboarding can start.
+    /// First-party apps (Moon, Andy) preserve their pinned copy-export legal pages.
+    public static func hasRequiredLegalURL(for app: AppDescriptor) -> Bool {
+        guard !app.hasMalformedLegalURL else { return false }
+        return isFirstParty(app.app) || app.legalURL != nil
+    }
+
     /// Moon and Andy ship a contained first-contact reader at their own
     /// version (atum.app-bots/1.1); every other catalog app is read at the
     /// generic version. An old or newer version is deliberately unsupported
@@ -488,6 +524,20 @@ public struct AppIntakeSubmission: Encodable, Equatable, Sendable {
 
 public enum AppIntakeSubmissionFailure: Error, Equatable, Sendable {
     case invalid(field: String?)
+    /// Server-side cutover refusal (`HTTP 409 {"error":"direct_intake_required","action":"upgrade_client"}`)
+    /// returned on the legacy intake route once direct intake is active.
+    case directIntakeRequired
+}
+
+struct DirectIntakeRequiredResponse: Decodable {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try c.closed(["error", "action"])
+        guard try c.value("error", as: String.self) == "direct_intake_required",
+              try c.value("action", as: String.self) == "upgrade_client" else {
+            throw ContractViolation.invalidValue
+        }
+    }
 }
 
 struct AppIntakeErrorResponse: Decodable {
