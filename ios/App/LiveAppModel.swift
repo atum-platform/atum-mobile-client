@@ -4707,6 +4707,63 @@ final class LiveAppModel {
 
     private enum AppOnboardingFlowFailure: Error { case stale, failed }
 
+    /// The existing-chat decision of a bot start (`AppStartChatPort.existingChat`),
+    /// with every effect passed in so tests drive the real code path.
+    ///
+    /// Without an earlier or in-flight create for this bot, the resolver's
+    /// answer is returned as before (unhidden, no record writes). With one
+    /// (a remembered room, a latched ambiguous create, or a dispatched create),
+    /// the resolved room must be the room the `verifiedChat` selector would
+    /// open (joined, plain, not retired); a joined invitation is first awaited
+    /// in the room list. Only then are its missing records written and the
+    /// room returned. A pointer fallback to an encrypted or retired room, or a
+    /// room other than the one this session made, is never repaired or
+    /// returned: the caller goes on to the guarded create path instead.
+    static func resolveExistingAppBotChat(
+        botUserID: String,
+        roomCreation: RoomCreationSessionState,
+        generation: UInt64,
+        isCurrent: @MainActor () -> Bool,
+        refreshPointer: @MainActor () async -> Void,
+        currentChoice: @MainActor () -> MobileAppBotChatChoice?,
+        pointerRoomID: @MainActor () -> String?,
+        join: @MainActor (String) async -> Bool,
+        appears: @MainActor (String) async -> Bool,
+        writeRecords: @MainActor (String) async -> Bool,
+        unhide: @MainActor (String) -> Void
+    ) async -> String? {
+        guard isCurrent() else { return nil }
+        await refreshPointer()
+        guard isCurrent() else { return nil }
+        let localChoice = currentChoice()
+        guard let roomID = await AppBotChatResolver.resolve(
+            localChoice: localChoice,
+            pointerRoomID: pointerRoomID(),
+            join: { await join($0) },
+            appears: { await appears($0) }
+        ), isCurrent() else { return nil }
+        let hasPriorOrActiveCreate =
+            roomCreation.createdAppBotChats[botUserID] != nil
+            || roomCreation.attemptedAppBotChatTargets.contains(botUserID)
+            || roomCreation.dispatchedAppBotChatTargets.contains(botUserID)
+        if hasPriorOrActiveCreate {
+            if localChoice?.action == .join, localChoice?.roomID == roomID {
+                guard await appears(roomID), isCurrent() else { return nil }
+            }
+            guard let choice = currentChoice(),
+                  choice.action == .open,
+                  choice.roomID == roomID else { return nil }
+            if !roomCreation.recordedAppBotChatRecords.contains(roomID) {
+                if await writeRecords(roomID) {
+                    roomCreation.noteAppBotRecordsWritten(roomID, generation: generation)
+                }
+                guard isCurrent() else { return nil }
+            }
+        }
+        unhide(roomID)
+        return roomID
+    }
+
     /// The Matrix side of a guest start: the chat this phone already holds
     /// with the bot, or the one chat it makes (once per bot and session).
     @MainActor private struct AppStartChatPort: AppBotChatPort {
@@ -4726,14 +4783,17 @@ final class LiveAppModel {
         }
 
         func existingChat(appID: String, botUserID: String) async -> String? {
-            guard isCurrent else { return nil }
             let port = self
-            // The account pointer is read again first: a room another device
-            // made and named counts even before it reaches this phone's list.
-            await model.refreshAppBotPointer(appID: appID, botUserID: botUserID)
-            guard isCurrent, let roomID = await AppBotChatResolver.resolve(
-                localChoice: model.botChatChoice(forBot: botUserID, appID: appID),
-                pointerRoomID: model.appBotPointers[appID],
+            return await LiveAppModel.resolveExistingAppBotChat(
+                botUserID: botUserID,
+                roomCreation: model.roomCreation,
+                generation: generation,
+                isCurrent: { port.isCurrent },
+                // The account pointer is read again first: a room another device
+                // made and named counts even before it reaches this phone's list.
+                refreshPointer: { await model.refreshAppBotPointer(appID: appID, botUserID: botUserID) },
+                currentChoice: { model.botChatChoice(forBot: botUserID, appID: appID) },
+                pointerRoomID: { model.appBotPointers[appID] },
                 join: { roomID in
                     guard port.isCurrent else { return false }
                     return await session.join(roomID: roomID, isCurrent: { port.isCurrent })
@@ -4741,27 +4801,18 @@ final class LiveAppModel {
                 appears: { roomID in
                     guard port.isCurrent else { return false }
                     return await model.waitForRoom(roomID, session: session)
+                },
+                writeRecords: { roomID in
+                    guard let bot = try? NativeMatrixUser(botUserID) else { return false }
+                    return await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot,
+                                                                isCurrent: { port.isCurrent })
+                },
+                unhide: { roomID in
+                    if model.hiddenRooms.unhide(roomID: roomID) {
+                        model.hiddenRoomStore?.save(model.hiddenRooms)
+                    }
                 }
-            ), isCurrent else { return nil }
-            // A room this session made (or an ambiguous create may have made)
-            // can reach sync before its records were written; finish them
-            // here so the early return never leaves it unrecognisable.
-            let needsRecordRepair = (
-                model.roomCreation.createdAppBotChats[botUserID] == roomID
-                || model.roomCreation.attemptedAppBotChatTargets.contains(botUserID)
-                || model.roomCreation.dispatchedAppBotChatTargets.contains(botUserID)
-            ) && !model.roomCreation.recordedAppBotChatRecords.contains(roomID)
-            if needsRecordRepair, let bot = try? NativeMatrixUser(botUserID) {
-                if await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot,
-                                                        isCurrent: { port.isCurrent }) {
-                    model.roomCreation.noteAppBotRecordsWritten(roomID, generation: generation)
-                }
-                guard isCurrent else { return nil }
-            }
-            if model.hiddenRooms.unhide(roomID: roomID) {
-                model.hiddenRoomStore?.save(model.hiddenRooms)
-            }
-            return roomID
+            )
         }
 
         // The platform's canonical-room arbitration (`AppBotRoomArbitration`).

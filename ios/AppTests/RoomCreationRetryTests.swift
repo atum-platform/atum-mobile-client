@@ -1866,4 +1866,155 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertEqual(session.recordWrites, 1)
         XCTAssertEqual(state.recordedAppBotChatRecords, ["!plain:atum.test"])
     }
+
+    // MARK: - R13 P1: existingChat never repairs or returns an ineligible room on retry
+
+    private enum PriorCreate: CaseIterable { case dispatched, attempted, createdElsewhere }
+
+    /// Drives the real `LiveAppModel.resolveExistingAppBotChat` with the real
+    /// `AppBotChatResolver`, `LiveRosterRows.botChatChoice` and
+    /// `RoomCreationSessionState`. A join lands the room in the synced list.
+    @MainActor private final class ExistingChatHarness {
+        let state = RoomCreationSessionState()
+        var rooms: [LiveMatrixRoomRow] = []
+        var invites: [LiveMatrixInvite] = []
+        var pointers: [String: String] = [:]
+        var landsOnJoin: [String: LiveMatrixRoomRow] = [:]
+        var joins: [String] = []
+        var appearsCalls: [String] = []
+        var writes: [String] = []
+        var unhides: [String] = []
+
+        func note(_ prior: PriorCreate) {
+            switch prior {
+            case .dispatched:
+                state.noteAppBotCreateDispatched(for: RoomCreationRetryTests.bot, generation: state.generation)
+            case .attempted:
+                state.noteLegacyAppBotCreate(.ambiguousFailure, for: RoomCreationRetryTests.bot,
+                                             generation: state.generation)
+            case .createdElsewhere:
+                state.noteLegacyAppBotCreate(.created("!new-unsynced:atum.test"), for: RoomCreationRetryTests.bot,
+                                             generation: state.generation)
+            }
+        }
+
+        func resolve() async -> String? {
+            let bot = RoomCreationRetryTests.bot
+            return await LiveAppModel.resolveExistingAppBotChat(
+                botUserID: bot,
+                roomCreation: state,
+                generation: state.generation,
+                isCurrent: { true },
+                refreshPointer: {},
+                currentChoice: {
+                    LiveRosterRows.botChatChoice(forBot: bot, appID: "app", rooms: self.rooms,
+                                                 invites: self.invites, pointers: self.pointers,
+                                                 catalogBotUserIDs: [bot])
+                },
+                pointerRoomID: { self.pointers["app"] },
+                join: { roomID in
+                    self.joins.append(roomID)
+                    self.invites.removeAll { $0.roomID == roomID }
+                    if let row = self.landsOnJoin[roomID], !self.rooms.contains(where: { $0.roomID == roomID }) {
+                        self.rooms.append(row)
+                    }
+                    return true
+                },
+                appears: { roomID in
+                    self.appearsCalls.append(roomID)
+                    return self.rooms.contains { $0.roomID == roomID }
+                },
+                writeRecords: { roomID in
+                    self.writes.append(roomID)
+                    return true
+                },
+                unhide: { self.unhides.append($0) }
+            )
+        }
+    }
+
+    private func pointerHarness(to row: LiveMatrixRoomRow, prior: PriorCreate?) -> ExistingChatHarness {
+        let harness = ExistingChatHarness()
+        harness.pointers["app"] = row.roomID
+        harness.landsOnJoin[row.roomID] = row
+        if let prior { harness.note(prior) }
+        return harness
+    }
+
+    /// Case 1: a retry plus an account pointer to an encrypted room.
+    func testRetryNeverRepairsOrReturnsAnEncryptedPointerRoom() async {
+        for prior in PriorCreate.allCases {
+            let harness = pointerHarness(to: botRoom("!encrypted:atum.test", encrypted: true), prior: prior)
+            let result = await harness.resolve()
+            XCTAssertNil(result, "\(prior)")
+            XCTAssertEqual(harness.joins, ["!encrypted:atum.test"], "\(prior): the pointer fallback joined")
+            XCTAssertEqual(harness.appearsCalls, ["!encrypted:atum.test"], "\(prior)")
+            XCTAssertEqual(harness.writes, [], "\(prior): no marker or pointer for an encrypted room")
+            XCTAssertEqual(harness.unhides, [], "\(prior)")
+        }
+    }
+
+    /// Case 2: a retry plus an account pointer to a retired room.
+    func testRetryNeverRepairsOrReturnsARetiredPointerRoom() async {
+        for prior in [PriorCreate.dispatched, .attempted] {
+            let harness = pointerHarness(to: botRoom("!retired:atum.test", retired: true), prior: prior)
+            let result = await harness.resolve()
+            XCTAssertNil(result, "\(prior)")
+            XCTAssertEqual(harness.joins, ["!retired:atum.test"], "\(prior)")
+            XCTAssertEqual(harness.writes, [], "\(prior)")
+        }
+    }
+
+    /// Case 3: a retry plus an account pointer to an eligible plain room.
+    func testRetryRepairsAnEligiblePointerRoomOnce() async {
+        for prior in [PriorCreate.dispatched, .attempted] {
+            let harness = pointerHarness(to: botRoom("!plain:atum.test"), prior: prior)
+            let first = await harness.resolve()
+            XCTAssertEqual(first, "!plain:atum.test", "\(prior)")
+            XCTAssertEqual(harness.joins, ["!plain:atum.test"], "\(prior)")
+            XCTAssertEqual(harness.writes, ["!plain:atum.test"], "\(prior): records repaired once")
+            XCTAssertTrue(harness.state.recordedAppBotChatRecords.contains("!plain:atum.test"), "\(prior)")
+            XCTAssertEqual(harness.unhides, ["!plain:atum.test"], "\(prior)")
+
+            let second = await harness.resolve()
+            XCTAssertEqual(second, "!plain:atum.test", "\(prior)")
+            XCTAssertEqual(harness.writes, ["!plain:atum.test"], "\(prior): a recorded room is not rewritten")
+        }
+        // A remembered room that has not synced yet: an eligible pointer room
+        // that is a different room is still checked, repaired and returned
+        // only because it is the selector's `.open` choice.
+        let elsewhere = pointerHarness(to: botRoom("!plain:atum.test"), prior: .createdElsewhere)
+        let result = await elsewhere.resolve()
+        XCTAssertEqual(result, "!plain:atum.test")
+        XCTAssertEqual(elsewhere.writes, ["!plain:atum.test"])
+    }
+
+    /// Case 4: a retry whose local choice is the bot's invitation.
+    func testRetryAwaitsAJoinedInvitationAndVerifiesItBeforeRepairing() async {
+        for (encrypted, label) in [(false, "eligible"), (true, "encrypted once joined")] {
+            let harness = ExistingChatHarness()
+            harness.invites = [LiveMatrixInvite(roomID: "!invite:atum.test", inviterID: Self.bot, isEncrypted: false)]
+            harness.landsOnJoin["!invite:atum.test"] = botRoom("!invite:atum.test", encrypted: encrypted)
+            harness.note(.dispatched)
+            let result = await harness.resolve()
+            XCTAssertEqual(harness.joins, ["!invite:atum.test"], label)
+            XCTAssertEqual(harness.appearsCalls, ["!invite:atum.test"], "\(label): the joined room is awaited")
+            if encrypted {
+                XCTAssertNil(result, label)
+                XCTAssertEqual(harness.writes, [], label)
+            } else {
+                XCTAssertEqual(result, "!invite:atum.test", label)
+                XCTAssertEqual(harness.writes, ["!invite:atum.test"], label)
+            }
+        }
+    }
+
+    /// Case 5: no earlier or in-flight create keeps the resolver's answer.
+    func testNonRetryKeepsTheResolversAnswerWithoutRecordWrites() async {
+        let harness = pointerHarness(to: botRoom("!encrypted:atum.test", encrypted: true), prior: nil)
+        let result = await harness.resolve()
+        XCTAssertEqual(result, "!encrypted:atum.test", "pre-existing existingChat behavior is unchanged")
+        XCTAssertEqual(harness.writes, [])
+        XCTAssertEqual(harness.unhides, ["!encrypted:atum.test"])
+    }
 }

@@ -303,3 +303,25 @@ Verification:
 - `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
 - A throwaway Swift 6 probe compiled and passed (`ALL PASS`, deleted afterwards). It built `AtumNativeAPI`'s `MobileAppBotRooms.swift` and `MobileAppBotRoomAccountData.swift` unchanged, plus the live `RoomCreationSessionState` and `LiveRosterRows.botChatChoice` chain, and covered R12-1a (both windows), R12-1b and R12-2.
 - `xcodebuild` was not run: free space was 6.2 GiB at the start of the round and 5.4 GiB at verification, below the floor. `AppStart.swift` is untouched.
+
+## Step 15: Cross-family R13 review fix (coordinator Round-14 ruling, one P1)
+
+**`existingChat` could repair and return an ineligible room on retry through the pointer fallback.** When the selector rejected an encrypted or retired room, `AppBotChatResolver.resolve` fell back to the account pointer, joined it and returned it. `existingChat` then wrote the bot's records to it because the bot was latched or dispatched.
+
+- The decision now lives in `LiveAppModel.resolveExistingAppBotChat(...)`, an internal `@MainActor` static helper. Every effect is passed in: `isCurrent`, `refreshPointer`, `currentChoice`, `pointerRoomID`, `join`, `appears`, `writeRecords` and `unhide`.
+- `AppStartChatPort.existingChat` only wires those effects and calls the helper, so nothing is duplicated and tests drive the production path.
+- Without an earlier or in-flight create for the bot, the resolver's answer is returned unchanged: unhidden, no record writes.
+- With one (`createdAppBotChats[bot] != nil`, a latched ambiguous create, or a dispatched create), a joined invitation is first awaited in the room list. The resolved room must then be the `.open` choice of the `verifiedChat` selector. Only then are missing records written and the room unhidden and returned. Otherwise the helper returns nil and the caller takes the guarded create path.
+
+Tests: five new cases call the real helper, wired to the real `AppBotChatResolver.resolve`, `LiveRosterRows.botChatChoice` and `RoomCreationSessionState`, with no copied guard logic.
+- An encrypted pointer room with a dispatched, attempted, or elsewhere-created prior create: nil, 0 writes, 0 unhides.
+- A retired pointer room: nil, 0 writes.
+- An eligible pointer room: repaired once and returned; a second call doesn't rewrite.
+- An invitation choice: awaited and verified (repaired if eligible; nil if encrypted once joined).
+- No prior create: the resolver's answer is kept, with 0 writes.
+
+Verification:
+- `xcrun --no-cache swiftc -frontend -parse -swift-version 6` passed on both changed Swift files.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `git diff --check` passed, and `git diff --exit-code origin/main -- ios/Sources/AtumNativeAPI/AppStart.swift` exited 0.
+- A throwaway Swift 6 probe compiled and passed (`ALL PASS`, deleted afterwards). It built the live `resolveExistingAppBotChat`, the live `AppBotChatResolver`, the `LiveRosterRows.botChatChoice` chain and `RoomCreationSessionState`, together with `AtumNativeAPI`'s bot-room files unchanged, and ran all five cases.
+- `xcodebuild` was not run: about 2 GiB was free, below the floor.
