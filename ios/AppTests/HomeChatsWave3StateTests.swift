@@ -170,18 +170,24 @@ final class PeopleHandleSearchTests: XCTestCase {
         // plain JSONDecoder throws `invalidValue`: decode as the client does.
         return try NativeAPI.decode(AliasLookupResponse.self, from: Data(json.utf8))
     }
+
+    private func unexpectedEmailSearch(_ email: String) async throws -> AliasSearchResponse? {
+        XCTFail("A non-email query reached alias search")
+        return nil
+    }
+
     func testHitIsFirst() async throws {
         let hit = try assignment()
         let other = HomeGroupCandidate(id: "@fake_other:example.test", name: "Other", kind: .person)
         let result = await HomePeopleSearch.search("fake_person", ownUserID: own, excluded: [],
-            lookup: { _ in hit }, directory: { _ in [other] })
+            lookup: { _ in hit }, emailSearch: unexpectedEmailSearch, directory: { _ in [other] })
         XCTAssertEqual(result?.map(\.id), [target, other.id])
         XCTAssertEqual(result?.first?.name, "@fake_person")
     }
     func testMatchingRowKeepsProfileAndHasNoDuplicate() async throws {
         let hit = try assignment()
         let result = await HomePeopleSearch.search("fake_person", ownUserID: own, excluded: [],
-            lookup: { _ in hit }, directory: { _ in [self.row] })
+            lookup: { _ in hit }, emailSearch: unexpectedEmailSearch, directory: { _ in [self.row] })
         XCTAssertEqual(result?.count, 1)
         XCTAssertEqual(result?.first?.name, row.name)
         XCTAssertEqual(result?.first?.avatarURL, row.avatarURL)
@@ -190,13 +196,13 @@ final class PeopleHandleSearchTests: XCTestCase {
     func testLookupFailurePreservesDirectory() async {
         struct Failure: Error {}
         let result = await HomePeopleSearch.search("fake_person", ownUserID: own, excluded: [],
-            lookup: { _ in throw Failure() }, directory: { _ in [self.row] })
+            lookup: { _ in throw Failure() }, emailSearch: unexpectedEmailSearch, directory: { _ in [self.row] })
         XCTAssertEqual(result, [row])
     }
     func testDirectoryFailureReturnsHit() async throws {
         let hit = try assignment()
         let result = await HomePeopleSearch.search("fake_person", ownUserID: own, excluded: [],
-            lookup: { _ in hit }, directory: { _ in nil })
+            lookup: { _ in hit }, emailSearch: unexpectedEmailSearch, directory: { _ in nil })
         XCTAssertEqual(result?.map(\.id), [target])
     }
     func testLeadingAtIsStripped() async {
@@ -204,6 +210,7 @@ final class PeopleHandleSearchTests: XCTestCase {
         var terms: [String] = []
         let result = await HomePeopleSearch.search(" @fake_person ", ownUserID: own, excluded: [],
             lookup: { handle in lookups.append(handle.rawValue); return nil },
+            emailSearch: unexpectedEmailSearch,
             directory: { term in terms.append(term); return [self.row] })
         XCTAssertEqual(lookups, ["fake_person"])
         XCTAssertEqual(terms, ["fake_person"])
@@ -212,22 +219,85 @@ final class PeopleHandleSearchTests: XCTestCase {
     func testOwnUserExcludedFromBothSources() async throws {
         let hit = try assignment(user: own)
         let result = await HomePeopleSearch.search("fake_person", ownUserID: own, excluded: [],
-            lookup: { _ in hit }, directory: { _ in [HomeGroupCandidate(id: self.own, name: "Owner", kind: .person)] })
+            lookup: { _ in hit }, emailSearch: unexpectedEmailSearch,
+            directory: { _ in [HomeGroupCandidate(id: self.own, name: "Owner", kind: .person)] })
         XCTAssertEqual(result, [])
     }
     func testNonHumanAssignmentIgnored() async throws {
         for kind in ["agent", "app", "organization"] {
             let hit = try assignment(kind: kind)
             let result = await HomePeopleSearch.search("fake_person", ownUserID: own, excluded: [],
-                lookup: { _ in hit }, directory: { _ in [] })
+                lookup: { _ in hit }, emailSearch: unexpectedEmailSearch, directory: { _ in [] })
             XCTAssertEqual(result, [])
         }
     }
-    func testMinimumAvoidsTransport() async {
-        let result = await HomePeopleSearch.search("@f", ownUserID: own, excluded: [],
-            lookup: { _ in XCTFail("short query"); return nil },
-            directory: { _ in XCTFail("short query"); return [] })
-        XCTAssertEqual(result, [])
+    func testOutOfBoundsNonEmailQueriesAvoidTransport() async {
+        for query in ["@f", String(repeating: "a", count: 201)] {
+            let result = await HomePeopleSearch.search(query, ownUserID: own, excluded: [],
+                lookup: { _ in XCTFail("Out-of-bounds query reached handle lookup"); return nil },
+                emailSearch: unexpectedEmailSearch,
+                directory: { _ in XCTFail("Out-of-bounds query reached the directory"); return [] })
+            XCTAssertEqual(result, [])
+        }
+    }
+
+    private func emailResponse(_ userID: String?) throws -> AliasSearchResponse {
+        let data = try JSONEncoder().encode(["matrixUser": userID])
+        return try NativeAPI.decode(AliasSearchResponse.self, from: data)
+    }
+
+    private func unexpectedHandleLookup(_ handle: NativeHandle) async throws -> AliasLookupResponse? {
+        XCTFail("An exact email reached handle lookup")
+        return nil
+    }
+
+    func testExactEmailSearchKeepsOnlyTheMatchingDirectoryProfile() async throws {
+        let email = String(repeating: "a", count: 210) + "@example.test"
+        let hit = try emailResponse(target)
+        let other = HomeGroupCandidate(id: "@fake_other:example.test", name: "Other", kind: .person)
+        let result = await HomePeopleSearch.search(" \(email.uppercased()) ", ownUserID: own, excluded: [],
+            lookup: unexpectedHandleLookup,
+            emailSearch: { normalized in
+                XCTAssertEqual(normalized, email)
+                return hit
+            },
+            directory: { term in
+                XCTAssertEqual(term, self.target)
+                return [other, self.row]
+            })
+        XCTAssertEqual(result, [row])
+    }
+
+    func testExactEmailMissSelfAndKnownNonPersonSkipTheDirectory() async throws {
+        for userID in [nil, own, target] {
+            let response = try emailResponse(userID)
+            let result = await HomePeopleSearch.search("person@example.test", ownUserID: own, excluded: [target],
+                lookup: unexpectedHandleLookup, emailSearch: { _ in response },
+                directory: { _ in XCTFail("An absent or excluded person reached the directory"); return [self.row] })
+            XCTAssertEqual(result, [])
+        }
+    }
+
+    func testExactEmailFailureDoesNotQueryTheDirectory() async {
+        let result = await HomePeopleSearch.search("person@example.test", ownUserID: own, excluded: [],
+            lookup: unexpectedHandleLookup, emailSearch: { _ in throw NativeDomainClientFailure.transportUnavailable },
+            directory: { _ in XCTFail("A failed email lookup reached the directory"); return [self.row] })
+        XCTAssertNil(result)
+    }
+
+    func testExactEmailHitUsesTheExistingSafeNameWhenDirectoryCannotEnrich() async throws {
+        let hit = try emailResponse(target)
+        let fallback = HomeGroupCandidate(id: target, name: "fake_person", kind: .person)
+        let other = HomeGroupCandidate(id: "@fake_other:example.test", name: "Other", kind: .person)
+        for directoryRows in [nil, [other]] {
+            let result = await HomePeopleSearch.search("person@example.test", ownUserID: own, excluded: [],
+                lookup: unexpectedHandleLookup, emailSearch: { _ in hit },
+                directory: { term in
+                    XCTAssertEqual(term, self.target)
+                    return directoryRows
+                })
+            XCTAssertEqual(result, [fallback])
+        }
     }
 }
 

@@ -544,6 +544,17 @@ final class S2StateTests: XCTestCase {
         XCTAssertEqual(HomeSearch.normalize("LAN", locale: locale), "lan")
     }
 
+    func testAddFriendRecognizesExactEmailAndHomeSearchForwardsIt() {
+        XCTAssertEqual(HomeAddFriendPolicy.email("  Person+Tag@EXAMPLE.TEST\n"), "person+tag@example.test")
+        let domain = "@example.test"
+        let longest = String(repeating: "a", count: 254 - domain.count) + domain
+        XCTAssertEqual(HomePeopleSearchPolicy.term("  \(longest) "), longest)
+        XCTAssertEqual(HomeAddFriendPolicy.email(longest), longest)
+        for invalid in ["@lan_anh", "person@example", "person @example.test", "a" + longest] {
+            XCTAssertNil(HomeAddFriendPolicy.email(invalid))
+        }
+    }
+
     func testAddFriendAcceptsOnlyCanonicalHandlesAndReusesNewestDirectRoom() {
         XCTAssertEqual(HomeAddFriendPolicy.handle("  @Lan_Anh  ")?.rawValue, "lan_anh")
         for invalid in ["", "@ab", "a space", "1person", "lan-anh"] {

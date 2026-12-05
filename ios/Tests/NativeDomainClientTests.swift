@@ -707,6 +707,79 @@ import AtumChat
         }
     }
 
+    func testAliasSearchPostsOnlyNormalizedEmailToTheApprovedRoute() async throws {
+        let target = "@person:example.test"
+        NativeDomainProtocol.state.handler = { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/aliases/search")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer alias-search-test")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            let payload = try! JSONDecoder().decode([String: String].self, from: XCTUnwrap(self.body(of: request)))
+            XCTAssertEqual(payload, ["email": "person+tag@example.test"])
+            return .json(Data("{\"matrixUser\":\"\(target)\"}".utf8))
+        }
+        let value = client(TestAuthorization(first: "alias-search-test"))
+        let found = try await value.aliasSearch(email: " \tPERSON+Tag@EXAMPLE.TEST\n")
+        XCTAssertEqual(found.matrixUser?.rawValue, target)
+        XCTAssertEqual(NativeDomainProtocol.state.requests.count, 1)
+    }
+
+    func testAliasSearchRequiresAValidMatrixUserOrExplicitNull() async throws {
+        let value = client(TestAuthorization(first: "alias-search-test"))
+        let email = String(repeating: "a", count: 254 - "@example.test".count) + "@example.test"
+        for body in [#"{"matrixUser":null}"#, #"{"kind":"search","matrixUser":null}"#] {
+            NativeDomainProtocol.state.handler = { _ in .json(Data(body.utf8)) }
+            let miss = try await value.aliasSearch(email: email)
+            XCTAssertNil(miss.matrixUser)
+        }
+        for body in ["{}", #"{"matrixUser":"person:example.test"}"#, #"{"kind":"lookup","matrixUser":null}"#] {
+            NativeDomainProtocol.state.handler = { _ in .json(Data(body.utf8)) }
+            do {
+                _ = try await value.aliasSearch(email: email)
+                XCTFail("Invalid alias search response was accepted")
+            } catch NativeDomainClientFailure.invalidResponse {}
+        }
+    }
+
+    func testAliasSearchRejectsInvalidEmailsBeforeAuthorization() async throws {
+        let authorization = TestAuthorization(first: "alias-search-test")
+        let value = client(authorization)
+        let invalid = ["", "person", "person@example", "@person@example.test", "person@@example.test",
+                       "person@exa mple.test", "person@example.test\nother", "person@example.",
+                       String(repeating: "a", count: 255 - "@example.test".count) + "@example.test",
+                       String(repeating: "🧪", count: 127) + "@example.test"]
+        for email in invalid {
+            do {
+                _ = try await value.aliasSearch(email: email)
+                XCTFail("Invalid email was sent")
+            } catch NativeDomainClientFailure.invalidRequest {}
+        }
+        XCTAssertEqual(authorization.normalCalls, 0)
+        XCTAssertTrue(NativeDomainProtocol.state.requests.isEmpty)
+    }
+
+    func testAliasSearchUsesTheSharedTypedHTTPFailures() async throws {
+        let authorization = TestAuthorization(first: "alias-search-test", refreshed: "alias-search-refreshed")
+        let value = client(authorization)
+        let codes: [NativeErrorResponse.Code] = [.badRequest, .unauthenticated, .denied,
+                                                  .notFound, .conflict, .rateLimited]
+        for code in codes {
+            NativeDomainProtocol.state.handler = { _ in
+                .init(status: code.status, headers: ["Content-Type": "application/json", "Retry-After": "120"],
+                      chunks: [Data("{\"error\":\"\(code.rawValue)\"}".utf8)])
+            }
+            do {
+                _ = try await value.aliasSearch(email: "person@example.test")
+                XCTFail("Failure status accepted: \(code.status)")
+            } catch NativeDomainClientFailure.http(let failure) {
+                XCTAssertEqual(failure.response.error, code)
+                XCTAssertEqual(failure.retryAfterSeconds, code == .rateLimited ? 120 : nil)
+            }
+        }
+        XCTAssertEqual(authorization.refreshCalls, 1)
+    }
+
     func testAgentCreateAndDefinitionWritesUseOnlyExactTypedRoutes() async throws {
         let authorization = TestAuthorization(first: "p2-agent-token")
         let value = client(authorization)

@@ -154,6 +154,30 @@ public enum AliasLookupResponse: Decodable, Equatable, Sendable {
     }
 }
 
+public enum NativeEmailAddress {
+    public static func normalized(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // The directory's length limit counts UTF-16 code units, as on desktop.
+        guard value.utf16.count <= 254,
+              value.range(of: #"\A[^\s@]+@[^\s@]+\.[^\s@]+\z"#, options: .regularExpression) != nil
+        else { return nil }
+        return value
+    }
+}
+
+public struct AliasSearchResponse: Decodable, Equatable, Sendable {
+    public let matrixUser: NativeMatrixUser?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        try c.closed(["kind", "matrixUser"])
+        if let kind: String = try c.optional("kind"), kind != "search" {
+            throw ContractViolation.invalidValue
+        }
+        matrixUser = try c.nullable("matrixUser")
+    }
+}
+
 public enum AliasCurrentResponse: Decodable, Equatable, Sendable {
     case none
     case assigned(handle: NativeHandle, generation: Int64)
