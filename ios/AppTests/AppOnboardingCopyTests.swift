@@ -134,7 +134,10 @@ final class AppOnboardingCopyTests: XCTestCase {
                 "link": ["mode": "external_account", "state": "never_linked"],
                 "bot": [
                     "v": 1, "user_id": "@app-acme:atumplatform.com", "handle": "acme_bot",
-                    "display_name": "Acme", "avatar": NSNull(), "device_generation": 1,
+                    "display_name": "Acme",
+                    "avatar": ["url": "https://cdn.atumplatform.com/apps/acme/avatar.png",
+                               "sha256": String(repeating: "a", count: 64)],
+                    "device_generation": 1,
                     "device": ["device_id": "A.1", "ed25519": String(repeating: "A", count: 43),
                                "curve25519": String(repeating: "B", count: 43)],
                     "state": "active", "groups": false, "consent": "required",

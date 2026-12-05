@@ -345,14 +345,31 @@ final class LiveMatrixSession {
         } catch { return nil }
     }
 
+    private struct DirectRoomCreationRefused: Error {}
+
     /// Creates one ordinary, unencrypted direct conversation with shared
     /// history, matching desktop 0.20. The SDK performs the authoritative
     /// Matrix create/invite; Home still waits for the room-list echo before it
     /// opens anything. `m.direct` is presentation metadata only, written best
     /// effort after creation and never used as membership authority.
-    func createDirectRoom(inviting target: NativeMatrixUser) async -> String? {
-        if let pending = directCreations[target.rawValue] { return await pending.value }
-        let task = Task { try? await self.reuseOrCreateDirectRoom(inviting: target) }
+    func createDirectRoom(inviting target: NativeMatrixUser,
+                          canDispatch: (@MainActor @Sendable () -> Bool)? = nil) async -> String? {
+        guard !Task.isCancelled, canDispatch?() != false else { return nil }
+        if let pending = directCreations[target.rawValue] {
+            let roomID = await pending.value
+            guard !Task.isCancelled, canDispatch?() != false else { return nil }
+            return roomID
+        }
+        let task = Task<String?, Never> {
+            do {
+                return try await self.reuseOrCreateDirectRoom(inviting: target, canDispatch: canDispatch)
+            } catch is DirectRoomCreationRefused {
+                self.directCreations[target.rawValue] = nil
+                return nil
+            } catch {
+                return nil
+            }
+        }
         directCreations[target.rawValue] = task
         // Retain the outcome for this session: an ambiguous create failure must
         // never become a second create when a picker is tapped again.
@@ -389,7 +406,8 @@ final class LiveMatrixSession {
     }
 
     private func reuseOrCreateDirectRoom(inviting target: NativeMatrixUser,
-                                         encrypted: Bool = false) async throws -> String {
+                                         encrypted: Bool = false,
+                                         canDispatch: (@MainActor @Sendable () -> Bool)? = nil) async throws -> String {
         try runtime.requireCurrent()
         // m.direct is a candidate index, never membership authority.
         let raw: String?
@@ -426,12 +444,21 @@ final class LiveMatrixSession {
             ) else { continue }
             try runtime.requireCurrent()
             if encrypted { try await requirePrivateCreation() }
+            if canDispatch != nil && (Task.isCancelled || canDispatch?() == false) {
+                throw DirectRoomCreationRefused()
+            }
             return roomID
+        }
+        if canDispatch != nil && (Task.isCancelled || canDispatch?() == false) {
+            throw DirectRoomCreationRefused()
         }
         if !encrypted, let existing = HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: target.rawValue) {
             return existing
         }
         if encrypted { try await requirePrivateCreation() }
+        if canDispatch != nil && (Task.isCancelled || canDispatch?() == false) {
+            throw DirectRoomCreationRefused()
+        }
         let roomID = try await runtime.client.createRoom(request: PrivatePeopleChat.parameters(
             name: nil, isDirect: true, targets: [target], encrypted: encrypted
         ))
@@ -450,8 +477,11 @@ final class LiveMatrixSession {
     /// room on another device but does not close it: only the platform's
     /// canonical-room arbitration will. Callers create at most once per bot and
     /// session.
-    func createAppBotChat(appID: String, bot: NativeMatrixUser) async -> String? {
-        guard let roomID = await createDirectRoom(inviting: bot) else { return nil }
+    func createAppBotChat(appID: String, bot: NativeMatrixUser,
+                          canDispatch: (@MainActor @Sendable () -> Bool)? = nil) async -> String? {
+        guard !Task.isCancelled, canDispatch?() != false else { return nil }
+        guard let roomID = await createDirectRoom(inviting: bot, canDispatch: canDispatch) else { return nil }
+        guard !Task.isCancelled, canDispatch?() != false else { return nil }
         await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot)
         return roomID
     }

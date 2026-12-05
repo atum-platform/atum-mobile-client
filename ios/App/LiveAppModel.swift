@@ -4046,7 +4046,8 @@ final class LiveAppModel {
 
     private func prepareAppOnboarding(_ requested: AppBotPresentation,
                                       notice: AppBotSetupNotice? = nil,
-                                      requireDirectIntake: Bool = false) -> Bool {
+                                      requireDirectIntake: Bool = false,
+                                      requiresExplicitDisclosure: Bool = false) -> Bool {
         guard let client = domainClient,
               let descriptor = appsRead.value?.apps.first(where: {
                   $0.appID.rawValue == requested.appID && $0.app == requested.slug
@@ -4089,7 +4090,7 @@ final class LiveAppModel {
                            disclosureVersion: bot.disclosureVersion,
                            knownSetupNotices: knownSetupNotices, client: client,
                            automaticallyContinue: false,
-                           requiresExplicitDisclosure: requireDirectIntake)
+                           requiresExplicitDisclosure: requireDirectIntake || requiresExplicitDisclosure)
         return true
     }
 
@@ -4150,7 +4151,7 @@ final class LiveAppModel {
         )
         appOnboardingTask = Task { @MainActor [weak self, weak session] in
             guard let self, let session else { return }
-            let isEligible: @MainActor () -> Bool = { [weak self, weak session] in
+            let isEligible: @MainActor @Sendable () -> Bool = { [weak self, weak session] in
                 guard let self, let session,
                       self.activeBotAPIDirectStart?.id == directAttemptID else { return false }
                 return self.isEligibleForBotAPIDirectStart(
@@ -4160,7 +4161,7 @@ final class LiveAppModel {
             do {
                 let roomID = try await AppBotDirectStart.run(
                     app: descriptor,
-                    chats: AppStartChatPort(model: self, session: session),
+                    chats: AppStartChatPort(model: self, session: session, canDispatch: isEligible),
                     copyTerms: copyTerms,
                     isEligible: isEligible
                 )
@@ -4239,7 +4240,11 @@ final class LiveAppModel {
                                client: client, automaticallyContinue: resumes,
                                requiresExplicitDisclosure: attempt.requiresExplicitDisclosure && !resumes)
         case .restartFromDisclosure:
-            _ = prepareAppOnboarding(current.app, requireDirectIntake: attempt.legacyIntakeRefused)
+            _ = prepareAppOnboarding(
+                current.app,
+                requireDirectIntake: attempt.legacyIntakeRefused,
+                requiresExplicitDisclosure: attempt.legacyIntakeRefused || attempt.requiresExplicitDisclosure
+            )
         case .stayFailed(let refreshCatalog):
             if refreshCatalog {
                 requestCatalogRefreshForOnboardingRetry()
@@ -5061,15 +5066,20 @@ final class LiveAppModel {
     @MainActor private struct AppStartChatPort: AppBotChatPort {
         let model: LiveAppModel
         let session: LiveMatrixSession
+        var canDispatch: @MainActor @Sendable () -> Bool = { true }
 
         func existingChat(appID: String, botUserID: String) async -> String? {
             // The account pointer is read again first: a room another device
             // made and named counts even before it reaches this phone's list.
             await model.refreshAppBotPointer(appID: appID, botUserID: botUserID)
+            guard !Task.isCancelled, canDispatch() else { return nil }
             guard let roomID = await AppBotChatResolver.resolve(
                 localChoice: model.botChatChoice(forBot: botUserID, appID: appID),
                 pointerRoomID: model.appBotPointers[appID],
-                join: { await session.join(roomID: $0) },
+                join: {
+                    guard !Task.isCancelled, canDispatch() else { return false }
+                    return await session.join(roomID: $0)
+                },
                 appears: { await model.waitForRoom($0, session: session) }
             ) else { return nil }
             if model.hiddenRooms.unhide(roomID: roomID) {
@@ -5112,7 +5122,9 @@ final class LiveAppModel {
         }
 
         func open(roomID: String) async -> Bool {
-            guard await session.join(roomID: roomID),
+            guard !Task.isCancelled, canDispatch(),
+                  await session.join(roomID: roomID),
+                  !Task.isCancelled, canDispatch(),
                   await model.waitForRoom(roomID, session: session) else { return false }
             if model.hiddenRooms.unhide(roomID: roomID) {
                 model.hiddenRoomStore?.save(model.hiddenRooms)
@@ -5121,13 +5133,23 @@ final class LiveAppModel {
         }
 
         func createChat(appID: String, botUserID: String) async -> String? {
+            guard !Task.isCancelled, canDispatch() else { return nil }
             if let made = model.createdAppBotChats[botUserID] { return made }
             guard model.attemptedAppBotChatTargets.insert(botUserID).inserted else {
                 // An earlier create may still be landing; observe sync, never re-issue.
                 return await model.waitForDirectRoom(with: botUserID, session: session)
             }
-            guard let bot = try? NativeMatrixUser(botUserID),
-                  let roomID = await session.createAppBotChat(appID: appID, bot: bot) else {
+            guard !Task.isCancelled, canDispatch(),
+                  let bot = try? NativeMatrixUser(botUserID),
+                  let roomID = await session.createAppBotChat(
+                    appID: appID,
+                    bot: bot,
+                    canDispatch: { !Task.isCancelled && canDispatch() }
+                  ) else {
+                if Task.isCancelled || !canDispatch() {
+                    model.attemptedAppBotChatTargets.remove(botUserID)
+                    return nil
+                }
                 return await model.waitForDirectRoom(with: botUserID, session: session)
             }
             model.createdAppBotChats[botUserID] = roomID
