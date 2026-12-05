@@ -4783,8 +4783,10 @@ final class LiveAppModel {
         func writeChatRecords(roomID: String, appID: String, botUserID: String) async {
             guard isCurrent, let bot = try? NativeMatrixUser(botUserID) else { return }
             let port = self
-            await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot,
-                                                 isCurrent: { port.isCurrent })
+            if await session.writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot,
+                                                    isCurrent: { port.isCurrent }) {
+                model.roomCreation.noteAppBotRecordsWritten(botUserID, generation: generation)
+            }
         }
 
         /// Arbitration's leave of the losing room. Refused unless this port
@@ -4808,17 +4810,38 @@ final class LiveAppModel {
         }
 
         func createChat(appID: String, botUserID: String) async -> String? {
-            guard isCurrent else { return nil }
-            if let made = model.roomCreation.createdAppBotChats[botUserID] { return made }
-            guard let bot = try? NativeMatrixUser(botUserID) else { return nil }
+            guard isCurrent, let bot = try? NativeMatrixUser(botUserID) else { return nil }
+            let port = self
+            let roomCreation = model.roomCreation
+            let creationGeneration = generation
+            if let made = roomCreation.createdAppBotChats[botUserID] {
+                // A retry while (or after) the first call wrote the records:
+                // the room exists, so finish its records instead of creating.
+                if !roomCreation.recordedAppBotChatRecords.contains(botUserID),
+                   await session.writeAppBotChatRecords(roomID: made, appID: appID, bot: bot,
+                                                        isCurrent: { port.isCurrent }) {
+                    roomCreation.noteAppBotRecordsWritten(botUserID, generation: creationGeneration)
+                }
+                return isCurrent ? made : nil
+            }
             if model.roomCreation.attemptedAppBotChatTargets.contains(botUserID) {
                 // An earlier create's outcome was ambiguous and may still be
                 // landing; observe sync, never re-issue.
                 let observed = await model.waitForDirectRoom(with: botUserID, session: session)
                 return isCurrent ? observed : nil
             }
-            let port = self
-            let outcome = await session.createAppBotChat(appID: appID, bot: bot, isCurrent: { port.isCurrent })
+            let outcome = await session.createAppBotChat(
+                appID: appID, bot: bot, isCurrent: { port.isCurrent },
+                // Remember the room the moment it exists, before the records
+                // are written, so a retry in between never creates a second one.
+                onCreated: { roomID in
+                    roomCreation.noteLegacyAppBotCreate(.created(roomID), for: botUserID,
+                                                        generation: creationGeneration)
+                },
+                onRecordsWritten: {
+                    roomCreation.noteAppBotRecordsWritten(botUserID, generation: creationGeneration)
+                }
+            )
             // Created: remember it. Ambiguous: latch so a retry observes sync.
             // Definite (including a stop before dispatch): no room, no latch.
             if model.liveMatrix === session {

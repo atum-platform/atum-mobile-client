@@ -241,6 +241,13 @@ final class RoomCreationSingleFlight<Key: Hashable & Sendable> {
     }
 
     private var inFlight: [Key: Attempt] = [:]
+    /// Called on the main actor as soon as a caller joins another caller's
+    /// attempt (tests use it as a deterministic handshake).
+    private let onWaiterEnqueued: (@MainActor (Key) -> Void)?
+
+    init(onWaiterEnqueued: (@MainActor (Key) -> Void)? = nil) {
+        self.onWaiterEnqueued = onWaiterEnqueued
+    }
 
     var activeCount: Int { inFlight.count }
 
@@ -260,7 +267,10 @@ final class RoomCreationSingleFlight<Key: Hashable & Sendable> {
         while true {
             guard !Task.isCancelled, isCurrent() else { return .definiteFailure }
             if let pending = inFlight[key] {
-                let resolution = await withCheckedContinuation { pending.waiters.append($0) }
+                let resolution = await withCheckedContinuation { continuation in
+                    pending.waiters.append(continuation)
+                    onWaiterEnqueued?(key)
+                }
                 if case let .settled(outcome) = resolution { return outcome }
                 continue  // the leader stopped before dispatch: lead if still live
             }
@@ -683,13 +693,23 @@ final class LiveMatrixSession {
     ///
     /// Returns the create's classified outcome so the caller can tell a room
     /// that may exist (`.ambiguousFailure`) from no room at all.
+    ///
+    /// `onCreated` runs on the main actor as soon as the room exists, before
+    /// the records are written (which can take a while with retries), so a
+    /// retry in that window finds the room instead of creating a second one.
+    /// `onRecordsWritten` runs only when both records were written.
     func createAppBotChat(appID: String, bot: NativeMatrixUser,
-                          isCurrent: @escaping @MainActor () -> Bool = { true }) async -> RoomCreationOutcome {
+                          isCurrent: @escaping @MainActor () -> Bool = { true },
+                          onCreated: (@MainActor (String) -> Void)? = nil,
+                          onRecordsWritten: (@MainActor () -> Void)? = nil) async -> RoomCreationOutcome {
         guard !Task.isCancelled, isCurrent() else { return .definiteFailure }
         let outcome = await createDirectRoom(inviting: bot, isCurrent: isCurrent)
         guard case let .created(roomID) = outcome else { return outcome }
+        onCreated?(roomID)
         guard !Task.isCancelled, isCurrent() else { return .created(roomID) }
-        await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot, isCurrent: isCurrent)
+        if await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot, isCurrent: isCurrent) {
+            onRecordsWritten?()
+        }
         return .created(roomID)
     }
 
@@ -697,15 +717,19 @@ final class LiveMatrixSession {
     /// still fails is logged (a closed code) and does not block the chat.
     /// Once `isCurrent` reports false (or the task is cancelled), each writer
     /// call throws `CancellationError`, which ends `AppBotChatRecipe.finalize`
-    /// at once: no retry and no pointer write.
+    /// at once: no retry and no pointer write. True only when both records
+    /// were written and the caller and session are still current.
+    @discardableResult
     func writeAppBotChatRecords(roomID: String, appID: String, bot: NativeMatrixUser,
-                                isCurrent: @escaping @MainActor () -> Bool = { true }) async {
-        guard !Task.isCancelled, isCurrent() else { return }
-        _ = await AppBotChatRecipe.finalize(
+                                isCurrent: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        guard !Task.isCancelled, isCurrent() else { return false }
+        let outcome = await AppBotChatRecipe.finalize(
             roomID: roomID, appID: appID, botUserID: bot.rawValue,
             writer: AppBotChatRecords(session: self, appID: appID, isCurrent: isCurrent),
             log: { LiveFlowLog.botRoom(.pointer, outcome: $0, roomID: roomID) }
         )
+        return !Task.isCancelled && isCurrent() && (try? runtime.requireCurrent()) != nil
+            && outcome.markerWritten && outcome.pointerWritten
     }
 
     /// Leaves a joined room this device made and lost to the platform's choice.

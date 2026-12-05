@@ -562,6 +562,10 @@ final class RoomCreationSessionState {
     /// confirmed `.created` ID. Arbitration may leave only these: a room
     /// learned any other way is never this phone's to leave.
     var confirmedCreatedAppBotRooms = Set<String>()
+    /// Bots whose chat records (room marker and account pointer) were both
+    /// written in this session. A cached bot chat without them gets its
+    /// records written on the next start.
+    private(set) var recordedAppBotChatRecords = Set<String>()
     /// Bumped by every `clear()`. Work that awaited across a sign-out or a
     /// new product session compares the generation it started in before it
     /// writes anything back, so a stale call never refills the next
@@ -572,6 +576,14 @@ final class RoomCreationSessionState {
         attemptedInvites.isEmpty && direct.gate.entries.isEmpty && group.gate.entries.isEmpty
             && appBot.gate.entries.isEmpty && createdAppBotChats.isEmpty
             && attemptedAppBotChatTargets.isEmpty && confirmedCreatedAppBotRooms.isEmpty
+            && recordedAppBotChatRecords.isEmpty
+    }
+
+    /// Notes that a bot chat's records were written, only within the
+    /// generation the writer started in.
+    func noteAppBotRecordsWritten(_ botUserID: String, generation: UInt64) {
+        guard generation == self.generation else { return }
+        recordedAppBotChatRecords.insert(botUserID)
     }
 
     /// Remembers a bot chat this session made, only while `generation` is
@@ -621,6 +633,7 @@ final class RoomCreationSessionState {
         createdAppBotChats = [:]
         attemptedAppBotChatTargets = []
         confirmedCreatedAppBotRooms = []
+        recordedAppBotChatRecords = []
     }
 }
 

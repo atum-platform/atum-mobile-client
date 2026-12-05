@@ -1411,8 +1411,26 @@ final class RoomCreationRetryTests: XCTestCase {
 
     // MARK: - R9 P1: a stop before dispatch never latches the bot or fails a live waiter
 
+    /// Deterministic handshake: resumes once a caller has joined the leader.
+    @MainActor private final class WaiterHandshake {
+        private var didEnqueue = false
+        private var waiting: CheckedContinuation<Void, Never>?
+
+        func enqueued() {
+            didEnqueue = true
+            waiting?.resume()
+            waiting = nil
+        }
+
+        func waitUntilEnqueued() async {
+            guard !didEnqueue else { return }
+            await withCheckedContinuation { waiting = $0 }
+        }
+    }
+
     func testLiveWaiterTakesOverWhenTheLeaderStopsBeforeDispatch() async {
-        let singleFlight = RoomCreationSingleFlight<String>()
+        let handshake = WaiterHandshake()
+        let singleFlight = RoomCreationSingleFlight<String>(onWaiterEnqueued: { _ in handshake.enqueued() })
         var releaseLeader: CheckedContinuation<RoomCreationFlightResolution, Never>?
         var waiterOperations = 0
 
@@ -1428,7 +1446,7 @@ final class RoomCreationRetryTests: XCTestCase {
                 return .settled(.created("!dm:atum.test"))
             }
         }
-        for _ in 0..<10 { await Task.yield() }
+        await handshake.waitUntilEnqueued()
         XCTAssertEqual(waiterOperations, 0, "the waiter coalesced behind the leader")
 
         releaseLeader?.resume(returning: .stoppedBeforeDispatch)  // cancelled leader, nothing dispatched
@@ -1441,7 +1459,8 @@ final class RoomCreationRetryTests: XCTestCase {
     }
 
     func testStaleWaiterDoesNotTakeOverAfterAStopBeforeDispatch() async {
-        let singleFlight = RoomCreationSingleFlight<String>()
+        let handshake = WaiterHandshake()
+        let singleFlight = RoomCreationSingleFlight<String>(onWaiterEnqueued: { _ in handshake.enqueued() })
         var releaseLeader: CheckedContinuation<RoomCreationFlightResolution, Never>?
         var waiterIsCurrent = true
         var waiterOperations = 0
@@ -1457,7 +1476,7 @@ final class RoomCreationRetryTests: XCTestCase {
                 return .settled(.created("!unexpected:atum.test"))
             }
         }
-        for _ in 0..<10 { await Task.yield() }
+        await handshake.waitUntilEnqueued()
         waiterIsCurrent = false
         releaseLeader?.resume(returning: .stoppedBeforeDispatch)
         _ = await leader.value
@@ -1515,5 +1534,85 @@ final class RoomCreationRetryTests: XCTestCase {
 
         XCTAssertEqual(candidates(retained(sample: [])), ["!r:atum.test"])
         XCTAssertTrue(pending(retained(sample: ["@alice:atum.test"])))
+    }
+
+    // MARK: - R10 P1: a retry while bot chat records are written never creates twice
+
+    /// Stands in for `LiveMatrixSession.createAppBotChat` with the same
+    /// callback order: `onCreated` right after `createRoom`, before the
+    /// records are written; `onRecordsWritten` only when both were written.
+    @MainActor private final class FakeBotChatSession {
+        var createRoomCalls = 0
+        var recordWrites = 0
+        var parksFirstRecordWrite = true
+        var parkedRecords: CheckedContinuation<Void, Never>?
+
+        func createAppBotChat(onCreated: @MainActor (String) -> Void,
+                              onRecordsWritten: @MainActor () -> Void) async -> RoomCreationOutcome {
+            createRoomCalls += 1
+            let roomID = "!bot-room:atum.test"
+            onCreated(roomID)
+            if await writeAppBotChatRecords() { onRecordsWritten() }
+            return .created(roomID)
+        }
+
+        func writeAppBotChatRecords() async -> Bool {
+            recordWrites += 1
+            if parksFirstRecordWrite {
+                parksFirstRecordWrite = false
+                await withCheckedContinuation { parkedRecords = $0 }
+            }
+            return true
+        }
+    }
+
+    /// Mirrors `AppStartChatPort.createChat`'s use of `RoomCreationSessionState`.
+    private func legacyCreateChat(_ state: RoomCreationSessionState, _ session: FakeBotChatSession,
+                                  generation: UInt64) async -> String? {
+        if let made = state.createdAppBotChats[Self.bot] {
+            if !state.recordedAppBotChatRecords.contains(Self.bot), await session.writeAppBotChatRecords() {
+                state.noteAppBotRecordsWritten(Self.bot, generation: generation)
+            }
+            return made
+        }
+        if state.attemptedAppBotChatTargets.contains(Self.bot) { return nil }
+        let outcome = await session.createAppBotChat(
+            onCreated: { state.noteLegacyAppBotCreate(.created($0), for: Self.bot, generation: generation) },
+            onRecordsWritten: { state.noteAppBotRecordsWritten(Self.bot, generation: generation) }
+        )
+        state.noteLegacyAppBotCreate(outcome, for: Self.bot, generation: generation)
+        if case let .created(roomID) = outcome { return roomID }
+        return nil
+    }
+
+    /// The first create is parked in its record writes while the new room is
+    /// in neither the room list nor `m.direct`. A superseding retry must find
+    /// the room through the session cache, finish its records, and never
+    /// dispatch a second `createRoom`.
+    func testRetryDuringParkedRecordWritesNeverCreatesASecondRoom() async {
+        let state = RoomCreationSessionState()
+        let session = FakeBotChatSession()
+        let generation = state.generation
+
+        let first = Task { @MainActor in await self.legacyCreateChat(state, session, generation: generation) }
+        while session.parkedRecords == nil { await Task.yield() }
+        XCTAssertEqual(state.createdAppBotChats[Self.bot], "!bot-room:atum.test",
+                       "the room is remembered before its records are written")
+        XCTAssertFalse(state.recordedAppBotChatRecords.contains(Self.bot))
+
+        let retry = await legacyCreateChat(state, session, generation: generation)
+        XCTAssertEqual(retry, "!bot-room:atum.test")
+        XCTAssertEqual(session.createRoomCalls, 1, "only one createRoom is dispatched")
+        XCTAssertTrue(state.recordedAppBotChatRecords.contains(Self.bot), "the retry finished the records")
+
+        session.parkedRecords?.resume()
+        let firstResult = await first.value
+        XCTAssertEqual(firstResult, "!bot-room:atum.test")
+        XCTAssertEqual(session.createRoomCalls, 1)
+        XCTAssertEqual(session.recordWrites, 2)
+        XCTAssertTrue(state.attemptedAppBotChatTargets.isEmpty)
+
+        state.clear()
+        XCTAssertTrue(state.isEmpty, "clear() also forgets which records were written")
     }
 }

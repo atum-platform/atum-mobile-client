@@ -232,3 +232,23 @@ Verification:
   - R9-1: the cancelled leader dispatches nothing, the live replacement leads and gets `created("!dm")` with one dispatch, `attemptedAppBotChatTargets` stays empty, and a post-dispatch ambiguity latches.
   - R9-2: the `[@eve]` sample survives, gives `candidates: []`, and the retry proceeds past the cooldown; empty and subset samples stay candidates.
 - `xcodebuild` was **not** run: 2.9 GiB was free, below the 6 GiB floor. The app-file edits are syntax-checked and reviewed. `AppStart.swift` is untouched.
+
+## Step 12: Cross-family R10 review fix (coordinator Round-11 ruling, one P1 plus a test handshake)
+
+**A retry while bot chat records were being written could create a second room.** The legacy `createChat` remembered its room only after `createAppBotChat` returned, which was after the marker and pointer writes and their retries. A retry in that window saw no cached room, nothing in sync and nothing in `m.direct`, so it created again.
+- `LiveMatrixSession.createAppBotChat` gains `onCreated` and `onRecordsWritten` callbacks. `onCreated` runs on the main actor right after the create returns the room ID, before the records are written. `onRecordsWritten` runs only when both records were written.
+- `writeAppBotChatRecords` now returns `true` only when both records were written and the caller and session are still current. It is `@discardableResult`.
+- `RoomCreationSessionState` gains `recordedAppBotChatRecords` and `noteAppBotRecordsWritten(_:generation:)`. The set is generation-fenced, cleared by `clear()` and included in `isEmpty`.
+- `AppStartChatPort.createChat` validates the bot ID first. It records the room through `onCreated` using `noteLegacyAppBotCreate(.created(roomID))`, and notes written records through `onRecordsWritten`. On a cache hit whose records aren't written yet, it writes them and does not create.
+- The arbitrated `writeChatRecords` also notes records it wrote successfully.
+- Names in the ruling were mapped onto the code: there is no `noteCreatedAppBotChat` (the existing `noteLegacyAppBotCreate(.created(...))` is used), and the "current session" check is the existing `isCurrent` fence plus `runtime.requireCurrent()`.
+
+**Test handshake:** `RoomCreationSingleFlight` takes an optional `onWaiterEnqueued`, called as a waiter joins. The two coalesced-waiter tests now wait on a `WaiterHandshake` continuation instead of ten `Task.yield()` calls.
+
+**New test:** `testRetryDuringParkedRecordWritesNeverCreatesASecondRoom`. The first create is parked in its record writes while the room is in neither the room list nor `m.direct`. The superseding retry returns the same room, dispatches no second `createRoom`, and finishes the records (2 record writes, 1 create).
+
+Verification:
+- `xcrun --no-cache swiftc -frontend -parse` passed on the four changed Swift files.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
+- A throwaway Swift 6 probe compiled and passed (`ALL PASS`; deleted afterwards). It used the live `RoomCreationSessionState` and `RoomCreationSingleFlight`, and checked: 1 `createRoom`, both calls get the room, the records completed, and the waiter handshake works.
+- `xcodebuild` was not run: 3.9 GiB was free, below the 6 GiB floor. `AppStart.swift` is untouched.
