@@ -21,9 +21,11 @@ final class RoomCreationRetryTests: XCTestCase {
         memberUserIDs: [String] = [],
         memberCount: UInt64? = nil,
         sampled: [String] = [],
-        isEncrypted: Bool? = false
+        isEncrypted: Bool? = false,
+        createdBy: String? = nil,
+        createdAt: UInt64? = nil
     ) -> LiveMatrixRoomRow {
-        LiveMatrixRoomRow(
+        var row = LiveMatrixRoomRow(
             roomID: roomID,
             displayName: displayName,
             avatarURL: nil,
@@ -48,6 +50,9 @@ final class RoomCreationRetryTests: XCTestCase {
             roomType: nil,
             isEncrypted: isEncrypted
         )
+        row.createSenderUserID = createdBy
+        row.createdAtMilliseconds = createdAt
+        return row
     }
 
     // MARK: - RoomCreationFailureClassifier
@@ -174,7 +179,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let first = await controller.run(
             key: "@lan:atum.test",
             uptime: { 100 },
-            roomPublication: { 1 },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@lan:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -201,7 +205,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let second = await controller.run(
             key: "@lan:atum.test",
             uptime: { 101 },
-            roomPublication: { 1 },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@lan:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -231,7 +234,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let third = await controller.run(
             key: "@lan:atum.test",
             uptime: { 102 },
-            roomPublication: { 1 },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@lan:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -261,7 +263,6 @@ final class RoomCreationRetryTests: XCTestCase {
     func testAmbiguousFailureReusesSyncedRoomWithoutSecondCreate() async {
         let controller = RoomCreationRetryController()
         var rooms = [makeRoomRow(roomID: "!existing:atum.test", displayName: "Old", isDirect: false)]
-        var publication: UInt64 = 5
         var now: TimeInterval = 200
         var createCalls = 0
         let groupKey = "Lunch\n@lan:atum.test"
@@ -270,7 +271,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let first = await controller.run(
             key: groupKey,
             uptime: { now },
-            roomPublication: { publication },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { baseline in
                 HomeGroupPolicy.matchingRoomID(
@@ -293,9 +293,8 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertEqual(createCalls, 1)
         XCTAssertNotNil(controller.gate.entries[groupKey])
 
-        // Sync now delivers the created group room (advancing roomPublication).
+        // Sync now delivers the created group room.
         // Retry MUST check baseline diff FIRST and reuse it without calling createRoom again!
-        publication = 6
         now = 205
         rooms.append(makeRoomRow(
             roomID: "!lunch-new:atum.test", displayName: "Lunch", isDirect: false,
@@ -305,7 +304,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let retry = await controller.run(
             key: groupKey,
             uptime: { now },
-            roomPublication: { publication },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { baseline in
                 HomeGroupPolicy.matchingRoomID(
@@ -329,17 +327,15 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertTrue(controller.gate.entries.isEmpty)
     }
 
-    func testAmbiguousFailureExpiresOnSyncAdvanceWithoutRoom() async {
+    func testAmbiguousFailureIgnoresUnrelatedSyncAndExpiresOnCooldown() async {
         let controller = RoomCreationRetryController()
         var rooms: [LiveMatrixRoomRow] = []
-        var publication: UInt64 = 10
         var now: TimeInterval = 500
         var createCalls = 0
 
         let first = await controller.run(
             key: "@minh:atum.test",
             uptime: { now },
-            roomPublication: { publication },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@minh:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -353,12 +349,12 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertNil(first)
         XCTAssertEqual(createCalls, 1)
 
-        // Rapid retry before sync advance and before 15s cooldown observes sync without creating again.
-        now = 504
+        // A retry before the 15 s cooldown observes sync without creating
+        // again, even though unrelated roster updates were published.
+        now = 514
         let earlyRetry = await controller.run(
             key: "@minh:atum.test",
             uptime: { now },
-            roomPublication: { publication },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@minh:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -372,13 +368,11 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertNil(earlyRetry)
         XCTAssertEqual(createCalls, 1)
 
-        // Fresh sync arrives without the room -> guard expires and retry creates cleanly.
-        publication = 11
-        now = 505
+        // The cooldown passes without the room appearing: retry creates cleanly.
+        now = 515
         let recovered = await controller.run(
             key: "@minh:atum.test",
             uptime: { now },
-            roomPublication: { publication },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@minh:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -406,15 +400,13 @@ final class RoomCreationRetryTests: XCTestCase {
         gate.recordAmbiguousFailure(
             key: "@an:atum.test",
             baseline: ["!old:atum.test"],
-            failedAt: 1_000,
-            roomPublication: 7
+            failedAt: 1_000
         )
 
         // Just before 15s cooldown: still observes sync.
         let beforeExpiry = gate.nextAction(
             for: "@an:atum.test",
             uptime: 1_014.9,
-            roomPublication: 7,
             existingRoom: { _ in nil },
             containsRoom: { _ in false }
         )
@@ -425,7 +417,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let atExpiry = gate.nextAction(
             for: "@an:atum.test",
             uptime: 1_015.0,
-            roomPublication: 7,
             existingRoom: { _ in nil },
             containsRoom: { _ in false }
         )
@@ -443,7 +434,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let first = await controller.run(
             key: "@hoa:atum.test",
             uptime: { 300 },
-            roomPublication: { 2 },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@hoa:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -467,7 +457,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let second = await controller.run(
             key: "@hoa:atum.test",
             uptime: { 320 },
-            roomPublication: { 5 },
             currentRoomIDs: { Set(rooms.map(\.roomID)) },
             existingRoom: { _ in HomeAddFriendPolicy.existingRoomID(in: rooms, matrixUserID: "@hoa:atum.test") },
             containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
@@ -569,7 +558,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let decision = gate.nextAction(
             for: "Lunch\n@lan",
             uptime: 0,
-            roomPublication: 99,
             existingRoom: { _ in "!other:atum.test" },
             containsRoom: { $0 == "!other:atum.test" }
         )
@@ -579,7 +567,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let synced = gate.nextAction(
             for: "Lunch\n@lan",
             uptime: 0,
-            roomPublication: 100,
             existingRoom: { _ in "!other:atum.test" },
             containsRoom: { _ in true }
         )
@@ -592,12 +579,12 @@ final class RoomCreationRetryTests: XCTestCase {
     func testAmbiguousResultNeverReplacesAConfirmedRoomAndStaleTokensDoNotClear() throws {
         var gate = RoomCreationRetryGate()
         let ambiguousToken = try XCTUnwrap(gate.recordAmbiguousFailure(
-            key: "k", baseline: [], failedAt: 0, roomPublication: 1
+            key: "k", baseline: [], failedAt: 0
         ))
         let createdToken = gate.recordCreatedAwaitingSync(key: "k", roomID: "!new:atum.test", baseline: [])
         XCTAssertNotEqual(ambiguousToken, createdToken)
 
-        XCTAssertNil(gate.recordAmbiguousFailure(key: "k", baseline: [], failedAt: 1, roomPublication: 2))
+        XCTAssertNil(gate.recordAmbiguousFailure(key: "k", baseline: [], failedAt: 1))
         gate.clear(key: "k", token: ambiguousToken)
         XCTAssertEqual(gate.entries["k"], .created(roomID: "!new:atum.test", baseline: []))
 
@@ -616,7 +603,6 @@ final class RoomCreationRetryTests: XCTestCase {
             await controller.run(
                 key: key,
                 uptime: { now },
-                roomPublication: { 1 },
                 currentRoomIDs: { [] },
                 existingRoom: { _ in nil },
                 containsRoom: { _ in false },
@@ -638,7 +624,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let newer = await controller.run(
             key: key,
             uptime: { now },
-            roomPublication: { 1 },
             currentRoomIDs: { [] },
             existingRoom: { _ in nil },
             containsRoom: { _ in false },
@@ -669,7 +654,6 @@ final class RoomCreationRetryTests: XCTestCase {
             await controller.run(
                 key: key,
                 uptime: { 0 },
-                roomPublication: { 1 },
                 currentRoomIDs: { [] },
                 existingRoom: { _ in nil },
                 containsRoom: { _ in false },
@@ -684,7 +668,6 @@ final class RoomCreationRetryTests: XCTestCase {
         _ = await controller.run(
             key: key,
             uptime: { 0 },
-            roomPublication: { 1 },
             currentRoomIDs: { [] },
             existingRoom: { _ in nil },
             containsRoom: { _ in false },
@@ -774,7 +757,6 @@ final class RoomCreationRetryTests: XCTestCase {
             await controller.run(
                 key: "@lan:atum.test",
                 uptime: { 0 },
-                roomPublication: { 1 },
                 currentRoomIDs: { [] },
                 existingRoom: { _ in nil },
                 containsRoom: { _ in false },
@@ -806,14 +788,12 @@ final class RoomCreationRetryTests: XCTestCase {
         )
         var rooms = [olderDM]
         var now: TimeInterval = 50
-        var publication: UInt64 = 3
         var createCalls = 0
 
         func attempt(_ outcome: RoomCreationOutcome) async -> String? {
             await controller.run(
                 key: bot,
                 uptime: { now },
-                roomPublication: { publication },
                 currentRoomIDs: { Set(rooms.map(\.roomID)) },
                 existingRoom: { baseline in
                     HomeAddFriendPolicy.existingRoomID(
@@ -848,7 +828,6 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertEqual(createCalls, 1)
 
         // Sync delivers the room the lost response created: reuse it.
-        publication = 4
         rooms.append(makeRoomRow(
             roomID: "!landed:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot]
         ))
@@ -862,7 +841,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let confirmed = await fresh.run(
             key: bot,
             uptime: { 0 },
-            roomPublication: { 1 },
             currentRoomIDs: { [] },
             existingRoom: { _ in nil },
             containsRoom: { _ in false },
@@ -918,14 +896,12 @@ final class RoomCreationRetryTests: XCTestCase {
         let selected = Set((1...5).map { "@p\($0):atum.test" })
         let key = "Team\n" + selected.sorted().joined(separator: "\n")
         var rooms: [LiveMatrixRoomRow] = []
-        var publication: UInt64 = 1
         var createCalls = 0
 
         func attempt() async -> String? {
             await controller.run(
                 key: key,
                 uptime: { 10 },
-                roomPublication: { publication },
                 currentRoomIDs: { Set(rooms.map(\.roomID)) },
                 existingRoom: { baseline in
                     HomeGroupPolicy.matchingRoomID(in: rooms, named: "Team", participants: selected,
@@ -944,7 +920,6 @@ final class RoomCreationRetryTests: XCTestCase {
         let first = await attempt()
         XCTAssertNil(first)
         // Sync advances and publishes the room with 3 of 5 invitees known.
-        publication = 2
         rooms.append(makeRoomRow(
             roomID: "!team:atum.test", displayName: "Team", isDirect: false,
             memberCount: 6, sampled: ["@p1:atum.test", "@p2:atum.test", "@p3:atum.test"]
@@ -1009,47 +984,80 @@ final class RoomCreationRetryTests: XCTestCase {
         _ = await joiner.result
     }
 
-    // MARK: - R2 P1: the app-bot retry never hands arbitration an older or encrypted DM
+    // MARK: - R2/R3 P1: the app-bot retry never hands arbitration an older or encrypted DM
+
+    private static let me = "@me:atum.test"
+    private static let bot = "@app-bot:atum.test"
+    private static let attemptStart: UInt64 = 1_800_000_000_000
+
+    private func botAttemptRoom(in rooms: [LiveMatrixRoomRow], excluding baseline: Set<String>) -> String? {
+        HomeAddFriendPolicy.newPlainRoomID(
+            in: rooms, matrixUserID: Self.bot, excluding: baseline,
+            createdBy: Self.me, notBeforeMilliseconds: Self.attemptStart
+        )
+    }
 
     func testAppBotRecoveryRefusesPreexistingAndEncryptedRooms() {
-        let bot = "@app-bot:atum.test"
+        let bot = Self.bot
+        let made = Self.attemptStart + 1_000
         // Known to the SDK before the attempt but outside the paged room list.
         let baseline: Set<String> = ["!older:atum.test"]
         let olderNowLoaded = makeRoomRow(roomID: "!older:atum.test", displayName: "Bot", isDirect: true,
-                                         memberUserIDs: [bot])
+                                         memberUserIDs: [bot], createdBy: Self.me, createdAt: made)
         let newEncrypted = makeRoomRow(roomID: "!enc:atum.test", displayName: "Bot", isDirect: true,
-                                       memberUserIDs: [bot], isEncrypted: true)
+                                       memberUserIDs: [bot], isEncrypted: true, createdBy: Self.me, createdAt: made)
         let newUnknownEncryption = makeRoomRow(roomID: "!unknown:atum.test", displayName: "Bot", isDirect: true,
-                                               memberUserIDs: [bot], isEncrypted: nil)
-        XCTAssertNil(HomeAddFriendPolicy.newPlainRoomID(
-            in: [olderNowLoaded, newEncrypted, newUnknownEncryption], matrixUserID: bot, excluding: baseline
-        ))
+                                               memberUserIDs: [bot], isEncrypted: nil,
+                                               createdBy: Self.me, createdAt: made)
+        XCTAssertNil(botAttemptRoom(in: [olderNowLoaded, newEncrypted, newUnknownEncryption], excluding: baseline))
 
         let newPlainSampled = makeRoomRow(roomID: "!landed:atum.test", displayName: "Bot", isDirect: true,
-                                          memberCount: 2, sampled: [bot])
-        XCTAssertEqual(HomeAddFriendPolicy.newPlainRoomID(
-            in: [olderNowLoaded, newEncrypted, newPlainSampled], matrixUserID: bot, excluding: baseline
-        ), "!landed:atum.test")
+                                          memberCount: 2, sampled: [bot], createdBy: Self.me, createdAt: made)
+        XCTAssertEqual(botAttemptRoom(in: [olderNowLoaded, newEncrypted, newPlainSampled], excluding: baseline),
+                       "!landed:atum.test")
     }
 
-    func testAppBotRetryWithLateLoadedOlderDMCreatesFreshInsteadOfReturningIt() async {
+    /// R3: a pre-existing DM that was not in the SDK store when the attempt
+    /// began syncs in during the wait. It is outside the baseline, so only its
+    /// create event can show it is not this attempt's room.
+    func testAppBotRecoveryRefusesALateSyncedPreexistingDM() {
+        let bot = Self.bot
+        let oldBot = makeRoomRow(roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true,
+                                 memberUserIDs: [bot], createdBy: Self.me,
+                                 createdAt: Self.attemptStart - 86_400_000)
+        XCTAssertNil(botAttemptRoom(in: [oldBot], excluding: []), "an older DM is never this attempt's room")
+
+        let botCreated = makeRoomRow(roomID: "!bot-made:atum.test", displayName: "Bot", isDirect: true,
+                                     memberUserIDs: [bot], createdBy: bot, createdAt: Self.attemptStart + 500)
+        XCTAssertNil(botAttemptRoom(in: [botCreated], excluding: []), "a room another account created is refused")
+
+        let noCreateState = makeRoomRow(roomID: "!unknown-create:atum.test", displayName: "Bot", isDirect: true,
+                                        memberUserIDs: [bot])
+        XCTAssertNil(botAttemptRoom(in: [noCreateState], excluding: []), "missing create state proves nothing")
+
+        let withinSkew = makeRoomRow(
+            roomID: "!skewed:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
+            createdBy: Self.me,
+            createdAt: Self.attemptStart - HomeAddFriendPolicy.creationClockSkewMilliseconds + 1
+        )
+        XCTAssertEqual(botAttemptRoom(in: [oldBot, withinSkew], excluding: []), "!skewed:atum.test")
+    }
+
+    func testAppBotRetryWithLateSyncedOlderDMsCreatesFreshInsteadOfReturningThem() async {
         let controller = RoomCreationRetryController()
-        let bot = "@app-bot:atum.test"
+        let bot = Self.bot
         // The SDK store knows !older even though the room list has not paged it in.
         let knownIDs: Set<String> = ["!older:atum.test"]
         var rooms: [LiveMatrixRoomRow] = []
-        var publication: UInt64 = 1
+        var now: TimeInterval = 10
         var createCalls = 0
 
         func attempt() async -> String? {
             await controller.run(
                 key: bot,
-                uptime: { 10 },
-                roomPublication: { publication },
+                uptime: { now },
                 currentRoomIDs: { knownIDs.union(rooms.map(\.roomID)) },
-                existingRoom: { baseline in
-                    HomeAddFriendPolicy.newPlainRoomID(in: rooms, matrixUserID: bot, excluding: baseline)
-                },
+                existingRoom: { baseline in self.botAttemptRoom(in: rooms, excluding: baseline) },
                 containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
                 isSessionCurrent: { true },
                 create: {
@@ -1058,22 +1066,104 @@ final class RoomCreationRetryTests: XCTestCase {
                 },
                 waitForRoom: { preferred, baseline in
                     if let preferred { return preferred }
-                    return HomeAddFriendPolicy.newPlainRoomID(in: rooms, matrixUserID: bot, excluding: baseline)
+                    return self.botAttemptRoom(in: rooms, excluding: baseline)
                 }
             )
         }
 
         let first = await attempt()
         XCTAssertNil(first)
-        // The older DM and a new encrypted DM appear; neither came from this attempt.
-        publication = 2
+        // The paged-out older DM, a server-side older DM missing from the SDK
+        // store at the start, and a new encrypted DM all sync in. None is this
+        // attempt's room.
         rooms = [
-            makeRoomRow(roomID: "!older:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot]),
+            makeRoomRow(roomID: "!older:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
+                        createdBy: Self.me, createdAt: Self.attemptStart + 1),
+            makeRoomRow(roomID: "!old-bot:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
+                        createdBy: Self.me, createdAt: Self.attemptStart - 86_400_000),
             makeRoomRow(roomID: "!enc:atum.test", displayName: "Bot", isDirect: true, memberUserIDs: [bot],
-                        isEncrypted: true),
+                        isEncrypted: true, createdBy: Self.me, createdAt: Self.attemptStart + 1),
         ]
+        now = 12
+        let early = await attempt()
+        XCTAssertNil(early, "before the cooldown nothing is returned and nothing is created")
+        XCTAssertEqual(createCalls, 1)
+
+        now = 30
         let retry = await attempt()
         XCTAssertEqual(retry, "!fresh:atum.test")
         XCTAssertEqual(createCalls, 2)
+    }
+
+    // MARK: - R3 P1: an unresolved group candidate holds the retry gate
+
+    func testAmbiguousGroupRetryWaitsForAnUnresolvedCandidateInsteadOfDuplicating() async {
+        let controller = RoomCreationRetryController()
+        let selected = Set((1...5).map { "@p\($0):atum.test" })
+        let key = "Team\n" + selected.sorted().joined(separator: "\n")
+        var rooms: [LiveMatrixRoomRow] = []
+        var now: TimeInterval = 100
+        var createCalls = 0
+
+        func attempt() async -> String? {
+            await controller.run(
+                key: key,
+                uptime: { now },
+                currentRoomIDs: { Set(rooms.map(\.roomID)) },
+                existingRoom: { baseline in
+                    HomeGroupPolicy.matchingRoomID(in: rooms, named: "Team", participants: selected,
+                                                   excluding: baseline)
+                },
+                unresolvedCandidate: { baseline in
+                    HomeGroupPolicy.hasUnresolvedCandidate(in: rooms, named: "Team", participants: selected,
+                                                           excluding: baseline)
+                },
+                containsRoom: { id in rooms.contains(where: { $0.roomID == id }) },
+                isSessionCurrent: { true },
+                create: {
+                    createCalls += 1
+                    return createCalls == 1 ? .ambiguousFailure : .created("!duplicate:atum.test")
+                },
+                waitForRoom: { _, _ in nil }
+            )
+        }
+
+        let first = await attempt()
+        XCTAssertNil(first)
+        // The original group syncs in with the exact count but no members known yet.
+        rooms.append(makeRoomRow(roomID: "!team:atum.test", displayName: "Team", isDirect: false, memberCount: 6))
+
+        now = 111  // 11 s after the ambiguous result: still inside the cooldown.
+        let at11 = await attempt()
+        XCTAssertNil(at11)
+        XCTAssertEqual(createCalls, 1, "a roster update must not expire the attempt early")
+
+        now = 200  // Well past the cooldown, the candidate still holds the gate.
+        let late = await attempt()
+        XCTAssertNil(late)
+        XCTAssertEqual(createCalls, 1, "an unresolved same-name, same-size group is never duplicated")
+
+        // Its members arrive: the retry opens it.
+        rooms = [makeRoomRow(roomID: "!team:atum.test", displayName: "Team", isDirect: false,
+                             memberCount: 6, sampled: ["@p4:atum.test"])]
+        let opened = await attempt()
+        XCTAssertEqual(opened, "!team:atum.test")
+        XCTAssertEqual(createCalls, 1)
+    }
+
+    func testUnresolvedCandidateRequiresNameCountAndUnknownMembers() {
+        let selected: Set<String> = ["@a:atum.test", "@b:atum.test"]
+        func candidate(_ row: LiveMatrixRoomRow, baseline: Set<String> = []) -> Bool {
+            HomeGroupPolicy.hasUnresolvedCandidate(in: [row], named: "Team", participants: selected,
+                                                   excluding: baseline)
+        }
+        XCTAssertTrue(candidate(makeRoomRow(roomID: "!r", displayName: "Team", isDirect: false, memberCount: 3)))
+        XCTAssertFalse(candidate(makeRoomRow(roomID: "!r", displayName: "Team", isDirect: false, memberCount: 3),
+                                 baseline: ["!r"]))
+        XCTAssertFalse(candidate(makeRoomRow(roomID: "!r", displayName: "Other", isDirect: false, memberCount: 3)))
+        XCTAssertFalse(candidate(makeRoomRow(roomID: "!r", displayName: "Team", isDirect: false, memberCount: 4)))
+        XCTAssertFalse(candidate(makeRoomRow(roomID: "!r", displayName: "Team", isDirect: false, memberCount: 3,
+                                             sampled: ["@stranger:atum.test"])),
+                       "a known outsider rules the room out instead of holding the gate")
     }
 }

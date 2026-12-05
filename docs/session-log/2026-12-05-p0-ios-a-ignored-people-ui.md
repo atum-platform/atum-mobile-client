@@ -55,3 +55,29 @@ Tests added to `RoomCreationRetryTests`:
 `AppStart.swift` is untouched, and there is no overlap with PR #146.
 
 Verification (Step 4): no simulator runtime is installed, so the tests compiled but did not run. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` failed first on a test-only error (`sampledMembers` was declared on the listener type), and the app code compiled. After the helper moved onto `LiveMatrixRoomRow`, an incremental rerun (adding `-skipPackageUpdates -onlyUsePackageVersionsFromResolvedFile`) printed `** TEST BUILD SUCCEEDED **`. The changed app code produced no new warnings. The only test warnings are the existing capture-mutation pattern in Step 1's tests. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` on a Mac with a simulator runtime, then R3 verification.
+
+## Step 5: Cross-family R3 review fixes (`Verdict: HOLD`, two P1s)
+
+R3 (Sol) confirmed that all three R2 reproductions now pass and that nothing overlaps PR #146. It raised two nearby sync edge cases:
+
+1. **A group retry could still create a duplicate before membership loaded.** Any newer roster publication expired the ambiguous record early, and a candidate whose sample was still empty did not match.
+   - The gate no longer reads `roomPublication`; the parameter is gone from the gate, the controller and all callers. An ambiguous record now expires only after `ambiguousCooldown` (15 s), so an unrelated roster update cannot expire it.
+   - Even after the cooldown, the record holds while `unresolvedCandidate` reports a possible match. For groups that is `HomeGroupPolicy.hasUnresolvedCandidate`: a new room outside the baseline, with the same name and the exact member count, whose members are not known yet (unconfirmed, no members, empty sample).
+   - When the candidate's members arrive, it either matches (and opens) or shows an outsider. An outsider rules it out, and the cooldown then decides.
+   - People DMs and app bots pass no unresolved-candidate check (it defaults to false).
+2. **App-bot recovery could hand arbitration an older DM.** A pre-existing DM that was missing from the SDK store when the attempt began could sync in during the wait and pass the baseline filter.
+   - `LiveMatrixRoomRow` now carries the cached `m.room.create` sender and server timestamp (`createSenderUserID`, `createdAtMilliseconds`).
+   - `HomeAddFriendPolicy.newPlainRoomID` requires both: the room was created by this account, and no earlier than the attempt start minus `creationClockSkewMilliseconds` (120 s). Missing create state is refused.
+   - `createPlainChat` records the attempt start (`appBotCreateStartedAt`, reset on sign-out) when it dispatches the create, and uses the same proof check in both the existing-room lookup and the sync wait.
+   - Trade-off: if the phone's clock runs more than 2 minutes fast, the phone may not recognise its own landed room. The gate then allows a fresh create after the cooldown, and arbitration settles the duplicate. A wrong older room can never be returned.
+   - `AppStart.swift` is untouched.
+
+Tests changed in `RoomCreationRetryTests`:
+- The publication-expiry test became `testAmbiguousFailureIgnoresUnrelatedSyncAndExpiresOnCooldown`.
+- New: `testAmbiguousGroupRetryWaitsForAnUnresolvedCandidateInsteadOfDuplicating`. It covers a retry at 11 s and at 100 s with a count-6, empty-sample group (no second create), then opens the group once its members arrive.
+- New: `testUnresolvedCandidateRequiresNameCountAndUnknownMembers`.
+- New: `testAppBotRecoveryRefusesALateSyncedPreexistingDM` (an older `!old-bot`, a bot-created room, missing create state, and the skew boundary).
+- Rewritten: `testAppBotRetryWithLateSyncedOlderDMsCreatesFreshInsteadOfReturningThem`.
+- The bot-recovery tests now set create sender and timestamp.
+
+Verification (Step 5): no simulator runtime is installed, so the tests compiled but did not run. `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`. `xcodebuild build-for-testing -project AtumMobile.xcodeproj -scheme AtumMobileStateTests -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/atum-p0-ios-a-fix-dd ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO` printed `** TEST BUILD SUCCEEDED **`, with no new warnings in the changed code. The throwaway DerivedData was deleted with `shutil.rmtree`. Next: run `AtumMobileStateTests` on a Mac with a simulator runtime. R3 was the final review round under the 3-round ceiling, so remaining non-P0/P1 feedback goes to the coordinator to adjudicate.

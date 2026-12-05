@@ -36,23 +36,37 @@ enum HomeAddFriendPolicy {
             .first?.roomID
     }
 
-    /// A plain direct room with this user that did not exist before an
-    /// attempt (`baseline` is every room ID the session knew then). Encrypted
-    /// or not-yet-known encryption is refused: the platform-arbitrated bot
-    /// start only ever takes a plain room this device made.
-    /// The user may be known from the confirmed members or, while membership
-    /// is still loading, from the sample.
+    /// A plain direct room with this user that the attempt itself made.
+    /// `baseline` is every room ID the session knew before the attempt, but a
+    /// room that pre-existed on the server can still sync in late, so the
+    /// room's `m.room.create` must also prove it: sent by this account
+    /// (`creatorUserID`) no earlier than the attempt start minus
+    /// `creationClockSkew`. Missing create state, encrypted rooms and
+    /// not-yet-known encryption are refused: the platform-arbitrated bot start
+    /// only ever takes a plain room this attempt made, since arbitration may
+    /// later leave it. The user may be known from the confirmed members or,
+    /// while membership is still loading, from the sample.
     static func newPlainRoomID(in rooms: [LiveMatrixRoomRow], matrixUserID: String,
-                               excluding baseline: Set<String>) -> String? {
-        rooms
+                               excluding baseline: Set<String>,
+                               createdBy creatorUserID: String,
+                               notBeforeMilliseconds attemptStart: UInt64) -> String? {
+        let earliest = attemptStart > creationClockSkewMilliseconds
+            ? attemptStart - creationClockSkewMilliseconds : 0
+        return rooms
             .filter {
                 !baseline.contains($0.roomID) && $0.isEncrypted == false
                     && $0.isDirect && $0.memberCount <= 2 && !TeamSpaceRoomType.isClaimed($0.roomType)
                     && ($0.memberUserIDs.contains(matrixUserID) || $0.sampledMemberUserIDs.contains(matrixUserID))
+                    && $0.createSenderUserID == creatorUserID
+                    && $0.createdAtMilliseconds.map { $0 >= earliest } == true
             }
             .map(\.roomID)
             .min()
     }
+
+    /// Tolerated difference between the homeserver's `origin_server_ts` and
+    /// this phone's clock when proving a room was created by this attempt.
+    static let creationClockSkewMilliseconds: UInt64 = 120_000
 }
 
 struct HomeGroupCandidate: Identifiable, Equatable, Sendable {
@@ -302,6 +316,22 @@ enum HomeGroupPolicy {
         })?.roomID
     }
 
+    /// A new group (outside `baseline`) with this name and the exact member
+    /// count whose members are still unknown: it may be the attempt's room,
+    /// so a retry keeps observing instead of creating a second group.
+    static func hasUnresolvedCandidate(
+        in rooms: [LiveMatrixRoomRow],
+        named name: String,
+        participants: Set<String>,
+        excluding baseline: Set<String>
+    ) -> Bool {
+        rooms.contains {
+            !baseline.contains($0.roomID) && !$0.isDirect && $0.displayName == name
+                && $0.memberCount == UInt64(participants.count + 1) && !$0.membersConfirmed
+                && $0.memberUserIDs.isEmpty && $0.sampledMemberUserIDs.isEmpty
+        }
+    }
+
     /// The room's other joined/invited members are exactly `participants`.
     /// `memberCount` includes this account. A confirmed member list must
     /// equal the selection. While membership is still loading, the room
@@ -334,7 +364,6 @@ struct RoomCreationRetryGate: Equatable, Sendable {
     struct PendingAmbiguousCreate: Equatable, Sendable {
         let baseline: Set<String>
         let failedAt: TimeInterval
-        let roomPublication: UInt64
     }
 
     enum Entry: Equatable, Sendable {
@@ -369,13 +398,16 @@ struct RoomCreationRetryGate: Equatable, Sendable {
     ///
     /// A confirmed room ID is authoritative: it is opened only once that exact
     /// room is visible and never swapped for another room that merely matches.
-    /// An ambiguous record checks whether sync already delivered a matching
-    /// room BEFORE expiring on `roomPublication` advance or `ambiguousCooldown`.
+    /// An ambiguous record first checks whether sync already delivered a
+    /// matching room. It expires only once `ambiguousCooldown` has passed AND
+    /// no unresolved candidate is visible (`unresolvedCandidate`: a new room
+    /// that may be this attempt's but whose members have not loaded yet). An
+    /// unrelated roster update never expires it.
     mutating func nextAction(
         for key: String,
         uptime: TimeInterval,
-        roomPublication: UInt64,
         existingRoom: (_ baseline: Set<String>) -> String?,
+        unresolvedCandidate: (_ baseline: Set<String>) -> Bool = { _ in false },
         containsRoom: (_ roomID: String) -> Bool
     ) -> Decision {
         guard let record = records[key] else { return .create }
@@ -391,8 +423,8 @@ struct RoomCreationRetryGate: Equatable, Sendable {
                 records[key] = nil
                 return .openExisting(matched)
             }
-            if roomPublication > pending.roomPublication
-                || uptime - pending.failedAt >= Self.ambiguousCooldown {
+            if uptime - pending.failedAt >= Self.ambiguousCooldown,
+               !unresolvedCandidate(pending.baseline) {
                 records[key] = nil
                 return .create
             }
@@ -416,15 +448,10 @@ struct RoomCreationRetryGate: Equatable, Sendable {
     mutating func recordAmbiguousFailure(
         key: String,
         baseline: Set<String>,
-        failedAt: TimeInterval,
-        roomPublication: UInt64
+        failedAt: TimeInterval
     ) -> Token? {
         if case .created? = records[key]?.entry { return nil }
-        return record(.ambiguous(PendingAmbiguousCreate(
-            baseline: baseline,
-            failedAt: failedAt,
-            roomPublication: roomPublication
-        )), for: key)
+        return record(.ambiguous(PendingAmbiguousCreate(baseline: baseline, failedAt: failedAt)), for: key)
     }
 
     /// Clears `key` only while it still holds the record `token` names.
@@ -467,9 +494,9 @@ final class RoomCreationRetryController {
     func run(
         key: String,
         uptime: @escaping @MainActor () -> TimeInterval,
-        roomPublication: @escaping @MainActor () -> UInt64,
         currentRoomIDs: @escaping @MainActor () -> Set<String>,
         existingRoom: @escaping @MainActor (_ baseline: Set<String>) -> String?,
+        unresolvedCandidate: @escaping @MainActor (_ baseline: Set<String>) -> Bool = { _ in false },
         containsRoom: @escaping @MainActor (_ roomID: String) -> Bool,
         isSessionCurrent: @escaping @MainActor () -> Bool,
         create: @escaping @MainActor () async -> RoomCreationOutcome,
@@ -478,8 +505,8 @@ final class RoomCreationRetryController {
         let decision = gate.nextAction(
             for: key,
             uptime: uptime(),
-            roomPublication: roomPublication(),
             existingRoom: existingRoom,
+            unresolvedCandidate: unresolvedCandidate,
             containsRoom: containsRoom
         )
         switch decision {
@@ -513,8 +540,7 @@ final class RoomCreationRetryController {
                 guard let token = gate.recordAmbiguousFailure(
                     key: key,
                     baseline: baseline,
-                    failedAt: uptime(),
-                    roomPublication: roomPublication()
+                    failedAt: uptime()
                 ) else {
                     // Another attempt already confirmed a room ID: wait for
                     // that exact room and leave its record to its owner.

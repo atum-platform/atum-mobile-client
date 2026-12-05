@@ -593,6 +593,10 @@ final class LiveAppModel {
     /// keyed by bot user ID. An ambiguous create is remembered so a retry
     /// observes sync for the room instead of dispatching a duplicate create.
     @ObservationIgnored private let appBotCreationRetry = RoomCreationRetryController()
+    /// When this session last dispatched an arbitrated bot create (bot user
+    /// ID to wall-clock milliseconds), so recovery accepts only a room whose
+    /// `m.room.create` this account sent after that moment.
+    @ObservationIgnored private var appBotCreateStartedAt = [String: UInt64]()
     /// Bounded retry gate for group creation keyed by group fingerprint.
     @ObservationIgnored private let groupCreationRetry = RoomCreationRetryController()
     private var suppressedInvitationIDs = Set<String>()
@@ -1878,7 +1882,6 @@ final class LiveAppModel {
         guard let roomID = await directCreationRetry.run(
             key: key,
             uptime: { ProcessInfo.processInfo.systemUptime },
-            roomPublication: { session.roomPublication },
             currentRoomIDs: { session.knownRoomIDs() },
             existingRoom: { _ in
                 HomeAddFriendPolicy.existingRoomID(in: session.rooms, matrixUserID: key)
@@ -1952,10 +1955,14 @@ final class LiveAppModel {
         guard let roomID = await groupCreationRetry.run(
             key: fingerprint,
             uptime: { ProcessInfo.processInfo.systemUptime },
-            roomPublication: { session.roomPublication },
             currentRoomIDs: { session.knownRoomIDs() },
             existingRoom: { baseline in
                 HomeGroupPolicy.matchingRoomID(
+                    in: session.rooms, named: name, participants: participants, excluding: baseline
+                )
+            },
+            unresolvedCandidate: { baseline in
+                HomeGroupPolicy.hasUnresolvedCandidate(
                     in: session.rooms, named: name, participants: participants, excluding: baseline
                 )
             },
@@ -2096,12 +2103,11 @@ final class LiveAppModel {
     }
 
     /// With a confirmed `preferredRoomID`, waits for that exact room only.
-    /// With `newPlainExcluding`, matches only a plain direct room with this
-    /// user outside that baseline (`HomeAddFriendPolicy.newPlainRoomID`).
-    /// Otherwise matches any direct room with this user.
+    /// With `matching`, waits for the room that closure names. Otherwise
+    /// matches any direct room with this user.
     private func waitForDirectRoom(with matrixUserID: String,
                                    preferredRoomID: String? = nil,
-                                   newPlainExcluding baseline: Set<String>? = nil,
+                                   matching: (@MainActor () -> String?)? = nil,
                                    session: LiveMatrixSession) async -> String? {
         let deadline = ProcessInfo.processInfo.systemUptime + 10
         while ProcessInfo.processInfo.systemUptime < deadline {
@@ -2112,10 +2118,8 @@ final class LiveAppModel {
                 }
             } else {
                 let match: String?
-                if let baseline {
-                    match = HomeAddFriendPolicy.newPlainRoomID(
-                        in: session.rooms, matrixUserID: matrixUserID, excluding: baseline
-                    )
+                if let matching {
+                    match = matching()
                 } else {
                     match = HomeAddFriendPolicy.existingRoomID(in: session.rooms, matrixUserID: matrixUserID)
                 }
@@ -4703,24 +4707,33 @@ final class LiveAppModel {
             // without it or the bounded cooldown passed.
             let model = model
             let session = session
+            let ownUserID = session.runtime.ticket.session.userID
+            // A room counts as this attempt's only when it is new to this
+            // session AND its create event proves this account made it after
+            // the attempt began; an older DM that syncs in late never does.
+            let attemptRoom: @MainActor (Set<String>) -> String? = { baseline in
+                guard let startedAt = model.appBotCreateStartedAt[botUserID] else { return nil }
+                return HomeAddFriendPolicy.newPlainRoomID(
+                    in: session.rooms, matrixUserID: botUserID, excluding: baseline,
+                    createdBy: ownUserID, notBeforeMilliseconds: startedAt
+                )
+            }
             guard let roomID = await model.appBotCreationRetry.run(
                 key: botUserID,
                 uptime: { ProcessInfo.processInfo.systemUptime },
-                roomPublication: { session.roomPublication },
                 currentRoomIDs: { session.knownRoomIDs() },
-                existingRoom: { baseline in
-                    HomeAddFriendPolicy.newPlainRoomID(
-                        in: session.rooms, matrixUserID: botUserID, excluding: baseline
-                    )
-                },
+                existingRoom: attemptRoom,
                 containsRoom: { id in session.rooms.contains(where: { $0.roomID == id }) },
                 isSessionCurrent: { model.liveMatrix === session },
                 // Always a new room: an older DM is never handed to arbitration.
-                create: { await session.createDirectRoom(inviting: bot, reuseExisting: false) },
+                create: {
+                    model.appBotCreateStartedAt[botUserID] = UInt64(Date().timeIntervalSince1970 * 1_000)
+                    return await session.createDirectRoom(inviting: bot, reuseExisting: false)
+                },
                 waitForRoom: { preferredRoomID, baseline in
                     if let preferredRoomID { return preferredRoomID }
                     return await model.waitForDirectRoom(
-                        with: botUserID, newPlainExcluding: baseline, session: session
+                        with: botUserID, matching: { attemptRoom(baseline) }, session: session
                     )
                 }
             ) else { return nil }
@@ -7599,6 +7612,7 @@ final class LiveAppModel {
         createdAppBotChats = [:]
         attemptedAppBotChatTargets = []
         appBotCreationRetry.reset()
+        appBotCreateStartedAt = [:]
         groupCreationRetry.reset()
         suppressedInvitationIDs = []
         invitationDeclinesAwaitingReplacement = []
