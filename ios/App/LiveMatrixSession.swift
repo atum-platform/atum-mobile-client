@@ -630,7 +630,9 @@ final class LiveMatrixSession {
         if !Task.isCancelled && isCurrent() {
             try? await rememberDirectRoom(roomID, for: target.rawValue, isCurrent: isCurrent)
         }
-        if encrypted { try runtime.requireCurrent() }
+        // A runtime retired while `m.direct` was written never hands back a
+        // room as if it were still current.
+        try runtime.requireCurrent()
         return roomID
     }
 
@@ -697,18 +699,21 @@ final class LiveMatrixSession {
     /// `onCreated` runs on the main actor as soon as the room exists, before
     /// the records are written (which can take a while with retries), so a
     /// retry in that window finds the room instead of creating a second one.
-    /// `onRecordsWritten` runs only when both records were written.
+    /// `onRecordsWritten` runs only when both records were written. A retired
+    /// Matrix runtime never reports a room through `onCreated`; a superseded
+    /// caller on the same runtime still does, so the room is never forgotten.
     func createAppBotChat(appID: String, bot: NativeMatrixUser,
                           isCurrent: @escaping @MainActor () -> Bool = { true },
                           onCreated: (@MainActor (String) -> Void)? = nil,
-                          onRecordsWritten: (@MainActor () -> Void)? = nil) async -> RoomCreationOutcome {
+                          onRecordsWritten: (@MainActor (String) -> Void)? = nil) async -> RoomCreationOutcome {
         guard !Task.isCancelled, isCurrent() else { return .definiteFailure }
         let outcome = await createDirectRoom(inviting: bot, isCurrent: isCurrent)
         guard case let .created(roomID) = outcome else { return outcome }
+        guard (try? runtime.requireCurrent()) != nil else { return outcome }
         onCreated?(roomID)
         guard !Task.isCancelled, isCurrent() else { return .created(roomID) }
         if await writeAppBotChatRecords(roomID: roomID, appID: appID, bot: bot, isCurrent: isCurrent) {
-            onRecordsWritten?()
+            onRecordsWritten?(roomID)
         }
         return .created(roomID)
     }

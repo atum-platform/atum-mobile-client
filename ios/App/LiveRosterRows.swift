@@ -562,9 +562,10 @@ final class RoomCreationSessionState {
     /// confirmed `.created` ID. Arbitration may leave only these: a room
     /// learned any other way is never this phone's to leave.
     var confirmedCreatedAppBotRooms = Set<String>()
-    /// Bots whose chat records (room marker and account pointer) were both
-    /// written in this session. A cached bot chat without them gets its
-    /// records written on the next start.
+    /// Room IDs whose bot chat records (room marker and account pointer) were
+    /// both written in this session. Keyed by room, not bot, so records
+    /// written for one room never vouch for another room of the same bot. A
+    /// bot chat room without them gets its records written on the next start.
     private(set) var recordedAppBotChatRecords = Set<String>()
     /// Bumped by every `clear()`. Work that awaited across a sign-out or a
     /// new product session compares the generation it started in before it
@@ -579,11 +580,11 @@ final class RoomCreationSessionState {
             && recordedAppBotChatRecords.isEmpty
     }
 
-    /// Notes that a bot chat's records were written, only within the
+    /// Notes that a bot chat room's records were written, only within the
     /// generation the writer started in.
-    func noteAppBotRecordsWritten(_ botUserID: String, generation: UInt64) {
+    func noteAppBotRecordsWritten(_ roomID: String, generation: UInt64) {
         guard generation == self.generation else { return }
-        recordedAppBotChatRecords.insert(botUserID)
+        recordedAppBotChatRecords.insert(roomID)
     }
 
     /// Remembers a bot chat this session made, only while `generation` is
@@ -599,14 +600,16 @@ final class RoomCreationSessionState {
     }
 
     /// Applies the outcome of a legacy (`createChat`) bot create made in
-    /// `generation`. A created room is remembered. An ambiguous outcome latches
+    /// `generation`. A created room is remembered unless the bot already has
+    /// one, so a late callback never replaces a recorded room. An ambiguous outcome latches
     /// the bot, so a retry observes sync instead of creating again. A definite
     /// failure, including a stop before dispatch, means no room exists and
     /// latches nothing.
     func noteLegacyAppBotCreate(_ outcome: RoomCreationOutcome, for botUserID: String, generation: UInt64) {
         guard generation == self.generation else { return }
         switch outcome {
-        case let .created(roomID): createdAppBotChats[botUserID] = roomID
+        case let .created(roomID):
+            if createdAppBotChats[botUserID] == nil { createdAppBotChats[botUserID] = roomID }
         case .ambiguousFailure: attemptedAppBotChatTargets.insert(botUserID)
         case .definiteFailure: break
         }
@@ -622,6 +625,7 @@ final class RoomCreationSessionState {
     func forgetAppBotRoom(_ roomID: String) {
         createdAppBotChats = createdAppBotChats.filter { $0.value != roomID }
         confirmedCreatedAppBotRooms.remove(roomID)
+        recordedAppBotChatRecords.remove(roomID)
     }
 
     func clear() {

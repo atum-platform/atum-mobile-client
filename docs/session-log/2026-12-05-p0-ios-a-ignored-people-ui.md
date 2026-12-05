@@ -252,3 +252,29 @@ Verification:
 - `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
 - A throwaway Swift 6 probe compiled and passed (`ALL PASS`; deleted afterwards). It used the live `RoomCreationSessionState` and `RoomCreationSingleFlight`, and checked: 1 `createRoom`, both calls get the room, the records completed, and the waiter handshake works.
 - `xcodebuild` was not run: 3.9 GiB was free, below the 6 GiB floor. `AppStart.swift` is untouched.
+
+## Step 13: Cross-family R11 review fixes (coordinator Round-12 ruling, two P1s)
+
+1. **Records are keyed by room, and a late create never overwrites a recorded room.**
+   - `recordedAppBotChatRecords` now holds room IDs; `noteAppBotRecordsWritten(_ roomID:generation:)` takes a room ID.
+   - `noteLegacyAppBotCreate(.created(roomID))` sets `createdAppBotChats[bot]` only when the bot has no room yet.
+   - `forgetAppBotRoom` also drops the room's records.
+2. **R11-1: `existingChat` repairs records for a room that synced before them.**
+   - After the resolver returns a room, `existingChat` writes its records when the room is either this session's created room or a room an ambiguous create may have made (the bot is latched and the pointer doesn't name the room), and the room isn't recorded yet. It notes the room on success and rechecks `isCurrent`.
+   - `writeChatRecords` notes the room ID.
+   - In `createChat`, the cache-hit path checks and notes `made`. The latched and ambiguous `waitForDirectRoom` paths run the same repair on the observed room through a small `repairObserved` closure.
+3. **R11-2: a retired Matrix runtime never overwrites the replacement's room.**
+   - `reuseOrCreateDirectRoom` now always calls `runtime.requireCurrent()` after the `m.direct` write, not only for encrypted rooms.
+   - `createAppBotChat` skips `onCreated` when its runtime is no longer current. A superseded caller on the same runtime still reports the room. `onRecordsWritten` now passes the room ID.
+   - The port's `onCreated` and `onRecordsWritten` act only while `model.liveMatrix === session`.
+
+Tests:
+- The R10 fake and mirror were reworked for room-keyed records, runtime liveness and `onRecordsWritten(roomID)`.
+- New: `testExistingChatRepairsTheRecordsOfARoomThatSyncedBeforeThem` (R11-1).
+- New: `testRetiredRuntimeNeverOverwritesTheReplacementRuntimesRoom` (R11-2, which also covers the no-overwrite and forget rules).
+
+Verification:
+- `xcrun --no-cache swiftc -frontend -parse -swift-version 6` passed on the four changed Swift files.
+- `python3 scripts/design_lint.py` reported `design lint: OK (552 baseline findings in 43 files)`, and `git diff --check` passed.
+- A throwaway Swift 6 probe compiled and passed (`ALL PASS`, deleted afterwards). It used the live `RoomCreationSessionState` with stand-ins for the runtime and the port.
+- `xcodebuild` was not run: 4.4 GiB was free, below the 6 GiB floor. `AppStart.swift` is untouched.

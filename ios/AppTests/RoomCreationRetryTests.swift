@@ -1536,53 +1536,89 @@ final class RoomCreationRetryTests: XCTestCase {
         XCTAssertTrue(pending(retained(sample: ["@alice:atum.test"])))
     }
 
-    // MARK: - R10 P1: a retry while bot chat records are written never creates twice
+    // MARK: - R10/R11 P1: bot chat creation and record repair
 
-    /// Stands in for `LiveMatrixSession.createAppBotChat` with the same
-    /// callback order: `onCreated` right after `createRoom`, before the
-    /// records are written; `onRecordsWritten` only when both were written.
+    /// Stands in for `LiveMatrixSession.createAppBotChat` and its records with
+    /// the same order: a retired runtime never reports `onCreated`; otherwise
+    /// `onCreated` runs right after `createRoom`, before the records are
+    /// written, and `onRecordsWritten(roomID)` only when both were written.
     @MainActor private final class FakeBotChatSession {
+        let roomID: String
+        var runtimeIsCurrent = true
         var createRoomCalls = 0
         var recordWrites = 0
-        var parksFirstRecordWrite = true
+        var parksFirstRecordWrite = false
+        var parksBeforeOnCreated = false
         var parkedRecords: CheckedContinuation<Void, Never>?
+        var parkedCreate: CheckedContinuation<Void, Never>?
+
+        init(roomID: String) { self.roomID = roomID }
 
         func createAppBotChat(onCreated: @MainActor (String) -> Void,
-                              onRecordsWritten: @MainActor () -> Void) async -> RoomCreationOutcome {
+                              onRecordsWritten: @MainActor (String) -> Void) async -> RoomCreationOutcome {
             createRoomCalls += 1
-            let roomID = "!bot-room:atum.test"
+            if parksBeforeOnCreated { await withCheckedContinuation { parkedCreate = $0 } }
+            guard runtimeIsCurrent else { return .created(roomID) }
             onCreated(roomID)
-            if await writeAppBotChatRecords() { onRecordsWritten() }
+            if await writeAppBotChatRecords(roomID) { onRecordsWritten(roomID) }
             return .created(roomID)
         }
 
-        func writeAppBotChatRecords() async -> Bool {
+        func writeAppBotChatRecords(_ roomID: String) async -> Bool {
             recordWrites += 1
             if parksFirstRecordWrite {
                 parksFirstRecordWrite = false
                 await withCheckedContinuation { parkedRecords = $0 }
             }
-            return true
+            return runtimeIsCurrent
         }
     }
 
+    @MainActor private final class FakeBotChatModel {
+        var liveMatrix: FakeBotChatSession?
+        var pointers = [String: String]()
+    }
+
     /// Mirrors `AppStartChatPort.createChat`'s use of `RoomCreationSessionState`.
-    private func legacyCreateChat(_ state: RoomCreationSessionState, _ session: FakeBotChatSession,
-                                  generation: UInt64) async -> String? {
+    private func legacyCreateChat(_ state: RoomCreationSessionState, _ model: FakeBotChatModel,
+                                  _ session: FakeBotChatSession, generation: UInt64) async -> String? {
         if let made = state.createdAppBotChats[Self.bot] {
-            if !state.recordedAppBotChatRecords.contains(Self.bot), await session.writeAppBotChatRecords() {
-                state.noteAppBotRecordsWritten(Self.bot, generation: generation)
+            if !state.recordedAppBotChatRecords.contains(made), await session.writeAppBotChatRecords(made) {
+                state.noteAppBotRecordsWritten(made, generation: generation)
             }
             return made
         }
         if state.attemptedAppBotChatTargets.contains(Self.bot) { return nil }
         let outcome = await session.createAppBotChat(
-            onCreated: { state.noteLegacyAppBotCreate(.created($0), for: Self.bot, generation: generation) },
-            onRecordsWritten: { state.noteAppBotRecordsWritten(Self.bot, generation: generation) }
+            onCreated: { roomID in
+                guard model.liveMatrix === session else { return }
+                state.noteLegacyAppBotCreate(.created(roomID), for: Self.bot, generation: generation)
+            },
+            onRecordsWritten: { roomID in
+                guard model.liveMatrix === session else { return }
+                state.noteAppBotRecordsWritten(roomID, generation: generation)
+            }
         )
-        state.noteLegacyAppBotCreate(outcome, for: Self.bot, generation: generation)
+        if model.liveMatrix === session {
+            state.noteLegacyAppBotCreate(outcome, for: Self.bot, generation: generation)
+        }
         if case let .created(roomID) = outcome { return roomID }
         return nil
+    }
+
+    /// Mirrors `AppStartChatPort.existingChat`'s record repair once the
+    /// resolver has found `roomID` (a joined plain bot DM in sync).
+    private func legacyExistingChat(_ state: RoomCreationSessionState, _ model: FakeBotChatModel,
+                                    _ session: FakeBotChatSession, roomID: String,
+                                    generation: UInt64) async -> String? {
+        let needsRecordRepair = (
+            state.createdAppBotChats[Self.bot] == roomID
+            || (state.attemptedAppBotChatTargets.contains(Self.bot) && model.pointers["app"] != roomID)
+        ) && !state.recordedAppBotChatRecords.contains(roomID)
+        if needsRecordRepair, await session.writeAppBotChatRecords(roomID) {
+            state.noteAppBotRecordsWritten(roomID, generation: generation)
+        }
+        return roomID
     }
 
     /// The first create is parked in its record writes while the new room is
@@ -1591,19 +1627,22 @@ final class RoomCreationRetryTests: XCTestCase {
     /// dispatch a second `createRoom`.
     func testRetryDuringParkedRecordWritesNeverCreatesASecondRoom() async {
         let state = RoomCreationSessionState()
-        let session = FakeBotChatSession()
+        let session = FakeBotChatSession(roomID: "!bot-room:atum.test")
+        session.parksFirstRecordWrite = true
+        let model = FakeBotChatModel()
+        model.liveMatrix = session
         let generation = state.generation
 
-        let first = Task { @MainActor in await self.legacyCreateChat(state, session, generation: generation) }
+        let first = Task { @MainActor in await self.legacyCreateChat(state, model, session, generation: generation) }
         while session.parkedRecords == nil { await Task.yield() }
         XCTAssertEqual(state.createdAppBotChats[Self.bot], "!bot-room:atum.test",
                        "the room is remembered before its records are written")
-        XCTAssertFalse(state.recordedAppBotChatRecords.contains(Self.bot))
+        XCTAssertFalse(state.recordedAppBotChatRecords.contains("!bot-room:atum.test"))
 
-        let retry = await legacyCreateChat(state, session, generation: generation)
+        let retry = await legacyCreateChat(state, model, session, generation: generation)
         XCTAssertEqual(retry, "!bot-room:atum.test")
         XCTAssertEqual(session.createRoomCalls, 1, "only one createRoom is dispatched")
-        XCTAssertTrue(state.recordedAppBotChatRecords.contains(Self.bot), "the retry finished the records")
+        XCTAssertEqual(state.recordedAppBotChatRecords, ["!bot-room:atum.test"], "keyed by room, not bot")
 
         session.parkedRecords?.resume()
         let firstResult = await first.value
@@ -1614,5 +1653,74 @@ final class RoomCreationRetryTests: XCTestCase {
 
         state.clear()
         XCTAssertTrue(state.isEmpty, "clear() also forgets which records were written")
+    }
+
+    /// R11-1: the first create is parked in its record writes and the room
+    /// reaches sync as a joined plain bot DM. The superseding retry resolves
+    /// it in `existingChat`, which writes the missing records and marks the
+    /// room; a later `existingChat` does not write them again.
+    func testExistingChatRepairsTheRecordsOfARoomThatSyncedBeforeThem() async {
+        let state = RoomCreationSessionState()
+        let session = FakeBotChatSession(roomID: "!bot-room:atum.test")
+        session.parksFirstRecordWrite = true
+        let model = FakeBotChatModel()
+        model.liveMatrix = session
+        let generation = state.generation
+
+        let first = Task { @MainActor in await self.legacyCreateChat(state, model, session, generation: generation) }
+        while session.parkedRecords == nil { await Task.yield() }
+        XCTAssertEqual(state.createdAppBotChats[Self.bot], "!bot-room:atum.test")
+        XCTAssertFalse(state.recordedAppBotChatRecords.contains("!bot-room:atum.test"))
+
+        // The room is now in sync; the retry takes the existing-chat path.
+        let resolved = await legacyExistingChat(state, model, session, roomID: "!bot-room:atum.test",
+                                                generation: generation)
+        XCTAssertEqual(resolved, "!bot-room:atum.test")
+        XCTAssertEqual(session.recordWrites, 2, "the parked write plus the repair")
+        XCTAssertTrue(state.recordedAppBotChatRecords.contains("!bot-room:atum.test"))
+
+        let again = await legacyExistingChat(state, model, session, roomID: "!bot-room:atum.test",
+                                             generation: generation)
+        XCTAssertEqual(again, "!bot-room:atum.test")
+        XCTAssertEqual(session.recordWrites, 2, "a recorded room is not rewritten")
+
+        session.parkedRecords?.resume()
+        _ = await first.value
+        XCTAssertEqual(session.createRoomCalls, 1)
+    }
+
+    /// R11-2: runtime A creates `roomA` and parks before reporting it. The
+    /// Matrix runtime is replaced by B (same creation generation), which
+    /// creates and records `roomB`. Releasing A never overwrites `roomB`.
+    func testRetiredRuntimeNeverOverwritesTheReplacementRuntimesRoom() async {
+        let state = RoomCreationSessionState()
+        let model = FakeBotChatModel()
+        let runtimeA = FakeBotChatSession(roomID: "!room-a:atum.test")
+        runtimeA.parksBeforeOnCreated = true
+        model.liveMatrix = runtimeA
+        let generation = state.generation
+
+        let first = Task { @MainActor in await self.legacyCreateChat(state, model, runtimeA, generation: generation) }
+        while runtimeA.parkedCreate == nil { await Task.yield() }
+
+        runtimeA.runtimeIsCurrent = false
+        let runtimeB = FakeBotChatSession(roomID: "!room-b:atum.test")
+        model.liveMatrix = runtimeB
+        let replacement = await legacyCreateChat(state, model, runtimeB, generation: generation)
+        XCTAssertEqual(replacement, "!room-b:atum.test")
+        XCTAssertEqual(state.createdAppBotChats[Self.bot], "!room-b:atum.test")
+        XCTAssertEqual(state.recordedAppBotChatRecords, ["!room-b:atum.test"])
+
+        runtimeA.parkedCreate?.resume()
+        _ = await first.value
+        XCTAssertEqual(state.createdAppBotChats[Self.bot], "!room-b:atum.test", "roomA never replaces roomB")
+        XCTAssertEqual(state.recordedAppBotChatRecords, ["!room-b:atum.test"])
+        XCTAssertFalse(state.recordedAppBotChatRecords.contains(Self.bot), "records are keyed by room, not bot")
+
+        // A late created outcome on the same state never replaces a recorded room either.
+        state.noteLegacyAppBotCreate(.created("!room-a:atum.test"), for: Self.bot, generation: generation)
+        XCTAssertEqual(state.createdAppBotChats[Self.bot], "!room-b:atum.test")
+        state.forgetAppBotRoom("!room-b:atum.test")
+        XCTAssertTrue(state.recordedAppBotChatRecords.isEmpty, "forgetting a room forgets its records")
     }
 }
