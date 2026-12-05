@@ -40,11 +40,13 @@ final class AppStartRosterTests: XCTestCase {
     }
 
     private func input(_ apps: [AppDescriptor], rooms: [LiveMatrixRoomRow] = [],
-                       pointers: [String: String] = [:]) -> LiveRosterRows.Input {
+                       pointers: [String: String] = [:],
+                       copyTermsURLs: [String: URL] = [:]) -> LiveRosterRows.Input {
         LiveRosterRows.Input(
             agents: [], apps: apps, rooms: rooms, invites: [], pointers: pointers,
             hiddenRooms: MobileHiddenRoomLedger(),
             appShortcuts: Dictionary(uniqueKeysWithValues: apps.map { ($0.appID, .absent) }),
+            copyTermsURLs: copyTermsURLs,
             locale: "en"
         )
     }
@@ -94,5 +96,19 @@ final class AppStartRosterTests: XCTestCase {
             XCTAssertFalse(LiveRosterRows.rows(input([refused])).rows
                 .contains { $0.id.hasPrefix("app:") }, "\(refused.bot?.state ?? .unavailable)")
         }
+    }
+
+    func testCopyOnlyBotAppearsWhenValidCopyTermsURLSuppliedWhileMalformedCatalogStillFailsClosed() throws {
+        let validCopyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms"))
+        let copyOnly = try descriptor(termsURL: nil)
+        let row = try XCTUnwrap(LiveRosterRows.rows(
+            input([copyOnly], copyTermsURLs: ["acme": validCopyURL])
+        ).rows.first { $0.id == "app:" + acmeAppID })
+        XCTAssertTrue(row.awaitsStart)
+
+        let malformedCatalog = try descriptor(termsURL: "http://acme.example/terms")
+        XCTAssertFalse(LiveRosterRows.rows(
+            input([malformedCatalog], copyTermsURLs: ["acme": validCopyURL])
+        ).rows.contains { $0.id.hasPrefix("app:") })
     }
 }

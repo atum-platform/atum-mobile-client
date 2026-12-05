@@ -41,12 +41,126 @@ public enum AppOnboardingPolicy {
         return url
     }
 
+    /// Resolves the effective `https://` legal URL for an app using the same
+    /// precedence as `AppOnboardingCopy`: validated copy-export `<slug>TermsURL`
+    /// first, else catalog `legalURL` (`terms_url` then `privacy_url`).
+    /// Any malformed catalog legal URL or invalid `copyTermsURL` fails closed (`nil`).
+    public static func resolvedLegalURL(for app: AppDescriptor, copyTermsURL: URL? = nil) -> URL? {
+        guard !app.hasMalformedLegalURL else { return nil }
+        if let copyTermsURL {
+            return validLegalURL(copyTermsURL.absoluteString)
+        }
+        return app.legalURL.flatMap { validLegalURL($0.absoluteString) }
+    }
+
     /// Non-first-party catalog apps must declare a valid `https://` Terms or
-    /// Privacy URL (with no malformed legal URL) before onboarding can start.
-    /// First-party apps (Moon, Andy) preserve their pinned copy-export legal pages.
-    public static func hasRequiredLegalURL(for app: AppDescriptor) -> Bool {
+    /// Privacy URL via the copy export (`<slug>TermsURL`) or authenticated catalog
+    /// (with no malformed legal URL) before onboarding can start.
+    /// First-party apps (Moon, Andy) preserve their pinned copy-export legal pages,
+    /// while still failing closed if any catalog legal URL is malformed.
+    public static func hasRequiredLegalURL(for app: AppDescriptor, copyTermsURL: URL? = nil) -> Bool {
         guard !app.hasMalformedLegalURL else { return false }
-        return isFirstParty(app.app) || app.legalURL != nil
+        if let copyTermsURL, validLegalURL(copyTermsURL.absoluteString) == nil {
+            return false
+        }
+        return isFirstParty(app.app) || resolvedLegalURL(for: app, copyTermsURL: copyTermsURL) != nil
+    }
+
+    /// Verifies that a live catalog entry still matches a pinned onboarding
+    /// attempt across version, intake profile, bot identity, disclosure version,
+    /// and legal URLs. A refresh that withdraws, mutates, or invalidates a legal
+    /// URL invalidates the attempt.
+    public static func catalogEntryMatchesAttempt(
+        live: AppDescriptor,
+        pinned: AppDescriptor,
+        pinnedLegalURL: URL? = nil,
+        copyTermsURL: URL? = nil
+    ) -> Bool {
+        guard live.appID == pinned.appID,
+              live.app == pinned.app,
+              live.appVersionID == pinned.appVersionID,
+              live.intakeProfile == pinned.intakeProfile,
+              live.bot?.userID == pinned.bot?.userID,
+              live.bot?.disclosureVersion == pinned.bot?.disclosureVersion,
+              !live.hasMalformedLegalURL,
+              !pinned.hasMalformedLegalURL,
+              live.termsURL == pinned.termsURL,
+              live.privacyURL == pinned.privacyURL,
+              live.legalURL == pinned.legalURL,
+              hasRequiredLegalURL(for: live, copyTermsURL: copyTermsURL) else {
+            return false
+        }
+        if let pinnedLegalURL {
+            guard resolvedLegalURL(for: live, copyTermsURL: copyTermsURL) == pinnedLegalURL else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Pure retry transition for a failed onboarding attempt.
+    public enum OnboardingRetryDecision: Equatable, Sendable {
+        /// Resume an already-started provider direct intake link from status.
+        case resumeProviderIntake
+        /// Restart the pinned attempt (continuing automatically only when the
+        /// person already pressed Start on a non-refused legacy flow).
+        case retryPinned(automaticallyContinue: Bool)
+        /// Start a clean onboarding attempt from disclosure (`automaticallyContinue: false`)
+        /// using the refreshed live catalog descriptor.
+        case restartFromDisclosure(AppDescriptor)
+        /// Keep the onboarding sheet in `.failed` without restarting legacy intake;
+        /// refresh the catalog when requested.
+        case stayFailed(refreshCatalog: Bool)
+    }
+
+    /// Decides how `retryAppOnboarding` proceeds after a failure.
+    /// Once the server refuses legacy intake with `HTTP 409 direct_intake_required`,
+    /// legacy retries are terminal: onboarding may only restart cleanly from
+    /// disclosure once a fresh catalog confirms `ProviderDirectIntake.profile`.
+    public static func retryDecision(
+        pinned: AppDescriptor,
+        pinnedLegalURL: URL? = nil,
+        legacyIntakeRefused: Bool,
+        providerIntakeStarted: Bool,
+        consentStarted: Bool,
+        catalogIsFresh: Bool,
+        live: AppDescriptor?,
+        copyTermsURL: URL? = nil
+    ) -> OnboardingRetryDecision {
+        if legacyIntakeRefused {
+            guard catalogIsFresh,
+                  let live,
+                  live.appID == pinned.appID,
+                  live.app == pinned.app,
+                  live.intakeProfile == ProviderDirectIntake.profile,
+                  AppStartPolicy.action(for: live, existingRoomID: nil, copyTermsURL: copyTermsURL) == .startChat else {
+                return .stayFailed(refreshCatalog: true)
+            }
+            return .restartFromDisclosure(live)
+        }
+        guard let live,
+              catalogEntryMatchesAttempt(
+                  live: live,
+                  pinned: pinned,
+                  pinnedLegalURL: pinnedLegalURL,
+                  copyTermsURL: copyTermsURL
+              ) else {
+            if let live,
+               live.appID == pinned.appID,
+               live.app == pinned.app,
+               let bot = live.bot,
+               live.intakeProfile == nil
+                   || AppStartPolicy.action(for: live, existingRoomID: nil, copyTermsURL: copyTermsURL) == .startChat,
+               supports(disclosureVersion: bot.disclosureVersion, for: live.app),
+               hasRequiredLegalURL(for: live, copyTermsURL: copyTermsURL) {
+                return .restartFromDisclosure(live)
+            }
+            return .stayFailed(refreshCatalog: !catalogIsFresh)
+        }
+        if providerIntakeStarted {
+            return .resumeProviderIntake
+        }
+        return .retryPinned(automaticallyContinue: pinned.intakeProfile == nil && consentStarted)
     }
 
     /// Moon and Andy ship a contained first-contact reader at their own

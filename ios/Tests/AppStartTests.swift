@@ -13,19 +13,19 @@ final class AppStartTests: XCTestCase {
 
     // MARK: Fixtures
 
-    private func catalog(slug: String = "acme",
-                         appID: String = "00000000-0000-4000-8000-f6222a1106ee",
-                         guest: Bool = true,
-                         directProfile: String? = "atum.turn-memory/2",
-                         botState: String = "active",
-                         withDevice: Bool = true,
-                         disclosure: Int = 1,
-                         availability: String = "available",
-                         rosterState: String? = nil,
-                         transportMode: Any? = nil,
-                         intakeProfile: String? = nil,
-                         termsURL: Any? = "__default__",
-                         privacyURL: Any? = nil) throws -> AppDescriptor {
+    private func catalogAppJSON(slug: String = "acme",
+                                appID: String = "00000000-0000-4000-8000-f6222a1106ee",
+                                guest: Bool = true,
+                                directProfile: String? = "atum.turn-memory/2",
+                                botState: String = "active",
+                                withDevice: Bool = true,
+                                disclosure: Int = 1,
+                                availability: String = "available",
+                                rosterState: String? = nil,
+                                transportMode: Any? = nil,
+                                intakeProfile: String? = nil,
+                                termsURL: Any? = "__default__",
+                                privacyURL: Any? = nil) -> [String: Any] {
         var bot: [String: Any] = [
             "v": 1,
             "user_id": "@app-\(slug):atumplatform.com",
@@ -86,6 +86,29 @@ final class AppStartTests: XCTestCase {
             app["availability"] = "unavailable"
             app["bot"] = NSNull()
         }
+        return app
+    }
+
+    private func catalog(slug: String = "acme",
+                         appID: String = "00000000-0000-4000-8000-f6222a1106ee",
+                         guest: Bool = true,
+                         directProfile: String? = "atum.turn-memory/2",
+                         botState: String = "active",
+                         withDevice: Bool = true,
+                         disclosure: Int = 1,
+                         availability: String = "available",
+                         rosterState: String? = nil,
+                         transportMode: Any? = nil,
+                         intakeProfile: String? = nil,
+                         termsURL: Any? = "__default__",
+                         privacyURL: Any? = nil) throws -> AppDescriptor {
+        let app = catalogAppJSON(
+            slug: slug, appID: appID, guest: guest, directProfile: directProfile,
+            botState: botState, withDevice: withDevice, disclosure: disclosure,
+            availability: availability, rosterState: rosterState,
+            transportMode: transportMode, intakeProfile: intakeProfile,
+            termsURL: termsURL, privacyURL: privacyURL
+        )
         let body = try JSONSerialization.data(
             withJSONObject: ["profile": "atum.app-catalog/1", "apps": [app]],
             options: .sortedKeys
@@ -299,6 +322,261 @@ final class AppStartTests: XCTestCase {
         XCTAssertTrue(AppOnboardingPolicy.isFirstParty(andy.app))
         XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: andy))
         XCTAssertEqual(AppStartPolicy.action(for: andy, existingRoomID: nil), .startChat)
+    }
+
+    func testMalformedLegalURLFailsClosedWithoutBreakingValidSiblingInSameCatalogResponse() throws {
+        let badEntry = catalogAppJSON(
+            slug: "badapp",
+            appID: "00000000-0000-4000-8000-000000000011",
+            termsURL: "http://badapp.example/terms",
+            privacyURL: "https://badapp.example/privacy"
+        )
+        let goodEntry = catalogAppJSON(
+            slug: "goodapp",
+            appID: "00000000-0000-4000-8000-000000000012",
+            termsURL: "https://goodapp.example/terms",
+            privacyURL: nil
+        )
+        let data = try JSONSerialization.data(
+            withJSONObject: ["profile": "atum.app-catalog/1", "apps": [badEntry, goodEntry]],
+            options: .sortedKeys
+        )
+        let response = try NativeAPI.decode(AppCatalogResponse.self, from: data)
+        XCTAssertEqual(response.apps.count, 2)
+
+        let bad = try XCTUnwrap(response.apps.first(where: { $0.app == "badapp" }))
+        XCTAssertTrue(bad.hasMalformedLegalURL)
+        XCTAssertNil(bad.legalURL)
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: bad))
+        XCTAssertEqual(AppStartPolicy.action(for: bad, existingRoomID: nil), .none)
+        let validCopyURL = try XCTUnwrap(URL(string: "https://badapp.atumplatform.com/terms"))
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: bad, copyTermsURL: validCopyURL))
+        XCTAssertNil(AppOnboardingPolicy.resolvedLegalURL(for: bad, copyTermsURL: validCopyURL))
+        XCTAssertEqual(AppStartPolicy.action(for: bad, existingRoomID: nil, copyTermsURL: validCopyURL), .none)
+
+        let good = try XCTUnwrap(response.apps.first(where: { $0.app == "goodapp" }))
+        XCTAssertFalse(good.hasMalformedLegalURL)
+        XCTAssertEqual(good.legalURL?.absoluteString, "https://goodapp.example/terms")
+        XCTAssertTrue(AppOnboardingPolicy.hasRequiredLegalURL(for: good))
+        XCTAssertEqual(AppStartPolicy.action(for: good, existingRoomID: nil), .startChat)
+    }
+
+    func testCopyOnlyThirdPartyAppStartsWhileMalformedCatalogAndMalformedCopyFailClosed() async throws {
+        let copyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms"))
+        let badCopyURL = try XCTUnwrap(URL(string: "http://acme.atumplatform.com/terms"))
+
+        // Copy-only legacy guest app reaches Start and Guest start when copyTermsURL is valid.
+        let copyOnlyGuest = try catalog(termsURL: nil, privacyURL: nil)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyGuest, existingRoomID: nil), .none)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyGuest, existingRoomID: nil, copyTermsURL: copyURL), .startChat)
+        XCTAssertTrue(AppStartPolicy.canStartChat(copyOnlyGuest, copyTermsURL: copyURL))
+        XCTAssertEqual(AppOnboardingPolicy.resolvedLegalURL(for: copyOnlyGuest, copyTermsURL: copyURL), copyURL)
+        let guestChats = Chats()
+        let guestRoom = try await AppGuestStart.run(
+            app: copyOnlyGuest, consent: try consent(),
+            backend: Backend(script: [try status(consent: "accepted", guest: (true, "ready"))]),
+            chats: guestChats, copyTermsURL: copyURL, retryDelays: [], sleep: { _ in }
+        )
+        XCTAssertEqual(guestRoom, "!acme-dm:example.invalid")
+
+        // Copy-only Bot API app reaches startDirect and AppBotDirectStart.run when copyTermsURL is valid.
+        let copyOnlyBotAPI = try catalog(guest: false, directProfile: nil, disclosure: 99,
+                                         transportMode: "bot_api", termsURL: nil, privacyURL: nil)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyBotAPI, existingRoomID: nil), .none)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyBotAPI, existingRoomID: nil, copyTermsURL: copyURL), .startDirect)
+        XCTAssertTrue(AppStartPolicy.canStartChat(copyOnlyBotAPI, copyTermsURL: copyURL))
+        let directChats = Chats()
+        let directRoom = try await AppBotDirectStart.run(app: copyOnlyBotAPI, chats: directChats, copyTermsURL: copyURL)
+        XCTAssertEqual(directRoom, "!acme-dm:example.invalid")
+
+        // Copy-only Provider Direct Intake app reaches startChat when copyTermsURL is valid.
+        let copyOnlyDirect = try catalog(guest: false, directProfile: nil,
+                                         intakeProfile: ProviderDirectIntake.profile,
+                                         termsURL: nil, privacyURL: nil)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyDirect, existingRoomID: nil), .none)
+        XCTAssertEqual(AppStartPolicy.action(for: copyOnlyDirect, existingRoomID: nil, copyTermsURL: copyURL), .startChat)
+
+        // Precedence matches AppOnboardingCopy: validated copyTermsURL precedes catalog legalURL.
+        let both = try catalog(termsURL: "https://acme.example/terms", privacyURL: nil)
+        XCTAssertEqual(AppOnboardingPolicy.resolvedLegalURL(for: both, copyTermsURL: copyURL), copyURL)
+
+        // Malformed copyTermsURL fails closed even when catalog has a valid URL.
+        XCTAssertNil(AppOnboardingPolicy.resolvedLegalURL(for: both, copyTermsURL: badCopyURL))
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: both, copyTermsURL: badCopyURL))
+        XCTAssertEqual(AppStartPolicy.action(for: both, existingRoomID: nil, copyTermsURL: badCopyURL), .none)
+
+        // Malformed catalog legal URL always fails closed even alongside a valid copyTermsURL.
+        let malformedBotAPI = try catalog(guest: false, directProfile: nil, disclosure: 99,
+                                          transportMode: "bot_api",
+                                          termsURL: "http://acme.example/terms", privacyURL: nil)
+        XCTAssertFalse(AppOnboardingPolicy.hasRequiredLegalURL(for: malformedBotAPI, copyTermsURL: copyURL))
+        XCTAssertEqual(AppStartPolicy.action(for: malformedBotAPI, existingRoomID: nil, copyTermsURL: copyURL), .none)
+        do {
+            _ = try await AppBotDirectStart.run(app: malformedBotAPI, chats: Chats(), copyTermsURL: copyURL)
+            XCTFail("malformed catalog legal URL must fail closed even with valid copyTermsURL")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+
+        let malformedGuest = try catalog(termsURL: "http://acme.example/terms", privacyURL: nil)
+        do {
+            _ = try await AppGuestStart.run(
+                app: malformedGuest, consent: try consent(),
+                backend: Backend(script: [try status(consent: "accepted", guest: (true, "ready"))]),
+                chats: Chats(), copyTermsURL: copyURL, retryDelays: [], sleep: { _ in }
+            )
+            XCTFail("malformed catalog legal URL must fail closed on guest start even with valid copyTermsURL")
+        } catch let failure as AppStartFailure {
+            XCTAssertEqual(failure, .unavailable)
+        }
+    }
+
+    func testCatalogRefreshInvalidatesOnboardingAttemptWhenLegalURLChangesOrIsWithdrawn() throws {
+        let pinnedURL = try XCTUnwrap(URL(string: "https://acme.example/terms"))
+        let pinned = try catalog(termsURL: "https://acme.example/terms", privacyURL: nil)
+        let same = try catalog(termsURL: "https://acme.example/terms", privacyURL: nil)
+        XCTAssertTrue(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: same, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+        ))
+
+        // Removing terms_url while version/profile/bot/disclosure match invalidates the attempt.
+        let removed = try catalog(termsURL: nil, privacyURL: nil)
+        XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: removed, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+        ))
+
+        // Mutating terms_url or adding/mutating privacy_url invalidates the attempt.
+        let mutatedTerms = try catalog(termsURL: "https://acme.example/terms-v2", privacyURL: nil)
+        XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: mutatedTerms, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+        ))
+        let addedPrivacy = try catalog(termsURL: "https://acme.example/terms",
+                                       privacyURL: "https://acme.example/privacy")
+        XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: addedPrivacy, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+        ))
+
+        // Introducing a malformed privacy_url invalidates the attempt even when terms_url stayed valid.
+        let malformedPrivacy = try catalog(termsURL: "https://acme.example/terms",
+                                           privacyURL: "http://acme.example/privacy")
+        XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: malformedPrivacy, pinned: pinned, pinnedLegalURL: pinnedURL, copyTermsURL: nil
+        ))
+
+        // Copy-only app stays valid when unchanged, and invalidates if catalog adds malformed legal URL or copy changes.
+        let copyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms"))
+        let otherCopyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms-v2"))
+        let copyOnly = try catalog(termsURL: nil, privacyURL: nil)
+        XCTAssertTrue(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: copyOnly, pinned: copyOnly, pinnedLegalURL: copyURL, copyTermsURL: copyURL
+        ))
+        XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: copyOnly, pinned: copyOnly, pinnedLegalURL: copyURL, copyTermsURL: otherCopyURL
+        ))
+        let copyPlusMalformed = try catalog(termsURL: "http://acme.example/bad", privacyURL: nil)
+        XCTAssertFalse(AppOnboardingPolicy.catalogEntryMatchesAttempt(
+            live: copyPlusMalformed, pinned: copyOnly, pinnedLegalURL: copyURL, copyTermsURL: copyURL
+        ))
+    }
+
+    func testDirectIntakeRequiredRefusalPreventsLegacyRetryUntilFreshDirectCatalogArrives() throws {
+        let legacyURL = try XCTUnwrap(URL(string: "https://acme.example/terms"))
+        let copyURL = try XCTUnwrap(URL(string: "https://acme.atumplatform.com/terms"))
+        let legacyPinned = try catalog(guest: false, directProfile: nil, intakeProfile: nil,
+                                       termsURL: "https://acme.example/terms")
+        let upgradedDirect = try catalog(guest: false, directProfile: nil,
+                                         intakeProfile: ProviderDirectIntake.profile,
+                                         termsURL: "https://acme.example/terms")
+        let upgradedCopyOnly = try catalog(guest: false, directProfile: nil,
+                                           intakeProfile: ProviderDirectIntake.profile,
+                                           termsURL: nil, privacyURL: nil)
+        let upgradedMalformed = try catalog(guest: false, directProfile: nil,
+                                            intakeProfile: ProviderDirectIntake.profile,
+                                            termsURL: "http://acme.example/terms", privacyURL: nil)
+        let upgradedUnknown = try catalog(guest: false, directProfile: nil,
+                                          intakeProfile: "atum.unknown-intake/9",
+                                          termsURL: "https://acme.example/terms")
+
+        // Cached/unfresh catalog NEVER restarts even if cached descriptor claims direct intake.
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: true, providerIntakeStarted: false,
+                consentStarted: true, catalogIsFresh: false, live: upgradedDirect
+            ),
+            .stayFailed(refreshCatalog: true)
+        )
+
+        // Fresh catalog still showing legacy NEVER resumes or restarts legacy intake.
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: true, providerIntakeStarted: false,
+                consentStarted: true, catalogIsFresh: true, live: legacyPinned
+            ),
+            .stayFailed(refreshCatalog: true)
+        )
+
+        // Missing app, unknown profile, or missing/malformed legal URL stay failed.
+        for candidate in [nil, upgradedUnknown, upgradedCopyOnly, upgradedMalformed] as [AppDescriptor?] {
+            XCTAssertEqual(
+                AppOnboardingPolicy.retryDecision(
+                    pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                    legacyIntakeRefused: true, providerIntakeStarted: false,
+                    consentStarted: true, catalogIsFresh: true, live: candidate
+                ),
+                .stayFailed(refreshCatalog: true)
+            )
+        }
+
+        // Fresh catalog confirming ProviderDirectIntake.profile + valid legal URL restarts cleanly from disclosure.
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: true, providerIntakeStarted: false,
+                consentStarted: true, catalogIsFresh: true, live: upgradedDirect
+            ),
+            .restartFromDisclosure(upgradedDirect)
+        )
+
+        // Copy-only direct-intake descriptor also restarts cleanly from disclosure when copyTermsURL is valid.
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: true, providerIntakeStarted: false,
+                consentStarted: true, catalogIsFresh: true, live: upgradedCopyOnly,
+                copyTermsURL: copyURL
+            ),
+            .restartFromDisclosure(upgradedCopyOnly)
+        )
+
+        // Non-refused retry preserves existing resume/restart semantics and blocks withdrawn legal URLs.
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: false, providerIntakeStarted: false,
+                consentStarted: true, catalogIsFresh: true, live: legacyPinned
+            ),
+            .retryPinned(automaticallyContinue: true)
+        )
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: upgradedDirect, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: false, providerIntakeStarted: true,
+                consentStarted: true, catalogIsFresh: true, live: upgradedDirect
+            ),
+            .resumeProviderIntake
+        )
+        let withdrawn = try catalog(guest: false, directProfile: nil, intakeProfile: nil,
+                                    termsURL: nil, privacyURL: nil)
+        XCTAssertEqual(
+            AppOnboardingPolicy.retryDecision(
+                pinned: legacyPinned, pinnedLegalURL: legacyURL,
+                legacyIntakeRefused: false, providerIntakeStarted: false,
+                consentStarted: true, catalogIsFresh: true, live: withdrawn
+            ),
+            .stayFailed(refreshCatalog: false)
+        )
     }
 
     // MARK: Status

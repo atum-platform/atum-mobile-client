@@ -81,15 +81,65 @@ final class AppOnboardingCopyTests: XCTestCase {
             )
         }
 
+        let shippedCatalog = try copy(url: "https://acme.atumplatform.com/terms")
+        let shippedURL = try XCTUnwrap(AppOnboardingCopy.validatedExportTermsURL(
+            catalog: shippedCatalog, slug: "acme", locale: "en"
+        ))
+        XCTAssertEqual(shippedURL.absoluteString, "https://acme.atumplatform.com/terms")
+
         let shipped = try XCTUnwrap(AppOnboardingCopy(
-            catalog: try copy(url: "https://acme.atumplatform.com/terms"),
+            catalog: shippedCatalog,
             locale: "en", slug: "acme", appName: "Acme"))
-        XCTAssertEqual(shipped.termsURL?.absoluteString, "https://acme.atumplatform.com/terms")
+        XCTAssertEqual(shipped.termsURL, shippedURL)
+
+        // Export copy takes precedence over catalogTermsURL (matching AppOnboardingPolicy.resolvedLegalURL).
+        let catalogFallbackURL = try XCTUnwrap(URL(string: "https://acme.example/catalog-terms"))
+        let both = try XCTUnwrap(AppOnboardingCopy(
+            catalog: shippedCatalog, locale: "en", slug: "acme", appName: "Acme",
+            catalogTermsURL: catalogFallbackURL
+        ))
+        XCTAssertEqual(both.termsURL, shippedURL)
+
+        // Malformed catalog legal URL fails closed even when export copy or first-party copy is valid.
+        XCTAssertNil(AppOnboardingCopy(
+            catalog: shippedCatalog, locale: "en", slug: "acme", appName: "Acme",
+            catalogTermsURL: nil, hasMalformedCatalogLegalURL: true
+        ))
+        XCTAssertNil(AppOnboardingCopy(
+            catalog: try AtumCopy(), locale: "en", slug: "moon", appName: "Moon",
+            hasMalformedCatalogLegalURL: true
+        ))
+
+        // A terms page invalid in even one non-active locale refuses validatedExportTermsURL and the bundle.
+        var mixedLocales = Dictionary(uniqueKeysWithValues: locales.map {
+            ($0, ["stringUnit": ["state": "translated", "value": "https://acme.atumplatform.com/terms"]])
+        })
+        if let otherLocale = locales.first(where: { $0 != "en" }) {
+            mixedLocales[otherLocale] = ["stringUnit": ["state": "translated", "value": "http://acme.atumplatform.com/terms"]]
+            strings[key] = ["localizations": mixedLocales]
+            catalog["strings"] = strings
+            let partialInvalid = try AtumCopy(
+                catalogData: JSONSerialization.data(withJSONObject: catalog),
+                contractData: JSONSerialization.data(withJSONObject: contract),
+                locales: locales
+            )
+            XCTAssertNil(AppOnboardingCopy.validatedExportTermsURL(
+                catalog: partialInvalid, slug: "acme", locale: "en"
+            ))
+            XCTAssertNil(AppOnboardingCopy(
+                catalog: partialInvalid, locale: "en", slug: "acme", appName: "Acme",
+                catalogTermsURL: catalogFallbackURL
+            ))
+        }
 
         // A terms page that is not a plain https URL refuses the whole bundle.
         for bad in ["http://acme.atumplatform.com/terms", "https://u:p@acme.atumplatform.com/t",
                     "https://acme.atumplatform.com/t#x", "not a url"] {
-            XCTAssertNil(AppOnboardingCopy(catalog: try copy(url: bad), locale: "en",
+            let badCatalog = try copy(url: bad)
+            XCTAssertNil(AppOnboardingCopy.validatedExportTermsURL(
+                catalog: badCatalog, slug: "acme", locale: "en"
+            ), bad)
+            XCTAssertNil(AppOnboardingCopy(catalog: badCatalog, locale: "en",
                                            slug: "acme", appName: "Acme"), bad)
         }
     }

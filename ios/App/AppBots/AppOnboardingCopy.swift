@@ -32,6 +32,22 @@ struct AppOnboardingCopy: Equatable, Sendable {
     /// The terms page key the export uses for an app (`<slug>TermsURL`).
     private static func termsKey(_ slug: String) -> String { root + "." + slug + "TermsURL" }
 
+    /// Validates `<slug>TermsURL` across every locale in `catalog` and returns
+    /// the validated `https://` URL for `locale`, or `nil` when absent or
+    /// malformed in any locale.
+    static func validatedExportTermsURL(catalog: AtumCopy, slug: String, locale: String) -> URL? {
+        let key = termsKey(slug)
+        guard catalog.contains(key), !catalog.locales.isEmpty else { return nil }
+        for exportLocale in catalog.locales {
+            guard let raw = try? catalog.text(key, locale: exportLocale),
+                  AppOnboardingPolicy.validLegalURL(raw) != nil else {
+                return nil
+            }
+        }
+        guard let raw = try? catalog.text(key, locale: locale) else { return nil }
+        return AppOnboardingPolicy.validLegalURL(raw)
+    }
+
     /// Only Moon's intake has labels in the export; any other app's fields use
     /// the labels the provider sends, or a readable form of the field name.
     private static func hasBirthIntakeCopy(_ slug: String) -> Bool { slug == "moon" }
@@ -40,17 +56,20 @@ struct AppOnboardingCopy: Equatable, Sendable {
     /// required key in every shipped locale. No inline translation fallback is
     /// allowed in Swift. First-party apps (Moon, Andy) require `<slug>TermsURL`
     /// in the export; non-first-party apps fail closed unless a valid `https://`
-    /// legal URL is supplied either in the export or by the catalog.
+    /// legal URL is supplied either in the export or by the catalog, and any
+    /// malformed catalog legal URL always fails closed.
     init?(catalog: AtumCopy, locale: String, slug: String, appName: String,
-          usesLegacyIntake: Bool = true, catalogTermsURL: URL? = nil) {
+          usesLegacyIntake: Bool = true, catalogTermsURL: URL? = nil,
+          hasMalformedCatalogLegalURL: Bool = false) {
+        guard !hasMalformedCatalogLegalURL else { return nil }
         let includesBirthCopy = usesLegacyIntake && Self.hasBirthIntakeCopy(slug)
         guard Self.hasCompleteExport(catalog, slug: slug, appName: appName,
                                      includesBirthCopy: includesBirthCopy) else { return nil }
         let termsKey = Self.termsKey(slug)
         let termsURL: URL
         if catalog.contains(termsKey) {
-            guard let rawTerms = try? catalog.text(termsKey, locale: locale),
-                  let parsed = AppOnboardingPolicy.validLegalURL(rawTerms) else { return nil }
+            guard let parsed = Self.validatedExportTermsURL(catalog: catalog, slug: slug,
+                                                            locale: locale) else { return nil }
             termsURL = parsed
         } else if !AppOnboardingPolicy.isFirstParty(slug), let catalogTermsURL,
                   let parsed = AppOnboardingPolicy.validLegalURL(catalogTermsURL.absoluteString) {

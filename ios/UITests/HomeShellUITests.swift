@@ -669,7 +669,7 @@ final class HomeShellUITests: TranscriptUITestCase {
         // refuses a duplicate before anything is created (AS-3, desktop
         // `isDuplicateAssistantName`).
         name.typeText("Mây\n")
-        _ = waitFor(3) { app.keyboards.count == 0 }
+        XCTAssertTrue(waitFor(3) { app.keyboards.count == 0 }, boundedHierarchy(app))
         let submit = app.buttons.matching(identifier: "home.newAssistant.create").firstMatch
         XCTAssertTrue(revealByScrolling(disclosure, in: form, maxSwipes: 10, above: submit),
                       boundedHierarchy(app))

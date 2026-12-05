@@ -26,7 +26,8 @@ public enum AppStartPolicy {
         case linked
     }
 
-    public static func action(for app: AppDescriptor, existingRoomID: String?) -> Action {
+    public static func action(for app: AppDescriptor, existingRoomID: String?,
+                              copyTermsURL: URL? = nil) -> Action {
         if let existingRoomID { return .open(roomID: existingRoomID) }
         guard app.effectiveRosterState == .available,
               app.availability == .available,
@@ -34,16 +35,16 @@ public enum AppStartPolicy {
         if let profile = app.intakeProfile {
             return profile == ProviderDirectIntake.profile && app.supportedModes.contains(.direct)
                 && AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app)
-                && AppOnboardingPolicy.hasRequiredLegalURL(for: app)
+                && AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL)
                 ? .startChat : .none
         }
         if bot.transportMode == .botAPI {
             return app.supportedModes.contains(.direct)
-                && AppOnboardingPolicy.hasRequiredLegalURL(for: app)
+                && AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL)
                 ? .startDirect : .none
         }
         guard AppOnboardingPolicy.supports(disclosureVersion: bot.disclosureVersion, for: app.app),
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app)
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL)
         else { return .none }
         // A bot that advertises guest chat without the v2 turn profile is an
         // incoherent producer: refuse rather than guess a mode.
@@ -52,8 +53,8 @@ public enum AppStartPolicy {
 
     /// An available app with a running published bot whose disclosure the
     /// phone can show. `link.mode == .none` is fine: a guest bot needs no link.
-    public static func canStartChat(_ app: AppDescriptor) -> Bool {
-        switch action(for: app, existingRoomID: nil) {
+    public static func canStartChat(_ app: AppDescriptor, copyTermsURL: URL? = nil) -> Bool {
+        switch action(for: app, existingRoomID: nil, copyTermsURL: copyTermsURL) {
         case .startChat, .startDirect: true
         case .open, .none: false
         }
@@ -90,12 +91,13 @@ public enum AppStartPolicy {
 /// `/bot/start` by construction.
 public enum AppBotDirectStart {
     @MainActor
-    public static func run(app: AppDescriptor, chats: some AppBotChatPort) async throws -> String {
+    public static func run(app: AppDescriptor, chats: some AppBotChatPort,
+                           copyTermsURL: URL? = nil) async throws -> String {
         guard app.effectiveRosterState == .available,
               app.availability == .available,
               app.intakeProfile == nil,
               app.supportedModes.contains(.direct),
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app),
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL),
               let bot = app.bot, bot.isStartable, bot.transportMode == .botAPI else {
             throw AppStartFailure.unavailable
         }
@@ -295,13 +297,14 @@ public enum AppGuestStart {
         consent: AppBotConsentRequest,
         backend: some AppStartBackend,
         chats: some AppBotChatPort,
+        copyTermsURL: URL? = nil,
         retryDelays: [Duration] = [.seconds(1), .seconds(2)],
         requestID: UUID = UUID(),
         startRetryDelays: [Duration] = [.milliseconds(500), .seconds(2)],
         sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async throws -> String {
         guard let bot = app.bot, bot.isStartable, bot.supportsGuestChat,
-              AppOnboardingPolicy.hasRequiredLegalURL(for: app) else {
+              AppOnboardingPolicy.hasRequiredLegalURL(for: app, copyTermsURL: copyTermsURL) else {
             throw AppStartFailure.unavailable
         }
         let accepted = try await backend.acceptAppBotConsent(slug: app.app, value: consent)

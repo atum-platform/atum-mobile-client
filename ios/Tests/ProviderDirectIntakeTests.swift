@@ -427,11 +427,14 @@ final class ProviderDirectIntakeTests: XCTestCase {
         defer { fixture.stop() }
         let client = fixture.client
 
-        func decodeThirdParty(slug: String, termsURL: Any?, privacyURL: Any? = nil) throws -> AppDescriptor {
+        func decodeThirdParty(slug: String,
+                              appID: String = "00000000-0000-4000-8000-000000000099",
+                              appVersionID: String = "00000000-0000-4000-8000-000000000001",
+                              termsURL: Any?, privacyURL: Any? = nil) throws -> AppDescriptor {
             var app: [String: Any] = [
                 "app": slug,
-                "app_id": "00000000-0000-4000-8000-000000000099",
-                "app_version_id": "00000000-0000-4000-8000-000000000001",
+                "app_id": appID,
+                "app_version_id": appVersionID,
                 "name": ["en": slug.capitalized],
                 "subtitle": NSNull(),
                 "description": NSNull(),
@@ -479,6 +482,7 @@ final class ProviderDirectIntakeTests: XCTestCase {
         XCTAssertEqual(AppStartPolicy.action(for: validPrivacy, existingRoomID: nil), .startChat)
 
         // Missing, http://, empty, or malformed URLs fail closed before any setup/authority HTTP call.
+        let copyTermsURL = try XCTUnwrap(URL(string: "https://provider.example.invalid/copy-terms"))
         let blockedCases: [Any?] = [nil, "http://provider.example.invalid/terms", "", "not a url",
                                     "https://provider.example.invalid/terms#frag"]
         for raw in blockedCases {
@@ -491,10 +495,43 @@ final class ProviderDirectIntakeTests: XCTestCase {
                 try await client.beginProviderIntake(app: blocked, initiationID: fixture.initiation,
                                                      locale: .english, isCurrent: { true })
             }
+            if raw != nil {
+                // Malformed catalog legal URLs STILL fail closed before HTTP even when copyTermsURL is valid.
+                await expectFailure(NativeDomainClientFailure.invalidRequest) {
+                    try await client.providerIntakeSetup(app: blocked, copyTermsURL: copyTermsURL,
+                                                         isCurrent: { true })
+                }
+                await expectFailure(NativeDomainClientFailure.invalidRequest) {
+                    try await client.beginProviderIntake(app: blocked, initiationID: fixture.initiation,
+                                                         locale: .english, copyTermsURL: copyTermsURL,
+                                                         isCurrent: { true })
+                }
+            }
         }
 
-        // First-party Moon and Andy remain allowed without catalog terms_url/privacy_url.
+        // Copy-only non-first-party app (absent catalog legal URL, valid copyTermsURL) passes legal gate
+        // and reaches providerIntakeSetup & beginProviderIntake over HTTP.
         let catalog = try await client.apps()
+        let novel = try XCTUnwrap(catalog.apps.first { $0.app == "novel" })
+        let strippedNovel = try decodeThirdParty(
+            slug: novel.app,
+            appID: novel.appID.rawValue,
+            appVersionID: novel.appVersionID.rawValue,
+            termsURL: nil,
+            privacyURL: nil
+        )
+        XCTAssertEqual(AppStartPolicy.action(for: strippedNovel, existingRoomID: nil), .none)
+        XCTAssertEqual(AppStartPolicy.action(for: strippedNovel, existingRoomID: nil,
+                                             copyTermsURL: copyTermsURL), .startChat)
+        _ = try await client.providerIntakeSetup(app: strippedNovel, copyTermsURL: copyTermsURL,
+                                                 isCurrent: { true })
+        let copySession = try await client.beginProviderIntake(
+            app: strippedNovel, initiationID: fixture.initiation, locale: .english,
+            copyTermsURL: copyTermsURL, isCurrent: { true }
+        )
+        XCTAssertEqual(copySession.slug, "novel")
+
+        // First-party Moon and Andy remain allowed without catalog terms_url/privacy_url.
         let moon = try XCTUnwrap(catalog.apps.first { $0.app == "moon" })
         let andy = try XCTUnwrap(catalog.apps.first { $0.app == "andy" })
         XCTAssertNil(moon.legalURL)
