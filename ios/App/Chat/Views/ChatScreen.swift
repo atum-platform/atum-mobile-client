@@ -536,10 +536,11 @@ struct ChatScreen: View {
     private var aiConsentGate: (@MainActor () -> Void)? { aiConsentAllow }
 
     /// REQ-WORK-CONSENT-UX-01: Work consent actions only in the owner's own
-    /// assistant chat (never a company room, conversation or thread). The
+    /// assistant chat (never a company room, the Chief of Staff room, a
+    /// conversation or a thread). The
     /// timeline admits the notice by sender and room on its own side too.
     private var workConsent: WorkConsentActions? {
-        guard store.kind == .assistant, info?.company == nil, conversationChat == nil, thread == nil
+        guard store.admitsWorkConsent, info?.company == nil, conversationChat == nil, thread == nil
         else { return nil }
         return infoActions.assistantModels?.workConsent
     }

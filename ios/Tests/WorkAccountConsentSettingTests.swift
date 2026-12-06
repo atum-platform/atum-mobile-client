@@ -46,6 +46,34 @@ final class WorkAccountConsentSettingTests: XCTestCase {
         XCTAssertTrue(pausedClaude.satisfies(WorkConsentPrompt(plan: .chatGPT, scope: .all, trigger: .routine)))
     }
 
+    /// Review r1 P1: a record cached earlier (consent on, then revoked on
+    /// another device) never hides a brand-new notice; the server is asked.
+    @MainActor
+    func testTheCardAlwaysAsksTheServerEvenWhenTheCachedRecordWasSatisfied() async {
+        let prompt = WorkConsentPrompt(plan: .claude, scope: .all, trigger: .chat)
+        let cached = on
+        XCTAssertTrue(cached.satisfies(prompt), "the stale cache would have hidden the card")
+        var reads = 0
+        let fresh = await WorkConsentCardCheck.run(eventID: "$new", prompt: prompt, isResolved: { _ in false },
+                                                   read: { reads += 1; return self.off })
+        XCTAssertEqual(fresh, .show)
+        XCTAssertEqual(reads, 1, "the server was asked once")
+
+        let failed = await WorkConsentCardCheck.run(eventID: "$new", prompt: prompt, isResolved: { _ in false },
+                                                    read: { reads += 1; return nil })
+        XCTAssertEqual(failed, .show, "a failed read still shows the card")
+        let satisfied = await WorkConsentCardCheck.run(eventID: "$new", prompt: prompt, isResolved: { _ in false },
+                                                       read: { reads += 1; return self.on })
+        XCTAssertEqual(satisfied, .satisfied)
+        XCTAssertEqual(reads, 3)
+
+        let handled = await WorkConsentCardCheck.run(eventID: "$done", prompt: prompt,
+                                                     isResolved: { $0 == "$done" },
+                                                     read: { reads += 1; return self.off })
+        XCTAssertEqual(handled, .handled)
+        XCTAssertEqual(reads, 3, "a notice handled this session asks nothing")
+    }
+
     func testRegistryPlansMapToConsentPlans() {
         XCTAssertEqual(AccountPlan.codex.consentPlan, .chatGPT)
         XCTAssertEqual(AccountPlan.claude.consentPlan, .claude)
@@ -125,6 +153,30 @@ final class WorkAccountConsentSettingTests: XCTestCase {
         XCTAssertNotNil(setting.writing, "another write's receipt")
         setting.finishWrite(on, order: 3)
         XCTAssertEqual(setting.record, on)
+    }
+
+    /// Review r1 P2: a cancelled read or write never leaves the switch locked.
+    func testACancelledReadOrWriteUnlocksTheSwitch() {
+        var setting = WorkAccountConsentSetting(record: on)
+        setting.beginRead(order: 1)
+        XCTAssertFalse(setting.acceptsToggle)
+        setting.cancelRead(order: 0)
+        XCTAssertTrue(setting.isReading, "another read's cancellation")
+        setting.cancelRead(order: 1)
+        XCTAssertFalse(setting.isReading)
+        XCTAssertTrue(setting.acceptsToggle)
+        XCTAssertEqual(setting.record, on)
+        XCTAssertNil(setting.failure)
+
+        XCTAssertTrue(setting.beginWrite(on: false, order: 2))
+        setting.cancelWrite(order: 99)
+        XCTAssertNotNil(setting.writing, "another write's cancellation")
+        setting.cancelWrite(order: 2)
+        XCTAssertNil(setting.writing)
+        XCTAssertEqual(setting.isOn, true, "the record it last knew")
+        XCTAssertTrue(setting.acceptsToggle)
+        setting.finishWrite(off, order: 2)
+        XCTAssertEqual(setting.record, on, "a cancelled write's late receipt is dropped")
     }
 
     func testTheSwitchNeverAsksWithNoPlanAndConsentOff() {

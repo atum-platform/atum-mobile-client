@@ -30,12 +30,38 @@ struct SubscriptionFallbackLine: View {
     var body: some View {
         if let theme {
             let words = Self.words(fallback, design: theme.design)
-            let allow = allowActions
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: theme.design.kit.space(.s1)) { line(words, theme: theme); allowButton(allow, theme) }
-                VStack(alignment: .leading, spacing: 0) { line(words, theme: theme); allowButton(allow, theme) }
+            // The popover hangs off this stable container, never off a
+            // `ViewThatFits` branch: a wider Allow (its error, say) swaps the
+            // branch and would tear the popover down mid-retry.
+            Group {
+                if let allow = allowActions {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: theme.design.kit.space(.s1)) { line(words, theme: theme); allowButton(allow, theme) }
+                        VStack(alignment: .leading, spacing: 0) { line(words, theme: theme); allowButton(allow, theme) }
+                    }
+                } else {
+                    line(words, theme: theme)
+                }
+            }
+            .popover(isPresented: $showsWhy, arrowEdge: .top) { why(words, theme: theme) }
+        }
+    }
+
+    private func why(_ words: (line: String, why: String), theme: ChatTheme) -> some View {
+        VStack(alignment: .leading, spacing: theme.design.kit.space(.s2)) {
+            Text(verbatim: words.why)
+                .font(.footnote)
+                .foregroundStyle(theme.design.kit.color(.ink, scheme: scheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("fallback.why.\(rowID)")
+            if let allow = allowActions {
+                WorkConsentAllowOnce(design: theme.design, plan: fallback.plan, actions: allow,
+                                     phase: $allowPhase, identifier: "fallback.allow-once.popover.\(rowID)")
             }
         }
+        .padding(.horizontal, theme.design.kit.space(.s3))
+        .padding(.vertical, theme.design.kit.space(.s2))
+        .presentationCompactAdaptation(.popover)
     }
 
     private func line(_ words: (line: String, why: String), theme: ChatTheme) -> some View {
@@ -52,32 +78,14 @@ struct SubscriptionFallbackLine: View {
         // The line keeps its quiet height; the hit area reaches into the
         // space around it (as the Seen faces do, `DeliveryLine`).
         .padding(.vertical, -ReaderAvatarMarks.hitSlop.top)
-        .popover(isPresented: $showsWhy, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: theme.design.kit.space(.s2)) {
-                Text(verbatim: words.why)
-                    .font(.footnote)
-                    .foregroundStyle(theme.design.kit.color(.ink, scheme: scheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("fallback.why.\(rowID)")
-                if let allow = allowActions {
-                    WorkConsentAllowOnce(design: theme.design, plan: fallback.plan, actions: allow,
-                                         phase: $allowPhase, identifier: "fallback.allow-once.popover.\(rowID)")
-                }
-            }
-            .padding(.horizontal, theme.design.kit.space(.s3))
-            .padding(.vertical, theme.design.kit.space(.s2))
-            .presentationCompactAdaptation(.popover)
-        }
         .accessibilityLabel(words.line)
         .accessibilityValue(words.why)
         .accessibilityIdentifier("fallback.line.\(rowID)")
     }
 
-    @ViewBuilder private func allowButton(_ allow: WorkConsentActions?, _ theme: ChatTheme) -> some View {
-        if let allow {
-            WorkConsentAllowOnce(design: theme.design, plan: fallback.plan, actions: allow,
-                                 phase: $allowPhase, identifier: "fallback.allow-once.\(rowID)")
-        }
+    private func allowButton(_ allow: WorkConsentActions, _ theme: ChatTheme) -> some View {
+        WorkConsentAllowOnce(design: theme.design, plan: fallback.plan, actions: allow,
+                             phase: $allowPhase, identifier: "fallback.allow-once.\(rowID)", compact: true)
     }
 
     /// Only for a consent fallback, only where the host wired the action, and
@@ -266,21 +274,27 @@ struct WorkConsentCard: View {
     }
 
     /// Answered or dismissed this session, or already satisfied on the
-    /// account: no card. Otherwise it shows (a failed read included).
+    /// account: no card. Otherwise it shows (a failed read included). The
+    /// server is always asked (`WorkConsentCardCheck`): a record cached
+    /// earlier never hides a new notice. No card shows while it answers, and
+    /// the read refreshes the cached record for the fallback line's Allow.
     private func check() async {
-        guard !actions.isResolved(notice.eventID) else { visibility = .gone; return }
-        if let known = actions.known(), known.satisfies(prompt) { return retire() }
-        let record = await actions.read()
+        let outcome = await WorkConsentCardCheck.run(eventID: notice.eventID, prompt: prompt,
+                                                     isResolved: actions.isResolved, read: actions.read)
         guard !Task.isCancelled, visibility == .checking else { return }
-        if let record, record.satisfies(prompt) { return retire() }
-        withMotion(.standard, reduceMotion: reduceMotion) { visibility = .shown }
+        switch outcome {
+        case .handled: visibility = .gone
+        case .satisfied: retire()
+        case .show: withMotion(.standard, reduceMotion: reduceMotion) { visibility = .shown }
+        }
     }
 
     private func allow() {
         guard phase.begin() else { return }
         Task { @MainActor in
             let record = await actions.allow(prompt.resumePlan)
-            withMotion(.quick, reduceMotion: reduceMotion) { phase.finish(allowed: record?.state == .on) }
+            // Only a receipt that gives what the notice asked counts as allowed.
+            withMotion(.quick, reduceMotion: reduceMotion) { phase.finish(allowed: record?.satisfies(prompt) == true) }
             guard phase == .allowed else { return }
             // The notice is answered now, whatever the card does next.
             actions.resolve(notice.eventID)
@@ -311,6 +325,9 @@ struct WorkConsentAllowOnce: View {
     let actions: WorkConsentActions
     @Binding var phase: WorkConsentAllowPhase
     let identifier: String
+    /// Beside the faint fallback caption: the 44 pt hit area reaches into the
+    /// space around the line instead of pushing it apart (as the line does).
+    var compact = false
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -342,6 +359,7 @@ struct WorkConsentAllowOnce: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.vertical, compact ? -ReaderAvatarMarks.hitSlop.top : 0)
         .disabled(!phase.acceptsTap)
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)

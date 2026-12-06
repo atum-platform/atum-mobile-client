@@ -50,6 +50,14 @@ final class WorkConsentCardTests: XCTestCase {
         channel.companyTurnScope = .channel(threadRoot: nil, binding: nil)
         XCTAssertFalse(channel.admitsWorkConsentPrompt(from: F.agent), "a company channel")
 
+        // Review r1 P1: the chat carries consent actions (the card and the
+        // fallback line's Allow) only where it admits the notice.
+        XCTAssertTrue(room.admitsWorkConsent)
+        XCTAssertFalse(cos.admitsWorkConsent, "the Chief of Staff room carries no consent actions")
+        XCTAssertFalse(channel.admitsWorkConsent, "a company channel")
+        XCTAssertFalse(F.botRoom().admitsWorkConsent, "an app chat")
+        XCTAssertFalse(F.personRoom().admitsWorkConsent, "a people chat")
+
         // Two assistants and no selected working-line sender: nobody is the chat's own.
         let shared = RoomContext(kind: .assistant, ownUserID: F.me, agentUserIDs: [F.agent, F.other])
         XCTAssertFalse(shared.admitsWorkConsentPrompt(from: F.agent))
@@ -57,6 +65,31 @@ final class WorkConsentCardTests: XCTestCase {
                                    workingLineSenderID: F.other)
         XCTAssertTrue(selected.admitsWorkConsentPrompt(from: F.other))
         XCTAssertFalse(selected.admitsWorkConsentPrompt(from: F.agent))
+    }
+
+    /// Review r1 P1: a consent notice nobody admits, my own echo included,
+    /// maps to hidden room state, never an empty bubble; an admitted one
+    /// carries its prompt and stays a (folded) notice.
+    func testANonAdmittedConsentNoticeMapsToHiddenRoomState() {
+        let room = F.assistantRoom()
+        let admitted = room.workConsentMapping(prompt, sender: F.agent, isOwn: false)
+        XCTAssertEqual(admitted.prompt, prompt)
+        XCTAssertFalse(admitted.hidden)
+
+        let selfSent = room.workConsentMapping(prompt, sender: F.me, isOwn: true)
+        XCTAssertNil(selfSent.prompt)
+        XCTAssertTrue(selfSent.hidden, "my own consent notice drew an empty bubble")
+        let ownEchoFromAgentID = room.workConsentMapping(prompt, sender: F.agent, isOwn: true)
+        XCTAssertNil(ownEchoFromAgentID.prompt)
+        XCTAssertTrue(ownEchoFromAgentID.hidden)
+        XCTAssertTrue(room.workConsentMapping(prompt, sender: F.other, isOwn: false).hidden, "a foreign sender")
+        var cos = F.assistantRoom()
+        cos.isCompanyPrivateCos = true
+        XCTAssertTrue(cos.workConsentMapping(prompt, sender: F.agent, isOwn: false).hidden, "the Chief of Staff room")
+
+        let plain = room.workConsentMapping(nil, sender: F.me, isOwn: true)
+        XCTAssertNil(plain.prompt)
+        XCTAssertFalse(plain.hidden, "an empty notice without the descriptor is left alone")
     }
 
     func testTheCardIsForTheLatestAdmittedNotice() {

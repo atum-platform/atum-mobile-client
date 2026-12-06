@@ -73,12 +73,28 @@ public struct WorkAccountConsentSetting: Equatable, Sendable {
         }
     }
 
+    /// The read with this order ended without an answer (its task was
+    /// cancelled or its scope moved on): it no longer holds the switch. The
+    /// record and any failure stay; an older order than the latest is ignored.
+    public mutating func cancelRead(order: Int) {
+        guard order == readOrder else { return }
+        isReading = false
+    }
+
     /// A write starts unless one is in flight or nothing is known yet.
     public mutating func beginWrite(on: Bool, order: Int) -> Bool {
         guard record != nil, writing == nil else { return false }
         writing = Write(order: order, on: on)
         failure = nil
         return true
+    }
+
+    /// The write with this order ended without a receipt (its task was
+    /// cancelled): the switch takes a tap again on the record it last knew,
+    /// and the next read shows what the server kept.
+    public mutating func cancelWrite(order: Int) {
+        guard writing?.order == order else { return }
+        writing = nil
     }
 
     /// A write's receipt, nil when it failed: the record stays as it was.
@@ -91,6 +107,32 @@ public struct WorkAccountConsentSetting: Equatable, Sendable {
         } else {
             failure = .write
         }
+    }
+}
+
+/// Whether the chat's one-tap consent card shows for an admitted notice
+/// (REQ-WORK-CONSENT-UX-01 blueprint §2.3 Flow 2).
+public enum WorkConsentCardCheck: Equatable, Sendable {
+    /// Answered or dismissed this session: no card.
+    case handled
+    /// The server's fresh record already gives what the notice asks: the
+    /// notice is retired with no card.
+    case satisfied
+    /// It still needs an answer, or the read failed (a silent failure is
+    /// worse than one tap): the card shows.
+    case show
+
+    /// Always asks the server unless this session already handled the
+    /// notice: a record cached earlier can be stale (consent revoked on
+    /// another device makes a new notice legitimate), so it never decides.
+    /// The host keeps the card hidden while the read is in flight.
+    @MainActor
+    public static func run(eventID: String, prompt: WorkConsentPrompt,
+                           isResolved: @MainActor (String) -> Bool,
+                           read: @MainActor () async -> WorkAccountConsentRecord?) async -> Self {
+        guard !isResolved(eventID) else { return .handled }
+        guard let record = await read() else { return .show }
+        return record.satisfies(prompt) ? .satisfied : .show
     }
 }
 

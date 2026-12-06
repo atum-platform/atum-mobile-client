@@ -84,11 +84,28 @@ public struct WorkConsentNotice: Equatable, Hashable, Sendable {
 }
 
 public extension RoomContext {
+    /// The owner's private chat with an assistant: never a company room or
+    /// the Chief of Staff room. Only here may the chat carry Work consent
+    /// actions (the card and the fallback line's Allow).
+    var admitsWorkConsent: Bool {
+        kind == .assistant && companyTurnScope == nil && !isCompanyPrivateCos
+    }
+
     /// A Work consent notice is admitted only in the owner's private chat
     /// with an assistant, from that chat's own assistant: never from another
     /// sender, my own account, a company room or the Chief of Staff room.
     func admitsWorkConsentPrompt(from sender: String) -> Bool {
-        kind == .assistant && companyTurnScope == nil && !isCompanyPrivateCos
-            && sender != ownUserID && workingLineSenderID == sender
+        admitsWorkConsent && sender != ownUserID && workingLineSenderID == sender
+    }
+
+    /// How the timeline maps an empty `m.notice` that parsed as a Work
+    /// consent notice (`prompt`): an admitted one carries its prompt (the
+    /// projection folds it away and the chat shows the card); any other,
+    /// my own echo included, maps to a hidden room-state item, never an
+    /// empty bubble.
+    func workConsentMapping(_ prompt: WorkConsentPrompt?, sender: String,
+                            isOwn: Bool) -> (prompt: WorkConsentPrompt?, hidden: Bool) {
+        guard let prompt else { return (nil, false) }
+        return !isOwn && admitsWorkConsentPrompt(from: sender) ? (prompt, false) : (nil, true)
     }
 }

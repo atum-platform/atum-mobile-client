@@ -153,7 +153,8 @@ final class AccountConnectionsModel {
         let order = nextRequest()
         accountConsent.beginRead(order: order)
         let record = await read()
-        guard isCurrent(actions) else { return }
+        // A cancelled or superseded read never leaves the switch locked.
+        guard isCurrent(actions) else { return accountConsent.cancelRead(order: order) }
         accountConsent.finishRead(record, order: order)
     }
 
@@ -178,7 +179,9 @@ final class AccountConnectionsModel {
         guard accountConsent.beginWrite(on: on, order: order) else { return }
         let receipt: WorkAccountConsentRecord?
         if on { receipt = await set(true, resumePlan) } else { receipt = await revoke() }
-        guard isCurrent(actions) else { return }
+        // A cancelled write unlocks the switch on the record it last knew;
+        // the next read shows what the server kept.
+        guard isCurrent(actions) else { return accountConsent.cancelWrite(order: order) }
         accountConsent.finishWrite(receipt, order: order)
         guard receipt != nil else { return }
         await refreshInUse(actions)
@@ -205,8 +208,10 @@ final class AccountConnectionsModel {
         guard let revoke = actions.revokeConsent, isCurrent(actions), !stopping.contains(plan) else { return }
         stopping.insert(plan)
         _ = await revoke(plan)
+        // A cancelled Stop using never leaves its row disabled (a scope
+        // change already cleared it).
+        if scope == actions.scope { stopping.remove(plan) }
         guard isCurrent(actions) else { return }
-        stopping.remove(plan)
         // The account record lists the plan as paused, which offers Resume.
         await refreshAccountConsent(actions)
         await refreshInUse(actions)
@@ -303,31 +308,34 @@ struct AccountConnectionsSections: View {
             ? AccountConnectionsView.planRows(content.registry, readiness: content.readiness, now: now) : []
         let showsMaster = showsMasterConsent(plans: plans, content: content)
         // The row route `aiPlans` lands on this section's first row in every
-        // state: loading, failed, the plans, or OpenCode Go alone (review r1).
+        // state: the master switch when it shows, else loading, failed, the
+        // plans, or OpenCode Go alone (review r1).
+        let anchor = AnyHashable(AccountSettingsRow.plans)
         Section {
             if showsMaster {
                 // REQ-WORK-CONSENT-UX-01: one switch at the head of AI plans.
                 masterConsentRow
+                    .id(anchor)
             }
             if content.load == .loading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .accessibilityIdentifier("account.settings.connections.loading")
-                    .id(AccountSettingsRow.plans)
+                    .id(showsMaster ? AnyHashable("connections.loading") : anchor)
             }
             if content.showsRetry {
                 failedRow
-                    .id(AccountSettingsRow.plans)
+                    .id(showsMaster ? AnyHashable("connections.failed") : anchor)
             }
             ForEach(Array(plans.enumerated()), id: \.element.plan) { index, row in
                 planRow(row)
-                    .id(index == 0 && content.load != .loading && !content.showsRetry
-                        ? AnyHashable(AccountSettingsRow.plans) : AnyHashable(row.plan))
+                    .id(!showsMaster && index == 0 && content.load != .loading && !content.showsRetry
+                        ? anchor : AnyHashable(row.plan))
             }
             if let line = content.openCodeGoLine {
                 openCodeGoRow(line)
-                    .id(plans.isEmpty && content.load != .loading && !content.showsRetry
-                        ? AnyHashable(AccountSettingsRow.plans) : AnyHashable("opencode-go"))
+                    .id(!showsMaster && plans.isEmpty && content.load != .loading && !content.showsRetry
+                        ? anchor : AnyHashable("opencode-go"))
             }
         } header: {
             Text(words(AccountConnectionsCopy.aiPlans))

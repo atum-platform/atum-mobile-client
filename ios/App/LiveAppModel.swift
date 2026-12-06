@@ -2814,8 +2814,8 @@ final class LiveAppModel {
             faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue),
             isCurrent: current,
             // REQ-WORK-CONSENT-UX-01: the private assistant chat's consent card
-            // and fallback-line Allow.
-            workConsent: workConsentActions()
+            // and fallback-line Allow; never a company or Chief of Staff room.
+            workConsent: admitsWorkConsent(roomID: roomID) ? workConsentActions() : nil
         )
     }
 
@@ -6765,6 +6765,20 @@ final class LiveAppModel {
         }
         if let json = CompanyNotesSelf.pointerJSON(roomID: roomID) {
             try? await matrix.writeGlobalAccountData(eventType: eventType, content: json)
+        }
+    }
+
+    /// REQ-WORK-CONSENT-UX-01: Work consent actions belong to a personal
+    /// room only: none of the rooms without personal exits
+    /// (`offersPersonalExits`: the Chief of Staff and notes rooms), and no
+    /// company room, conversation or quarantined room. A room the directory
+    /// has not classified yet keeps them; `ChatScreen` gates on the room's
+    /// own context (`RoomContext.admitsWorkConsent`) too.
+    func admitsWorkConsent(roomID: String) -> Bool {
+        guard offersPersonalExits(roomID: roomID) else { return false }
+        switch companyWorkspace.roomClassification(roomID) {
+        case .personal, .unknown: return true
+        case .company, .conversation, .quarantined, .privateCos, .notesSelf: return false
         }
     }
 

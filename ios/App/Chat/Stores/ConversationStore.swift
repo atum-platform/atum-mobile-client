@@ -470,6 +470,14 @@ final class LiveConversationStore: ConversationStore {
     }
     private var contextRevision: UInt64 = 0
 
+    /// REQ-WORK-CONSENT-UX-01: the owner's private assistant chat
+    /// (`RoomContext.admitsWorkConsent`), never a company room or the Chief
+    /// of Staff room. Observable through `kind` and `contextRevision`.
+    var admitsWorkConsent: Bool {
+        _ = contextRevision
+        return kind == .assistant && info.context.admitsWorkConsent
+    }
+
     #if DEBUG
     /// Scripted hosts replace only the final report transport, after the real
     /// store has resolved and rechecked the row. Never used with a live room.
@@ -1058,6 +1066,8 @@ final class LiveConversationStore: ConversationStore {
     /// than linger on a signal nobody is listening to (never faked, B10).
     func detach() {
         agentScreenAskEventID = nil
+        // A reclassified room re-reads its notice; a stale card never survives.
+        workConsentNotice = nil
         generation &+= 1
         encryptionRefresh?.cancel()
         encryptionRefresh = nil

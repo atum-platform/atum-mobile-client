@@ -99,13 +99,13 @@ final class ItemMapper {
         let hiddenWorkProtocol = WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
         // REQ-WORK-CONSENT-UX-01: a Work consent notice is an empty `m.notice`.
         // Only the owner's private assistant chat admits it, from that chat's
-        // own assistant (`RoomContext.admitsWorkConsentPrompt`); anyone else's
-        // never draws a row or a card.
-        let consentPrompt = !event.isOwn && content.kind == .notice && content.body.isEmpty
-            ? WorkConsentPrompt.parse(json: originalJSON) : nil
-        let admitsConsentPrompt = room.context.admitsWorkConsentPrompt(from: event.sender)
-        let hiddenForeignConsentPrompt = consentPrompt != nil && !admitsConsentPrompt
-        let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol || hiddenForeignConsentPrompt
+        // own assistant (`RoomContext.admitsWorkConsentPrompt`); anyone else's,
+        // my own echo included, never draws a row or a card.
+        let consentMapping = room.context.workConsentMapping(
+            content.kind == .notice && content.body.isEmpty ? WorkConsentPrompt.parse(json: originalJSON) : nil,
+            sender: event.sender, isOwn: event.isOwn
+        )
+        let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol || consentMapping.hidden
         let media = hiddenFromTranscript ? nil : ChatMedia.fromTimelineContent(event.content)
         let kind: ChatItem.Kind = hiddenFromTranscript ? .roomState : Self.presentationKind(content.kind, media: media)
         let sender = event.sender
@@ -165,7 +165,7 @@ final class ItemMapper {
             item.subscriptionFallback = ChatSubscriptionFallback.parse(json: originalJSON)
         }
         // The projection folds it away; the chat shows its card above the composer.
-        if admitsConsentPrompt { item.workConsentPrompt = consentPrompt }
+        item.workConsentPrompt = consentMapping.prompt
         if room.context.showsGroupThreads, !hiddenFromTranscript,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {
