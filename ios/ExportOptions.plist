@@ -20,6 +20,8 @@
 		<string>Atum Mobile Notifications App Store</string>
 		<key>com.atum.mobile.share</key>
 		<string>Atum Mobile Share App Store</string>
+		<key>com.atum.mobile.widgets</key>
+		<string>Atum Mobile Widgets App Store</string>
 	</dict>
 	<key>manageAppVersionAndBuildNumber</key>
 	<false/>

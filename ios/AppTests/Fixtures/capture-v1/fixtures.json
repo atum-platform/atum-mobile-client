@@ -1,0 +1,2425 @@
+{
+  "status": "draft",
+  "planRevision": 3,
+  "examples": {
+    "intake": {
+      "schema": "CaptureIntake",
+      "payload": {
+        "v": 1,
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "startDeviceId": "FIXTUREDEVICE",
+        "media": {
+          "key": {
+            "kty": "oct",
+            "alg": "A256CTR",
+            "k": "__________________________________________8",
+            "key_ops": [
+              "encrypt",
+              "decrypt"
+            ],
+            "ext": true
+          },
+          "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+          "mxc": "mxc://matrix.example/ciphertextId",
+          "sha256": "//////////////////////////////////////////8",
+          "bytes": 3712345
+        },
+        "durationMs": 412000,
+        "recordedAt": "2026-12-01T07:32:05Z",
+        "tz": "Asia/Ho_Chi_Minh",
+        "source": "control",
+        "locale": "vi",
+        "routingConsent": 1
+      }
+    },
+    "intake_locked_start": {
+      "schema": "CaptureIntake",
+      "payload": {
+        "v": 1,
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "startDeviceId": "FIXTUREDEVICE",
+        "media": {
+          "key": {
+            "kty": "oct",
+            "alg": "A256CTR",
+            "k": "__________________________________________8",
+            "key_ops": [
+              "encrypt",
+              "decrypt"
+            ],
+            "ext": true
+          },
+          "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+          "mxc": "mxc://matrix.example/ciphertextId",
+          "sha256": "//////////////////////////////////////////8",
+          "bytes": 3712345
+        },
+        "durationMs": 412000,
+        "recordedAt": "2026-12-01T07:32:05Z",
+        "tz": "Asia/Ho_Chi_Minh",
+        "source": "control",
+        "locale": "vi",
+        "routingConsent": 1
+      }
+    },
+    "intake_matrix_v12_room": {
+      "schema": "CaptureIntake",
+      "payload": {
+        "v": 1,
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!cRDqllroS8CY-p5JrGhehjf46o2m4rgW4RyUVJA79hY",
+        "eventId": "$recordedEvent",
+        "startDeviceId": "FIXTUREDEVICE",
+        "media": {
+          "key": {
+            "kty": "oct",
+            "alg": "A256CTR",
+            "k": "__________________________________________8",
+            "key_ops": [
+              "encrypt",
+              "decrypt"
+            ],
+            "ext": true
+          },
+          "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+          "mxc": "mxc://matrix.example/ciphertextId",
+          "sha256": "//////////////////////////////////////////8",
+          "bytes": 3712345
+        },
+        "durationMs": 412000,
+        "recordedAt": "2026-12-01T07:32:05Z",
+        "tz": "Asia/Ho_Chi_Minh",
+        "source": "control",
+        "locale": "vi",
+        "routingConsent": 1
+      }
+    },
+    "intake_accepted": {
+      "schema": "JobResponse",
+      "payload": {
+        "job": {
+          "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+          "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+          "roomId": "!voiceCapture:matrix.example",
+          "eventId": "$recordedEvent",
+          "postingDeviceId": "FIXTUREDEVICE",
+          "deviceBound": true,
+          "statusRevision": 1,
+          "state": "received"
+        }
+      }
+    },
+    "intake_new_device_accepted": {
+      "schema": "JobResponse",
+      "payload": {
+        "job": {
+          "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+          "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+          "roomId": "!voiceCapture:matrix.example",
+          "eventId": "$recordedEvent",
+          "postingDeviceId": "OTHERDEVICE",
+          "deviceBound": false,
+          "statusRevision": 1,
+          "state": "received"
+        }
+      }
+    },
+    "capture_event_metadata": {
+      "schema": "CaptureEvent",
+      "payload": {
+        "v": 1,
+        "id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "recorded_at": "2026-12-01T07:32:05Z",
+        "source": "control",
+        "tz": "Asia/Ho_Chi_Minh",
+        "device_id": "FIXTUREDEVICE"
+      }
+    },
+    "room_registration": {
+      "schema": "RoomRegistration",
+      "payload": {
+        "roomId": "!voiceCapture:matrix.example"
+      }
+    },
+    "room_registration_opaque": {
+      "schema": "RoomRegistration",
+      "payload": {
+        "roomId": "!cRDqllroS8CY-p5JrGhehjf46o2m4rgW4RyUVJA79hY"
+      }
+    },
+    "grant_binding": {
+      "schema": "GrantBinding",
+      "payload": {
+        "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+        "verifiedDeviceId": "FIXTUREDEVICE",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "mxc": "mxc://matrix.example/ciphertextId",
+        "sha256": "//////////////////////////////////////////8",
+        "bytes": 3712345
+      }
+    },
+    "processing_grant": {
+      "schema": "ProcessingGrant",
+      "payload": {
+        "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+        "verifiedDeviceId": "FIXTUREDEVICE",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "mxc": "mxc://matrix.example/ciphertextId",
+        "sha256": "//////////////////////////////////////////8",
+        "bytes": 3712345,
+        "issuedAt": "2026-12-01T07:32:05Z",
+        "expiresAt": "2026-12-08T07:32:05Z"
+      }
+    },
+    "status_empty": {
+      "schema": "StatusList",
+      "payload": {
+        "jobs": []
+      }
+    },
+    "status_list": {
+      "schema": "StatusList",
+      "payload": {
+        "jobs": [
+          {
+            "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+            "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+            "roomId": "!voiceCapture:matrix.example",
+            "eventId": "$recordedEvent",
+            "postingDeviceId": "FIXTUREDEVICE",
+            "deviceBound": true,
+            "statusRevision": 2,
+            "state": "routing"
+          },
+          {
+            "jobId": "20b5e2c1-5f49-4e91-b7c8-272d08125aa2",
+            "captureId": "20b5e2c1-5f49-4e91-b7c8-272d08125aa2",
+            "roomId": "!voiceCapture:matrix.example",
+            "eventId": "$otherEvent",
+            "postingDeviceId": "FIXTUREDEVICE",
+            "deviceBound": true,
+            "statusRevision": 3,
+            "state": "needs_confirmation",
+            "transcript": "Raymond, ghi lại ý tưởng này.",
+            "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+            "candidateAgentUserIds": [
+              "@raymond:matrix.example"
+            ],
+            "expiresAt": "2026-12-02T07:32:05Z"
+          }
+        ]
+      }
+    },
+    "status_confirmation": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "needs_confirmation",
+        "transcript": "Raymond, ghi lại ý tưởng này.",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+        "candidateAgentUserIds": [
+          "@raymond:matrix.example"
+        ],
+        "expiresAt": "2026-12-02T07:32:05Z"
+      }
+    },
+    "decision_inbox": {
+      "schema": "CaptureDecision",
+      "payload": {
+        "action": "inbox",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5"
+      }
+    },
+    "decision_send": {
+      "schema": "CaptureDecision",
+      "payload": {
+        "action": "send",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+        "agentUserId": "@raymond:matrix.example"
+      }
+    },
+    "decision_send_only_candidate": {
+      "schema": "CaptureDecision",
+      "payload": {
+        "action": "send",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5"
+      }
+    },
+    "decision_accepted": {
+      "schema": "JobResponse",
+      "payload": {
+        "job": {
+          "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+          "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+          "roomId": "!voiceCapture:matrix.example",
+          "eventId": "$recordedEvent",
+          "postingDeviceId": "FIXTUREDEVICE",
+          "deviceBound": true,
+          "statusRevision": 4,
+          "state": "delivering"
+        }
+      }
+    },
+    "set_aliases": {
+      "schema": "SetAliases",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "aliases": [
+          "Ray",
+          "Anh Raymond"
+        ]
+      }
+    },
+    "clear_aliases": {
+      "schema": "SetAliases",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "aliases": []
+      }
+    },
+    "command_decision": {
+      "schema": "CommandDecision",
+      "payload": {
+        "scheduleId": "capture-0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "occurrenceAt": 1796110325000,
+        "roomId": "!agentDM",
+        "definitionDigest": "9a7045337297198e6631b7357196a8cf8cd35d6c3d894e7fa12cf07bd215643e",
+        "agentPrincipal": "40b5e2c1-5f49-4e91-b7c8-272d08125aa4",
+        "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+        "source": "hands_free",
+        "decidedAt": "2026-12-01T07:32:05Z",
+        "noticeEvent": "$queuedEvent",
+        "noticeAt": "2026-12-01T07:32:12Z",
+        "dispatchAfter": "2026-12-01T07:32:22Z"
+      }
+    },
+    "command_before_notice": {
+      "schema": "CommandDecision",
+      "payload": {
+        "scheduleId": "capture-0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "occurrenceAt": 1796110325000,
+        "roomId": "!agentDM",
+        "definitionDigest": "9a7045337297198e6631b7357196a8cf8cd35d6c3d894e7fa12cf07bd215643e",
+        "agentPrincipal": "40b5e2c1-5f49-4e91-b7c8-272d08125aa4",
+        "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+        "source": "hands_free",
+        "decidedAt": "2026-12-01T07:32:05Z",
+        "noticeEvent": null,
+        "noticeAt": null,
+        "dispatchAfter": null
+      }
+    },
+    "command_confirmed": {
+      "schema": "CommandDecision",
+      "payload": {
+        "scheduleId": "capture-0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "occurrenceAt": 1796110325000,
+        "roomId": "!agentDM",
+        "definitionDigest": "9a7045337297198e6631b7357196a8cf8cd35d6c3d894e7fa12cf07bd215643e",
+        "agentPrincipal": "40b5e2c1-5f49-4e91-b7c8-272d08125aa4",
+        "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+        "source": "confirmed",
+        "decidedAt": "2026-12-01T07:32:05Z",
+        "noticeEvent": null,
+        "noticeAt": null,
+        "dispatchAfter": "2026-12-01T07:32:05Z"
+      }
+    },
+    "command_offer": {
+      "schema": "CommandDecision",
+      "payload": {
+        "scheduleId": "capture-0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "occurrenceAt": 1796110325000,
+        "roomId": "!agentDM",
+        "definitionDigest": "9a7045337297198e6631b7357196a8cf8cd35d6c3d894e7fa12cf07bd215643e",
+        "agentPrincipal": "40b5e2c1-5f49-4e91-b7c8-272d08125aa4",
+        "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+        "source": "offer",
+        "decidedAt": "2026-12-01T07:32:05Z",
+        "noticeEvent": null,
+        "noticeAt": null,
+        "dispatchAfter": "2026-12-01T07:32:05Z"
+      }
+    },
+    "command_ready_request": {
+      "schema": "LeaseRequest",
+      "payload": {
+        "leaseToken": "fixture-lease-token"
+      }
+    },
+    "command_ready": {
+      "schema": "CommandReady",
+      "payload": {
+        "commands": [
+          {
+            "scheduleId": "capture-0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+            "occurrenceAt": 1796110325000,
+            "roomId": "!agentDM",
+            "definitionDigest": "9a7045337297198e6631b7357196a8cf8cd35d6c3d894e7fa12cf07bd215643e",
+            "agentPrincipal": "40b5e2c1-5f49-4e91-b7c8-272d08125aa4",
+            "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+            "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+            "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5",
+            "source": "hands_free",
+            "decidedAt": "2026-12-01T07:32:05Z",
+            "noticeEvent": null,
+            "noticeAt": null,
+            "dispatchAfter": null
+          }
+        ]
+      }
+    },
+    "command_ready_empty": {
+      "schema": "CommandReady",
+      "payload": {
+        "commands": []
+      }
+    },
+    "command_notice_request": {
+      "schema": "CommandNotice",
+      "payload": {
+        "leaseToken": "fixture-lease-token",
+        "eventId": "$queuedEvent"
+      }
+    },
+    "command_dispatch_request": {
+      "schema": "LeaseRequest",
+      "payload": {
+        "leaseToken": "fixture-lease-token"
+      }
+    },
+    "command_dispatch": {
+      "schema": "CommandDispatch",
+      "payload": {
+        "scheduleId": "capture-0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "occurrenceAt": 1796110325000,
+        "roomId": "!agentDM",
+        "definitionDigest": "9a7045337297198e6631b7357196a8cf8cd35d6c3d894e7fa12cf07bd215643e"
+      }
+    },
+    "command_queued_message": {
+      "schema": "CommandQueuedMessage",
+      "payload": {
+        "msgtype": "m.text",
+        "body": "🎙 Queued: “Raymond, ghi lại ý tưởng này.” · Starts in 10 s",
+        "io.atum.capture_queued": {
+          "v": 1,
+          "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0"
+        }
+      }
+    },
+    "command_cancel_request": {
+      "schema": "CommandCancelRequest",
+      "payload": {}
+    },
+    "command_cancelled_response": {
+      "schema": "CommandCancelled",
+      "payload": {
+        "state": "cancelled"
+      }
+    },
+    "command_stop_requested_response": {
+      "schema": "CommandStopRequested",
+      "payload": {
+        "state": "stop_requested"
+      }
+    },
+    "command_uncertain": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "uncertain",
+        "reason": "may_have_acted"
+      }
+    },
+    "command_reply_published": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "reply_published",
+        "roomId": "!agentDM",
+        "eventId": "$agentReply"
+      }
+    },
+    "worker_claim_request": {
+      "schema": "ClaimRequest",
+      "payload": {
+        "executorId": "2f4e6d8c-0b1a-4c3e-9d5f-7a6b8c9d0e14"
+      }
+    },
+    "worker_claim_empty": {
+      "schema": "ClaimResponse",
+      "payload": {
+        "job": null
+      }
+    },
+    "worker_claimed": {
+      "schema": "ClaimResponse",
+      "payload": {
+        "job": {
+          "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+          "leaseExpiresAt": "2026-12-01T07:37:05Z",
+          "grant": {
+            "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+            "verifiedDeviceId": "FIXTUREDEVICE",
+            "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+            "roomId": "!voiceCapture:matrix.example",
+            "eventId": "$recordedEvent",
+            "mxc": "mxc://matrix.example/ciphertextId",
+            "sha256": "//////////////////////////////////////////8",
+            "bytes": 3712345,
+            "issuedAt": "2026-12-01T07:32:05Z",
+            "expiresAt": "2026-12-08T07:32:05Z"
+          },
+          "leaseToken": "fixture-lease-token"
+        }
+      }
+    },
+    "worker_key_request": {
+      "schema": "LeaseRequest",
+      "payload": {
+        "leaseToken": "fixture-lease-token"
+      }
+    },
+    "worker_key_released": {
+      "schema": "Attachment",
+      "payload": {
+        "mxc": "mxc://matrix.example/ciphertextId",
+        "sha256": "//////////////////////////////////////////8",
+        "bytes": 3712345,
+        "key": {
+          "kty": "oct",
+          "alg": "A256CTR",
+          "k": "__________________________________________8",
+          "key_ops": [
+            "encrypt",
+            "decrypt"
+          ],
+          "ext": true
+        },
+        "iv": "AAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    "hermes_transcription": {
+      "schema": "Transcription",
+      "payload": {
+        "text": "Raymond, ghi lại ý tưởng này.",
+        "language": "vi",
+        "durationS": 412.0,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.7,
+            "text": "Raymond, ghi lại ý tưởng này.",
+            "avgLogprob": -0.39,
+            "noSpeechProb": 0.05,
+            "compressionRatio": 1.4,
+            "kept": true
+          }
+        ],
+        "model": "large-v3-turbo"
+      }
+    },
+    "worker_transcript": {
+      "schema": "WorkerTranscript",
+      "payload": {
+        "text": "Raymond, ghi lại ý tưởng này.",
+        "language": "vi",
+        "durationS": 412.0,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.7,
+            "text": "Raymond, ghi lại ý tưởng này.",
+            "avgLogprob": -0.39,
+            "noSpeechProb": 0.05,
+            "compressionRatio": 1.4,
+            "kept": true
+          }
+        ],
+        "model": "large-v3-turbo",
+        "leaseToken": "fixture-lease-token"
+      }
+    },
+    "worker_transcript_filtered_speech": {
+      "schema": "WorkerTranscript",
+      "payload": {
+        "text": "Raymond, ghi lại ý tưởng này.",
+        "language": "vi",
+        "durationS": 412.0,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.7,
+            "text": "Raymond, ghi lại ý tưởng này.",
+            "avgLogprob": -0.39,
+            "noSpeechProb": 0.05,
+            "compressionRatio": 1.4,
+            "kept": true
+          },
+          {
+            "start": 3.7,
+            "end": 4.2,
+            "text": "thôi",
+            "avgLogprob": -0.39,
+            "noSpeechProb": 0.2,
+            "compressionRatio": 1.4,
+            "kept": false
+          }
+        ],
+        "model": "large-v3-turbo",
+        "leaseToken": "fixture-lease-token"
+      }
+    },
+    "worker_transcript_missing_confidence": {
+      "schema": "WorkerTranscript",
+      "payload": {
+        "text": "Raymond, ghi lại ý tưởng này.",
+        "language": "vi",
+        "durationS": 412.0,
+        "segments": [
+          {
+            "start": 0.0,
+            "end": 3.7,
+            "text": "Raymond, ghi lại ý tưởng này.",
+            "noSpeechProb": 0.05,
+            "compressionRatio": 1.4,
+            "kept": true
+          }
+        ],
+        "model": "large-v3-turbo",
+        "leaseToken": "fixture-lease-token"
+      }
+    },
+    "worker_transcript_empty": {
+      "schema": "WorkerTranscript",
+      "payload": {
+        "text": "",
+        "language": null,
+        "durationS": 412.0,
+        "segments": [],
+        "model": "large-v3-turbo",
+        "leaseToken": "fixture-lease-token"
+      }
+    },
+    "worker_transcript_accepted": {
+      "schema": "TranscriptResponse",
+      "payload": {
+        "state": "routing"
+      }
+    },
+    "worker_instruction": {
+      "schema": "WorkerInstruction",
+      "payload": {
+        "text": "Raymond, ghi lại ý tưởng này.",
+        "recordedAt": "2026-12-01T07:32:05Z"
+      }
+    },
+    "worker_advance_renew": {
+      "schema": "WorkerAdvance",
+      "payload": {
+        "leaseToken": "fixture-lease-token",
+        "action": "renew"
+      }
+    },
+    "worker_advance_renewed": {
+      "schema": "AdvanceResponse",
+      "payload": {
+        "state": "transcribing",
+        "leaseExpiresAt": "2026-12-01T07:37:05Z"
+      }
+    },
+    "worker_advance_media_mismatch": {
+      "schema": "WorkerAdvance",
+      "payload": {
+        "leaseToken": "fixture-lease-token",
+        "action": "media_mismatch"
+      }
+    },
+    "worker_advance_failed": {
+      "schema": "AdvanceResponse",
+      "payload": {
+        "state": "failed",
+        "reason": "media_mismatch"
+      }
+    },
+    "worker_advance_agent_unavailable": {
+      "schema": "WorkerAdvance",
+      "payload": {
+        "action": "agent_unavailable",
+        "occurrenceAt": 1796110325000,
+        "agentUserId": "@raymond:matrix.example",
+        "skipReason": "missed"
+      }
+    },
+    "worker_advance_fallback": {
+      "schema": "AdvanceResponse",
+      "payload": {
+        "state": "delivering"
+      }
+    },
+    "receipt_R3": {
+      "schema": "CommandReceipt",
+      "payload": {
+        "code": "R3",
+        "route": "command",
+        "agentUserId": "@raymond:matrix.example"
+      }
+    },
+    "room_receipt_inbox": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 3,
+        "route": "inbox",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+      }
+    },
+    "room_receipt_drive": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 3,
+        "route": "drive",
+        "path": "Voice notes/2026-12/2026-12-01 1432 Ý tưởng [0b5e2c].md"
+      }
+    },
+    "room_receipt_dispatched": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 7,
+        "route": "command",
+        "command": "dispatched",
+        "agent": "@raymond:matrix.example"
+      }
+    },
+    "room_receipt_confirmation": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 3,
+        "route": "command",
+        "agent": "@raymond:matrix.example"
+      }
+    },
+    "room_receipt_cancelled": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 7,
+        "route": "inbox",
+        "command": "cancelled",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+        "agent": "@raymond:matrix.example"
+      }
+    },
+    "room_receipt_untranscribed": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 3,
+        "route": "inbox_untranscribed",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+      }
+    },
+    "room_receipt_failed": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 3,
+        "route": "failed"
+      }
+    },
+    "broker_write": {
+      "schema": "BrokerWrite",
+      "payload": {
+        "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+        "contentSha256": "f2eda6bf9cb373366765900a8b5aabe38fdfda124f03bfb0149a4d3c241c2b6c"
+      }
+    },
+    "broker_created": {
+      "schema": "BrokerResult",
+      "payload": {
+        "result": "created",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+      }
+    },
+    "broker_already_written": {
+      "schema": "BrokerResult",
+      "payload": {
+        "result": "already_written",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+      }
+    },
+    "status_received": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "received"
+      }
+    },
+    "status_transcribing": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "transcribing"
+      }
+    },
+    "status_routing": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "routing"
+      }
+    },
+    "status_delivering": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "delivering"
+      }
+    },
+    "receipt_R1": {
+      "schema": "DestinationReceipt",
+      "payload": {
+        "code": "R1",
+        "route": "inbox",
+        "title": "Ý tưởng",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+      }
+    },
+    "status_R1": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "done",
+        "receipt": {
+          "code": "R1",
+          "route": "inbox",
+          "title": "Ý tưởng",
+          "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+        }
+      }
+    },
+    "receipt_R1b": {
+      "schema": "DestinationReceipt",
+      "payload": {
+        "code": "R1b",
+        "route": "inbox",
+        "title": "Ý tưởng",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+        "offer": {
+          "agentUserId": "@raymond:matrix.example",
+          "expiresAt": "2026-12-02T07:32:05Z"
+        }
+      }
+    },
+    "status_R1b": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "done",
+        "receipt": {
+          "code": "R1b",
+          "route": "inbox",
+          "title": "Ý tưởng",
+          "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+          "offer": {
+            "agentUserId": "@raymond:matrix.example",
+            "expiresAt": "2026-12-02T07:32:05Z"
+          }
+        },
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5"
+      }
+    },
+    "receipt_R1c": {
+      "schema": "DestinationReceipt",
+      "payload": {
+        "code": "R1c",
+        "route": "inbox",
+        "title": "Ý tưởng",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+        "offer": {
+          "agentUserId": "@raymond:matrix.example",
+          "expiresAt": "2026-12-02T07:32:05Z"
+        }
+      }
+    },
+    "status_R1c": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "done",
+        "receipt": {
+          "code": "R1c",
+          "route": "inbox",
+          "title": "Ý tưởng",
+          "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+          "offer": {
+            "agentUserId": "@raymond:matrix.example",
+            "expiresAt": "2026-12-02T07:32:05Z"
+          }
+        },
+        "transcriptSha256": "b3c317e8253f2969995eaa07019b9a0a9e2a5804c94f3994a6fffe57fc009ac5"
+      }
+    },
+    "receipt_R2": {
+      "schema": "DestinationReceipt",
+      "payload": {
+        "code": "R2",
+        "route": "drive",
+        "title": "Ý tưởng",
+        "path": "Voice notes/2026-12/2026-12-01 1432 Ý tưởng [0b5e2c].md"
+      }
+    },
+    "status_R2": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "done",
+        "receipt": {
+          "code": "R2",
+          "route": "drive",
+          "title": "Ý tưởng",
+          "path": "Voice notes/2026-12/2026-12-01 1432 Ý tưởng [0b5e2c].md"
+        }
+      }
+    },
+    "receipt_R4": {
+      "schema": "DestinationReceipt",
+      "payload": {
+        "code": "R4",
+        "route": "inbox_untranscribed",
+        "title": "Voice note",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+      }
+    },
+    "status_R4": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "done",
+        "receipt": {
+          "code": "R4",
+          "route": "inbox_untranscribed",
+          "title": "Voice note",
+          "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md"
+        }
+      }
+    },
+    "receipt_R5": {
+      "schema": "DestinationReceipt",
+      "payload": {
+        "code": "R5",
+        "route": "inbox",
+        "title": "Ý tưởng",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+        "agentUserId": "@raymond:matrix.example"
+      }
+    },
+    "status_R5": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "done",
+        "receipt": {
+          "code": "R5",
+          "route": "inbox",
+          "title": "Ý tưởng",
+          "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+          "agentUserId": "@raymond:matrix.example"
+        }
+      }
+    },
+    "receipt_R9": {
+      "schema": "DestinationReceipt",
+      "payload": {
+        "code": "R9",
+        "route": "inbox",
+        "title": "Ý tưởng",
+        "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+        "agentUserId": "@raymond:matrix.example"
+      }
+    },
+    "status_R9": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 3,
+        "state": "done",
+        "receipt": {
+          "code": "R9",
+          "route": "inbox",
+          "title": "Ý tưởng",
+          "path": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+          "agentUserId": "@raymond:matrix.example"
+        }
+      }
+    },
+    "command_queued": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "queued"
+      }
+    },
+    "command_cancelled": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "cancelled"
+      }
+    },
+    "command_dispatched": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "dispatched"
+      }
+    },
+    "command_completed": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "completed"
+      }
+    },
+    "command_stopped": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "stopped"
+      }
+    },
+    "command_failed": {
+      "schema": "CommandOutcome",
+      "payload": {
+        "agentUserId": "@raymond:matrix.example",
+        "dispatchAfter": "2026-12-01T07:32:22Z",
+        "state": "failed"
+      }
+    },
+    "status_command_queued": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "queued"
+        }
+      }
+    },
+    "status_command_cancelled": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "cancelled"
+        }
+      }
+    },
+    "status_command_dispatched": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "dispatched"
+        }
+      }
+    },
+    "status_command_completed": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "completed"
+        }
+      }
+    },
+    "status_command_reply_published": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "reply_published",
+          "roomId": "!agentDM",
+          "eventId": "$agentReply"
+        }
+      }
+    },
+    "status_command_stopped": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "stopped"
+        }
+      }
+    },
+    "status_command_failed": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "failed"
+        }
+      }
+    },
+    "status_command_uncertain": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 7,
+        "state": "command",
+        "command": {
+          "agentUserId": "@raymond:matrix.example",
+          "dispatchAfter": "2026-12-01T07:32:22Z",
+          "state": "uncertain",
+          "reason": "may_have_acted"
+        }
+      }
+    },
+    "room_receipt_stopped_command": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 8,
+        "route": "command",
+        "command": "stopped",
+        "agent": "@raymond:matrix.example"
+      }
+    },
+    "room_receipt_uncertain_command": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 8,
+        "route": "command",
+        "command": "uncertain",
+        "agent": "@raymond:matrix.example"
+      }
+    },
+    "room_receipt_failed_command": {
+      "schema": "RoomReceipt",
+      "payload": {
+        "v": 1,
+        "capture_id": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "revision": 8,
+        "route": "command",
+        "command": "failed",
+        "agent": "@raymond:matrix.example"
+      }
+    },
+    "status_failed_drive": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "failed",
+        "reason": "drive"
+      }
+    },
+    "status_failed_revoked": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "failed",
+        "reason": "revoked"
+      }
+    },
+    "status_failed_aborted": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "failed",
+        "reason": "aborted"
+      }
+    },
+    "status_failed_media_mismatch": {
+      "schema": "CaptureJob",
+      "payload": {
+        "jobId": "30b5e2c1-5f49-4e91-b7c8-272d08125aa3",
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa0",
+        "roomId": "!voiceCapture:matrix.example",
+        "eventId": "$recordedEvent",
+        "postingDeviceId": "FIXTUREDEVICE",
+        "deviceBound": true,
+        "statusRevision": 1,
+        "state": "failed",
+        "reason": "media_mismatch"
+      }
+    },
+    "capture_invalid_request": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_invalid_request"
+      }
+    },
+    "capture_unauthenticated": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_unauthenticated"
+      }
+    },
+    "capture_forbidden": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_forbidden"
+      }
+    },
+    "matrix_401": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "matrix_401"
+      }
+    },
+    "matrix_403": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "matrix_403"
+      }
+    },
+    "matrix_503": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "matrix_503"
+      }
+    },
+    "capture_room_mismatch": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_room_mismatch"
+      }
+    },
+    "capture_room_invalid": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_room_invalid"
+      }
+    },
+    "capture_event_invalid": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_event_invalid"
+      }
+    },
+    "capture_unavailable": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_unavailable"
+      }
+    },
+    "capture_not_found": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_not_found"
+      }
+    },
+    "capture_conflict": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_conflict"
+      }
+    },
+    "capture_decision_closed": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_decision_closed"
+      }
+    },
+    "capture_alias_conflict": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_alias_conflict"
+      }
+    },
+    "capture_transcript_mismatch": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_transcript_mismatch"
+      }
+    },
+    "capture_lease_lost": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_lease_lost"
+      }
+    },
+    "capture_grant_revoked": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_grant_revoked"
+      }
+    },
+    "capture_grant_expired": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_grant_expired"
+      }
+    },
+    "capture_consent_required": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_consent_required"
+      }
+    },
+    "capture_auth_unavailable": {
+      "schema": "ErrorResponse",
+      "payload": {
+        "error": "capture_auth_unavailable"
+      }
+    }
+  },
+  "intakeCases": {
+    "create": {
+      "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "registeredRoomId": "!voiceCapture:matrix.example",
+      "result": "create",
+      "httpStatus": 200
+    },
+    "duplicate_identical": {
+      "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "registeredRoomId": "!voiceCapture:matrix.example",
+      "existing": "intake",
+      "result": "replay",
+      "httpStatus": 200,
+      "response": "intake_accepted"
+    },
+    "duplicate_changed": {
+      "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "registeredRoomId": "!voiceCapture:matrix.example",
+      "existing": "intake",
+      "set": {
+        "durationMs": 412001
+      },
+      "error": "capture_conflict",
+      "httpStatus": 409
+    },
+    "duplicate_after_room_rotation": {
+      "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "registeredRoomId": "!otherCapture:matrix.example",
+      "existing": "intake",
+      "error": "capture_room_mismatch",
+      "httpStatus": 403
+    },
+    "substituted_room": {
+      "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "registeredRoomId": "!voiceCapture:matrix.example",
+      "set": {
+        "roomId": "!otherCapture:matrix.example"
+      },
+      "error": "capture_room_mismatch",
+      "httpStatus": 403
+    },
+    "cross_account_intake": {
+      "owner": "20b5e2c1-5f49-4e91-b7c8-272d08125aa2",
+      "registeredRoomId": "!otherCapture:matrix.example",
+      "existing": "intake",
+      "existingOwner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "error": "capture_room_mismatch",
+      "httpStatus": 403
+    },
+    "same_uuid_other_account": {
+      "owner": "20b5e2c1-5f49-4e91-b7c8-272d08125aa2",
+      "registeredRoomId": "!otherCapture:matrix.example",
+      "existing": "intake",
+      "existingOwner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "set": {
+        "roomId": "!otherCapture:matrix.example"
+      },
+      "result": "create",
+      "httpStatus": 200
+    },
+    "consent_required": {
+      "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "registeredRoomId": "!voiceCapture:matrix.example",
+      "set": {
+        "routingConsent": 0
+      },
+      "error": "capture_consent_required",
+      "httpStatus": 428
+    }
+  },
+  "grantCases": {
+    "authorized": {},
+    "inactive_owner": {
+      "ownerActive": false,
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "cross_account_grant": {
+      "set": {
+        "owner": "20b5e2c1-5f49-4e91-b7c8-272d08125aa2"
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_capture": {
+      "set": {
+        "captureId": "0b5e2c1a-5f49-4e91-b7c8-272d08125aa9"
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_room": {
+      "set": {
+        "roomId": "!otherCapture:matrix.example"
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_event": {
+      "set": {
+        "eventId": "$otherEvent"
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_media": {
+      "set": {
+        "mxc": "mxc://matrix.example/other"
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_hash": {
+      "set": {
+        "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_attachment_in_correct_room": {
+      "set": {
+        "mxc": "mxc://matrix.example/differentAttachment",
+        "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "bytes": 451
+      },
+      "stage": "key_release",
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_byte_length": {
+      "set": {
+        "bytes": 1000
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "substituted_device": {
+      "set": {
+        "verifiedDeviceId": "OTHERDEVICE"
+      },
+      "error": "capture_forbidden",
+      "httpStatus": 403
+    },
+    "revoked_after_claim": {
+      "stage": "key_release",
+      "revoked": true,
+      "error": "capture_grant_revoked",
+      "httpStatus": 409,
+      "job": "status_failed_revoked"
+    },
+    "revoked_after_key_release": {
+      "stage": "transcript_acceptance",
+      "revoked": true,
+      "error": "capture_grant_revoked",
+      "httpStatus": 409,
+      "job": "status_failed_revoked"
+    },
+    "revoked_after_transcript_before_dispatch": {
+      "stage": "dispatch",
+      "revoked": true,
+      "error": "capture_grant_revoked",
+      "httpStatus": 409,
+      "job": "status_command_cancelled"
+    },
+    "stale_lease_transcript_completion": {
+      "stage": "transcript_acceptance",
+      "leaseValid": false,
+      "error": "capture_lease_lost",
+      "httpStatus": 409
+    },
+    "expired_grant": {
+      "now": "2026-12-08T07:32:05Z",
+      "error": "capture_grant_expired",
+      "httpStatus": 409
+    },
+    "terminal_grant": {
+      "terminal": true,
+      "error": "capture_grant_expired",
+      "httpStatus": 409
+    }
+  },
+  "startBindingCases": {
+    "bound_start": {
+      "verifiedDeviceId": "FIXTUREDEVICE",
+      "response": "intake_accepted"
+    },
+    "same_account_new_device": {
+      "verifiedDeviceId": "OTHERDEVICE",
+      "response": "intake_new_device_accepted"
+    }
+  },
+  "shellAuthorityCases": {
+    "binding_refused": {
+      "error": "matrix_401",
+      "httpStatus": 401
+    },
+    "flag_off_after_authentication": {
+      "error": "capture_unavailable",
+      "httpStatus": 404
+    },
+    "room_not_registered": {
+      "error": "capture_room_mismatch",
+      "httpStatus": 403
+    },
+    "room_not_encrypted": {
+      "error": "capture_room_invalid",
+      "httpStatus": 403
+    },
+    "room_missing_marker": {
+      "error": "capture_room_invalid",
+      "httpStatus": 403
+    },
+    "room_extra_joined_member": {
+      "error": "capture_room_invalid",
+      "httpStatus": 403
+    },
+    "room_invited_member": {
+      "error": "capture_room_invalid",
+      "httpStatus": 403
+    },
+    "room_knocking_member": {
+      "error": "capture_room_invalid",
+      "httpStatus": 403
+    },
+    "room_third_party_invite": {
+      "error": "capture_room_invalid",
+      "httpStatus": 403
+    },
+    "room_public_join_rule": {
+      "error": "capture_room_invalid",
+      "httpStatus": 403
+    },
+    "event_different_room": {
+      "error": "capture_event_invalid",
+      "httpStatus": 403
+    },
+    "event_wrong_sender": {
+      "error": "capture_event_invalid",
+      "httpStatus": 403
+    },
+    "event_not_encrypted": {
+      "error": "capture_event_invalid",
+      "httpStatus": 403
+    },
+    "event_wrong_encrypted_device": {
+      "error": "capture_event_invalid",
+      "httpStatus": 403
+    },
+    "event_without_encrypted_device": {
+      "response": "intake_accepted",
+      "httpStatus": 200
+    },
+    "descriptor_remote_mxc": {
+      "mxc": "mxc://remote.example/ciphertextId",
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "descriptor_exceeds_upload_limit": {
+      "uploadLimit": 3712344,
+      "httpStatus": 413
+    }
+  },
+  "commandCases": {
+    "cancel_before_notice": {
+      "decision": "command_before_notice",
+      "state": "queued",
+      "action": "cancel",
+      "now": "2026-12-01T07:32:05Z",
+      "result": "cancelled"
+    },
+    "cancel_before_expiry": {
+      "state": "queued",
+      "action": "cancel",
+      "now": "2026-12-01T07:32:12Z",
+      "result": "cancelled"
+    },
+    "cancel_replay": {
+      "state": "cancelled",
+      "action": "cancel",
+      "now": "2026-12-01T07:37:05Z",
+      "result": "cancelled"
+    },
+    "dispatch_without_notice": {
+      "decision": "command_before_notice",
+      "state": "queued",
+      "action": "dispatch",
+      "now": "2026-12-01T07:37:05Z",
+      "error": "capture_decision_closed"
+    },
+    "dispatch_before_publication_window_ends": {
+      "state": "queued",
+      "action": "dispatch",
+      "now": "2026-12-01T07:32:15Z",
+      "error": "capture_decision_closed"
+    },
+    "dispatch_on_expiry": {
+      "state": "queued",
+      "action": "dispatch",
+      "now": "2026-12-01T07:32:22Z",
+      "result": "dispatching"
+    },
+    "cancel_wins_atomic_race": {
+      "state": "queued",
+      "action": "cancel",
+      "now": "2026-12-01T07:32:22Z",
+      "result": "cancelled"
+    },
+    "dispatch_lost_to_cancel": {
+      "state": "cancelled",
+      "action": "dispatch",
+      "now": "2026-12-01T07:32:22Z",
+      "error": "capture_decision_closed"
+    },
+    "cancel_lost_to_dispatch": {
+      "state": "dispatching",
+      "action": "cancel",
+      "now": "2026-12-01T07:32:22Z",
+      "result": "stop_requested"
+    },
+    "stop_after_occurrence_claim": {
+      "state": "dispatched",
+      "action": "cancel",
+      "now": "2026-12-01T07:37:05Z",
+      "result": "stop_requested"
+    },
+    "crash_before_claim": {
+      "state": "dispatching",
+      "action": "dispatch",
+      "now": "2026-12-01T07:37:05Z",
+      "result": "dispatching"
+    },
+    "uncertain_never_redispatched": {
+      "state": "uncertain",
+      "action": "dispatch",
+      "now": "2026-12-01T07:37:05Z",
+      "error": "capture_decision_closed"
+    },
+    "confirmed_immediate": {
+      "decision": "command_confirmed",
+      "state": "queued",
+      "action": "dispatch",
+      "now": "2026-12-01T07:32:05Z",
+      "result": "dispatching"
+    },
+    "offer_immediate": {
+      "decision": "command_offer",
+      "state": "queued",
+      "action": "dispatch",
+      "now": "2026-12-01T07:32:05Z",
+      "result": "dispatching"
+    }
+  },
+  "routingCases": {
+    "locked_start": {
+      "intake": "intake_locked_start",
+      "route": "command",
+      "command": "queued"
+    },
+    "fuzzy_name": {
+      "text": "Raymon, do X",
+      "exactCandidates": [],
+      "fuzzyCandidates": [
+        "@raymond:matrix.example"
+      ],
+      "jevScore": 0.9,
+      "route": "needs_confirmation"
+    },
+    "missing_confidence": {
+      "transcript": "worker_transcript_missing_confidence",
+      "confidence": "unavailable",
+      "route": "needs_confirmation"
+    },
+    "filtered_speech": {
+      "transcript": "worker_transcript_filtered_speech",
+      "confidence": "uncertain",
+      "route": "needs_confirmation"
+    },
+    "different_device": {
+      "job": "intake_new_device_accepted",
+      "route": "needs_confirmation"
+    },
+    "zero_owned_agents": {
+      "owner": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "ownedAgents": [],
+      "claim": "worker_claimed",
+      "pool": "global",
+      "route": "inbox",
+      "jevCalls": 0,
+      "delivery": "status_R1"
+    },
+    "v12_room_ignores_group_cache": {
+      "intake": "intake_matrix_v12_room",
+      "cachedGroupResult": true,
+      "reuseGroupResult": false,
+      "roomId": "!capture-0b5e2c1a5f494e91b7c8272d08125aa0:capture.atum.invalid",
+      "eventId": "$cmd-b3c317e8253f2969995eaa07019b9a0a",
+      "hintEventId": "$hint-b3c317e8253f2969995eaa07019b9a0a"
+    },
+    "jev_replay_digest_mismatch": {
+      "route": "inbox",
+      "delivery": "status_R1c"
+    }
+  },
+  "receiptCases": {
+    "posting_device": {
+      "deviceId": "FIXTUREDEVICE",
+      "mayPost": true
+    },
+    "second_device": {
+      "deviceId": "OTHERDEVICE",
+      "mayPost": false
+    },
+    "rebound_capture_posting_device": {
+      "job": "intake_new_device_accepted",
+      "deviceId": "OTHERDEVICE",
+      "mayPost": true
+    },
+    "unconfirmed_send": {
+      "resendBeforeReconciliation": false,
+      "minimumSyncAgeSeconds": 120,
+      "match": [
+        "sender",
+        "capture_id",
+        "revision"
+      ],
+      "completeHistoryRequiredForResend": true
+    },
+    "accepted_offer": {
+      "previousStatus": "status_R1b",
+      "laterStatus": "status_command_dispatched",
+      "previousReceipt": "room_receipt_inbox",
+      "newReceipt": "room_receipt_dispatched",
+      "preserveEarlierReceipt": true
+    },
+    "cursor": {
+      "since": 1,
+      "response": "status_list",
+      "cursorAfterAllJobsPersisted": 3
+    },
+    "all_phones_offline": {
+      "cloudCompletionRequiresReceipt": false
+    }
+  },
+  "invalidExamples": {
+    "owner_in_body": {
+      "example": "intake",
+      "setPath": [
+        "owner"
+      ],
+      "value": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "legacy_authenticated_field": {
+      "example": "intake",
+      "setPath": [
+        "authenticated"
+      ],
+      "value": true,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "legacy_lock_state_field": {
+      "example": "intake",
+      "setPath": [
+        "recordedWhileLocked"
+      ],
+      "value": true,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "legacy_start_object": {
+      "example": "intake",
+      "setPath": [
+        "startedBy"
+      ],
+      "value": {
+        "accountSubject": "fixture-person",
+        "deviceId": "FIXTUREDEVICE"
+      },
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_start_device": {
+      "example": "intake",
+      "setPath": [
+        "startDeviceId"
+      ],
+      "value": "has space",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_capture_id": {
+      "example": "intake",
+      "setPath": [
+        "captureId"
+      ],
+      "value": "not-a-uuid",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "wrong_uuid_version": {
+      "example": "intake",
+      "setPath": [
+        "captureId"
+      ],
+      "value": "0b5e2c1a-5f49-5e91-b7c8-272d08125aa0",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "uppercase_capture_id": {
+      "example": "intake",
+      "setPath": [
+        "captureId"
+      ],
+      "value": "0B5E2C1A-5F49-4E91-B7C8-272D08125AA0",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_room_id": {
+      "example": "intake",
+      "setPath": [
+        "roomId"
+      ],
+      "value": "!",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "room_id_too_long": {
+      "example": "intake",
+      "setPath": [
+        "roomId"
+      ],
+      "value": "!aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_event_id": {
+      "example": "intake",
+      "setPath": [
+        "eventId"
+      ],
+      "value": "$with space",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_media_url": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "mxc"
+      ],
+      "value": "https://matrix.example/download/other",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_media_path": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "mxc"
+      ],
+      "value": "mxc://matrix.example/../other",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_media_hash": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "sha256"
+      ],
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_iv": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "iv"
+      ],
+      "value": "AAAAAAAAAAAAAAAAAAAAA",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_jwk": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "key",
+        "k"
+      ],
+      "value": "//////////////////////////////////////////8",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_jwk_operations": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "key",
+        "key_ops"
+      ],
+      "value": [
+        "decrypt",
+        "decrypt"
+      ],
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "jwk_extra_key": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "key",
+        "extra"
+      ],
+      "value": true,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "duration_over_10_minutes": {
+      "example": "intake",
+      "setPath": [
+        "durationMs"
+      ],
+      "value": 600001,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "upload_exceeds_ogg_cap": {
+      "example": "intake",
+      "setPath": [
+        "media",
+        "bytes"
+      ],
+      "value": 16777217,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bool_is_not_version": {
+      "example": "intake",
+      "setPath": [
+        "v"
+      ],
+      "value": true,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bool_is_not_consent": {
+      "example": "intake",
+      "setPath": [
+        "routingConsent"
+      ],
+      "value": true,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_calendar_date": {
+      "example": "intake",
+      "setPath": [
+        "recordedAt"
+      ],
+      "value": "2026-02-31T07:32:05Z",
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_path": {
+      "example": "broker_write",
+      "setPath": [
+        "path"
+      ],
+      "value": "Brain/0. Inbox/../other.md",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "bad_receipt_path": {
+      "example": "receipt_R2",
+      "setPath": [
+        "path"
+      ],
+      "value": "Brain/0. Inbox/2026-12-01 1432 Voice – Ý tưởng [0b5e2c].md",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "secret_in_status": {
+      "example": "status_received",
+      "setPath": [
+        "media"
+      ],
+      "value": {
+        "key": {
+          "kty": "oct",
+          "alg": "A256CTR",
+          "k": "__________________________________________8",
+          "key_ops": [
+            "encrypt",
+            "decrypt"
+          ],
+          "ext": true
+        },
+        "iv": "AAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "extra_claim_request_key": {
+      "example": "worker_claim_request",
+      "setPath": [
+        "owner"
+      ],
+      "value": "10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "key_material_in_claim": {
+      "example": "worker_claimed",
+      "setPath": [
+        "job",
+        "media"
+      ],
+      "value": {
+        "key": {
+          "kty": "oct",
+          "alg": "A256CTR",
+          "k": "__________________________________________8",
+          "key_ops": [
+            "encrypt",
+            "decrypt"
+          ],
+          "ext": true
+        },
+        "iv": "AAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "wrong_confirmation_hash": {
+      "example": "status_confirmation",
+      "setPath": [
+        "transcriptSha256"
+      ],
+      "value": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "duplicate_confirmation_agents": {
+      "example": "status_confirmation",
+      "setPath": [
+        "candidateAgentUserIds"
+      ],
+      "value": [
+        "@raymond:matrix.example",
+        "@raymond:matrix.example"
+      ],
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "segment_ends_before_start": {
+      "example": "worker_transcript",
+      "setPath": [
+        "segments",
+        0,
+        "start"
+      ],
+      "value": 4.0,
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "null_send_target": {
+      "example": "decision_send",
+      "setPath": [
+        "agentUserId"
+      ],
+      "value": null,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "shortened_cancellation_window": {
+      "example": "command_decision",
+      "setPath": [
+        "dispatchAfter"
+      ],
+      "value": "2026-12-01T07:32:15Z",
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "dispatch_without_notice": {
+      "example": "command_before_notice",
+      "setPath": [
+        "dispatchAfter"
+      ],
+      "value": "2026-12-01T07:32:22Z",
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "changed_occurrence_time": {
+      "example": "command_decision",
+      "setPath": [
+        "occurrenceAt"
+      ],
+      "value": 1796110325001,
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "changed_occurrence_schedule": {
+      "example": "command_decision",
+      "setPath": [
+        "scheduleId"
+      ],
+      "value": "capture-10b5e2c1-5f49-4e91-b7c8-272d08125aa1",
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "changed_occurrence_digest": {
+      "example": "command_decision",
+      "setPath": [
+        "definitionDigest"
+      ],
+      "value": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "receipt_revision_zero": {
+      "example": "room_receipt_inbox",
+      "setPath": [
+        "revision"
+      ],
+      "value": 0,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "null_command_receipt_status": {
+      "example": "room_receipt_dispatched",
+      "setPath": [
+        "command"
+      ],
+      "value": null,
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "too_many_aliases": {
+      "example": "set_aliases",
+      "setPath": [
+        "aliases"
+      ],
+      "value": [
+        "ray",
+        "raymond",
+        "a ray",
+        "anh ray"
+      ],
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "descending_status_cursor": {
+      "example": "status_list",
+      "setPath": [
+        "jobs",
+        1,
+        "statusRevision"
+      ],
+      "value": 1,
+      "schemaRejects": false,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    },
+    "unknown_error": {
+      "example": "capture_forbidden",
+      "setPath": [
+        "error"
+      ],
+      "value": "other_error",
+      "schemaRejects": true,
+      "error": "capture_invalid_request",
+      "httpStatus": 400
+    }
+  },
+  "errorStatus": {
+    "capture_invalid_request": 400,
+    "capture_unauthenticated": 401,
+    "capture_forbidden": 403,
+    "matrix_401": 401,
+    "matrix_403": 403,
+    "matrix_503": 503,
+    "capture_room_mismatch": 403,
+    "capture_room_invalid": 403,
+    "capture_event_invalid": 403,
+    "capture_unavailable": 404,
+    "capture_not_found": 404,
+    "capture_conflict": 409,
+    "capture_decision_closed": 409,
+    "capture_alias_conflict": 409,
+    "capture_transcript_mismatch": 409,
+    "capture_lease_lost": 409,
+    "capture_grant_revoked": 409,
+    "capture_grant_expired": 409,
+    "capture_consent_required": 428,
+    "capture_auth_unavailable": 503
+  },
+  "brokerContentUtf8": "---\ntype: voice-capture\ncapture_id: 0b5e2c1a-5f49-4e91-b7c8-272d08125aa0\ncaptured_at: 2026-12-01T14:32:05+07:00\nsource: atum-iphone\ntrigger: control\nduration_s: 412\nroute: inbox\nmatrix: \"https://matrix.to/#/!voiceCapture:matrix.example/$recordedEvent\"\n---\n# Ý tưởng\n\nÝ tưởng cho tuần tới.\n",
+  "mediaVector": {
+    "ciphertextBase64Url": "j2icuSR0wX-QW27lOCaNp1Y0D6cn_oAsto_y5qQ_UnJ8ZEM",
+    "plaintextUtf8": "Đây là dữ liệu kiểm thử.",
+    "media": {
+      "key": {
+        "kty": "oct",
+        "alg": "A256CTR",
+        "k": "__________________________________________8",
+        "key_ops": [
+          "encrypt",
+          "decrypt"
+        ],
+        "ext": true
+      },
+      "iv": "AAAAAAAAAAAAAAAAAAAAAA",
+      "mxc": "mxc://matrix.example/ciphertextId",
+      "sha256": "YNgNEYRZnvnAZbFYQoKgOorBgGNlV3P5vvusT06Bw/0",
+      "bytes": 35
+    }
+  }
+}

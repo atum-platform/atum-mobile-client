@@ -3,11 +3,92 @@ import AtumNativeAPI
 import Observation
 import SwiftUI
 
+enum WidgetNavigation: Equatable { case home, chat(roomID: String), askAtum }
+
+struct PendingWidgetAction: Equatable {
+    let id: UUID
+    let generation: String
+    let navigation: WidgetNavigation
+    let createdAt: Date
+}
+
+enum WidgetActionCancel { case superseded, signedOut, expired, denied }
+
 /// The app shell's navigation owner. The four paths deliberately stay
 /// independent: switching tabs must not discard work in another tab.
 @MainActor
 @Observable
 final class Router: RouterOpening {
+    private var widgetActivation = WidgetActivationStore()
+    private(set) var widgetArrival: Date?
+    private(set) var pendingWidgetAction: PendingWidgetAction?
+
+    func holdWidgetActivation(_ destination: WidgetActivationStore.Destination,
+                              generation: String?, at date: Date = .now) {
+        claimNavigation()
+        widgetActivation.hold(destination, generation: generation, at: date)
+        widgetArrival = date
+        if let generation { widgetSessionReady(generation, at: date) }
+    }
+
+    func widgetSessionReady(_ generation: String, at date: Date = .now) {
+        widgetActivation.sessionReady(generation: generation, at: date)
+    }
+
+    /// Preview the single activation until roster classification is conclusive.
+    /// Binding a copy preserves W1's original readiness deadline on retries.
+    func widgetAction(generation: String, adapter: WidgetRouteAdapter,
+                      at date: Date = .now) -> PendingWidgetAction? {
+        guard widgetArrival != nil else { return nil }
+        var preview = widgetActivation
+        guard let activation = preview.bind(to: generation, now: date) else {
+            cancelWidgetAction(reason: .expired)
+            return nil
+        }
+        let action = adapter.action(for: activation)
+        receiveWidgetAction(action)
+        return action
+    }
+
+    func receiveWidgetAction(_ action: PendingWidgetAction) {
+        pendingWidgetAction = action
+    }
+
+    func consumeWidgetAction(id: UUID) -> PendingWidgetAction? {
+        guard let action = pendingWidgetAction, action.id == id else { return nil }
+        pendingWidgetAction = nil
+        widgetActivation.discard()
+        widgetArrival = nil
+        return action
+    }
+
+    func cancelWidgetAction(reason: WidgetActionCancel) {
+        pendingWidgetAction = nil
+        widgetActivation.discard()
+        widgetArrival = nil
+    }
+
+    enum WidgetLanding: Equatable {
+        case home, alreadyOpen(String), open(String)
+    }
+
+    func takeWidgetLanding(_ action: PendingWidgetAction, roomID: String?,
+                           decide: (String) -> PendingRoomDecision) -> WidgetLanding? {
+        guard pendingWidgetAction?.id == action.id else { return nil }
+        if let roomID {
+            switch decide(roomID) {
+            case .pending: return nil
+            case .deny:
+                cancelWidgetAction(reason: .denied)
+                return .home
+            case .allow: break
+            }
+        }
+        guard consumeWidgetAction(id: action.id) != nil else { return nil }
+        guard let roomID else { return .home }
+        return activeRoomID == roomID ? .alreadyOpen(roomID) : .open(roomID)
+    }
+
     enum PendingRoomDecision: Equatable {
         case pending
         case allow
@@ -78,6 +159,7 @@ final class Router: RouterOpening {
     /// the same route from a stale one.
     private(set) var settingsRoute = AccountSettingsRoute.index
     private(set) var settingsRouteGeneration: UInt64 = 0
+    private var handledCaptureSetupRequest: UInt64 = 0
     /// Settings › Team Space asked the company sheet for a tab. It waits here
     /// while the Settings sheet is still dismissing: both sheets present from
     /// the same root, so the company sheet may only present after Settings'
@@ -109,6 +191,12 @@ final class Router: RouterOpening {
 
     func presentSettings(entrance: AccountSettingsRoute.Entrance) {
         presentSettings(.entrance(entrance))
+    }
+
+    func presentCaptureSetup(request: UInt64) {
+        guard request > 0, request != handledCaptureSetupRequest else { return }
+        handledCaptureSetupRequest = request
+        presentSettings(.legacy("voiceCapture"))
     }
 
     func dismissAccount() {
@@ -363,15 +451,16 @@ final class Router: RouterOpening {
     /// against the resumed account. The scope then reopens its last chat
     /// unless a notification already owns the route.
     func applyAccountScope(replacesAccount: Bool) {
-        if replacesAccount { resetAccountScope() } else { claimNavigation() }
+        if replacesAccount { resetAccountScope() } else { claimNavigation(preservingWidget: true) }
         // A full reset clears the received intent, so one still recorded here
         // arrived while no account was scoped.
-        guard pendingDeepLinkRoomID == nil, latestPushIntentRoomID == nil,
+        guard pendingDeepLinkRoomID == nil, latestPushIntentRoomID == nil, widgetArrival == nil,
               homePath.isEmpty, homeRoomID == nil else { return }
         beginChatRestore(.launch)
     }
 
     func resetAccountScope() {
+        cancelWidgetAction(reason: .signedOut)
         claimNavigation()
         dismissPresentation()
         hasActivePresentation = false
@@ -556,7 +645,8 @@ final class Router: RouterOpening {
 
     /// A newer navigation owns the route; any pending restore intent ends.
     @discardableResult
-    func claimNavigation() -> UInt64 {
+    func claimNavigation(preservingWidget: Bool = false) -> UInt64 {
+        if !preservingWidget { cancelWidgetAction(reason: .superseded) }
         navigationGeneration &+= 1
         chatRestoreIntent = nil
         return navigationGeneration
