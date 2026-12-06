@@ -366,7 +366,7 @@ private struct LookPanelButtonBody: View {
             let pressed = configuration.isPressed
             configuration.label
                 .font(kit.font(.bodyStrong))
-                .lineLimit(1)
+                .lineLimit(lineLimit)
                 .foregroundStyle(foreground(kit))
                 .padding(.horizontal, kit.space(.s5))
                 .frame(minHeight: kit.phoneControlHeight(isPrimary ? .primary : .regular))
@@ -383,6 +383,10 @@ private struct LookPanelButtonBody: View {
         if case .primary = kind { return true }
         return false
     }
+
+    /// A page capsule's name may wrap to a second line (long localized names
+    /// at the accessibility sizes); the one primary action stays one line.
+    private var lineLimit: Int { isPrimary ? 1 : 2 }
 
     private func foreground(_ kit: AtumKit) -> Color {
         switch kind {
@@ -428,6 +432,7 @@ extension View {
 /// The app panel on its ground: the panel takes the ground's Kit theme and
 /// the art fills it behind every page (desktop `.app-panel[data-atum-look]`).
 struct AppPanelLookScope: ViewModifier {
+    let design: LiveDesign
     let look: ResolvedAppPanelLook?
     let materialize: (@MainActor (ResolvedLookGround, CGSize) async -> MaterializedLookGround?)?
 
@@ -436,6 +441,11 @@ struct AppPanelLookScope: ViewModifier {
     func body(content: Content) -> some View {
         if let look, let ground = look.ground {
             content
+                // The bar's glass, its × and its Back chevrons take the
+                // ground's tone and ink (REQ-2026-12-06-03); each page also
+                // sets the bar's scheme itself (`AppPanelBarScope`).
+                .toolbarColorScheme(ground.tone.colorScheme, for: .navigationBar)
+                .tint(AtumVisualSystem(design: design).kitColor(.ink, scheme: ground.tone.colorScheme))
                 .environment(\.colorScheme, ground.tone.colorScheme)
                 .environment(\.lookPanelTone, ground.tone)
                 .environment(\.lookPanelAccent, LookAccentFill(accentHex: look.accent))
@@ -445,6 +455,47 @@ struct AppPanelLookScope: ViewModifier {
                 .presentationBackground {
                     LookGroundView(ground: ground, materialize: materialize, probe: "panel")
                 }
+        } else {
+            content
+        }
+    }
+}
+
+/// A panel page's navigation bar on an app's look: the bar's glass takes the
+/// tone of what stands under it and its controls that tone's ink, so the ×
+/// and Back read at 3:1 or better on light and dark grounds alike. Off a look
+/// it changes nothing. The toolbar scheme is a preference the stack reads
+/// from its pages, so every page in the panel applies it once.
+struct AppPanelBarScope: ViewModifier {
+    enum Surface {
+        /// The panel's ground (the home and its pushed native pages).
+        case ground
+        /// An open app page, whose host is the declared page base
+        /// (`AppPanelPageHost`) when the look has one.
+        case appPage
+        /// Atum's own sheet (the look picker): leaves the bar alone.
+        case window
+    }
+
+    let design: LiveDesign
+    var surface: Surface = .ground
+
+    @Environment(\.lookPanelTone) private var groundTone
+    @Environment(\.lookPanelPage) private var page
+
+    private var tone: LookAppearance? {
+        switch surface {
+        case .ground: groundTone
+        case .appPage: groundTone == nil ? nil : (page?.tone ?? groundTone)
+        case .window: nil
+        }
+    }
+
+    func body(content: Content) -> some View {
+        if let tone {
+            content
+                .toolbarColorScheme(tone.colorScheme, for: .navigationBar)
+                .tint(AtumVisualSystem(design: design).kitColor(.ink, scheme: tone.colorScheme))
         } else {
             content
         }
@@ -544,6 +595,10 @@ struct ChatLookPickerPage: View {
         }
         .background(atum.color(.ground, scheme: windowScheme).ignoresSafeArea())
         .environment(\.colorScheme, windowScheme)
+        // Atum's sheet, not the app's ground: its bar keeps the window scheme
+        // and ink even inside an app panel's look.
+        .toolbarColorScheme(windowScheme, for: .navigationBar)
+        .tint(atum.kitColor(.ink, scheme: windowScheme))
         .phoneScreenName(ChatCopy.text(design, .background))
         .accessibilityIdentifier("look.picker")
         .onChange(of: session.failed) { _, failed in

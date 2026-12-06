@@ -96,6 +96,10 @@ struct AppPanelPagesSection: View {
     /// W4-AH2: on the app's panel ground the capsules take its material.
     @Environment(\.lookPanelTone) private var groundTone
     @Environment(\.lookPanelAccent) private var accent
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// The capsule's leading glyph, grown with the text (20 pt at the default
+    /// size) and capped so a long name keeps its room at the largest sizes.
+    @ScaledMetric(relativeTo: .body) private var scaledGlyph: CGFloat = 20
     @State private var readFailed = false
     @State private var attempt = 0
     /// Bumped after each read so the state is computed again.
@@ -170,21 +174,32 @@ struct AppPanelPagesSection: View {
         }
     }
 
+    private var glyphSide: CGFloat { min(scaledGlyph, 32) }
+
     /// A Kit capsule: the glyph at the start and the name centred, so names of
-    /// any length read as one centred stack (desktop `.app-panel-page`).
+    /// any length read as one centred stack (desktop `.app-panel-page`). At the
+    /// accessibility sizes the name leads beside the glyph instead, with no
+    /// balancing space, and wraps to a second line rather than truncating.
     private func pageButton(_ page: AppPanelPagesPolicy.Page) -> some View {
-        Button {
+        let large = dynamicTypeSize.isAccessibilitySize
+        return Button {
             open(.appPage(routeID: page.id))
         } label: {
             HStack(spacing: 8) {
                 Image(AppPanelGlyph.asset(page.glyph, design: design))
+                    // A symbol: it follows the label's font, capped with its column.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .foregroundStyle(atum.kitColor(.ink2, scheme: scheme))
-                    .frame(width: 20)
+                    .frame(width: glyphSide)
                     .accessibilityHidden(true)
                 Text(verbatim: page.label.localized(locale: design.locale))
-                    .frame(maxWidth: .infinity)
-                    .multilineTextAlignment(.center)
-                Color.clear.frame(width: 20, height: 1)
+                    // Also under the Kit secondary (no look), whose label is one line.
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: large ? .leading : .center)
+                    .multilineTextAlignment(large ? .leading : .center)
+                if !large {
+                    Color.clear.frame(width: glyphSide, height: 1)
+                }
             }
         }
         .lookPanelPageStyle(groundTone)

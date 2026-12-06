@@ -69,7 +69,6 @@ struct ChatComposer: View {
     @Environment(\.appBotPresentation) private var appBot
     @Environment(\.appBotPresenter) private var appBotPresenter
     @State private var photoSelection = [PhotosPickerItem]()
-    @State private var attachSheetPresented = false
     @State private var dictation: ComposerDictation
     /// R17 VN2: the voice-note engine's phase (`VoiceNotePhaseReader`).
     @State private var voicePhase = VoiceNotePresentation.Phase.idle
@@ -556,11 +555,22 @@ struct ChatComposer: View {
         return ComposerRules.canSend(store.draft) || store.mediaComposer.canSend
     }
 
-    /// The + opens the attach sheet (FlowPhone3 › Attach): recent photos,
-    /// then Photos and Files; in an app chat, the app's own actions instead.
-    /// Its name is desktop's for an app chat's "+" ("App actions").
+    /// The + opens the attach menu (REQ-2026-12-06-02): one native `Menu`
+    /// for every chat kind. An app chat lists the app's own manifest actions;
+    /// a chat that takes files lists Photos and Files (`AttachMenuContent`).
+    /// Its name is desktop's for an app chat's "+" ("App actions"). The label
+    /// keeps the `+` glyph, its circle frame and its 44 pt target, so the
+    /// controls row lays out exactly as before.
     private var addButton: some View {
-        Button { attachSheetPresented = true } label: {
+        Menu {
+            AttachMenuContent(design: design,
+                              appActions: appComposerActions,
+                              closedReason: attachmentsClosedReason,
+                              offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
+                              isFull: store.mediaComposer.isFull,
+                              openPhotos: { mediaPresenter?.photoPickerPresented = true },
+                              openFiles: { mediaPresenter?.fileImporterPresented = true })
+        } label: {
             Image(design.symbol("Plus"))
                 // title2 is the old 22 pt at the default size.
                 .font(.title2.weight(.light))
@@ -569,34 +579,25 @@ struct ChatComposer: View {
                 .frame(width: circle, height: circle)
                 .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
+        .menuOrder(.fixed)
+        .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .accessibilityLabel(ChatCopy.text(design, store.kind == .appBot ? .appBotActions : .addFiles))
         .accessibilityIdentifier(AccessibilityID.mediaAdd)
         .chatMotionTransition(ChatMotion.controlSwap)
-        .atumSheet(isPresented: $attachSheetPresented) {
-            AttachSheet(design: design,
-                        appActions: appComposerActions,
-                        closedReason: attachmentsClosedReason,
-                        offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
-                        isFull: store.mediaComposer.isFull,
-                        photo: { item in Task { await importPhotos([item]) } },
-                        openPhotos: { mediaPresenter?.photoPickerPresented = true },
-                        openFiles: { mediaPresenter?.fileImporterPresented = true })
-                .atumDesign(design)
-        }
     }
 
     /// Each of the app's actions opens its route through the signed launch.
     /// An app still waiting for setup goes into setup instead, and a route the
     /// phone cannot open hands off to the continue-on-computer sheet (as the
     /// chat's notices do, `NoticeRow`).
-    private var appComposerActions: [AttachSheet.AppAction] {
+    private var appComposerActions: [AttachMenuContent.AppAction] {
         guard let appBot else { return [] }
         let presenter = appBotPresenter
         let routes = appBot.composerActions.map { action in
-            AttachSheet.AppAction(id: action.routeID,
-                                  label: action.localizedLabel(locale: design.locale),
-                                  icon: action.icon) {
+            AttachMenuContent.AppAction(id: action.routeID,
+                                        label: action.localizedLabel(locale: design.locale),
+                                        icon: action.icon) {
                 guard appBot.setupComplete else {
                     if presenter?.beginSetup(appBot, nil) != true {
                         presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
@@ -609,8 +610,9 @@ struct ChatComposer: View {
             }
         }
         guard appBot.hasProviderDirectIntake else { return routes }
-        let setup = AttachSheet.AppAction(id: "native.setup", label: ChatCopy.text(design, .appBotFillIn),
-                                          icon: "checklist") {
+        let setup = AttachMenuContent.AppAction(id: "native.setup",
+                                                label: ChatCopy.text(design, .appBotFillIn),
+                                                icon: "checklist") {
             if presenter?.beginSetup(appBot, nil) != true {
                 presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
             }

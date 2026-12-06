@@ -512,6 +512,8 @@ struct ChatInfoHome: View {
                 ChatPanelCloseButton(design: design, close: close)
             }
         }
+        // On an app's ground the home's bar takes the ground's tone and ink.
+        .modifier(AppPanelBarScope(design: design))
         .confirmationDialog(confirmationTitle, isPresented: isConfirming,
                             titleVisibility: .visible, presenting: confirmation) { confirmation in
             switch confirmation {
