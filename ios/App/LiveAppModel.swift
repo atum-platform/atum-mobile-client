@@ -386,8 +386,11 @@ final class LiveAppModel {
         applyWalletRefresh(result, request: request, client: client)
     }
 
-    init(domainClient: NativeDomainClient? = nil, copyCatalog: AtumCopy? = try? AtumCopy()) {
+    init(domainClient: NativeDomainClient? = nil,
+         copyCatalog: AtumCopy? = try? AtumCopy(),
+         appLanguage: String = "vi") {
         self.copyCatalog = copyCatalog
+        self.appLanguage = appLanguage
         let marker = OIDCInstallationMarker()
         self.marker = marker
         recovery = MatrixRecoveryKeychain()

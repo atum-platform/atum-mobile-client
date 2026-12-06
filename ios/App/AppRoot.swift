@@ -119,7 +119,7 @@ struct AppRoot: View {
     init(model: LiveAppModel? = nil) {
         let design = try! LiveDesign()
         self.design = design
-        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy))
+        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy, appLanguage: design.locale))
     }
 
     var body: some View {

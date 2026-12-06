@@ -79,17 +79,23 @@ public struct StoreCatalogItem: Decodable, Equatable, Identifiable, Sendable {
 }
 
 /// Locale-keyed Store copy. The public Store contract requires Vietnamese and
-/// permits a small additive set of locale variants for presentation fallback.
+/// permits an additive set of BCP-47 locale variants for presentation fallback.
 public struct StoreLocalizedCopy: Decodable, Equatable, Sendable {
     public let values: [String: String]
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
-        guard c.allKeys.count <= 10 else { throw ContractViolation.invalidValue }
+        guard c.allKeys.count <= LocalizedCopyResolver.maximumLocaleCount else {
+            throw ContractViolation.invalidValue
+        }
         var values: [String: String] = [:]
         for key in c.allKeys {
-            let locale = try checkedString(key.stringValue, minimum: 2, maximum: 5,
-                pattern: "[a-z]{2}(-[A-Za-z]{2})?")
+            let locale = try checkedString(
+                key.stringValue,
+                minimum: LocalizedCopyResolver.minimumKeyLength,
+                maximum: LocalizedCopyResolver.maximumKeyLength,
+                pattern: LocalizedCopyResolver.bcp47KeyPattern
+            )
             let text = try c.decode(String.self, forKey: key)
             try storeText(text, maximum: 12_000)
             values[locale] = text
@@ -99,7 +105,7 @@ public struct StoreLocalizedCopy: Decodable, Equatable, Sendable {
     }
 
     public func localized(locale: String, fallback: String = "") -> String {
-        values[locale] ?? values["en"] ?? values["vi"] ?? fallback
+        LocalizedCopyResolver.resolve(values, locale: locale, fallback: fallback)
     }
 }
 

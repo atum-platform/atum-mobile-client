@@ -594,7 +594,9 @@ struct ChatComposer: View {
         guard let appBot else { return [] }
         let presenter = appBotPresenter
         let routes = appBot.composerActions.map { action in
-            AttachSheet.AppAction(id: action.routeID, label: action.label, icon: action.icon) {
+            AttachSheet.AppAction(id: action.routeID,
+                                  label: action.localizedLabel(locale: design.locale),
+                                  icon: action.icon) {
                 guard appBot.setupComplete else {
                     if presenter?.beginSetup(appBot, nil) != true {
                         presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)

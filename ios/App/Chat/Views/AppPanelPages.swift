@@ -32,9 +32,10 @@ enum AppPanelCopy {
 }
 
 /// A page's glyph: desktop `lib/atum-app-surface-icons.ts` maps a manifest or
-/// declared name to a curated Phosphor name (legacy aliases first resolved).
-/// The phone draws it when its asset catalog carries that Phosphor symbol,
-/// otherwise the globe.
+/// declared name to a curated Phosphor name (curated name directly first, then
+/// legacy alias, then `"app-window"`). The phone bundles the full curated
+/// Phosphor Light collection in `Assets.xcassets/Phosphor`, with a defensive
+/// `UIImage(named:)` guard falling back to the globe only if an asset is missing.
 enum AppPanelGlyph {
     /// Desktop `APP_SURFACE_ALIASES`, verbatim.
     static let aliases: [String: String] = [
@@ -47,16 +48,35 @@ enum AppPanelGlyph {
         "clock-search": "clock", "coin": "coins", "report": "chart-line-up",
     ]
 
-    /// The Phosphor names to try, best first: the name itself, then its alias.
+    static let fallbackName = "app-window"
+
+    /// The Phosphor names to try, best first: the normalized name itself, then its alias.
     static func candidates(_ value: String) -> [String] {
-        let name = value.lowercased()
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return [name] + (aliases[name].map { [$0] } ?? [])
+    }
+
+    /// Resolves a manifest or declared glyph name to a curated Phosphor name,
+    /// matching desktop `appSurfaceGlyph`:
+    /// 1. Curated Phosphor name directly (`PhosphorSymbols.curatedNames`)
+    /// 2. Legacy alias (`aliases`) whose target is in `PhosphorSymbols.curatedNames`
+    /// 3. Deterministic fallback (`"app-window"`)
+    static func resolvedName(_ value: String) -> String {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if PhosphorSymbols.curatedNames.contains(name) {
+            return name
+        }
+        if let mapped = aliases[name], PhosphorSymbols.curatedNames.contains(mapped) {
+            return mapped
+        }
+        return fallbackName
     }
 
     @MainActor
     static func asset(_ value: String, design: LiveDesign) -> String {
-        for name in candidates(value) where UIImage(named: "ph." + name) != nil {
-            return "ph." + name
+        let symbol = "ph." + resolvedName(value)
+        if UIImage(named: symbol) != nil {
+            return symbol
         }
         return design.symbol(AtumGlyph.globe.rawValue)
     }

@@ -157,7 +157,8 @@ public enum LookResolver {
     public static func pickerChoices(gallery: [LookPack], appPacks: [(app: AppDescriptor, pack: LookPack)],
                                      locale: String, atumTitle: String) -> [LookPickerChoice] {
         let galleryChoices = gallery.map {
-            LookPickerChoice(pack: $0, section: .atum, title: $0.name[locale] ?? $0.name["en"] ?? atumTitle)
+            LookPickerChoice(pack: $0, section: .atum,
+                             title: $0.localizedName(locale: locale, fallback: atumTitle))
         }
         let appChoices = appPacks.map {
             LookPickerChoice(pack: $0.pack, section: .apps,
