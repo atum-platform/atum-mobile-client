@@ -28,9 +28,8 @@ struct WorkPlanMachinesReadRequest: Encodable {
 /// (named assistants, scheduled use) never leave the wire.
 struct WorkPlanMachinesSnapshot: Decodable {
     struct Consent: Decodable {
-        enum State: String, Decodable { case on, off }
         let provider: AccountPlan
-        let state: State
+        let state: WorkAccountConsentRecord.State
         let devices: Set<NativeID>
     }
 
@@ -85,7 +84,6 @@ struct WorkPlanConsentRevokeRequest: Encodable {
 /// The `work.consent.record` reply to a revoke. Only an `off` record for the
 /// plan that was named counts as revoked.
 struct WorkPlanConsentRecord: Decodable {
-    enum State: String, Decodable { case on, off }
     let provider: AccountPlan
-    let state: State
+    let state: WorkAccountConsentRecord.State
 }

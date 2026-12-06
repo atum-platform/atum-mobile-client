@@ -32,9 +32,13 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
         case rateLimited = "rate_limited", timeout, grantInvalid = "grant_invalid", unattended
     }
 
-    /// The four short phrases the reader sees (desktop `MATRIX_FALLBACK_WHY`).
+    /// The reason a reader can act on or see as a short fallback phrase.
     public enum Why: String, Equatable, Sendable {
         case offline, limit, slow, other
+        case consentOff = "consent_off"
+
+        /// The pinned fallback copy groups consent with the generic reason.
+        var legacyCopyKey: String { self == .consentOff ? Self.other.rawValue : rawValue }
     }
 
     public let plan: Plan
@@ -53,7 +57,8 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
         case .offline: .offline
         case .rateLimited: .limit
         case .timeout: .slow
-        case .consentOff, .switchOff, .refused, .grantInvalid, .unattended: .other
+        case .consentOff: .consentOff
+        case .switchOff, .refused, .grantInvalid, .unattended: .other
         }
     }
 
@@ -62,13 +67,7 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
     /// The descriptor of a fallback notice, or nil for anything else. Accepts
     /// a full event (`content` inside) or a bare content object.
     public static func parse(json: String?) -> Self? {
-        guard let json, let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
-        else { return nil }
-        if let content = object["content"] {
-            guard let content = content as? [String: Any] else { return nil }
-            return parse(content: content)
-        }
-        return parse(content: object)
+        AtumTurnMarkers.object(json).flatMap(AtumTurnMarkers.content).flatMap(parse(content:))
     }
 
     /// Desktop `matrixSubscriptionFallback`, rule for rule.
@@ -77,17 +76,22 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
               let relation = content["m.relates_to"] as? [String: Any],
               let reply = relation["m.in_reply_to"] as? [String: Any],
               let eventID = reply["event_id"] as? String, isEventID(eventID),
-              let descriptor = content[presentationKey] as? [String: Any],
-              Set(descriptor.keys) == ["version", "code", "args"],
-              jsonInteger(descriptor["version"]) == 1, // `version === 1`: a number, never a boolean or string
-              descriptor["code"] as? String == "subscription_fallback",
-              let args = descriptor["args"] as? [String: Any],
+              let args = presentationArguments(in: content, code: "subscription_fallback"),
               Set(args.keys) == ["plan", "reason", "servedBy"],
               let plan = (args["plan"] as? String).flatMap(Plan.init(rawValue:)),
               let reason = (args["reason"] as? String).flatMap(Reason.init(rawValue:)),
               let servedBy = args["servedBy"] as? String, isServedBy(servedBy)
         else { return nil }
         return Self(plan: plan, reason: reason, servedBy: servedBy)
+    }
+
+    static func presentationArguments(in content: [String: Any], code: String,
+                                      requireIntegerToken: Bool = false) -> [String: Any]? {
+        guard let descriptor = content[presentationKey] as? [String: Any],
+              Set(descriptor.keys) == ["version", "code", "args"],
+              jsonInteger(descriptor["version"], requireIntegerToken: requireIntegerToken) == 1,
+              descriptor["code"] as? String == code else { return nil }
+        return descriptor["args"] as? [String: Any]
     }
 
     /// `^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`
