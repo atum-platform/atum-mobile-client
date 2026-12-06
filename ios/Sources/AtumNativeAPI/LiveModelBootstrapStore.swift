@@ -860,7 +860,7 @@ public final class LiveModelBootstrapStore {
         let handledRankedPlans = Set(record.rankedMachineIDs.keys)
         for (plan, rankedIDs) in record.rankedMachineIDs {
             var factByID: [NativeID: WorkPlanMachine] = [:]
-            if accountPlanMachineStates[plan] == .ready, let cached = accountPlanMachines[plan] {
+            if let cached = freshPlanMachines(for: plan) {
                 for machine in cached { factByID[machine.id] = machine }
             }
             if let batchMachines = batch.planMachines[plan] {

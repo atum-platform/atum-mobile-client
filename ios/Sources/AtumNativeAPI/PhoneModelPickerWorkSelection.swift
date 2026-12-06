@@ -265,6 +265,9 @@ public final class PhoneModelPickerWorkSelection {
         if let selection, accepts(selection) {
             state.snapshot = selection
             state.readState = selectionState
+        } else if selection == nil, selectionState == .unavailable {
+            state.snapshot = nil
+            state.readState = .unavailable
         } else if selection == nil, state.snapshot == nil {
             state.readState = selectionState
         } else if selectionState == .failed {
@@ -311,16 +314,21 @@ public final class PhoneModelPickerWorkSelection {
 
     private func record(_ snapshot: WorkModelSelectionSnapshot, confirmed: Bool) {
         guard scopeIsCurrent, accepts(snapshot) else { return }
-        generation &+= 1
         let preservedEfforts = (snapshot.efforts.isEmpty && snapshot.selection != nil)
             ? (state.snapshot?.efforts ?? [])
             : snapshot.efforts
-        state.snapshot = WorkModelSelectionSnapshot(
+        let reconciled = WorkModelSelectionSnapshot(
             revision: snapshot.revision,
             selection: snapshot.selection,
             efforts: preservedEfforts
         )
-        state.readState = confirmed ? .ready : .unavailable
+        let targetReadState: PhoneModelPickerReadState = confirmed ? .ready : .unavailable
+        if state.saveState == .idle, state.readState == targetReadState, state.snapshot == reconciled {
+            return
+        }
+        generation &+= 1
+        state.snapshot = reconciled
+        state.readState = targetReadState
         state.saveState = .idle
     }
 
