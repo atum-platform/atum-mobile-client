@@ -5,16 +5,17 @@ final class AssistantCardPolicyTests: XCTestCase {
     private func capabilities(persona: AssistantPersona.Kind = .template)
         -> AssistantCardCapabilities {
         AssistantCardCapabilities(canMessage: true, persona: persona, hasHome: true,
-                                  hasModel: true, hasPet: true, hasSkills: true,
+                                  hasModel: true, hasSkills: true,
                                   hasRoutines: true)
     }
 
-    func testPrimaryAndOtherAssistantsShowTheSameRows() {
+    func testPrimaryAndOtherAssistantsShowTheSameRowsAndNoPetRow() {
         let primary = AssistantCardLayout.rows(for: .primary, capabilities: capabilities())
         let other = AssistantCardLayout.rows(for: .other, capabilities: capabilities())
         XCTAssertEqual(primary, other)
         XCTAssertEqual(primary, [.photo, .name, .message, .handle, .purpose, .personality,
-                                 .home, .model, .pet, .skills, .routines])
+                                 .home, .model, .skills, .routines])
+        XCTAssertFalse(AssistantCardRow.allCases.map(\.rawValue).contains("pet"))
     }
 
     func testWithoutTheRetireRouteNeitherRoleOffersDelete() {
@@ -40,7 +41,7 @@ final class AssistantCardPolicyTests: XCTestCase {
 
     func testACustomPersonaIsItsTextAndAPersonalityOnBothRoles() {
         let expected: [AssistantCardRow] = [.photo, .name, .message, .handle, .instructions,
-                                            .personality, .home, .model, .pet, .skills, .routines]
+                                            .personality, .home, .model, .skills, .routines]
         XCTAssertEqual(AssistantCardLayout.rows(for: .primary,
                                                 capabilities: capabilities(persona: .custom)),
                        expected)
@@ -54,7 +55,7 @@ final class AssistantCardPolicyTests: XCTestCase {
             for: .other,
             capabilities: AssistantCardCapabilities(canMessage: false, persona: .primary,
                                                     hasHome: false, hasModel: true,
-                                                    hasPet: false, hasSkills: true,
+                                                    hasSkills: true,
                                                     hasRoutines: false)
         )
         XCTAssertEqual(rows, [.photo, .name, .handle, .purpose, .personality, .model, .skills])

@@ -2694,11 +2694,6 @@ final class LiveAppModel {
         return assistantProjections.cachedPlace(for: NativeDisplayAssistantID(binding.agent))
     }
 
-    func cachedAssistantPet(roomID: String) -> NativeDisplayValue<NativeDisplayPet>? {
-        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
-        return assistantProjections.cachedPet(for: NativeDisplayAssistantID(binding.agent))
-    }
-
     func assistantDefinitionActions(roomID: String) -> AssistantDefinitionActions? {
         guard domainClient != nil, agentForRoom(roomID) != nil else { return nil }
         return AssistantDefinitionActions(
@@ -2718,22 +2713,6 @@ final class LiveAppModel {
                                                             snapshot: snapshot, name: name)
             }
         )
-    }
-
-    /// One observable companion reader per assistant, shared by the card and chat.
-    func assistantPet(roomID: String) -> AgentPetReader? {
-        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
-        let scopeCurrent = binding.isCurrent
-        return assistantProjections.pet(for: binding.agent, client: binding.client, isCurrent: scopeCurrent) { [weak self] in
-            guard let self, await self.aiConsentFreshAnswer() == .allowed, scopeCurrent() else { return nil }
-            let consentRevision = self.aiConsentRevision
-            return { [weak self] in
-                guard let self else { return false }
-                return scopeCurrent()
-                    && self.aiConsentRevision == consentRevision
-                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
-            }
-        }
     }
 
     /// The loaded place for this assistant, suitable for the card, chat title and roster.
@@ -6495,7 +6474,6 @@ final class LiveAppModel {
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
         await refreshDomainReads()
-        assistantProjections.refreshVisiblePets()
         for agent in agentsRead.value?.agents ?? [] where assistantProjections.didRequestPlace(for: agent) {
             if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }

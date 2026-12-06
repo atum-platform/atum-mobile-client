@@ -83,7 +83,6 @@
 		2C670B3ACCE503BCC1FF55AC /* AgentScreenDriving.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FE89DDBCD91C72698B2868 /* AgentScreenDriving.swift */; };
 		2D557A723E6DCEBA197D5944 /* AccountDevicesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E9729D8BA12C9642980EDCB /* AccountDevicesTests.swift */; };
 		2DB9A8F7189DC2537CFFC71B /* AgentDeskPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9470CFB7F7B6AB54CBD31E1 /* AgentDeskPage.swift */; };
-		F18E5BE7A246DD6E1A6519D8 /* AgentPetStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC16F2479020BC59781682BB /* AgentPetStage.swift */; };
 		E19B068044BE8F5FC75F9164 /* AgentPlaceGlyph.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60FBA45BACB1523372BA7911 /* AgentPlaceGlyph.swift */; };
 		2EA8CF5CF7C6C781F05BFD33 /* Hermes-Agent-MIT.txt in Resources */ = {isa = PBXBuildFile; fileRef = 6118FC17F0E26712603AC6DF /* Hermes-Agent-MIT.txt */; };
 		2F08C2E9AB8ED449C146B953 /* AtumVisualSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E574CAA6873D7ED17908C6A /* AtumVisualSystem.swift */; };
@@ -844,7 +843,6 @@
 		D80973BC1E388C5AD6B8F7FB /* HomeChatsWave2StateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeChatsWave2StateTests.swift; sourceTree = "<group>"; };
 		D8AB92B8651062DA90212CDA /* DrivePendingCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrivePendingCopy.swift; sourceTree = "<group>"; };
 		D9470CFB7F7B6AB54CBD31E1 /* AgentDeskPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDeskPage.swift; sourceTree = "<group>"; };
-		DC16F2479020BC59781682BB /* AgentPetStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPetStage.swift; sourceTree = "<group>"; };
 		60FBA45BACB1523372BA7911 /* AgentPlaceGlyph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPlaceGlyph.swift; sourceTree = "<group>"; };
 		D9943A530575418E8227D393 /* SDKSharedCollectionsSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SDKSharedCollectionsSource.swift; sourceTree = "<group>"; };
 		DA1B5B7722A21CCE0A6CB3EF /* S6AuthViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = S6AuthViews.swift; sourceTree = "<group>"; };
@@ -1651,7 +1649,6 @@
 			isa = PBXGroup;
 			children = (
 				D9470CFB7F7B6AB54CBD31E1 /* AgentDeskPage.swift */,
-				DC16F2479020BC59781682BB /* AgentPetStage.swift */,
 				60FBA45BACB1523372BA7911 /* AgentPlaceGlyph.swift */,
 				A8E28A78D35C95FA4D9D23F1 /* AppPanelPages.swift */,
 				4FF3F6825E15A2AA3D445E08 /* BubbleMeta.swift */,
@@ -2249,7 +2246,6 @@
 				204EC04D424AFB5286C8D444 /* AgentDeskLive.swift in Sources */,
 				1606B3B7D16C9CC28D07B44E /* AgentDeskModel.swift in Sources */,
 				2DB9A8F7189DC2537CFFC71B /* AgentDeskPage.swift in Sources */,
-				F18E5BE7A246DD6E1A6519D8 /* AgentPetStage.swift in Sources */,
 				E19B068044BE8F5FC75F9164 /* AgentPlaceGlyph.swift in Sources */,
 				2C670B3ACCE503BCC1FF55AC /* AgentScreenDriving.swift in Sources */,
 				702E768C18CE612ADE86F823 /* AgentScreenHost.swift in Sources */,

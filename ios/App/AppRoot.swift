@@ -726,9 +726,8 @@ struct AppRoot: View {
         }
         .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
         .environment(\.protonTopUp, model.protonTopUp)
-        // W4-AK2: the place icon beside each assistant's name and its chat companion.
+        // W4-AK2: the place icon beside each assistant's name.
         .environment(\.assistantPlaces, model.assistantPlaceReads)
-        .environment(\.assistantCompanions, model.assistantCompanionReads.opening { [router] in router.openStore(shelf: $0) })
         .task(id: activityKey) {
             guard !Task.isCancelled else { return }
             assistantActivity.watch(activityKey, session: model.liveMatrix)
