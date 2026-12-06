@@ -20,7 +20,7 @@ struct StagedChatAttachment: Identifiable, Equatable, Sendable {
     }
 
     let id: String
-    let hint: Hint
+    var hint: Hint
     let displayName: String
     var state: State
 
@@ -64,7 +64,7 @@ actor AttachmentPreparer {
         try ensureFolder()
 
         let id = UUID().uuidString.lowercased()
-        let sourceType = type ?? CGImageSourceGetType(source).flatMap { UTType($0 as String) }
+        let sourceType = CGImageSourceGetType(source).flatMap { UTType($0 as String) } ?? type
         let isGIF = sourceType?.conforms(to: .gif) == true
         let hasAlpha = Self.hasAlpha(sourceImage)
         let outputSource = isGIF ? sourceImage : try Self.uprightImage(sourceImage, source: source)
@@ -133,38 +133,62 @@ actor AttachmentPreparer {
                      type: UTType? = nil) throws -> OutgoingChatAttachment {
         let secured = url.startAccessingSecurityScopedResource()
         defer { if secured { url.stopAccessingSecurityScopedResource() } }
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .nameKey])
-        guard values.isRegularFile == true, let size = values.fileSize, size > 0 else {
-            throw AttachmentPreparationFailure.unreadable
-        }
-        guard UInt64(size) <= uploadLimit else { throw AttachmentPreparationFailure.tooLargeFile }
-        try ensureFolder()
-
-        let id = UUID().uuidString.lowercased()
-        let proposed = suggestedFilename ?? values.name ?? url.lastPathComponent
-        let ext = (proposed as NSString).pathExtension
-        let name = Self.safeFilename(proposed, fallback: id,
-                                     extension: ext.isEmpty ? (type?.preferredFilenameExtension ?? url.pathExtension) : ext)
-        let destination = folder.appendingPathComponent(id + "-" + name)
-        do {
+        let info = try Self.inspectFile(url)
+        try Self.checkSize(info.size, uploadLimit: uploadLimit, tooLarge: .tooLargeFile)
+        return try stageFile(suggestedFilename: suggestedFilename ?? info.name, type: type ?? info.type,
+                             uploadLimit: uploadLimit) { destination in
             try fileManager.copyItem(at: url, to: destination)
+        }
+    }
+
+    func prepareFile(data: Data, suggestedFilename: String?, type: UTType?,
+                     uploadLimit: UInt64) throws -> OutgoingChatAttachment {
+        try Self.checkSize(data.count, uploadLimit: uploadLimit, tooLarge: .tooLargeFile)
+        return try stageFile(suggestedFilename: suggestedFilename, type: type, uploadLimit: uploadLimit) { destination in
+            try data.write(to: destination, options: .atomic)
+        }
+    }
+
+    // Provider callbacks also use this while their source URL is accessible.
+    nonisolated static func inspectFile(_ url: URL) throws -> (size: Int, name: String, type: UTType?) {
+        guard url.isFileURL, !url.path.isEmpty,
+              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .nameKey, .contentTypeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size > 0 else {
+            throw AttachmentPreparationFailure.unreadable
+        }
+        let type = UTType(filenameExtension: url.pathExtension) ?? values.contentType
+        return (size, values.name ?? url.lastPathComponent, type)
+    }
+
+    nonisolated static func checkSize(_ size: Int, uploadLimit: UInt64,
+                                      tooLarge: AttachmentPreparationFailure) throws {
+        guard size > 0 else { throw AttachmentPreparationFailure.unreadable }
+        guard UInt64(size) <= uploadLimit else { throw tooLarge }
+    }
+
+    private func stageFile(suggestedFilename: String?, type: UTType?, uploadLimit: UInt64,
+                           write: (URL) throws -> Void) throws -> OutgoingChatAttachment {
+        try ensureFolder()
+        let id = UUID().uuidString.lowercased()
+        let proposedExtension = ((suggestedFilename ?? "") as NSString).pathExtension
+        let ext = proposedExtension.isEmpty ? (type?.preferredFilenameExtension ?? "") : proposedExtension
+        let fallback = ext.isEmpty ? id : id + "." + ext
+        let name = Self.safeFilename(suggestedFilename, fallback: fallback, extension: ext)
+        let destination = folder.appendingPathComponent(id + "-" + name)
+        let size: Int
+        do {
+            try write(destination)
+            size = try Self.inspectFile(destination).size
+            try Self.checkSize(size, uploadLimit: uploadLimit, tooLarge: .tooLargeFile)
         } catch {
-            throw AttachmentPreparationFailure.unreadable
-        }
-        let copiedSize = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard copiedSize > 0 else {
             try? fileManager.removeItem(at: destination)
-            throw AttachmentPreparationFailure.unreadable
+            throw (error as? AttachmentPreparationFailure) ?? .unreadable
         }
-        guard UInt64(copiedSize) <= uploadLimit else {
-            try? fileManager.removeItem(at: destination)
-            throw AttachmentPreparationFailure.tooLargeFile
-        }
-        let contentType = type ?? UTType(filenameExtension: destination.pathExtension)
-        let mimetype = contentType?.preferredMIMEType ?? "application/octet-stream"
+        let mimetype = type?.preferredMIMEType ?? UTType(filenameExtension: ext)?.preferredMIMEType
+            ?? "application/octet-stream"
         return OutgoingChatAttachment(id: id, kind: .file, filePath: destination.path,
                                       filename: name, mimetype: mimetype,
-                                      byteSize: UInt64(copiedSize))
+                                      byteSize: UInt64(size))
     }
 
     func remove(_ attachment: OutgoingChatAttachment) {

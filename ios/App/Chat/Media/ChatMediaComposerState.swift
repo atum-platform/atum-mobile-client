@@ -2,6 +2,7 @@ import AtumChat
 import Foundation
 import Observation
 import UniformTypeIdentifiers
+import UIKit
 
 @MainActor
 @Observable
@@ -35,26 +36,89 @@ final class ChatMediaComposerState {
     }
 
     func finishPhoto(id: String, data: Data, filename: String?, type: UTType?) async {
-        do {
-            let outgoing = try await AttachmentPreparer.shared.preparePhoto(
+        await finish(id: id) {
+            try await AttachmentPreparer.shared.preparePhoto(
                 data: data, suggestedFilename: filename, type: type, uploadLimit: uploadLimit
             )
-            complete(id: id, outgoing: outgoing)
-        } catch let failure as AttachmentPreparationFailure {
-            fail(id: id, failure: failure)
-        } catch {
-            fail(id: id, failure: .unreadable)
         }
     }
 
-    func finishFile(id: String, url: URL) async {
+    func finishFile(id: String, url: URL, filename: String? = nil, type: UTType? = nil) async {
+        await finish(id: id) {
+            try await AttachmentPreparer.shared.prepareFile(
+                url: url, uploadLimit: uploadLimit, suggestedFilename: filename, type: type
+            )
+        }
+    }
+
+    private func finishFile(id: String, data: Data, filename: String?, type: UTType?) async {
+        await finish(id: id) {
+            try await AttachmentPreparer.shared.prepareFile(
+                data: data, suggestedFilename: filename, type: type, uploadLimit: uploadLimit
+            )
+        }
+    }
+
+    private func finish(id: String, prepare: () async throws -> OutgoingChatAttachment) async {
         do {
-            let outgoing = try await AttachmentPreparer.shared.prepareFile(url: url, uploadLimit: uploadLimit)
-            complete(id: id, outgoing: outgoing)
-        } catch let failure as AttachmentPreparationFailure {
-            fail(id: id, failure: failure)
+            complete(id: id, outgoing: try await prepare())
         } catch {
-            fail(id: id, failure: .unreadable)
+            fail(id: id, failure: (error as? AttachmentPreparationFailure) ?? .unreadable)
+        }
+    }
+
+    /// Returns whether the media action was claimed. Reserve synchronously so
+    /// overlapping picker, paste and drop events see the occupied slots.
+    @discardableResult
+    func importItemProviders(_ providers: [NSItemProvider], acceptsMedia: Bool = true) -> Bool {
+        guard acceptsMedia else { return false }
+        let candidates: [(NSItemProvider, String, StagedChatAttachment.Hint)] = providers.compactMap { provider in
+            switch MediaAttachmentIntakePolicy.classify(typeIdentifiers: provider.registeredTypeIdentifiers) {
+            case let .photo(identifier): (provider, identifier, .photo)
+            case let .file(identifier): (provider, identifier, .file)
+            case .textOnly, .unsupported: nil
+            }
+        }
+        guard !candidates.isEmpty else { return false }
+
+        beginSelection()
+        let batch = MediaAttachmentIntakePolicy.planBatch(incomingCount: candidates.count, existingCount: items.count)
+        if batch.refusal != nil { showTooMany() }
+        let jobs = candidates.prefix(batch.admittedCount).compactMap { provider, identifier, hint in
+            let name = provider.suggestedName ?? UTType(identifier)?.localizedDescription ?? ""
+            return reserve(hint, name: name).map { ($0, provider, identifier, hint) }
+        }
+        if !jobs.isEmpty {
+            Task {
+                for (id, provider, identifier, hint) in jobs {
+                    await importItemProvider(provider, id: id, identifier: identifier, hint: hint)
+                }
+            }
+        }
+        return true
+    }
+
+    private func importItemProvider(_ provider: NSItemProvider, id: String, identifier: String,
+                                    hint: StagedChatAttachment.Hint) async {
+        guard items.contains(where: { $0.id == id }) else { return }
+        do {
+            let input = try await ItemProviderAttachment.load(provider, identifier: identifier, hint: hint,
+                                                              uploadLimit: uploadLimit)
+            defer { input.removeTemporaryFile() }
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            switch input {
+            case let .photo(data, name, type):
+                try AttachmentPreparer.checkSize(data.count, uploadLimit: uploadLimit, tooLarge: .tooLargePhoto)
+                items[index].hint = .photo
+                await finishPhoto(id: id, data: data, filename: name, type: type)
+            case let .file(url, name, type):
+                items[index].hint = .file
+                await finishFile(id: id, url: url, filename: name, type: type)
+            case let .fileData(data, name, type):
+                await finishFile(id: id, data: data, filename: name, type: type)
+            }
+        } catch {
+            fail(id: id, failure: (error as? AttachmentPreparationFailure) ?? .unreadable)
         }
     }
 
@@ -116,7 +180,8 @@ final class ChatMediaComposerState {
     }
 
     private func fail(id: String, failure: AttachmentPreparationFailure) {
-        items.removeAll { $0.id == id }
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items.remove(at: index)
         let next: MediaAttachmentRefusal = switch failure {
         case .tooLargePhoto: .tooLargePhoto
         case .tooLargeFile: .tooLargeFile
@@ -147,6 +212,104 @@ final class ChatMediaComposerState {
         guard refusal != nil else { return }
         refusalGeneration &+= 1
         refusal = nil
+    }
+}
+
+private enum ItemProviderAttachment: Sendable {
+    case photo(Data, String?, UTType?)
+    case file(URL, String, UTType?)
+    case fileData(Data, String?, UTType?)
+
+    @MainActor
+    static func load(_ provider: NSItemProvider, identifier: String, hint: StagedChatAttachment.Hint,
+                     uploadLimit: UInt64) async throws -> Self {
+        let name = provider.suggestedName
+        let type = UTType(identifier)
+        if let urlIdentifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .fileURL) == true }) {
+            let file: Self? = try await withCheckedThrowingContinuation { continuation in
+                provider.loadItem(forTypeIdentifier: urlIdentifier, options: nil) { @Sendable item, _ in
+                    continuation.resume(with: Result {
+                        // Like ShareItemLoader, accept both NSURL and its provider data.
+                        let url = item as? URL ?? (item as? Data).flatMap {
+                            try? NSURL.object(withItemProviderData: $0, typeIdentifier: urlIdentifier) as URL
+                        }
+                        guard let url else { return nil }
+                        return try copyContents(of: url, name: name, declaredType: nil, uploadLimit: uploadLimit)
+                    })
+                }
+            }
+            if let file { return file }
+            if type?.conforms(to: .fileURL) == true { throw AttachmentPreparationFailure.unreadable }
+        }
+
+        let file: Self? = try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
+                continuation.resume(with: Result {
+                    guard error == nil, let url else { return nil }
+                    return try copyContents(of: url, name: name, declaredType: type, uploadLimit: uploadLimit)
+                })
+            }
+        }
+        if let file { return file }
+
+        let data: Data? = await withCheckedContinuation { continuation in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: identifier) { data, error in
+                continuation.resume(returning: error == nil ? data : nil)
+            }
+        }
+        if let data, !data.isEmpty {
+            return hint == .photo ? .photo(data, name, type) : .fileData(data, name, type)
+        }
+
+        if hint == .photo, provider.canLoadObject(ofClass: UIImage.self) {
+            let png: Data? = await withCheckedContinuation { continuation in
+                let loaded: @Sendable ((any NSItemProviderReading)?, (any Error)?) -> Void = { object, error in
+                    continuation.resume(returning: error == nil ? (object as? UIImage)?.pngData() : nil)
+                }
+                _ = provider.loadObject(ofClass: UIImage.self, completionHandler: loaded)
+            }
+            if let png { return .photo(png, name, .png) }
+        }
+        throw AttachmentPreparationFailure.unreadable
+    }
+
+    // The provider owns the URL only until its callback returns. Copy bounded
+    // photo bytes or take a private disk copy of a regular file during that callback.
+    private static func copyContents(of url: URL, name: String?, declaredType: UTType?,
+                                     uploadLimit: UInt64) throws -> Self {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+        let info = try AttachmentPreparer.inspectFile(url)
+        let type: UTType?
+        switch declaredType {
+        case nil, .item?, .content?, .data?: type = info.type ?? declaredType
+        default: type = info.type?.conforms(to: .image) == true ? info.type : declaredType
+        }
+        let filename = name ?? info.name
+        if case .photo = MediaAttachmentIntakePolicy.classifyFileURL(contentType: type, isRegularFile: true) {
+            try AttachmentPreparer.checkSize(info.size, uploadLimit: uploadLimit, tooLarge: .tooLargePhoto)
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: min(info.size, Int.max - 1) + 1) ?? Data()
+            try AttachmentPreparer.checkSize(data.count, uploadLimit: uploadLimit, tooLarge: .tooLargePhoto)
+            guard data.count == info.size else { throw AttachmentPreparationFailure.unreadable }
+            return .photo(data, filename, type)
+        }
+
+        try AttachmentPreparer.checkSize(info.size, uploadLimit: uploadLimit, tooLarge: .tooLargeFile)
+        let manager = FileManager.default
+        let copy = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        do {
+            try manager.copyItem(at: url, to: copy)
+            return .file(copy, filename, type)
+        } catch {
+            try? manager.removeItem(at: copy)
+            throw error
+        }
+    }
+
+    func removeTemporaryFile() {
+        if case let .file(url, _, _) = self { try? FileManager.default.removeItem(at: url) }
     }
 }
 

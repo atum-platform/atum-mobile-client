@@ -1,4 +1,5 @@
 import XCTest
+import UniformTypeIdentifiers
 @testable import AtumChat
 
 final class MediaPolicyTests: XCTestCase {
@@ -74,5 +75,94 @@ final class MediaPolicyTests: XCTestCase {
         XCTAssertEqual(decision.acceptedIndices, [0, 1])
         XCTAssertEqual(decision.refusal, .tooMany(limit: 10))
         XCTAssertEqual(decision.refusal?.numberArgument, 10)
+    }
+
+    func testPasteAndDropEligibilityRejectsEachIndependentGuard() {
+        let open = [false, false, false, false, false]
+        func accepts(_ guards: [Bool]) -> Bool {
+            MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+                attachmentsClosed: guards[0], isEditing: guards[1], aiConsentBlocked: guards[2],
+                isCovered: guards[3], isVoiceNoteLedgeShown: guards[4]
+            )
+        }
+
+        XCTAssertTrue(accepts(open))
+        for index in open.indices {
+            var blocked = open
+            blocked[index] = true
+            XCTAssertFalse(accepts(blocked), "Guard \(index) must block intake")
+        }
+        XCTAssertFalse(accepts(Array(repeating: true, count: open.count)))
+    }
+
+    func testIntakePrefersSpecificImagesOverGenericAndTextRepresentations() {
+        for type: UTType in [.image, .png, .jpeg, .heic, .gif, .webP, .tiff] {
+            XCTAssertEqual(classify([.item, .data, .fileURL, .plainText, .image, type]),
+                           .photo(typeIdentifier: type.identifier))
+        }
+        XCTAssertEqual(classify([.jpeg, .png]), .photo(typeIdentifier: UTType.jpeg.identifier))
+    }
+
+    func testIntakeRecognizesFilesAndKeepsExplicitDocumentsAboveTextFallbacks() {
+        for type: UTType in [.pdf, .zip, .commaSeparatedText, .json, .mp3, .mpeg4Movie, .fileURL] {
+            XCTAssertEqual(classify([.item, .data, .plainText, type]), .file(typeIdentifier: type.identifier))
+        }
+        for type: UTType in [.data, .content, .item] {
+            XCTAssertEqual(classify([type]), .file(typeIdentifier: type.identifier))
+        }
+        XCTAssertEqual(classify([.fileURL, .pdf]), .file(typeIdentifier: UTType.pdf.identifier))
+    }
+
+    func testIntakeKeepsClipboardTextAndLinksOutOfTheAttachmentTray() {
+        for type: UTType in [.plainText, .utf8PlainText, .utf16PlainText, .text, .rtf, .flatRTFD, .html, .url] {
+            XCTAssertEqual(classify([.data, .item, .content, type]), .textOnly)
+        }
+        XCTAssertEqual(classify([.url, .plainText, .html, .rtf]), .textOnly)
+        XCTAssertEqual(classify([.url, .plainText, .fileURL]), .file(typeIdentifier: UTType.fileURL.identifier))
+    }
+
+    func testIntakeRejectsDirectoriesEvenWhenProvidersAdvertiseFallbacks() {
+        for type: UTType in [.folder, .directory, .volume, .package] {
+            XCTAssertEqual(classify([.item, .data, .fileURL, .png, type]), .unsupported)
+        }
+        XCTAssertEqual(classify([]), .unsupported)
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classify(typeIdentifiers: ["com.example.unknown-type"]), .unsupported)
+    }
+
+    func testFileURLRoutingUsesRegularFileMetadata() {
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classifyFileURL(contentType: .heic, isRegularFile: true),
+                       .photo(typeIdentifier: UTType.heic.identifier))
+        for type: UTType in [.pdf, .plainText, .package] {
+            XCTAssertEqual(MediaAttachmentIntakePolicy.classifyFileURL(contentType: type, isRegularFile: true),
+                           .file(typeIdentifier: type.identifier))
+        }
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classifyFileURL(contentType: nil, isRegularFile: true),
+                       .file(typeIdentifier: UTType.data.identifier))
+        for type: UTType in [.png, .package, .directory] {
+            XCTAssertEqual(MediaAttachmentIntakePolicy.classifyFileURL(contentType: type, isRegularFile: false),
+                           .unsupported)
+        }
+    }
+
+    func testIntakeBatchRespectsExistingItemsAndReportsOverflow() {
+        let exact = MediaAttachmentIntakePolicy.planBatch(incomingCount: 2, existingCount: 8)
+        XCTAssertEqual(exact.admittedCount, 2)
+        XCTAssertNil(exact.refusal)
+        let excess = MediaAttachmentIntakePolicy.planBatch(incomingCount: 3, existingCount: 8)
+        XCTAssertEqual(excess.admittedCount, 2)
+        XCTAssertEqual(excess.refusal, .tooMany(limit: 10))
+        let full = MediaAttachmentIntakePolicy.planBatch(incomingCount: 2, existingCount: 10)
+        XCTAssertEqual(full.admittedCount, 0)
+        XCTAssertEqual(full.refusal, .tooMany(limit: 10))
+        let empty = MediaAttachmentIntakePolicy.planBatch(incomingCount: 0, existingCount: 11)
+        XCTAssertEqual(empty.admittedCount, 0)
+        XCTAssertNil(empty.refusal)
+        let custom = MediaAttachmentIntakePolicy.planBatch(incomingCount: 3, existingCount: -1, maximumItems: 2)
+        XCTAssertEqual(custom.admittedCount, 2)
+        XCTAssertEqual(custom.refusal, .tooMany(limit: 2))
+    }
+
+    private func classify(_ types: [UTType]) -> MediaAttachmentIntakePolicy.Classification {
+        MediaAttachmentIntakePolicy.classify(typeIdentifiers: types.map(\.identifier))
     }
 }
