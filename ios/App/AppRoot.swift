@@ -108,6 +108,9 @@ struct AppRoot: View {
     @State private var listingHire = ListingHireFlow()
     @State private var dismissChatPresentationRequest: UInt64 = 0
     @State private var signInAttempt = SignInAttemptGate()
+    /// The Welcome way in that started the running sign-in, so its button
+    /// keeps the wait through every busy stage. Nil for re-authentication.
+    @State private var signInEntry: SignInEntry?
     @State private var confirmsStatusSignOut = false
     @State private var statusRecoverySheet = false
     @State private var statusPendingRecoverySave: PendingRecoverySave?
@@ -147,15 +150,16 @@ struct AppRoot: View {
                 S6WelcomeScreen(design: design,
                                 presentation: signInAttempt.isInProgress
                                     ? .busy : (notice?.welcomePresentation ?? .idle),
-                                onContinue: beginSignIn,
+                                busyEntry: signInEntry,
+                                onSignIn: beginSignIn,
                                 onOpenLegal: openLegal,
                                 usageDataEnabled: reporting.usageDataEnabled,
                                 setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
                 // REL-DEL: a signed-out deletion receipt's progress.
                 .accountDeletionReceiptEntry(design: design)
             case .authorizingMatrix, .preparingDevice, .authorizingDomain:
-                S6WelcomeScreen(design: design, presentation: .busy,
-                                onContinue: {}, onOpenLegal: openLegal,
+                S6WelcomeScreen(design: design, presentation: .busy, busyEntry: signInEntry,
+                                onSignIn: { _ in }, onOpenLegal: openLegal,
                                 usageDataEnabled: reporting.usageDataEnabled,
                                 setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
             case let .domainRequired(notice):
@@ -403,11 +407,13 @@ struct AppRoot: View {
         }
     }
 
-    private func beginSignIn() {
+    private func beginSignIn(_ entry: SignInEntry) {
         guard signInAttempt.begin() else { return }
+        signInEntry = entry
         Task {
-            await model.signIn()
+            await model.signIn(entry: entry)
             signInAttempt.finish(signInOutcome)
+            signInEntry = nil
         }
     }
 

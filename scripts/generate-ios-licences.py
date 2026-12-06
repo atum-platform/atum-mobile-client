@@ -23,7 +23,7 @@ SOURCES = [
     ("SwiftUI Math", NOTICES + "SwiftUIMath-LICENSE.txt"),
     ("Swift Concurrency Extras", NOTICES + "ConcurrencyExtras-LICENSE.txt"),
     ("Prism", NOTICES + "Prism-LICENSE.txt"),
-    ("Provider marks — Simple Icons, Lobe Icons and T3 Code", NOTICES + "ProviderMarks-NOTICE.txt"),
+    ("Provider marks — Simple Icons, Lobe Icons, T3 Code and Google", NOTICES + "ProviderMarks-NOTICE.txt"),
     ("Provider marks — Simple Icons CC0 1.0", NOTICES + "ProviderMarks-SimpleIcons-CC0-1.0.txt"),
     ("Model picker — T3 Code", NOTICES + "T3Code-ModelPicker-NOTICE.txt"),
     ("Math fonts — copyright and licence notices", NOTICES + "MathFonts-EmbeddedNotices.txt"),

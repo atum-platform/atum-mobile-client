@@ -59,7 +59,7 @@ private struct ScriptedConsentFirstRunHost: View {
             }
         } else {
             S6WelcomeScreen(design: design, presentation: .idle,
-                            onContinue: {
+                            onSignIn: { _ in
                                 signIns += 1
                                 signedIn = true
                             },
@@ -136,8 +136,10 @@ struct S6ScriptedHost: View {
     @Environment(\.colorScheme) private var scheme
 
     private func welcome(_ presentation: WelcomePresentation) -> some View {
+        // Busy is the Apple way in, so the tapped button's wait is scripted.
         S6WelcomeScreen(design: design, presentation: presentation,
-                        onContinue: {}, onOpenLegal: { _ in })
+                        busyEntry: presentation == .busy ? .apple : nil,
+                        onSignIn: { _ in }, onOpenLegal: { _ in })
     }
 
     private var storeHost: some View {

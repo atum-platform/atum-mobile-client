@@ -29,9 +29,13 @@ final class ExpiredSessionUITests: TranscriptUITestCase {
             + ["-AtumExpiredSessionPreview", "-AppleLanguages", "(vi)", "-AppleLocale", "vi_VN",
                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
-        let button = app.descendants(matching: .any)["live-sign-in"].firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 10), "no sign-in button")
-        XCTAssertEqual(button.label, "Tiếp tục")
+        // REQ-AUTH-UNIFIED-WELCOME-01: the three ways in, Apple first.
+        let apple = app.descendants(matching: .any)["live-sign-in-apple"].firstMatch
+        XCTAssertTrue(apple.waitForExistence(timeout: 10), "no sign-in button")
+        XCTAssertEqual(apple.label, "Tiếp tục với Apple")
+        XCTAssertEqual(app.descendants(matching: .any)["live-sign-in-google"].firstMatch.label, "Tiếp tục với Google")
+        XCTAssertEqual(app.descendants(matching: .any)["live-sign-in-email"].firstMatch.label, "Tiếp tục với email")
+        XCTAssertFalse(app.descendants(matching: .any)["live-sign-in"].exists, "the old single Continue")
         XCTAssertTrue(app.staticTexts["Đăng nhập lại để tiếp tục"].exists, "no expired-session notice")
         XCTAssertTrue(app.staticTexts["Phiên đăng nhập đã hết hạn. Cuộc trò chuyện của bạn vẫn được giữ nguyên."].exists)
         let texts = visibleTexts(app)
