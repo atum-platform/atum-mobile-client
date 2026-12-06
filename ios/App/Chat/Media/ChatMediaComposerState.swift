@@ -108,7 +108,6 @@ final class ChatMediaComposerState {
             guard let index = items.firstIndex(where: { $0.id == id }) else { return }
             switch input {
             case let .photo(data, name, type):
-                try AttachmentPreparer.checkSize(data.count, uploadLimit: uploadLimit, tooLarge: .tooLargePhoto)
                 items[index].hint = .photo
                 await finishPhoto(id: id, data: data, filename: name, type: type)
             case let .file(url, name, type):
@@ -176,6 +175,7 @@ final class ChatMediaComposerState {
             Task { await AttachmentPreparer.shared.remove(outgoing) }
             return
         }
+        items[index].displayName = outgoing.filename
         items[index].state = .ready(outgoing)
     }
 
@@ -225,32 +225,29 @@ private enum ItemProviderAttachment: Sendable {
                      uploadLimit: UInt64) async throws -> Self {
         let name = provider.suggestedName
         let type = UTType(identifier)
-        if let urlIdentifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .fileURL) == true }) {
-            let file: Self? = try await withCheckedThrowingContinuation { continuation in
-                provider.loadItem(forTypeIdentifier: urlIdentifier, options: nil) { @Sendable item, _ in
-                    continuation.resume(with: Result {
-                        // Like ShareItemLoader, accept both NSURL and its provider data.
-                        let url = item as? URL ?? (item as? Data).flatMap {
-                            try? NSURL.object(withItemProviderData: $0, typeIdentifier: urlIdentifier) as URL
-                        }
-                        guard let url else { return nil }
-                        return try copyContents(of: url, name: name, declaredType: nil, uploadLimit: uploadLimit)
-                    })
-                }
+        if type?.conforms(to: .fileURL) == true {
+            guard let file = try await loadFileURL(provider, identifier: identifier, name: name,
+                                                   declaredType: nil, uploadLimit: uploadLimit) else {
+                throw AttachmentPreparationFailure.unreadable
             }
-            if let file { return file }
-            if type?.conforms(to: .fileURL) == true { throw AttachmentPreparationFailure.unreadable }
+            return file
         }
 
+        // A concrete representation lets FileProvider materialize a local copy.
         let file: Self? = try await withCheckedThrowingContinuation { continuation in
             _ = provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, error in
                 continuation.resume(with: Result {
                     guard error == nil, let url else { return nil }
-                    return try copyContents(of: url, name: name, declaredType: type, uploadLimit: uploadLimit)
+                    return try copyReadableContents(of: url, name: name, declaredType: type, uploadLimit: uploadLimit)
                 })
             }
         }
         if let file { return file }
+        if let urlIdentifier = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .fileURL) == true }),
+           let file = try await loadFileURL(provider, identifier: urlIdentifier, name: name,
+                                            declaredType: type, uploadLimit: uploadLimit) {
+            return file
+        }
 
         let data: Data? = await withCheckedContinuation { continuation in
             _ = provider.loadDataRepresentation(forTypeIdentifier: identifier) { data, error in
@@ -258,19 +255,63 @@ private enum ItemProviderAttachment: Sendable {
             }
         }
         if let data, !data.isEmpty {
-            return hint == .photo ? .photo(data, name, type) : .fileData(data, name, type)
+            if hint == .photo {
+                try AttachmentPreparer.checkSize(data.count, uploadLimit: uploadLimit, tooLarge: .tooLargePhoto)
+                return .photo(data, name, type)
+            }
+            return .fileData(data, name, type)
         }
 
         if hint == .photo, provider.canLoadObject(ofClass: UIImage.self) {
-            let png: Data? = await withCheckedContinuation { continuation in
+            let png: Data? = try await withCheckedThrowingContinuation { continuation in
                 let loaded: @Sendable ((any NSItemProviderReading)?, (any Error)?) -> Void = { object, error in
-                    continuation.resume(returning: error == nil ? (object as? UIImage)?.pngData() : nil)
+                    continuation.resume(with: Result {
+                        guard error == nil, let image = object as? UIImage else { return nil }
+                        let width = image.size.width * image.scale
+                        let height = image.size.height * image.scale
+                        guard width > 0, height > 0, max(width, height) <= 16_384,
+                              width * height <= 64_000_000 else {
+                            throw AttachmentPreparationFailure.tooLargePhoto
+                        }
+                        // The PNG is an intermediate. preparePhoto checks the
+                        // upload size after scaling and choosing the output codec.
+                        return image.pngData()
+                    })
                 }
                 _ = provider.loadObject(ofClass: UIImage.self, completionHandler: loaded)
             }
             if let png { return .photo(png, name, .png) }
         }
         throw AttachmentPreparationFailure.unreadable
+    }
+
+    @MainActor
+    private static func loadFileURL(_ provider: NSItemProvider, identifier: String, name: String?,
+                                    declaredType: UTType?, uploadLimit: UInt64) async throws -> Self? {
+        try await withCheckedThrowingContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: identifier, options: nil) { @Sendable item, error in
+                continuation.resume(with: Result {
+                    // Like ShareItemLoader, accept both NSURL and its provider data.
+                    let url = item as? URL ?? (item as? Data).flatMap {
+                        try? NSURL.object(withItemProviderData: $0, typeIdentifier: identifier) as URL
+                    }
+                    guard error == nil, let url else { return nil }
+                    return try copyReadableContents(of: url, name: name, declaredType: declaredType,
+                                                    uploadLimit: uploadLimit)
+                })
+            }
+        }
+    }
+
+    private static func copyReadableContents(of url: URL, name: String?, declaredType: UTType?,
+                                             uploadLimit: UInt64) throws -> Self? {
+        do {
+            return try copyContents(of: url, name: name, declaredType: declaredType, uploadLimit: uploadLimit)
+        } catch let failure as AttachmentPreparationFailure where failure != .unreadable {
+            throw failure
+        } catch {
+            return nil
+        }
     }
 
     // The provider owns the URL only until its callback returns. Copy bounded
@@ -283,6 +324,7 @@ private enum ItemProviderAttachment: Sendable {
         let type: UTType?
         switch declaredType {
         case nil, .item?, .content?, .data?: type = info.type ?? declaredType
+        case let declared? where declared.conforms(to: .svg): type = declared
         default: type = info.type?.conforms(to: .image) == true ? info.type : declaredType
         }
         let filename = name ?? info.name

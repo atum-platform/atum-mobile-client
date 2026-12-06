@@ -96,11 +96,13 @@ final class MediaPolicyTests: XCTestCase {
     }
 
     func testIntakePrefersSpecificImagesOverGenericAndTextRepresentations() {
-        for type: UTType in [.image, .png, .jpeg, .heic, .gif, .webP, .tiff] {
+        for type: UTType in [.png, .jpeg, .heic, .gif, .webP, .tiff] {
             XCTAssertEqual(classify([.item, .data, .fileURL, .plainText, .image, type]),
                            .photo(typeIdentifier: type.identifier))
         }
         XCTAssertEqual(classify([.jpeg, .png]), .photo(typeIdentifier: UTType.jpeg.identifier))
+        XCTAssertEqual(classify([.data, .image]), .photo(typeIdentifier: UTType.image.identifier))
+        XCTAssertEqual(classify([.plainText, .image]), .textOnly)
     }
 
     func testIntakeRecognizesFilesAndKeepsExplicitDocumentsAboveTextFallbacks() {
@@ -111,6 +113,7 @@ final class MediaPolicyTests: XCTestCase {
             XCTAssertEqual(classify([type]), .file(typeIdentifier: type.identifier))
         }
         XCTAssertEqual(classify([.fileURL, .pdf]), .file(typeIdentifier: UTType.pdf.identifier))
+        XCTAssertEqual(classify([.item, .webArchive]), .file(typeIdentifier: UTType.webArchive.identifier))
     }
 
     func testIntakeKeepsClipboardTextAndLinksOutOfTheAttachmentTray() {
@@ -119,6 +122,27 @@ final class MediaPolicyTests: XCTestCase {
         }
         XCTAssertEqual(classify([.url, .plainText, .html, .rtf]), .textOnly)
         XCTAssertEqual(classify([.url, .plainText, .fileURL]), .file(typeIdentifier: UTType.fileURL.identifier))
+    }
+
+    func testIntakeIgnoresSafariAndAppleNotesClipboardMetadata() {
+        let textPayloads = [
+            ["com.apple.webarchive", "public.html", "public.utf8-plain-text"],
+            ["public.url", "public.url-name", "com.apple.linkpresentation.metadata", "public.utf8-plain-text"],
+            ["com.apple.notes.richtext", "public.rtf", "public.utf8-plain-text"]
+        ]
+        for identifiers in textPayloads {
+            XCTAssertEqual(MediaAttachmentIntakePolicy.classify(typeIdentifiers: identifiers), .textOnly)
+        }
+        XCTAssertEqual(classify([.sourceCode, .xml, .utf8PlainText]), .textOnly)
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classify(typeIdentifiers: ["com.adobe.pdf", "public.utf8-plain-text"]),
+                       .file(typeIdentifier: "com.adobe.pdf"))
+    }
+
+    func testIntakeRoutesSVGAsAFileInsteadOfAPhoto() {
+        let expected = MediaAttachmentIntakePolicy.Classification.file(typeIdentifier: UTType.svg.identifier)
+        XCTAssertEqual(classify([.svg]), expected)
+        XCTAssertEqual(classify([.image, .svg, .plainText]), expected)
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classifyFileURL(contentType: .svg, isRegularFile: true), expected)
     }
 
     func testIntakeRejectsDirectoriesEvenWhenProvidersAdvertiseFallbacks() {

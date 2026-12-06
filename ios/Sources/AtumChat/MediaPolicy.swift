@@ -254,23 +254,21 @@ public enum MediaAttachmentIntakePolicy {
         if types.contains(where: { $0.conforms(to: .directory) || $0.conforms(to: .package) || $0.conforms(to: .volume) }) {
             return .unsupported
         }
-        if let image = types.first(where: { $0 != .image && $0.conforms(to: .image) })
-            ?? types.first(where: { $0 == .image }) {
+        if let image = types.first(where: { $0 != .image && isPhotoRepresentation($0) }) {
             return .photo(typeIdentifier: image.identifier)
         }
-        // Clipboard text can advertise generic data alongside its textual
-        // representations. Only an explicit document type beats text.
-        let generic: [UTType] = [.item, .data, .content]
-        if let file = types.first(where: {
-            !generic.contains($0) && !isClipboardText($0) && isFileRepresentation($0)
-        }) {
+        if let file = types.first(where: isExplicitDocument) {
             return .file(typeIdentifier: file.identifier)
         }
         if let fileURL = types.first(where: { $0.conforms(to: .fileURL) }) {
             return .file(typeIdentifier: fileURL.identifier)
         }
         if types.contains(where: isClipboardText) { return .textOnly }
-        if let file = types.first(where: isFileRepresentation) {
+        if types.contains(.image) { return .photo(typeIdentifier: UTType.image.identifier) }
+
+        let generic: [UTType] = [.item, .data, .content]
+        if let file = types.first(where: { !generic.contains($0) && isFileRepresentation($0) })
+            ?? types.first(where: isFileRepresentation) {
             return .file(typeIdentifier: file.identifier)
         }
         return .unsupported
@@ -281,7 +279,7 @@ public enum MediaAttachmentIntakePolicy {
     public static func classifyFileURL(contentType: UTType?, isRegularFile: Bool) -> Classification {
         guard isRegularFile else { return .unsupported }
         guard let contentType else { return .file(typeIdentifier: UTType.data.identifier) }
-        return contentType.conforms(to: .image)
+        return isPhotoRepresentation(contentType)
             ? .photo(typeIdentifier: contentType.identifier)
             : .file(typeIdentifier: contentType.identifier)
     }
@@ -295,10 +293,18 @@ public enum MediaAttachmentIntakePolicy {
     }
 
     private static func isClipboardText(_ type: UTType) -> Bool {
-        // CSV and other delimited text are explicit document representations.
-        if type.conforms(to: .delimitedText) || type.conforms(to: .json) { return false }
-        return type.conforms(to: .plainText) || type.conforms(to: .rtf) || type.conforms(to: .flatRTFD)
-            || type.conforms(to: .html) || type.conforms(to: .url) || type == .text
+        type.conforms(to: .text) || type.conforms(to: .flatRTFD) || type.conforms(to: .url)
+    }
+
+    private static func isPhotoRepresentation(_ type: UTType) -> Bool {
+        type.conforms(to: .image) && !type.conforms(to: .svg)
+    }
+
+    private static func isExplicitDocument(_ type: UTType) -> Bool {
+        // Text copies can carry web archives, link previews and app metadata.
+        let families: [UTType] = [.pdf, .svg, .archive, .audio, .audiovisualContent, .spreadsheet,
+                                  .presentation, .delimitedText, .json, .epub, .vCard, .calendarEvent, .database]
+        return families.contains { type.conforms(to: $0) }
     }
 
     private static func isFileRepresentation(_ type: UTType) -> Bool {

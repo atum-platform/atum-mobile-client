@@ -21,7 +21,7 @@ struct StagedChatAttachment: Identifiable, Equatable, Sendable {
 
     let id: String
     var hint: Hint
-    let displayName: String
+    var displayName: String
     var state: State
 
     var outgoing: OutgoingChatAttachment? {
