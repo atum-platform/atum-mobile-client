@@ -62,6 +62,7 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     /// Set on a thread's timeline (TS-6b): its reads stay private and never
     /// move the room's own read marker or unread flag.
     private let threadRootID: String?
+    nonisolated var rosterTimeline: Timeline? { threadRootID == nil ? timeline : nil }
     private let mapper: ItemMapper
     private let outputContinuation: AsyncStream<ChatTimelineOutput>.Continuation
     private let inputs: AsyncStream<SDKTimelineInput>

@@ -70,20 +70,34 @@ public enum RowPreview {
     /// The roster source's preview before locale and room presentation.
     public struct LatestEvent: Equatable, Sendable {
         public struct Candidate: Sendable {
-            let preview: LatestEvent
+            let entry: RosterPreview.Entry
+            var preview: LatestEvent { entry.preview }
             let redactedJSON: String?
             /// An agent-turns/1.7 fallback notice (`ChatSubscriptionFallback.parse`
             /// accepted its raw content): never a row in the chat, so never the
             /// roster's second line either.
             let fallbackNotice: Bool
             let workProtocolHidden: Bool
+            let isLocalEcho: Bool
 
             public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false,
-                        workProtocolHidden: Bool = false) {
-                self.preview = preview
+                        workProtocolHidden: Bool = false, backingEventIDs: Set<String> = [],
+                        isLocalEcho: Bool = false) {
+                entry = .init(preview, backingEventIDs: backingEventIDs)
                 self.redactedJSON = redactedJSON
                 self.fallbackNotice = fallbackNotice
                 self.workProtocolHidden = workProtocolHidden
+                self.isLocalEcho = isLocalEcho
+            }
+
+            public init(preview: LatestEvent, originalJSON: String?, backingEventIDs: Set<String>,
+                        isLocalEcho: Bool = false) {
+                self.init(preview: preview,
+                          redactedJSON: preview.content == .redacted ? originalJSON : nil,
+                          fallbackNotice: preview.mayBeFallbackNotice
+                              && ChatSubscriptionFallback.parse(json: originalJSON) != nil,
+                          workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON),
+                          backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
             }
 
             var clearedWorkingLine: Bool {
@@ -93,6 +107,8 @@ public enum RowPreview {
 
             /// Hidden from the transcript: the roster steps back past it.
             var hiddenFromTranscript: Bool { clearedWorkingLine || fallbackNotice || workProtocolHidden }
+
+            var isDisplayable: Bool { !hiddenFromTranscript && preview.isDisplayable }
         }
 
         /// Someone else's notice with an empty body: only the cached timeline's
@@ -120,6 +136,16 @@ public enum RowPreview {
             self.isNotice = isNotice
             self.sendState = sendState
             self.timestamp = timestamp
+        }
+
+        var isDisplayable: Bool {
+            switch content {
+            case .none, .redacted: return false
+            case let .text(body):
+                return !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !RowPreview.suppressesPreview(body: body, isOwn: isOwn, isNotice: isNotice)
+            default: return true
+            }
         }
 
         /// Match the SDK's summary against its cached timeline before walking

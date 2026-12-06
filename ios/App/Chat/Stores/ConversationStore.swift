@@ -446,6 +446,7 @@ final class LiveConversationStore: ConversationStore {
     /// If no draft owner remains, discard the staging files.
     @ObservationIgnored var onUnsentAfterClose: (@MainActor (UnsentSend) -> Void)?
     /// One accepted send, for the app's first-message product event.
+    @ObservationIgnored var onRosterTimeline: (@MainActor (Timeline) -> Void)?
     @ObservationIgnored var onMessageSent: (@MainActor () -> Void)?
     /// REL-B2 (R19 fix round), the dispatch fence: asked with this store's
     /// own context (a focused thread's company binding included) right
@@ -958,6 +959,7 @@ final class LiveConversationStore: ConversationStore {
             startTyping(on: room)
             await install(controller, generation: generation, awaitingInitialBatch: true)
             guard generation == self.generation, !isClosed, !Task.isCancelled, isCurrent() else { return }
+            if let timeline = controller.rosterTimeline { onRosterTimeline?(timeline) }
             observeRoomMentionPermission(in: room, generation: generation)
             if isEncrypted == nil { refreshUnknownEncryption(in: room, generation: generation, isCurrent: isCurrent) }
         } catch {

@@ -5880,16 +5880,9 @@ final class LiveAppModel {
             guard let self, let liveMatrix, let conversation, !Task.isCancelled,
                   self.liveMatrix === liveMatrix, liveMatrix.sessionEpoch == epoch,
                   self.conversation === conversation else { return }
-            if localJoin {
-                await liveMatrix.attachJoinedConversation(conversation)
-            } else if let room = try? liveMatrix.room(id: roomID) {
-                await conversation.attach(room: room) { [weak self, weak liveMatrix] in
-                    guard let self, let liveMatrix else { return false }
-                    return self.liveMatrix === liveMatrix && liveMatrix.sessionEpoch == epoch
-                        && room.membership() == .joined
-                }
-            } else {
-                conversation.attachFailed()
+            await liveMatrix.attachJoinedConversation(conversation) { [weak self, weak liveMatrix, weak conversation] in
+                guard let self, let liveMatrix, let conversation else { return false }
+                return self.liveMatrix === liveMatrix && self.conversation === conversation
             }
             if !Task.isCancelled, self.conversation === conversation, self.liveMatrix === liveMatrix,
                liveMatrix.sessionEpoch == epoch,
@@ -5909,6 +5902,7 @@ final class LiveAppModel {
     }
 
     private func stopConversationAttach() {
+        conversationAttachSession?.clearOpenRosterTimeline()
         conversationAttachTask?.cancel()
         conversationAttachTask = nil
         conversationAttachSession = nil
@@ -9792,6 +9786,7 @@ final class LiveAppModel {
               context?.runtime.ticket.session.userID == scope.accountID else { return }
         let snapshot = rows.map { row in
             var snapshot = row.snapshotRow
+            if row.isRetainedRosterPreview { snapshot.discardPreview() }
             if let agent = agentsRead.value?.agents.first(where: { "agent:" + $0.id.rawValue == row.id }) {
                 snapshot.assistantPrincipal = agent.principal.rawValue
                 snapshot.assistantMatrixUserID = agent.matrixUser?.rawValue

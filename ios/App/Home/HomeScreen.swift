@@ -82,6 +82,10 @@ struct HomeRow: Identifiable, Equatable {
     /// HC-7: the room's `m.lowpriority` tag, for the long-press toggle. Live
     /// rows only (a cached row reads false until the live list arrives).
     var isLowPriority = false
+    /// The live row owns its preview slot even when empty.
+    var usesLiveRosterPreview = false
+    /// Kept by the current Matrix session while the live timeline is truncated.
+    var isRetainedRosterPreview = false
     /// A one-to-one chat's other member (never a room ID) and their bare,
     /// directory-verified handle. Live only, like `memberCount`.
     var partnerUserID: String?
@@ -316,6 +320,8 @@ struct HomeRow: Identifiable, Equatable {
             isWaitingForRoom: room.isAwaitingRoom,
             awaitsStart: room.awaitsStart, isFounder: room.isFounder
         )
+        usesLiveRosterPreview = room.usesLiveRosterPreview
+        isRetainedRosterPreview = room.isRetainedRosterPreview
         isLowPriority = room.isLowPriority
     }
 

@@ -51,7 +51,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     static func makeSyncService(client: Client) async throws -> SyncService {
         try await client.syncService()
             .withOfflineMode()
-            .withRoomListTimelineLimit(limit: 1)
+            .withRoomListTimelineLimit(limit: RosterPreview.timelineLimit)
             .finish()
     }
 

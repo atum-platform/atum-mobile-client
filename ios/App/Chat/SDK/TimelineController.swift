@@ -220,6 +220,7 @@ final class TimelineController {
     let roomID: String
     let generation: UInt64
     private let source: any ChatTimelineSource
+    var rosterTimeline: Timeline? { (source as? SDKTimelineSource)?.rosterTimeline }
     private let pipeline: TimelinePipeline
     private let clock: @Sendable () -> Date
     private var consumer: Task<Void, Never>?
