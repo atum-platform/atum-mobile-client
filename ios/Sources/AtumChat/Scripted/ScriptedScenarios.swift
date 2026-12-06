@@ -1,18 +1,23 @@
 #if DEBUG
 import Foundation
 
-/// What `-AtumScripted <scenario>` opens: a chat, a chat list, or both.
+/// What `-AtumScripted <scenario>` opens: a chat, a chat list, or both; or,
+/// for `voice-capture`, the app's scripted Voice capture host.
 public struct ScriptedSelection: Sendable {
     public var name: String
     /// The chat to open at launch, for chat scenarios.
     public var chat: ScriptedScript?
     /// The chat list, for roster scenarios.
     public var roster: ScriptedRoster?
+    /// Wave 5a C3: Settings › Voice capture and the recording overlay on
+    /// scripted capture state (`ScriptedCaptureHost` in the app).
+    public var voiceCapture: Bool
 
-    public init(name: String, chat: ScriptedScript?, roster: ScriptedRoster?) {
+    public init(name: String, chat: ScriptedScript?, roster: ScriptedRoster?, voiceCapture: Bool = false) {
         self.name = name
         self.chat = chat
         self.roster = roster
+        self.voiceCapture = voiceCapture
     }
 }
 
@@ -24,6 +29,10 @@ public enum ScriptedScenarios {
     public static let chatActions = ScriptedScenario.chatActions.rawValue
     /// S1: every B19 kind, image boxes and file rows.
     public static let chatKinds = ScriptedScenario.chatKinds.rawValue
+    /// Wave 5a C3: the Voice capture settings page and overlay. It has no
+    /// chat or roster, so it is not a frozen `ScriptedScenario` name and is
+    /// not in `allNames`; the app's host reads its own sub-state flags.
+    public static let voiceCapture = "voice-capture"
 
     /// Every scenario name the app accepts.
     public static var allNames: [String] {
@@ -61,6 +70,9 @@ public enum ScriptedScenarios {
         -> ScriptedSelection? {
         func chat(_ script: ScriptedScript) -> ScriptedSelection {
             ScriptedSelection(name: name, chat: script, roster: nil)
+        }
+        if name == voiceCapture {
+            return ScriptedSelection(name: name, chat: nil, roster: nil, voiceCapture: true)
         }
         guard let scenario = ScriptedScenario(rawValue: name) else { return nil }
         switch scenario {
