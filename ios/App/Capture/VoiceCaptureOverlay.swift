@@ -128,6 +128,7 @@ struct VoiceCaptureOverlay: View {
             .lineLimit(1)
             .minimumScaleFactor(0.5)
             .accessibilityIdentifier("capture.overlay.timer")
+            .accessibilityHidden(true)
     }
 
     private func caption(_ text: String, font: Font) -> some View {
