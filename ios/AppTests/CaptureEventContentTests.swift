@@ -55,4 +55,36 @@ final class CaptureEventContentTests: XCTestCase {
         XCTAssertEqual(CaptureEventContent.filename(recordedAt: date, timeZoneID: payload.tz),
                        "capture-20261201-143205.ogg")
     }
+
+    func testRoomProofIgnoresUnrelatedStateFieldTypesAndRequiresValidProofFields() throws {
+        let state = """
+            [
+                {"type":"io.atum.capture_room","state_key":"","content":{"v":1}},
+                {"type":"m.room.encryption","state_key":"","content":{"algorithm":"m.megolm.v1.aes-sha2"}},
+                {"type":"m.room.join_rules","state_key":"","content":{"join_rule":"invite"}},
+                {"type":"m.room.member","state_key":"@owner:test","content":{"membership":"join"}},
+                {"type":"io.atum.unrelated","state_key":"","content":{"v":{},"algorithm":42,"join_rule":[],"membership":false}}
+            ]
+            """
+        XCTAssertTrue(try CaptureRoomProof.isValid(Data(state.utf8), owner: "@owner:test"))
+        let invalidProof = state.replacingOccurrences(of: #""v":1"#, with: #""v":"1""#)
+        XCTAssertFalse(try CaptureRoomProof.isValid(Data(invalidProof.utf8), owner: "@owner:test"))
+    }
+
+    func testDriveReceiptFillsCatalogPlaceholdersAndSupportsLegacyPathTemplate() throws {
+        let job = try CaptureContractFixture.job("status_R2")
+        let drive = try XCTUnwrap(job.roomReceipt)
+        let receipt = CaptureStatusStore.Receipt(content: drive.content, terminal: drive.terminal, code: drive.code,
+                                                 title: nil, mentionedAgent: nil)
+        let bundleURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bundle")
+        defer { try? FileManager.default.removeItem(at: bundleURL) }
+        try FileManager.default.createDirectory(at: bundleURL, withIntermediateDirectories: true)
+        let translations = #""receipt.drive" = "Drive · Voice notes/{month}/{file}";"#
+        try translations.write(to: bundleURL.appendingPathComponent("CaptureLocalizable.strings"),
+                               atomically: true, encoding: .utf8)
+        let bundle = try XCTUnwrap(Bundle(url: bundleURL))
+        let path = try XCTUnwrap(drive.content.path)
+        XCTAssertEqual(receipt.localizedBody(bundle: bundle), "Drive · \(path)")
+        XCTAssertEqual(receipt.localizedBody(bundle: Bundle(for: Self.self)), "Saved to Drive · \(path)")
+    }
 }
