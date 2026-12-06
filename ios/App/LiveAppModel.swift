@@ -326,11 +326,16 @@ final class LiveAppModel {
     private var metadata: MASMetadata?
     private var context: Context? {
         didSet {
-            let accountChanged = oldValue?.runtime.ticket.session.userID != context?.runtime.ticket.session.userID
+            let previousAccountID = oldValue?.runtime.ticket.session.userID
+            let nextAccountID = context?.runtime.ticket.session.userID
+            let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
+                    ModelNameMemory.clear(accountID: previousAccountID)
+                }
                 assistantProjections.retire()
                 applePurchases.bind(accountID: nil, api: nil)
-                if let domainClient, let accountID = context?.runtime.ticket.session.userID {
+                if let domainClient, let accountID = nextAccountID {
                     assistantProjections.bindModelBootstrap(modelBootstrapStore)
                     configureModelBootstrapStore(client: domainClient, accountID: accountID)
                 } else {
@@ -601,11 +606,12 @@ final class LiveAppModel {
                             && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
                     }
                 )
-                if case .saved = result, accountCurrent(),
+                if case let .saved(saved) = result, accountCurrent(),
                    let roomID = self.liveMatrix?.rooms.first(where: {
                        self.agentForRoom($0.roomID)?.principal == targetPrincipal
                    })?.roomID {
-                    self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: targetPrincipal)
+                    self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: targetPrincipal,
+                                                          update: .work(saved))
                 }
                 return result
             },
@@ -617,9 +623,15 @@ final class LiveAppModel {
                     isCurrent: accountCurrent
                 )
             },
-            // Slice 3B hook: wire `client.agentModelBootstrap(principals:includeAccount:sinceRevision:)`
-            // here once Platform Slice 1 freezes the Zod schema and deploys.
-            fetchBootstrap: nil
+            fetchBootstrap: { principals, includeAccount, sinceRevision, etag, isCurrent in
+                try await client.agentModelBootstrap(
+                    principals: principals,
+                    includeAccount: includeAccount,
+                    sinceRevision: sinceRevision,
+                    etag: etag,
+                    isCurrent: isCurrent
+                )
+            }
         )
         modelBootstrapStore.bind(
             accountID: accountID,
@@ -2965,7 +2977,7 @@ final class LiveAppModel {
                 guard let self, current(),
                       AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent) else { return nil }
                 let principal = agent.principal
-                if let shared = self.modelBootstrapStore.sharedWorkSelection(for: principal, isCurrent: current) {
+                if let shared = self.modelBootstrapStore.sharedWorkSelection(for: principal) {
                     return shared
                 }
                 let calls = WorkSelectionCalls(
@@ -2991,8 +3003,8 @@ final class LiveAppModel {
                             }
                         )
                         if case let .saved(saved) = result, current() {
-                            self.modelBootstrapStore.recordWorkSelection(saved, for: targetPrincipal)
-                            self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal)
+                            self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal,
+                                                                  update: .work(saved))
                         }
                         return result
                     },
@@ -3000,8 +3012,20 @@ final class LiveAppModel {
                         try await client.workPlanMachines(plan: plan, isCurrent: isCurrent)
                     }
                 )
-                let picker = PhoneModelPickerWorkSelection(agentPrincipal: principal, calls: calls,
-                                                           isCurrent: current)
+                let picker = PhoneModelPickerWorkSelection(
+                    agentPrincipal: principal,
+                    calls: calls,
+                    isCurrent: current,
+                    onSaveCompleted: { [weak self] reconciled in
+                        guard let self, current(),
+                              AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent) else { return }
+                        self.modelBootstrapStore.recordWorkSelection(reconciled, for: principal)
+                    },
+                    onWriteInvalidated: { [weak self] in
+                        guard let self, current() else { return }
+                        self.modelBootstrapStore.invalidate(agentPrincipal: principal)
+                    }
+                )
                 self.workModelPickers.add(picker)
                 return picker
             },
@@ -3716,12 +3740,17 @@ final class LiveAppModel {
                 let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: alsoWhenScheduled,
                                                                      resumePlan: resumePlan, isCurrent: current)
                 guard current() else { return nil }
+                if record != nil { self?.modelBootstrapStore.invalidateAccount() }
                 return self?.noteWorkAccountConsent(record, generation: generation)
             },
             revokeAccountConsent: { [weak self] in
                 guard let client, current() else { return nil }
                 let record = try? await client.revokeWorkAccountConsent(isCurrent: current)
                 guard current() else { return nil }
+                if record != nil {
+                    self?.modelBootstrapStore.invalidateAccount()
+                    self?.modelBootstrapStore.clearDurableWorkFaces()
+                }
                 return self?.noteWorkAccountConsent(record, generation: generation)
             }
         )
@@ -3778,6 +3807,7 @@ final class LiveAppModel {
                 let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: true, resumePlan: resumePlan,
                                                                      isCurrent: current)
                 guard current() else { return nil }
+                if record != nil { self?.modelBootstrapStore.invalidateAccount() }
                 return self?.noteWorkAccountConsent(record, generation: generation)
             },
             known: { [weak self] in self?.currentWorkConsentSession(generation).record },

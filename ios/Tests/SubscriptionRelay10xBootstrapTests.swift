@@ -1,5 +1,6 @@
 import AtumChat
 import Foundation
+import os
 import XCTest
 @testable import AtumNativeAPI
 
@@ -32,12 +33,8 @@ import XCTest
 
         let results: [(String, Bool)] = await withTaskGroup(of: (String, Bool).self) { group in
             for plan in planIDs {
-                group.addTask { @MainActor in
-                    let value: String? = await budget.withinSource {
-                        try? await Task.sleep(for: .milliseconds(600))
-                        return plan
-                    }
-                    return (plan, value == plan)
+                group.addTask {
+                    await Self.readPlanWithBudget(plan, budget: budget)
                 }
             }
             var collected: [(String, Bool)] = []
@@ -50,6 +47,14 @@ import XCTest
         XCTAssertTrue(results.allSatisfy(\.1), "0 plans should time out or drop: \(results)")
         XCTAssertLessThan(elapsed, .milliseconds(1_500),
                           "4 parallel 600 ms reads should complete near ~600 ms, not 2,400 ms+ (took \(elapsed))")
+    }
+
+    @MainActor private static func readPlanWithBudget(_ plan: String, budget: PhoneModelPickerRead) async -> (String, Bool) {
+        let value: String? = await budget.withinSource {
+            try? await Task.sleep(for: .milliseconds(600))
+            return plan
+        }
+        return (plan, value == plan)
     }
 
     func testWorkSelectionParallelizesReadMachinesWithIndependentSourceClockAfterEligibility() async throws {
@@ -326,10 +331,11 @@ import XCTest
 
         // Concurrent calls across ComposerModelChip + PhoneConversationModelPicker + AssistantCard + Projections
         // MUST coalesce into a SINGLE in-flight fan-out!
-        async let chipLoad = store.bootstrap(for: agentA)
-        async let pickerLoad = store.bootstrap(for: agentA)
-        async let cardLoad = store.bootstrap(for: agentA)
-        async let projWork = store.workSelection(for: agentA)
+        let targetAgent = agentA
+        async let chipLoad = store.bootstrap(for: targetAgent)
+        async let pickerLoad = store.bootstrap(for: targetAgent)
+        async let cardLoad = store.bootstrap(for: targetAgent)
+        async let projWork = store.workSelection(for: targetAgent)
         let (e1, e2, e3, w4) = await (chipLoad, pickerLoad, cardLoad, projWork)
 
         XCTAssertEqual(offerCalls, 1, "offer read must coalesce")
@@ -352,7 +358,7 @@ import XCTest
         XCTAssertEqual(workSelCalls, 1)
         XCTAssertEqual(machineCalls[.codex], 1)
 
-        let sharedPicker = try XCTUnwrap(store.sharedWorkSelection(for: agentA, isCurrent: { true }))
+        let sharedPicker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
         XCTAssertEqual(sharedPicker.value?.readySnapshot, workSnap, "shared picker hydrates immediately without reload")
         XCTAssertEqual(sharedPicker.value?.eligibilityState, .ready)
         XCTAssertEqual(sharedPicker.value?.planMachines[.codex], [air])
@@ -404,7 +410,7 @@ import XCTest
                                               openCodeGo: { legacyCalls += 1; return nil },
                                               accountConnections: { legacyCalls += 1; return nil })
             },
-            fetchBootstrap: { principals, _, _, _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 batchCalls += 1
                 let record = AgentModelBootstrapRecord(
                     agentPrincipal: principals.first ?? self.agentA,
@@ -439,7 +445,803 @@ import XCTest
         XCTAssertEqual(store.durableChipFace(for: agentA)?.name, "GPT-6.1")
     }
 
+    // MARK: 5. Sol Round 1 P1 Regressions (#2-#5)
+
+    func testP1_2_AccountSwitchPurgesDepartingDurableCacheFencesLateAckAndReturnsEmptyEntry() async throws {
+        let suite = "SubscriptionRelay10xP1_2.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = AgentModelBootstrapCache(defaults: defaults)
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: cache)
+
+        let aliceOffer = try makeOffer(agent: agentA, revision: 1)
+        let aliceDest = try makeDestination(agent: agentA, revision: 1)
+        let aliceChoice = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1", effort: .high))
+        let aliceWork = WorkModelSelectionSnapshot(revision: 2, selection: aliceChoice, efforts: [.low, .medium, .high])
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+
+        let bobOffer = try makeOffer(agent: agentA, revision: 99)
+        let bobDest = try makeDestination(agent: agentA, revision: 99)
+        let bobChoice = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5", effort: .low))
+        let bobWork = WorkModelSelectionSnapshot(revision: 10, selection: bobChoice, efforts: [.low, .medium, .high])
+        let bobEligible = try decodeEligibility([("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")])])
+
+        var releaseAliceBootstrap: CheckedContinuation<Void, Never>?
+        let aliceTransport = ModelBootstrapTransport(
+            readOffer: { _ in
+                await withCheckedContinuation { releaseAliceBootstrap = $0 }
+                return .value(aliceOffer)
+            },
+            readDestination: { _ in .value(aliceDest) },
+            readWorkSelection: { _, _ in aliceWork },
+            readWorkEligibility: { _, _ in eligible },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+        let bobTransport = ModelBootstrapTransport(
+            readOffer: { _ in .value(bobOffer) },
+            readDestination: { _ in .value(bobDest) },
+            readWorkSelection: { _, _ in bobWork },
+            readWorkEligibility: { _, _ in bobEligible },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        // Pre-seed Alice's durable cache.
+        cache.remember(
+            .work(.init(selection: aliceChoice, name: "GPT-6.1")),
+            effort: .high, selectionRevision: 2, accountID: "@alice:atum.test", principal: agentA.rawValue
+        )
+        XCTAssertNotNil(cache.snapshot(accountID: "@alice:atum.test", principal: agentA.rawValue))
+
+        // Start Alice's bootstrap (stalls waiting on `releaseAliceBootstrap`).
+        store.bind(accountID: "@alice:atum.test", transport: aliceTransport, allowsWorkReads: { true }, isCurrent: { true })
+        let aliceTask = Task { await store.bootstrap(for: agentA) }
+        while releaseAliceBootstrap == nil { await Task.yield() }
+
+        // Switch to Bob while Alice's bootstrap is in flight!
+        store.bind(accountID: "@bob:atum.test", transport: bobTransport, allowsWorkReads: { true }, isCurrent: { true })
+        // Departing account Alice's durable cache MUST be purged cleanly on switch.
+        XCTAssertNil(cache.snapshot(accountID: "@alice:atum.test", principal: agentA.rawValue),
+                     "departing account durable cache must be purged on account switch")
+
+        // Load Bob's entry into the store.
+        let bobEntry = await store.bootstrap(for: agentA)
+        XCTAssertEqual(bobEntry.workSelection, bobWork)
+
+        // Release Alice's late bootstrap response: MUST return EMPTY entry (never Bob's entry!)
+        // and MUST NOT overwrite Bob's state or durable cache.
+        releaseAliceBootstrap?.resume()
+        let cancelledAliceEntry = await aliceTask.value
+        XCTAssertNil(cancelledAliceEntry.offer, "cancelled/retired bootstrap must return empty entry, never Bob's")
+        XCTAssertNil(cancelledAliceEntry.workSelection, "cancelled/retired bootstrap must return empty entry, never Bob's")
+        XCTAssertEqual(store.entry(for: agentA)?.workSelection, bobWork)
+        XCTAssertEqual(store.durableChipFace(for: agentA)?.name, "Claude Opus 5.5")
+
+        // AI consent revocation suppresses rich durable Work faces and blocks late Work completions.
+        var consentAllowed = true
+        var releaseWorkRead: CheckedContinuation<Void, Never>?
+        let consentTransport = ModelBootstrapTransport(
+            readOffer: { _ in .value(bobOffer) },
+            readDestination: { _ in .value(bobDest) },
+            readWorkSelection: { _, _ in
+                await withCheckedContinuation { releaseWorkRead = $0 }
+                return bobWork
+            },
+            readWorkEligibility: { _, _ in bobEligible },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+        store.bind(accountID: "@bob:atum.test", transport: consentTransport,
+                   allowsWorkReads: { consentAllowed }, isCurrent: { true })
+        XCTAssertEqual(store.durableChipFace(for: agentA)?.name, "Claude Opus 5.5")
+
+        let consentTask = Task { await store.bootstrap(for: agentA, force: true) }
+        while releaseWorkRead == nil { await Task.yield() }
+        consentAllowed = false
+        store.revokeWorkAccess()
+        XCTAssertNil(store.durableChipFace(for: agentA),
+                     "revoked AI consent must suppress rich durable Work face")
+
+        releaseWorkRead?.resume()
+        let postRevoke = await consentTask.value
+        XCTAssertNil(postRevoke.workSelection, "late Work completion after consent revocation must not land")
+        XCTAssertNil(store.entry(for: agentA)?.workSelection)
+    }
+
+    func testP1_3_SharedWorkPickerUsesAccountGateAndPerWriteSheetLifetimeGate() async throws {
+        let suite = "SubscriptionRelay10xP1_3.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
+
+        let codex = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1", effort: .medium))
+        let claude = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5"))
+        let claudeHigh = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5", effort: .high))
+        let eligible = try decodeEligibility([
+            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
+            ("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")]),
+        ])
+
+        var revision: Int64 = 4
+        var currentSelection: WorkModelSelection = codex
+        var writeDispatches = 0
+        var gateInsideWrite: Bool?
+        var releasePendingAuth: CheckedContinuation<Void, Never>?
+        var holdFirstWrite = true
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in .unavailable },
+            readDestination: { _ in .unavailable },
+            readWorkSelection: { _, _ in
+                WorkModelSelectionSnapshot(revision: revision, selection: currentSelection,
+                                           efforts: [.low, .medium, .high])
+            },
+            readWorkEligibility: { _, _ in eligible },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, next, rev, isCurrent in
+                if holdFirstWrite {
+                    holdFirstWrite = false
+                    await withCheckedContinuation { releasePendingAuth = $0 }
+                }
+                gateInsideWrite = isCurrent()
+                guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+                writeDispatches += 1
+                revision = rev + 1
+                currentSelection = next
+                // Real server `work_selection_set` reply omits `efforts`!
+                return .saved(WorkModelSelectionSnapshot(revision: revision, selection: next, efforts: []))
+            },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+
+        // Sheet 1 obtains the shared picker and starts a write, then dismisses while auth is pending.
+        let sharedPicker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        var sheet1Open = true
+        let sheet1Write = Task {
+            await sharedPicker.save(claude, isWriteCurrent: { sheet1Open })
+        }
+        while releasePendingAuth == nil { await Task.yield() }
+        sheet1Open = false
+        releasePendingAuth?.resume()
+        await sheet1Write.value
+
+        XCTAssertEqual(gateInsideWrite, false, "dismissed sheet gate must cancel pending authorization/write")
+        XCTAssertEqual(writeDispatches, 0, "dismissed sheet must never dispatch write bytes")
+        XCTAssertNotNil(sharedPicker.value, "dismissing sheet 1 must NOT retire the shared account/agent picker")
+        XCTAssertEqual(sharedPicker.value?.saveState, .idle, "shared picker must not be wedged in .saving")
+
+        // Sheet 2 reuses the SAME shared picker with its own live sheet gate for both model & effort writes.
+        let sheet2Picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        XCTAssertTrue(sheet2Picker === sharedPicker)
+        let sheet2Open = true
+        await sheet2Picker.save(claude, isWriteCurrent: { sheet2Open })
+        XCTAssertEqual(writeDispatches, 1)
+        XCTAssertEqual(sheet2Picker.value?.readySnapshot?.selection, claude)
+        XCTAssertEqual(sheet2Picker.value?.readySnapshot?.efforts, [.low, .medium, .high],
+                       "effort levels must survive model switch")
+
+        await sheet2Picker.changeEffort(to: .high, isWriteCurrent: { sheet2Open })
+        XCTAssertEqual(writeDispatches, 2)
+        XCTAssertEqual(sheet2Picker.value?.readySnapshot?.selection, claudeHigh)
+        XCTAssertEqual(sheet2Picker.value?.readySnapshot?.efforts, [.low, .medium, .high])
+    }
+
+    func testP1_4_PreservesBaseEffortsAcrossWorkSavesInvalidatesPreWriteReadsAndConsentWrites() async throws {
+        let suite = "SubscriptionRelay10xP1_4.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let cache = AgentModelBootstrapCache(defaults: defaults)
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: cache)
+
+        let codex = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1", effort: .low))
+        let claude = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5"))
+        let claudeHigh = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5", effort: .high))
+        let eligible = try decodeEligibility([
+            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
+            ("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")]),
+        ])
+
+        var revision: Int64 = 5
+        var currentSelection = codex
+        var readCount = 0
+        var releaseSlowPreWriteRead: CheckedContinuation<Void, Never>?
+        var holdNextRead = false
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in .unavailable },
+            readDestination: { _ in .unavailable },
+            readWorkSelection: { _, _ in
+                readCount += 1
+                let capturedRev = revision
+                let capturedSel = currentSelection
+                if holdNextRead {
+                    holdNextRead = false
+                    await withCheckedContinuation { releaseSlowPreWriteRead = $0 }
+                }
+                return WorkModelSelectionSnapshot(revision: capturedRev, selection: capturedSel,
+                                                  efforts: [.low, .medium, .high])
+            },
+            readWorkEligibility: { _, _ in eligible },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, next, rev, _ in
+                revision = rev + 1
+                currentSelection = next
+                // Real `WorkModelSelectionWriteReply` returns `efforts: []`!
+                return .saved(WorkModelSelectionSnapshot(revision: revision, selection: next, efforts: []))
+            },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        _ = await store.bootstrap(for: agentA)
+        let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
+        XCTAssertEqual(picker.value?.readySnapshot?.efforts, [.low, .medium, .high])
+
+        // Start a slow pre-write read, then perform a Work save before it finishes.
+        holdNextRead = true
+        let preWriteReadTask = Task { await store.workSelection(for: agentA, force: true) }
+        while releaseSlowPreWriteRead == nil { await Task.yield() }
+
+        await picker.save(claude)
+        // `base.efforts` MUST be preserved on BOTH the shared picker and the store entry!
+        XCTAssertEqual(picker.value?.readySnapshot?.selection, claude)
+        XCTAssertEqual(picker.value?.readySnapshot?.efforts, [.low, .medium, .high],
+                       "performSave must preserve base.efforts after save")
+        XCTAssertEqual(store.entry(for: agentA)?.workSelection?.efforts, [.low, .medium, .high],
+                       "store entry must record reconciled snapshot with preserved base.efforts")
+        XCTAssertNotNil(PhoneModelPickerProjection.workThinking(picker.value),
+                        "thinking-level control must stay available after Work model save")
+
+        // Release the stale pre-write read: it was cancelled by the write and must NOT overwrite newer selection!
+        releaseSlowPreWriteRead?.resume()
+        let staleResult = await preWriteReadTask.value
+        XCTAssertNil(staleResult, "pre-write in-flight read must be cancelled on write")
+        XCTAssertEqual(store.entry(for: agentA)?.workSelection?.selection, claude)
+
+        // Effort change immediately works using the preserved efforts!
+        await picker.changeEffort(to: .high)
+        XCTAssertEqual(picker.value?.readySnapshot?.selection, claudeHigh)
+        XCTAssertEqual(picker.value?.readySnapshot?.efforts, [.low, .medium, .high])
+        XCTAssertEqual(store.entry(for: agentA)?.workSelection?.selection, claudeHigh)
+        XCTAssertEqual(store.durableChipFace(for: agentA)?.name, "Claude Opus 5.5")
+
+        // PR #153 Work account consent revoke invalidation: invalidates TTL + clears durable Work face
+        // while leaving Cloud durable faces for other agents untouched.
+        let cloudFace = PhoneModelPickerProjection.ChipFace(
+            name: "GPT-6 Luna", source: .atum, model: ManagedModelLineup.defaultAlias, effort: .medium
+        )
+        cache.remember(.cloud(cloudFace), effort: .medium, accountID: "@alice:atum.test", principal: agentB.rawValue)
+        store.invalidateAccount()
+        store.clearDurableWorkFaces()
+        XCTAssertFalse(store.isAgentFresh(agentA), "consent change must invalidate agent TTL immediately")
+        XCTAssertFalse(store.isAccountFresh(), "consent change must invalidate account TTL immediately")
+        XCTAssertNil(cache.snapshot(accountID: "@alice:atum.test", principal: agentA.rawValue),
+                     "revoking Work account consent must purge durable .work face")
+        XCTAssertNotNil(cache.snapshot(accountID: "@alice:atum.test", principal: agentB.rawValue),
+                        "cloud durable faces must remain intact when clearing Work faces")
+    }
+
+    func testP1_5_MachineFanOutStartsImmediatelyAfterEligibilityEvenWhileOfferStalls() async throws {
+        let suite = "SubscriptionRelay10xP1_5.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
+
+        let destination = try makeDestination(agent: agentA, revision: 5)
+        let eligible = try decodeEligibility([
+            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
+            ("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")]),
+            ("antigravity", "selectable", [("gemini-3.1-pro", "Gemini 3.1 Pro")]),
+        ])
+        let clock = ContinuousClock()
+        let start = clock.now
+        var firstMachineStartElapsed: Duration?
+        var lastMachineFinishElapsed: Duration?
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in
+                // Stalls far beyond the 700 ms per-source timeout.
+                try? await Task.sleep(for: .seconds(3))
+                return .failed
+            },
+            readDestination: { _ in
+                try? await Task.sleep(for: .milliseconds(80))
+                return .value(destination)
+            },
+            readWorkSelection: { _, _ in
+                try? await Task.sleep(for: .milliseconds(80))
+                return WorkModelSelectionSnapshot(revision: 3, selection: nil)
+            },
+            readWorkEligibility: { _, _ in
+                try? await Task.sleep(for: .milliseconds(100))
+                return eligible
+            },
+            readWorkMachines: { plan, _ in
+                if firstMachineStartElapsed == nil {
+                    firstMachineStartElapsed = start.duration(to: clock.now)
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+                lastMachineFinishElapsed = start.duration(to: clock.now)
+                return [WorkPlanMachine(id: self.macAirID, plan: plan, name: "MacBook Air", online: true, models: nil)]
+            },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            }
+        )
+
+        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        let budget = PhoneModelPickerRead(sourceLimit: .milliseconds(700), overallLimit: .milliseconds(2_000))
+        let entry = await store.bootstrap(for: agentA, budget: budget)
+
+        let startedAt = try XCTUnwrap(firstMachineStartElapsed)
+        let finishedAt = try XCTUnwrap(lastMachineFinishElapsed)
+        XCTAssertLessThan(startedAt, .milliseconds(450),
+                          "machine fan-out must start immediately after 100 ms eligibility, not wait for 700 ms stalled offer (started at \(startedAt))")
+        XCTAssertLessThan(finishedAt, .milliseconds(650),
+                          "parallel machine reads must finish well before stalled offer times out (finished at \(finishedAt))")
+        XCTAssertEqual(entry.offerState, .failed, "stalled offer must time out independently at sourceLimit")
+        XCTAssertEqual(entry.destinationState, .ready)
+        XCTAssertEqual(entry.planEligibilityState, .ready)
+        for plan in AccountPlan.allCases {
+            XCTAssertEqual(entry.planMachineStates[plan], .ready, "plan \(plan) must not be starved by stalled offer")
+            XCTAssertEqual(entry.planMachines[plan]?.count, 1)
+        }
+    }
+
+    // MARK: 6. Slice 3B Wire Decoder & NativeDomainClient.agentModelBootstrap (200 / 304 / 404 / 501)
+
+    func testSlice3B_BootstrapClientDecodesFull200Handles304AndFallsBackOn404And501() async throws {
+        let nowMs: Int64 = 1_765_000_000_000
+        let fullPayload = try makeBootstrapWireJSON(agent: agentA, revision: 42, nowMs: nowMs)
+
+        let client = makeBootstrapTestClient([
+            .init(status: 200, headers: ["Content-Type": "application/json", "ETag": "\"boot-v42\""], body: fullPayload),
+            .init(status: 304, headers: [:], body: Data()),
+            .init(status: 404, headers: ["Content-Type": "application/json"], body: Data(#"{"error":"not_found"}"#.utf8)),
+            .init(status: 501, headers: ["Content-Type": "application/json"], body: Data(#"{"error":"not_implemented"}"#.utf8)),
+        ])
+
+        // 1. 200 OK full batch
+        let outcome200 = try await client.agentModelBootstrap(
+            principals: [agentA], includeAccount: true, sinceRevision: nil, etag: nil
+        )
+        guard case let .batch(batch) = outcome200 else {
+            return XCTFail("expected .batch, got \(outcome200)")
+        }
+        XCTAssertEqual(batch.snapshotRevision, 42)
+        XCTAssertEqual(batch.etag, "\"boot-v42\"")
+        XCTAssertEqual(batch.agents.count, 1)
+        let record = try XCTUnwrap(batch.agents.first)
+        XCTAssertEqual(record.agentPrincipal, agentA)
+        XCTAssertEqual(record.workSelection?.revision, 11)
+        XCTAssertEqual(record.workSelection?.selection?.plan, .codex)
+        XCTAssertEqual(record.workSelection?.selection?.model, "gpt-6.1")
+        XCTAssertEqual(record.workSelection?.efforts, [.low, .medium, .high])
+        XCTAssertEqual(record.homePlacementSummary?.locationKind, .mac)
+        XCTAssertEqual(record.homePlacementSummary?.deviceServiceID, macAirID)
+        XCTAssertEqual(record.planMachines[.codex]?.first?.liveness, .online)
+        XCTAssertEqual(record.planMachines[.codex]?.first?.livenessSource, .heartbeat)
+        XCTAssertEqual(record.planMachines[.codex]?.first?.avgRttMs, 38)
+        XCTAssertEqual(record.planMachines[.codex]?.first?.online, true)
+        XCTAssertEqual(batch.planMachines[.claude]?.first?.liveness, .sleeping)
+        XCTAssertEqual(batch.planMachines[.claude]?.first?.online, false)
+        XCTAssertEqual(batch.account?.accountConnectionsState, .ready)
+
+        // Verify query params & headers on first request.
+        let req1 = try XCTUnwrap(BootstrapURLProtocolStub.requests.first)
+        XCTAssertEqual(req1.url?.path, "/api/matrix/v1/agents/model-bootstrap")
+        XCTAssertTrue(req1.url?.query?.contains("principals=\(agentA.rawValue)") == true)
+        XCTAssertTrue(req1.url?.query?.contains("includeAccount=1") == true)
+
+        // 2. 304 Not Modified (with NO Content-Type header!) + If-None-Match + sinceRevision
+        let outcome304 = try await client.agentModelBootstrap(
+            principals: [agentA], includeAccount: false, sinceRevision: 42, etag: "\"boot-v42\""
+        )
+        XCTAssertEqual(outcome304, .notModified)
+        let req2 = try XCTUnwrap(BootstrapURLProtocolStub.requests.dropFirst().first)
+        XCTAssertEqual(req2.value(forHTTPHeaderField: "If-None-Match"), "\"boot-v42\"")
+        XCTAssertTrue(req2.url?.query?.contains("sinceRevision=42") == true)
+
+        // 3. 404 Not Found -> .unsupported
+        let outcome404 = try await client.agentModelBootstrap(principals: [agentA], includeAccount: true)
+        XCTAssertEqual(outcome404, .unsupported)
+
+        // 4. 501 Not Implemented -> .unsupported
+        let outcome501 = try await client.agentModelBootstrap(principals: [agentA], includeAccount: true)
+        XCTAssertEqual(outcome501, .unsupported)
+    }
+
+    func testSlice3B_BootstrapWireRejectsForbiddenSecretFieldsAnd404TriggersStoreFallback() async throws {
+        let nowMs: Int64 = 1_765_000_000_000
+        let validData = try makeBootstrapWireJSON(agent: agentA, revision: 1, nowMs: nowMs)
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: validData) as? [String: Any])
+        obj["accessToken"] = "leak"
+        let secretData = try JSONSerialization.data(withJSONObject: obj)
+        XCTAssertThrowsError(try AgentModelBootstrapWire.decode(from: secretData))
+
+        // Verify LiveModelBootstrapStore falls back seamlessly to Slice 3A legacy endpoints on 404 (.unsupported).
+        let suite = "SubscriptionRelay10xFallback.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
+
+        let offer = try makeOffer(agent: agentA, revision: 2)
+        let destination = try makeDestination(agent: agentA, revision: 2)
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+        var bootstrapAttempts = 0
+        var legacyOfferCalls = 0
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in legacyOfferCalls += 1; return .value(offer) },
+            readDestination: { _ in .value(destination) },
+            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 2, selection: nil) },
+            readWorkEligibility: { _, _ in eligible },
+            readWorkMachines: { _, _ in [] },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            },
+            fetchBootstrap: { _, _, _, _, _ in
+                bootstrapAttempts += 1
+                return .unsupported
+            }
+        )
+        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+        let entry1 = await store.bootstrap(for: agentA)
+        XCTAssertEqual(bootstrapAttempts, 1)
+        XCTAssertEqual(legacyOfferCalls, 1)
+        XCTAssertEqual(entry1.offer, offer)
+
+        // Second agent in same session skips redundant 404 probe until force/rebind.
+        _ = await store.bootstrap(for: agentB)
+        XCTAssertEqual(bootstrapAttempts, 1, "404 unsupported caches per session to avoid extra RTT per agent switch")
+        XCTAssertEqual(legacyOfferCalls, 2)
+    }
+
+    func testSlice3B_ScopedETag304WorkSnapshotAccountConnectionsAnd64FactCap() async throws {
+        let nowMs: Int64 = 1_765_000_000_000
+        let baseData = try makeBootstrapWireJSON(agent: agentA, revision: 7, nowMs: nowMs)
+        var baseObj = try XCTUnwrap(JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        var acct = try XCTUnwrap(baseObj["accountSnapshot"] as? [String: Any])
+
+        // 1. Valid WorkSnapshotAccountConnectionsSchema (Work/model providers only: codex + opencode_go)
+        acct["accountConnections"] = [
+            "profile": "atum.account-connections/1",
+            "connections": [
+                [
+                    "id": "codex", "kind": "plan", "provider": "codex", "custody": "device",
+                    "status": "connected",
+                    "devices": [[
+                        "deviceServiceId": macAirID.rawValue, "displayName": "MacBook Air",
+                        "status": "connected", "observedAt": nowMs - 5_000,
+                    ]],
+                    "models": [["id": "gpt-6.1", "displayName": "GPT-6.1"]],
+                    "reach": ["chat": "relay", "work": "native", "agents": "all"],
+                ],
+                [
+                    "id": "opencode_go", "kind": "apiKey", "provider": "opencode_go", "custody": "cloud",
+                    "status": "connected",
+                    "models": [["id": "kimi-k2.5", "displayName": "Kimi K2.5"]],
+                    "reach": ["chat": "direct", "work": "none", "agents": "all"],
+                ],
+            ],
+        ]
+        baseObj["accountSnapshot"] = acct
+        let validConnsData = try JSONSerialization.data(withJSONObject: baseObj)
+        let decodedValid = try AgentModelBootstrapWire.decode(from: validConnsData)
+        XCTAssertEqual(decodedValid.accountSnapshot?.accountConnections.connections.count, 2)
+
+        // 2. Rejects Google / non-model integration in accountSnapshot.accountConnections
+        var googleAcct = acct
+        googleAcct["accountConnections"] = [
+            "profile": "atum.account-connections/1",
+            "connections": [[
+                "id": "google", "kind": "integration", "provider": "google", "custody": "cloud",
+                "status": "connected",
+                "reach": ["chat": "none", "work": "none", "agents": "all"],
+            ]],
+        ]
+        var googleObj = baseObj
+        googleObj["accountSnapshot"] = googleAcct
+        let googleData = try JSONSerialization.data(withJSONObject: googleObj)
+        XCTAssertThrowsError(try AgentModelBootstrapWire.decode(from: googleData),
+                             "accountSnapshot.accountConnections must reject Google / non-model integrations")
+
+        // 3. Per-plan facts cap: 64 facts succeed, 65 facts fail.
+        func makeFacts(count: Int) -> [[String: Any]] {
+            (0..<count).map { index in
+                let id = String(format: "33333333-3333-4333-8333-%012x", index + 1)
+                return [
+                    "deviceServiceId": id, "provider": "codex", "status": "connected",
+                    "observedAt": nowMs - 5_000, "displayName": "Mac \(index + 1)",
+                    "liveness": "online", "livenessSource": "heartbeat",
+                    "lastHeartbeatAt": nowMs - 2_000, "avgRttMs": 25,
+                ]
+            }
+        }
+        var plans64 = try XCTUnwrap(acct["plans"] as? [String: Any])
+        var codex64 = try XCTUnwrap(plans64["codex"] as? [String: Any])
+        codex64["facts"] = makeFacts(count: 64)
+        codex64["rankedMachines"] = []
+        plans64["codex"] = codex64
+        var acct64 = acct
+        acct64["plans"] = plans64
+        var obj64 = baseObj
+        obj64["accountSnapshot"] = acct64
+        let decoded64 = try AgentModelBootstrapWire.decode(from: JSONSerialization.data(withJSONObject: obj64))
+        XCTAssertEqual(decoded64.accountSnapshot?.codex.facts.count, 64)
+
+        codex64["facts"] = makeFacts(count: 65)
+        plans64["codex"] = codex64
+        acct64["plans"] = plans64
+        obj64["accountSnapshot"] = acct64
+        XCTAssertThrowsError(
+            try AgentModelBootstrapWire.decode(from: JSONSerialization.data(withJSONObject: obj64)),
+            "more than 64 facts per plan must be rejected"
+        )
+
+        // 4. LiveModelBootstrapStore scopes ETag per (principals, includeAccount) and sends If-None-Match -> 304.
+        let suite = "SubscriptionRelay10xETag.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var clock = ContinuousClock().now
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults),
+                                            now: { clock })
+
+        let offerA = try makeOffer(agent: agentA, revision: 3)
+        let destA = try makeDestination(agent: agentA, revision: 3)
+        let offerB = try makeOffer(agent: agentB, revision: 3)
+        let destB = try makeDestination(agent: agentB, revision: 3)
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+        var seenCalls: [(principals: [NativeID], includeAccount: Bool, etag: String?)] = []
+
+        let transport = ModelBootstrapTransport(
+            readOffer: { _ in .failed },
+            readDestination: { _ in .failed },
+            readWorkSelection: { _, _ in throw TransientNetworkError() },
+            readWorkEligibility: { _, _ in throw TransientNetworkError() },
+            readWorkMachines: { _, _ in throw TransientNetworkError() },
+            writeWorkSelection: { _, _, _, _ in .conflict },
+            readAccount: {
+                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            },
+            fetchBootstrap: { principals, includeAccount, _, etag, _ in
+                seenCalls.append((principals, includeAccount, etag))
+                if principals == [self.agentA], includeAccount, etag == "\"etag-a-acct\"" {
+                    return .notModified
+                }
+                let target = principals.first ?? self.agentA
+                let record = AgentModelBootstrapRecord(
+                    agentPrincipal: target,
+                    offer: .value(target == self.agentA ? offerA : offerB),
+                    destination: .value(target == self.agentA ? destA : destB),
+                    workSelection: WorkModelSelectionSnapshot(revision: 3, selection: nil),
+                    workSelectionState: .ready,
+                    planEligibility: eligible,
+                    planEligibilityState: .ready,
+                    revision: 7
+                )
+                let responseETag = target == self.agentA
+                    ? (includeAccount ? "\"etag-a-acct\"" : "\"etag-a-only\"")
+                    : "\"etag-b\""
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [record],
+                    account: includeAccount
+                        ? PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                   accountConnections: AccountConnections(connections: []))
+                        : nil,
+                    snapshotRevision: 7,
+                    etag: responseETag
+                ))
+            }
+        )
+        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        // First load for agentA (includeAccount: true) stores "etag-a-acct".
+        _ = await store.bootstrap(for: agentA)
+        XCTAssertEqual(seenCalls.count, 1)
+        XCTAssertNil(seenCalls[0].etag)
+
+        // Agent B does NOT send agentA's ETag!
+        _ = await store.bootstrap(for: agentB)
+        XCTAssertEqual(seenCalls.count, 2)
+        XCTAssertEqual(seenCalls[1].principals, [agentB])
+        XCTAssertNil(seenCalls[1].etag, "agentB must never send agentA's ETag")
+
+        // After TTL expires (> 30 s), agentA (includeAccount: true) sends exact "etag-a-acct" and handles 304!
+        clock = clock.advanced(by: .seconds(31))
+        let refreshedA = await store.bootstrap(for: agentA)
+        XCTAssertEqual(seenCalls.count, 3)
+        XCTAssertEqual(seenCalls[2].principals, [agentA])
+        XCTAssertEqual(seenCalls[2].includeAccount, true)
+        XCTAssertEqual(seenCalls[2].etag, "\"etag-a-acct\"")
+        XCTAssertEqual(refreshedA.offer, offerA)
+        XCTAssertTrue(store.isAgentFresh(agentA), "304 Not Modified must refresh agent TTL")
+    }
+
     // MARK: Fixtures
+
+    private func makeBootstrapTestClient(_ replies: [BootstrapURLProtocolStub.Reply]) -> NativeDomainClient {
+        BootstrapURLProtocolStub.reset(replies)
+        return NativeDomainClient(
+            testAuthorization: { _ in "owner-bootstrap-fixture" },
+            protocolClasses: [BootstrapURLProtocolStub.self]
+        )
+    }
+
+    private func makeBootstrapWireJSON(agent: NativeID, revision: Int64, nowMs: Int64) throws -> Data {
+        let digest = String(repeating: "a", count: 64)
+        func offerRow(_ alias: String, _ name: String, _ providerModel: String) -> [String: Any] {
+            [
+                "alias": alias, "displayName": name, "providerModel": providerModel,
+                "contextBudget": 120_000, "outputBudget": 16_384,
+                "efforts": ["low", "medium", "high"], "defaultEffort": "medium",
+                "cost": ["currency": "USD", "inputPerMtok": "1.00", "outputPerMtok": "2.00",
+                         "maxTurnMicroProtons": 1],
+                "eligibility": ["state": "ready"], "inputModalities": ["text"], "supportsTools": true,
+            ]
+        }
+        let cloudOffer: [String: Any] = [
+            "profile": "atum.model-choice/1.1", "agentPrincipal": agent.rawValue,
+            "revision": 3, "source": "saved", "policyVersion": "2026-12-06.1", "policyDigest": digest,
+            "choice": ["v": 2, "source": "atum", "model": ManagedModelLineup.defaultAlias, "effort": "medium"],
+            "models": [
+                offerRow(ManagedModelLineup.defaultAlias, "GPT-6 Luna", "openai/gpt-6-luna"),
+                offerRow(ManagedModelLineup.hardAlias, "GPT-6.1 Terra", "openai/gpt-6.1-terra"),
+            ],
+            "runtimes": [["runtime": "cloud"]],
+            "grant": ["profile": "atum.model-grant/1", "state": "active",
+                      "alias": ManagedModelLineup.defaultAlias, "model": ManagedModelLineup.defaultAlias,
+                      "effort": "medium", "policyDigest": digest, "contextBudget": 120_000,
+                      "outputBudget": 16_384, "maxTurnMicroProtons": 1],
+        ]
+        let destinations: [String: Any] = [
+            "profile": "atum.model-choice/1.5", "agentPrincipal": agent.rawValue,
+            "revision": 5, "policyDigest": String(repeating: "b", count: 64),
+            "recommended": ["source": "atum", "model": ManagedModelLineup.defaultAlias, "effort": "medium"],
+            "choices": [],
+            "dailyCap": ["dailyProtons": 0, "timeZone": "Asia/Ho_Chi_Minh",
+                         "warningPercent": 80, "counts": "atum_billed_only"],
+            "spend": ["day": "2026-12-06", "usedProtons": 0, "state": "normal", "notice": "none"],
+        ]
+        let accountSnapshot: [String: Any] = [
+            "profile": "atum.work-account-snapshot/1",
+            "issuedAt": nowMs,
+            "snapshotRevision": revision,
+            "accountConsent": [
+                "state": "on",
+                "alsoWhenScheduled": true,
+                "revision": 2,
+                "grantedAt": nowMs - 60_000,
+                "pausedPlans": [],
+            ],
+            "plans": [
+                "codex": [
+                    "consent": ["provider": "codex", "state": "on", "alsoWhenScheduled": true, "devices": []],
+                    "facts": [[
+                        "deviceServiceId": macAirID.rawValue,
+                        "provider": "codex",
+                        "status": "connected",
+                        "observedAt": nowMs - 10_000,
+                        "displayName": "MacBook Air",
+                        "liveness": "online",
+                        "livenessSource": "heartbeat",
+                        "lastHeartbeatAt": nowMs - 5_000,
+                        "avgRttMs": 38,
+                        "models": [["id": "gpt-6.1", "displayName": "GPT-6.1",
+                                    "efforts": ["low", "medium", "high"], "defaultEffort": "medium"]],
+                    ]],
+                    "rankedMachines": [macAirID.rawValue],
+                ],
+                "claude": [
+                    "consent": ["provider": "claude", "state": "on", "alsoWhenScheduled": true, "devices": []],
+                    "facts": [[
+                        "deviceServiceId": macMiniID.rawValue,
+                        "provider": "claude",
+                        "status": "connected",
+                        "observedAt": nowMs - 10_000,
+                        "displayName": "Mac mini",
+                        "liveness": "sleeping",
+                        "livenessSource": "heartbeat",
+                        "lastHeartbeatAt": nowMs - 12_000,
+                    ]],
+                    "rankedMachines": [macMiniID.rawValue],
+                ],
+                "antigravity": [
+                    "consent": ["provider": "antigravity", "state": "off", "alsoWhenScheduled": false, "devices": []],
+                    "facts": [],
+                    "rankedMachines": [],
+                ],
+                "opencode-go": [
+                    "consent": ["provider": "opencode-go", "state": "off", "alsoWhenScheduled": false, "devices": []],
+                    "facts": [],
+                    "rankedMachines": [],
+                ],
+            ],
+            "accountConnections": [
+                "profile": "atum.account-connections/1",
+                "connections": [],
+            ],
+            "subscriptions": [
+                "chatGptRelay": [
+                    "profile": "atum.chatgpt-relay/1",
+                    "revision": 0,
+                    "state": "disabled",
+                    "models": [],
+                ],
+                "openCodeGo": [
+                    "profile": "atum.provider-connections/1",
+                    "revision": 0,
+                    "connections": [[
+                        "provider": "opencode_go",
+                        "state": "disconnected",
+                        "revision": 0,
+                        "models": [],
+                        "modelPolicy": "none",
+                    ]],
+                ],
+            ],
+        ]
+        let payload: [String: Any] = [
+            "profile": "atum.agent-model-bootstrap/1",
+            "issuedAt": nowMs,
+            "snapshotRevision": revision,
+            "agents": [[
+                "agentPrincipal": agent.rawValue,
+                "cloudOffer": cloudOffer,
+                "destinations": destinations,
+                "workSelection": [
+                    "revision": 11,
+                    "selection": [
+                        "provider": "atum-work",
+                        "plan": "codex",
+                        "model": "gpt-6.1",
+                        "effort": "high",
+                    ],
+                    "efforts": ["low", "medium", "high"],
+                ],
+                "planEligibility": [
+                    "plans": [
+                        [
+                            "plan": "codex",
+                            "status": "selectable",
+                            "models": [["id": "gpt-6.1", "displayName": "GPT-6.1"]],
+                            "machines": [macAirID.rawValue],
+                        ],
+                        ["plan": "claude", "status": "unavailable", "models": [], "machines": []],
+                        ["plan": "antigravity", "status": "connect", "models": [], "machines": []],
+                        ["plan": "opencode-go", "status": "connect", "models": [], "machines": []],
+                    ],
+                ],
+                "homePlacementSummary": [
+                    "locationKind": "mac",
+                    "deviceServiceId": macAirID.rawValue,
+                    "homeEpoch": 2,
+                    "placementRevision": 7,
+                    "moveInProgress": false,
+                ],
+            ]],
+            "accountSnapshot": accountSnapshot,
+        ]
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
 
     private func decodeEligibility(_ rows: [(String, String, [(String, String)])]) throws
         -> WorkPlanEligibilitySnapshot {
@@ -493,4 +1295,53 @@ import XCTest
             "spend": ["day": "2026-12-06", "usedProtons": 0, "state": "normal", "notice": "none"],
         ]))
     }
+}
+
+private final class BootstrapURLProtocolStub: URLProtocol, @unchecked Sendable {
+    struct Reply: Sendable {
+        let status: Int
+        let headers: [String: String]
+        let body: Data
+    }
+
+    private struct State: Sendable {
+        var queue: [Reply] = []
+        var requests: [URLRequest] = []
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static var requests: [URLRequest] {
+        state.withLock(\.requests)
+    }
+
+    static func reset(_ replies: [Reply]) {
+        state.withLock {
+            $0.queue = replies
+            $0.requests = []
+        }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let reply: Reply? = Self.state.withLock {
+            $0.requests.append(request)
+            return $0.queue.isEmpty ? nil : $0.queue.removeFirst()
+        }
+        guard let url = request.url, let reply,
+              let response = HTTPURLResponse(url: url, statusCode: reply.status,
+                                             httpVersion: "HTTP/1.1", headerFields: reply.headers) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !reply.body.isEmpty {
+            client?.urlProtocol(self, didLoad: reply.body)
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

@@ -761,23 +761,43 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private var effectiveWork: PhoneModelPickerWorkSelection? {
+        guard aiConsentAllowed else { return nil }
         if let work, work.value != nil { return work }
-        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
-           let destinations {
-            return store.sharedWorkSelection(for: principal, isCurrent: destinations.isCurrent)
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+            return store.sharedWorkSelection(for: principal)
         }
         return work
     }
 
+    /// Durable SWR chip face, suppressing rich `.work` faces whenever AI consent is revoked.
+    private var rememberedFace: PhoneModelPickerProjection.ChipShown? {
+        guard let face = ModelNameMemory.face(for: modelFaceKey) else { return nil }
+        if case .work = face, !aiConsentAllowed { return nil }
+        return face
+    }
+
+    private var coldWorkReadFailed: Bool {
+        guard destinations?.makeWorkSelection != nil, aiConsentAllowed else { return false }
+        if effectiveWork?.value?.readState == .failed, effectiveWork?.value?.snapshot == nil {
+            return true
+        }
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
+           let entry = store.entry(for: principal),
+           entry.workSelectionState == .failed, entry.workSelection == nil {
+            return true
+        }
+        return false
+    }
+
     private var coldReadFailed: Bool {
-        destinationReadState == .failed || (workGraceOver && !workReadLanded)
+        destinationReadState == .failed || coldWorkReadFailed || (workGraceOver && !workReadLanded)
     }
 
     var body: some View {
         // Durable SWR chip face (provider mark + model name + reasoning effort)
         // renders immediately on frame 0 (< 50 ms) with 0 s startup hold.
         // True first-ever cold launch (no cached face) is capped at 4 s.
-        let cachedFace = ModelNameMemory.face(for: modelFaceKey)
+        let cachedFace = rememberedFace
         let known = self.shown
         let held = holdsChip(hasCachedFace: cachedFace != nil) && known == nil
         let shown = held ? nil : known
@@ -868,7 +888,7 @@ private struct ComposerModelChoiceButton: View {
         .task(id: workHoldKey) {
             workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey)
             workGraceOver = false
-            guard !workReadLanded, ModelNameMemory.face(for: modelFaceKey) == nil else { return }
+            guard !workReadLanded, rememberedFace == nil else { return }
             try? await Task.sleep(for: WorkStartupHold.grace)
             if !Task.isCancelled { workGraceOver = true }
         }
@@ -899,7 +919,7 @@ private struct ComposerModelChoiceButton: View {
             .atumDesign(visual: atum)
         }
         .onChange(of: shown) { _, next in
-            if let next, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
+            if let next, aiConsentAllowed, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
                 let effort = PhoneModelPickerProjection.chipEffort(next, offer: snapshot)
                 let machines: [WorkPlanMachine]? = if case let .work(face) = next {
                     effectiveWork?.value?.planMachines[face.plan]
@@ -962,25 +982,27 @@ private struct ComposerModelChoiceButton: View {
 
         if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
            let destinations {
+            guard destinations.isCurrent() else { return }
             if let cached = store.entry(for: principal) {
                 if let cachedOffer = cached.offer { adopt(offer: cachedOffer) }
                 if let cachedDest = cached.destination { adopt(destination: cachedDest) }
                 destinationReadState = cached.destinationState
-                work = store.sharedWorkSelection(for: principal, isCurrent: destinations.isCurrent)
+                work = store.sharedWorkSelection(for: principal)
                 if cached.isSettled {
                     landWorkRead()
                     readsSettled = destinationReadState != .failed
                 }
             }
             let entry = await store.bootstrap(for: principal, force: force)
-            guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled else {
+            guard aiConsentAllowed, destinations.isCurrent(),
+                  readLifetime.isCurrentLoad(token), !Task.isCancelled else {
                 if !aiConsentAllowed { work = nil }
                 return
             }
             if let offer = entry.offer { adopt(offer: offer) }
             if let dest = entry.destination { adopt(destination: dest) }
             destinationReadState = entry.destinationState
-            work = store.sharedWorkSelection(for: principal, isCurrent: destinations.isCurrent)
+            work = store.sharedWorkSelection(for: principal)
             landWorkRead()
             if effectiveWork?.value?.readySnapshot?.selection != nil { picked = nil }
             readsSettled = destinationReadState != .failed
@@ -988,20 +1010,19 @@ private struct ComposerModelChoiceButton: View {
         }
 
         // Scripted/non-store path: run all 4 independent domains CONCURRENTLY
-        // instead of 4 sequential stages.
+        // via `@MainActor` helpers returning `Sendable` results (Swift 6 safe).
         readsSettled = false
         if destinations != nil { destinationReadState = .loading }
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
         let localWork = work
         let localReadAccount = destinations?.subscriptions?.read
-        async let offerResult: AssistantModelLoadResult? = actions?.read()
-        async let destinationResult: AssistantModelDestinationLoadResult? = destinations?.read()
-        async let workLoad: Void = localWork?.reload() ?? ()
-        async let accountLoad: Void = {
-            if let localReadAccount { await accountState.reload(localReadAccount) }
-        }()
+        async let offerResult = readOfferDirect()
+        async let destinationResult = readDestinationDirect()
+        async let workLoad: Void = readWorkDirect(localWork)
+        async let accountLoad: Void = readAccountDirect(localReadAccount)
         let (offer, dest, _, _) = await (offerResult, destinationResult, workLoad, accountLoad)
-        guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled else {
+        let scopeStillCurrent = destinations?.isCurrent() ?? actions?.isCurrent() ?? true
+        guard aiConsentAllowed, scopeStillCurrent, readLifetime.isCurrentLoad(token), !Task.isCancelled else {
             if !aiConsentAllowed {
                 work?.retire()
                 work = nil
@@ -1019,8 +1040,25 @@ private struct ComposerModelChoiceButton: View {
         readsSettled = destinationReadState != .failed
     }
 
+    @MainActor private func readOfferDirect() async -> AssistantModelLoadResult? {
+        await actions?.read()
+    }
+
+    @MainActor private func readDestinationDirect() async -> AssistantModelDestinationLoadResult? {
+        await destinations?.read()
+    }
+
+    @MainActor private func readWorkDirect(_ target: PhoneModelPickerWorkSelection?) async {
+        await target?.reload()
+    }
+
+    @MainActor private func readAccountDirect(_ reads: PhoneSubscriptionAccountReads?) async {
+        if let reads { await accountState.reload(reads) }
+    }
+
     private var answeringWork: WorkModelSelection? {
-        PhoneModelPickerProjection.answeringWork(effectiveWork?.value)
+        guard aiConsentAllowed else { return nil }
+        return PhoneModelPickerProjection.answeringWork(effectiveWork?.value)
     }
 
     private var workFace: PhoneModelPickerProjection.WorkFace? {
@@ -1045,10 +1083,10 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
+        guard aiConsentAllowed else { return }
         if work?.value == nil {
-            if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
-               let destinations {
-                work = store.sharedWorkSelection(for: principal, isCurrent: destinations.isCurrent)
+            if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+                work = store.sharedWorkSelection(for: principal)
             } else {
                 work = destinations?.makeWorkSelection?()
             }
@@ -1111,7 +1149,7 @@ private struct ComposerModelChoiceButton: View {
         )
         return PhoneModelPickerProjection.shownChip(
             settled: readsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed, work: workFace, cloud: face,
-            remembered: ModelNameMemory.face(for: modelFaceKey),
+            remembered: rememberedFace,
             destinationIsRemembered: destination != nil && destinationReadState == .unavailable)
     }
 

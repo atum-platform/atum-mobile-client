@@ -387,6 +387,11 @@ struct AssistantCard: View {
                 if aboutEditing != nil { aboutEditing = nil }
                 if modelPresented { modelPresented = false }
                 if destinationsPresented { destinationsPresented = false }
+                modelFaceReadLifetime.retire()
+                if modelDestinations?.bootstrapStore == nil {
+                    modelWork?.retire()
+                }
+                modelWork = nil
             }
         }
         .onChange(of: photoItem) { _, item in
@@ -413,7 +418,7 @@ struct AssistantCard: View {
             if !open { Task { await loadModelFace() } }
         }
         .onChange(of: modelShown) { _, shown in
-            if let shown, modelDestinations?.isCurrent() ?? models?.isCurrent() ?? false {
+            if let shown, currentAIConsentAllowed, modelDestinations?.isCurrent() ?? models?.isCurrent() ?? false {
                 let effort = PhoneModelPickerProjection.chipEffort(shown, offer: modelSnapshot)
                 let machines: [WorkPlanMachine]? = if case let .work(face) = shown {
                     effectiveModelWork?.value?.planMachines[face.plan]
@@ -1053,6 +1058,7 @@ struct AssistantCard: View {
     private func gatedModels(_ base: AssistantModelActions) -> AssistantModelActions {
         let box = consentBox
         let baseSave = base.save
+        let baseCurrent = base.isCurrent
         return AssistantModelActions(
             matrixAccountID: base.matrixAccountID,
             read: base.read,
@@ -1076,7 +1082,7 @@ struct AssistantCard: View {
                 return result
             },
             faceKey: base.faceKey,
-            isCurrent: { base.isCurrent() && box.allowed }
+            isCurrent: { baseCurrent() && box.allowed }
         )
     }
 
@@ -1131,9 +1137,10 @@ struct AssistantCard: View {
             }
         }
         let destSave = base.save
+        let baseCurrent = base.isCurrent
         return AssistantModelDestinationActions(
             matrixAccountID: base.matrixAccountID,
-            isCurrent: { base.isCurrent() && box.allowed },
+            isCurrent: { baseCurrent() && box.allowed },
             read: base.read,
             readOffer: base.readOffer,
             save: { snapshot, destination, model, effort, requestID in
@@ -1166,10 +1173,10 @@ struct AssistantCard: View {
     }
 
     private var effectiveModelWork: PhoneModelPickerWorkSelection? {
+        guard currentAIConsentAllowed else { return nil }
         if let modelWork, modelWork.value != nil { return modelWork }
-        if let store = modelDestinations?.bootstrapStore, let principal = modelDestinations?.agentPrincipal,
-           let modelDestinations {
-            return store.sharedWorkSelection(for: principal, isCurrent: modelDestinations.isCurrent)
+        if let store = modelDestinations?.bootstrapStore, let principal = modelDestinations?.agentPrincipal {
+            return store.sharedWorkSelection(for: principal)
         }
         return modelWork
     }
@@ -1191,7 +1198,7 @@ struct AssistantCard: View {
     /// never a default or a guess while the reads are in flight.
     private var modelShown: PhoneModelPickerProjection.ChipShown? {
         let work = effectiveModelWork?.value
-        let answeringWork = PhoneModelPickerProjection.answeringWork(work)
+        let answeringWork = currentAIConsentAllowed ? PhoneModelPickerProjection.answeringWork(work) : nil
         let workFace = PhoneModelPickerProjection.workFace(answeringWork,
                                                            reported: effectiveModelAccount.value?.workPlanHandoffs ?? [],
                                                            state: work)
@@ -1201,8 +1208,13 @@ struct AssistantCard: View {
         let settled = modelFaceSettled && modelDestinationReadState != .loading && modelDestinationReadState != .failed
             && PhoneModelPickerProjection.cloudSelectionConfirmed(work: work,
                                                                   expectsWork: modelDestinations?.makeWorkSelection != nil)
+        let remembered: PhoneModelPickerProjection.ChipShown? = {
+            guard let face = ModelNameMemory.face(for: modelFaceKey) else { return nil }
+            if case .work = face, !currentAIConsentAllowed { return nil }
+            return face
+        }()
         return PhoneModelPickerProjection.shownChip(settled: settled, picked: false, work: workFace,
-                                                    cloud: cloud, remembered: ModelNameMemory.face(for: modelFaceKey),
+                                                    cloud: cloud, remembered: remembered,
                                                     destinationIsRemembered: modelDestination != nil
                                                         && modelDestinationReadState == .unavailable)
     }
@@ -1393,30 +1405,36 @@ struct AssistantCard: View {
     }
 
     @MainActor private func loadModel() async {
-        if let store = modelDestinations?.bootstrapStore, let principal = modelDestinations?.agentPrincipal {
+        if let store = modelDestinations?.bootstrapStore, let principal = modelDestinations?.agentPrincipal,
+           let modelDestinations {
             await loadModelFace()
-            if let offer = store.entry(for: principal)?.offer, !Task.isCancelled,
+            guard currentAIConsentAllowed, modelDestinations.isCurrent(), !Task.isCancelled else { return }
+            if let offer = store.entry(for: principal)?.offer,
                offer.revision >= modelSnapshot?.revision ?? .min {
                 ModelNameMemory.remember(offer, for: modelFaceKey)
                 modelSnapshot = offer
             }
-            if !Task.isCancelled { modelFaceSettled = true }
+            modelFaceSettled = true
             return
         }
         async let work: Void = loadModelFace()
         if let models, modelSnapshot == nil, case let .value(value) = await models.read(),
-           !Task.isCancelled, value.revision >= modelSnapshot?.revision ?? .min {
+           currentAIConsentAllowed, models.isCurrent(), !Task.isCancelled,
+           value.revision >= modelSnapshot?.revision ?? .min {
             ModelNameMemory.remember(value, for: modelFaceKey)
             modelSnapshot = value
         }
         await work
-        if !Task.isCancelled { modelFaceSettled = true }
+        if !Task.isCancelled, currentAIConsentAllowed, modelDestinations?.isCurrent() ?? models?.isCurrent() ?? true {
+            modelFaceSettled = true
+        }
     }
 
     /// The destination, Work selection and (when either names a plan's
     /// model) the account catalog, so the row names what answers. Reads only.
     @MainActor private func loadModelFace() async {
-        guard let modelDestinations, !Task.isCancelled, let token = modelFaceReadLifetime.beginLoad() else { return }
+        guard currentAIConsentAllowed, let modelDestinations, modelDestinations.isCurrent(),
+              !Task.isCancelled, let token = modelFaceReadLifetime.beginLoad() else { return }
         defer { modelFaceReadLifetime.endLoad(token) }
         if let store = modelDestinations.bootstrapStore, let principal = modelDestinations.agentPrincipal {
             if let cached = store.entry(for: principal) {
@@ -1428,10 +1446,14 @@ struct AssistantCard: View {
                     modelDestination = cachedDest
                 }
                 modelDestinationReadState = cached.destinationState
-                modelWork = store.sharedWorkSelection(for: principal, isCurrent: modelDestinations.isCurrent)
+                modelWork = store.sharedWorkSelection(for: principal)
             }
             let entry = await store.bootstrap(for: principal, force: false)
-            guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+            guard currentAIConsentAllowed, modelDestinations.isCurrent(),
+                  modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else {
+                if !currentAIConsentAllowed { modelWork = nil }
+                return
+            }
             if let offer = entry.offer, offer.revision >= modelSnapshot?.revision ?? .min {
                 ModelNameMemory.remember(offer, for: modelFaceKey)
                 modelSnapshot = offer
@@ -1439,7 +1461,7 @@ struct AssistantCard: View {
             if let dest = entry.destination, dest.revision >= modelDestination?.revision ?? .min {
                 modelDestination = dest
             }
-            modelWork = store.sharedWorkSelection(for: principal, isCurrent: modelDestinations.isCurrent)
+            modelWork = store.sharedWorkSelection(for: principal)
             modelDestinationReadState = entry.destinationState
             return
         }
@@ -1447,17 +1469,36 @@ struct AssistantCard: View {
         if modelWork?.value == nil { modelWork = modelDestinations.makeWorkSelection?() }
         let localWork = modelWork
         let localReadAccount = modelDestinations.subscriptions?.read
-        async let destResult = modelDestinations.read()
-        async let workLoad: Void = localWork?.reload() ?? ()
-        async let accountLoad: Void = {
-            if let localReadAccount { await modelAccount.reload(localReadAccount) }
-        }()
+        async let destResult = readModelDestinationDirect()
+        async let workLoad: Void = readModelWorkDirect(localWork)
+        async let accountLoad: Void = readModelAccountDirect(localReadAccount)
         let (result, _, _) = await (destResult, workLoad, accountLoad)
-        guard modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-        if case let .value(value) = result, value.revision >= modelDestination?.revision ?? .min {
+        guard currentAIConsentAllowed, modelDestinations.isCurrent(),
+              modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else {
+            if !currentAIConsentAllowed {
+                modelWork?.retire()
+                modelWork = nil
+            }
+            return
+        }
+        if case let .value(value)? = result, value.revision >= modelDestination?.revision ?? .min {
             modelDestination = value
         }
-        modelDestinationReadState = result.state
+        if let result {
+            modelDestinationReadState = result.state
+        }
+    }
+
+    @MainActor private func readModelDestinationDirect() async -> AssistantModelDestinationLoadResult? {
+        await modelDestinations?.read()
+    }
+
+    @MainActor private func readModelWorkDirect(_ target: PhoneModelPickerWorkSelection?) async {
+        await target?.reload()
+    }
+
+    @MainActor private func readModelAccountDirect(_ reads: PhoneSubscriptionAccountReads?) async {
+        if let reads { await modelAccount.reload(reads) }
     }
 
     @MainActor private func apply(_ value: AgentDefinitionSnapshot) {

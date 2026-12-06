@@ -197,6 +197,7 @@ struct PhoneConversationModelPicker: View {
     /// when hydrated from `LiveModelBootstrapStore` so opening the sheet never
     /// blanks or re-fires 10 HTTP calls; falls back to a private instance in scripted hosts.
     @State private var work: PhoneModelPickerWorkSelection?
+    @State private var workWriteTask: Task<Void, Never>?
     private let ownsWorkSelection: Bool
     /// Closes the sheet once a training card's confirmed write lands.
     @Environment(\.dismiss) private var dismiss
@@ -257,8 +258,8 @@ struct PhoneConversationModelPicker: View {
         }
         _accountState = State(initialValue: accountState ?? store?.accountState ?? PhoneModelPickerAccount())
         let resolvedWork: PhoneModelPickerWorkSelection? = sharedWork
-            ?? (store != nil && principal != nil && destinations != nil
-                ? store?.sharedWorkSelection(for: principal!, isCurrent: destinations!.isCurrent)
+            ?? (store != nil && principal != nil
+                ? store?.sharedWorkSelection(for: principal!)
                 : nil)
         _work = State(initialValue: resolvedWork)
         ownsWorkSelection = resolvedWork == nil && store == nil
@@ -447,7 +448,7 @@ struct PhoneConversationModelPicker: View {
         if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
            let destinations {
             if work?.value == nil {
-                work = store.sharedWorkSelection(for: principal, isCurrent: destinations.isCurrent)
+                work = store.sharedWorkSelection(for: principal)
             }
             if !force, let cached = store.entry(for: principal) {
                 adoptBootstrapEntry(cached)
@@ -462,7 +463,7 @@ struct PhoneConversationModelPicker: View {
                 return
             }
             if work?.value == nil {
-                work = store.sharedWorkSelection(for: principal, isCurrent: destinations.isCurrent)
+                work = store.sharedWorkSelection(for: principal)
             }
             adoptBootstrapEntry(entry)
             if entry.offer != nil || entry.destination != nil { return }
@@ -474,7 +475,7 @@ struct PhoneConversationModelPicker: View {
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
         async let accountLoad: Void = loadAccount(within: budget)
         async let workLoad: Void = loadWork(within: budget)
-        async let offerRead = loadOffer(within: budget, isCurrent: { lifetime.isCurrentLoad(token) })
+        async let offerRead = loadOffer(within: budget, token: token)
         async let defaultsRead = loadDestination(within: budget, token: token)
         let (offer, defaults, _, _) = await (offerRead, defaultsRead, accountLoad, workLoad)
         guard lifetime.isCurrentLoad(token) else { return }
@@ -520,9 +521,16 @@ struct PhoneConversationModelPicker: View {
         guard let work, savingRowID == nil, savingEffort == nil, workSaving == nil,
               let row = work.rows.first(where: { $0.id == choice }), row.selectable,
               !row.selected else { return }
+        let selection = lifetime.beginSelection()
+        let scopeCurrent = destinations?.isCurrent
+        let writeCurrent: NativeDispatchGate = {
+            (scopeCurrent?() ?? true) && lifetime.isCurrent(selection)
+        }
         saveFailed = false
-        Task { @MainActor in
-            await work.save(choice)
+        workWriteTask?.cancel()
+        workWriteTask = Task { @MainActor in
+            await work.save(choice, isWriteCurrent: writeCurrent)
+            guard !Task.isCancelled, writeCurrent() else { return }
             guard let saved = work.value?.readySnapshot, saved.selection == choice else {
                 await loadWork()
                 return
@@ -531,6 +539,11 @@ struct PhoneConversationModelPicker: View {
             pickedAtum = nil
             onWorkSelection(saved)
         }
+    }
+
+    private func loadOffer(within budget: PhoneModelPickerRead, token: ModelPickerLifetime.Token) async
+        -> AssistantModelLoadResult? {
+        await loadOffer(within: budget, isCurrent: { lifetime.isCurrentLoad(token) })
     }
 
     private func loadOffer(within budget: PhoneModelPickerRead, isCurrent: @escaping @MainActor () -> Bool) async
@@ -603,9 +616,19 @@ struct PhoneConversationModelPicker: View {
         guard !saving else { return }
         if let work, let thinking = PhoneModelPickerProjection.workThinking(work.value),
            thinking.model == shownModel, thinking.canChange(to: level) {
-            Task { @MainActor in
-                await work.changeEffort(to: level)
-                if let confirmed = work.value?.readySnapshot { onWorkSelection(confirmed) }
+            let selection = lifetime.beginSelection()
+            let scopeCurrent = destinations?.isCurrent
+            let writeCurrent: NativeDispatchGate = {
+                (scopeCurrent?() ?? true) && lifetime.isCurrent(selection)
+            }
+            workWriteTask?.cancel()
+            workWriteTask = Task { @MainActor in
+                await work.changeEffort(to: level, isWriteCurrent: writeCurrent)
+                guard !Task.isCancelled, writeCurrent() else { return }
+                if let confirmed = work.value?.readySnapshot {
+                    ModelNameMemory.rememberWorkChoice(work.value, account: account, for: modelFaceKey)
+                    onWorkSelection(confirmed)
+                }
             }
             return
         }
@@ -743,6 +766,8 @@ struct PhoneConversationModelPicker: View {
     /// the composer chip and card.
     private func retire() {
         lifetime.retire()
+        workWriteTask?.cancel()
+        workWriteTask = nil
         if ownsWorkSelection {
             work?.retire()
             work = nil
@@ -882,6 +907,7 @@ struct PhoneModelDestinationsPicker: View {
     @State private var lifetime = ModelPickerLifetime()
     /// W4-Y2: the same Work selection as the composer's picker.
     @State private var work: PhoneModelPickerWorkSelection?
+    @State private var workWriteTask: Task<Void, Never>?
     /// Goes back to the card once a training card's confirmed write lands.
     @Environment(\.dismiss) private var dismiss
 
@@ -957,7 +983,7 @@ struct PhoneModelDestinationsPicker: View {
         if let store = actions.bootstrapStore, let principal = actions.agentPrincipal {
             accountState = store.accountState
             if work?.value == nil {
-                work = store.sharedWorkSelection(for: principal, isCurrent: actions.isCurrent)
+                work = store.sharedWorkSelection(for: principal)
             }
             if !force, let cached = store.entry(for: principal) {
                 if let dest = cached.destination { snapshot = dest }
@@ -1034,9 +1060,16 @@ struct PhoneModelDestinationsPicker: View {
         guard let work, savingRowID == nil, workSaving == nil,
               let row = work.rows.first(where: { $0.id == choice }), row.selectable,
               !row.selected else { return }
+        let selection = lifetime.beginSelection()
+        let scopeCurrent = actions.isCurrent
+        let writeCurrent: NativeDispatchGate = {
+            scopeCurrent() && lifetime.isCurrent(selection)
+        }
         saveFailed = false
-        Task { @MainActor in
-            await work.save(choice)
+        workWriteTask?.cancel()
+        workWriteTask = Task { @MainActor in
+            await work.save(choice, isWriteCurrent: writeCurrent)
+            guard !Task.isCancelled, writeCurrent() else { return }
             if work.value?.readySnapshot?.selection == choice {
                 ModelNameMemory.rememberWorkChoice(work.value, account: account, for: actions.faceKey)
             }
@@ -1181,6 +1214,8 @@ struct PhoneModelDestinationsPicker: View {
 
     private func retire() {
         lifetime.retire()
+        workWriteTask?.cancel()
+        workWriteTask = nil
         if actions.bootstrapStore == nil {
             work?.retire()
             work = nil

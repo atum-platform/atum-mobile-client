@@ -27,3 +27,50 @@ December 6, 2026. Implemented Mobile Slice 3A on `feat/subscription-relay-10x-io
 - `python3 scripts/design_lint.py` passed with 0 new findings.
 - `python3 tests/test_ios_project_sources.py` (8/8 OK) and `plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj` (OK) passed with `project.pbxproj` untouched.
 - `bash scripts/pre-push-public 7f46cc7d HEAD` passed on the committed candidate.
+
+---
+
+# Sol Round 1 Fixes + Mobile Slice 3B (`GET /api/matrix/v1/agents/model-bootstrap` & `0606` Heartbeat Liveness)
+
+December 6, 2026. Merged `main` (`5316f882`, PR `#153` `WORK-CONSENT-UX-IOS`), resolved all 5 Sol Round 1 P1 blockers + P2 cold-Work cue note, and wired Slice 3B against the refreshed Platform Slice 1 contract (`dbad08522`).
+
+## Fixes (Sol Round 1 P1 #1–#5 + P2)
+
+1. **[P1 #1] Swift 6 / iOS Simulator concurrency cleanliness:**
+   - Replaced every `group.addTask { @MainActor in ... }` in `LiveModelBootstrapStore`, `PhoneModelPickerWorkSelection`, and `SubscriptionRelay10xBootstrapTests` with `@Sendable` task-group children invoking `@MainActor` helpers (and `OSAllocatedUnfairLock` in the test `URLProtocol` stub).
+   - Routed scripted `async let` view reads in `ComposerModelChoiceButton` and `AssistantCard` through `@MainActor` helpers returning `Sendable` results, and typed `AssistantModelActions.isCurrent` / `AssistantModelDestinationActions.isCurrent` as `NativeDispatchGate`.
+   - Verified with `-Xswiftc -strict-concurrency=complete` (0 warnings/errors across all modified files) and `xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios18.0-simulator -swift-version 6 -parse`.
+2. **[P1 #2] Late-ack fencing, account-switch purge & consent revocation:**
+   - Added `workGeneration` (bumped on `resetInMemory` and `revokeWorkAccess()`) alongside `scopeGeneration` and fenced every async completion, `applyBootstrap`, `workSelection`, `planMachines`, `warmAccount`, and durable cache write with both captured generations and live `isScopeCurrent()` / `allowsWorkReads()`.
+   - Returned an empty `AgentEntry()` on every scope-loss / cancellation path in `LiveModelBootstrapStore.bootstrap` (never returning the new/current account's entry).
+   - Purged the departing account's durable `AgentModelBootstrapCache` (and `ModelNameMemory` in `LiveAppModel`) on account switch.
+   - Checked each view's originating room/agent scope (`isCurrent()`) and live AI consent before adopting async results, and suppressed rendering rich durable `.work` faces in `Composer`, `AssistantCard`, and `LiveModelBootstrapStore.durableChipFace` whenever AI consent is revoked.
+3. **[P1 #3] Account-and-agent shared picker gate + per-write room-and-sheet lifetime gate:**
+   - Changed `LiveModelBootstrapStore.sharedWorkSelection(for:)` to use strictly an account-and-agent gate (never capturing the first caller's room/sheet closure).
+   - Added `isWriteCurrent: NativeDispatchGate` to `PhoneModelPickerWorkSelection.save` and `changeEffort` and passed a fresh `ModelPickerLifetime` + room scope gate (with task cancellation in `retire()`) into every Work model-switch and effort-change write in `PhoneConversationModelPicker` and `PhoneModelDestinationsPicker`.
+4. **[P1 #4] Preserved `base.efforts`, pre-write read invalidation & PR `#153` consent writes:**
+   - Stopped calling `recordConfirmedSelection` inside the Work transport `write` wrapper before `performSave` settles; instead published the reconciled snapshot (preserving `base.efforts`) via `onSaveCompleted` strictly after `performSave` finishes, and cancelled pre-write in-flight reads + cleared conditional ETags/revision on every write (`recordOffer`, `recordDestination`, `recordWorkSelection`, `onWriteInvalidated`).
+   - Wired `modelBootstrapStore.invalidateAccount()` (and `clearDurableWorkFaces()` on revoke) into PR `#153`'s `setWorkAccountConsent` / `revokeWorkAccountConsent` / `workConsentActions().allow` write paths in `LiveAppModel.swift`.
+5. **[P1 #5] Zero machine-read starvation:**
+   - Added `PhoneModelPickerRead.scopedWithinSource` for `offer` and `destination` reads so neither can exhaust the overall 8 s budget.
+   - Launched parallel per-plan `planMachines` fan-out immediately inside `readEligibilityAndMachinesBounded` the instant `eligibility` settles (concurrent with `offer`, `destination`, `workSelection`, and `account`).
+6. **[P2] Cold Work failure cue (`Composer.swift`):**
+   - Added `coldWorkReadFailed` to `coldReadFailed` so cold Work failure still surfaces `.alertCircle` and tap-to-retry even when `destination` succeeded.
+
+## Slice 3B (`GET /api/matrix/v1/agents/model-bootstrap` + `0606` Heartbeat Liveness)
+
+- **`ios/Sources/AtumNativeAPI/AgentModelBootstrap.swift` & `NativeDomainClient.swift`:**
+  - Implemented strict decoder for `atum.agent-model-bootstrap/1` (`AgentModelBootstrapWire`), `atum.work-account-snapshot/1`, `AgentHomePlacementSummary`, `WorkPlanEligibilityWithMachines16`, `WorkSnapshotAccountConnectionsSchema` (Work/model providers only — zero Google/non-model rows), 64-fact-per-plan cap, and recursive `withoutSecrets` rejection.
+  - Added `NativeDomainClient.agentModelBootstrap(principals:includeAccount:sinceRevision:etag:isCurrent:)` handling `200 OK` (with `ETag` extraction), `304 Not Modified` (allowing RFC 9110 bodyless responses without `Content-Type`), and `404` / `501` → `.unsupported` seamless fallback to Slice 3A.
+  - Scoped conditional `If-None-Match` ETags per `(principals, includeAccount)` in `LiveModelBootstrapStore` and wired `fetchBootstrap` in `LiveAppModel.configureModelBootstrapStore`.
+- **`ios/Sources/AtumNativeAPI/WorkPlanMachines.swift`:**
+  - Added `WorkLivenessState` (`online | degraded | sleeping | offline`), `WorkLivenessSource` (`heartbeat | legacy_fact`), and `WorkHeartbeatThresholds` (`30 s` / `90 s` / `300 s` / `5,400 s` / `600,000 ms`).
+  - Honored server-owned `liveness` directly when present (`online` / `degraded` reachable, `sleeping` / `offline` unreachable) while preserving the 90-minute `observedAt` fallback cleanly for legacy facts.
+
+## Verification (r2 + Slice 3B)
+
+- `swift test --package-path ios` passed **2,712 tests** with 0 failures (`AtumVoiceNoteTests`: 13, `AtumTelemetryTests`: 16, `AtumDriveTests`: 48, `AtumDesignTests`: 1,506 including 12 in `SubscriptionRelay10xBootstrapTests` and 4 in `WorkPlanMachinesTests`, `AtumChatTests`: 1,129).
+- `swift build --package-path ios --build-tests -Xswiftc -strict-concurrency=complete` passed with 0 warnings/errors across all modified and new files.
+- `swiftc -parse` (default) and `xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios18.0-simulator -swift-version 6 -parse` passed on all 15 modified/new Swift files.
+- `python3 scripts/design_lint.py` (0 new findings), `python3 tests/test_ios_project_sources.py` (8/8 OK), and `plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj` (OK, `project.pbxproj` untouched) passed.
+- `bash scripts/pre-push-public main HEAD` passed on the final commit.

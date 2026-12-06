@@ -179,6 +179,8 @@ public final class PhoneModelPickerWorkSelection {
     private let writeSelection: WriteSelection
     private let readMachines: WorkSelectionCalls.ReadMachines?
     private let isCurrent: NativeDispatchGate
+    private let onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot) -> Void)?
+    private let onWriteInvalidated: (@MainActor () -> Void)?
     private var state = PhoneModelPickerWorkSelectionState()
     private var retired = false
     @ObservationIgnored private var generation: UInt64 = 0
@@ -192,7 +194,9 @@ public final class PhoneModelPickerWorkSelection {
     }
 
     public convenience init(agentPrincipal: NativeID, calls: WorkSelectionCalls,
-                            isCurrent: @escaping NativeDispatchGate) {
+                            isCurrent: @escaping NativeDispatchGate,
+                            onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot) -> Void)? = nil,
+                            onWriteInvalidated: (@MainActor () -> Void)? = nil) {
         self.init(agentPrincipal: agentPrincipal,
                   readSelection: { try await calls.read(agentPrincipal, $0) },
                   readEligibility: { try await calls.readEligibility(agentPrincipal, $0) },
@@ -200,19 +204,25 @@ public final class PhoneModelPickerWorkSelection {
                       try await calls.write(agentPrincipal, selection, revision, current)
                   },
                   readMachines: calls.readMachines,
-                  isCurrent: isCurrent)
+                  isCurrent: isCurrent,
+                  onSaveCompleted: onSaveCompleted,
+                  onWriteInvalidated: onWriteInvalidated)
     }
 
     public init(agentPrincipal: NativeID, readSelection: @escaping ReadSelection,
                 readEligibility: @escaping ReadEligibility, writeSelection: @escaping WriteSelection,
                 readMachines: WorkSelectionCalls.ReadMachines? = nil,
-                isCurrent: @escaping NativeDispatchGate) {
+                isCurrent: @escaping NativeDispatchGate,
+                onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot) -> Void)? = nil,
+                onWriteInvalidated: (@MainActor () -> Void)? = nil) {
         self.agentPrincipal = agentPrincipal
         self.readSelection = readSelection
         self.readEligibility = readEligibility
         self.writeSelection = writeSelection
         self.readMachines = readMachines
         self.isCurrent = isCurrent
+        self.onSaveCompleted = onSaveCompleted
+        self.onWriteInvalidated = onWriteInvalidated
     }
 
     public func reload(within budget: PhoneModelPickerRead = .init()) async {
@@ -302,7 +312,14 @@ public final class PhoneModelPickerWorkSelection {
     private func record(_ snapshot: WorkModelSelectionSnapshot, confirmed: Bool) {
         guard scopeIsCurrent, accepts(snapshot) else { return }
         generation &+= 1
-        state.snapshot = snapshot
+        let preservedEfforts = (snapshot.efforts.isEmpty && snapshot.selection != nil)
+            ? (state.snapshot?.efforts ?? [])
+            : snapshot.efforts
+        state.snapshot = WorkModelSelectionSnapshot(
+            revision: snapshot.revision,
+            selection: snapshot.selection,
+            efforts: preservedEfforts
+        )
         state.readState = confirmed ? .ready : .unavailable
         state.saveState = .idle
     }
@@ -316,19 +333,22 @@ public final class PhoneModelPickerWorkSelection {
         state.readState = .unavailable
     }
 
-    public func save(_ choice: WorkModelSelection) async {
-        await save(choice, replacing: nil)
+    public func save(_ choice: WorkModelSelection,
+                     isWriteCurrent: @escaping NativeDispatchGate = { true }) async {
+        await save(choice, replacing: nil, isWriteCurrent: isWriteCurrent)
     }
 
-    public func changeEffort(to effort: ManagedModelEffort) async {
+    public func changeEffort(to effort: ManagedModelEffort,
+                             isWriteCurrent: @escaping NativeDispatchGate = { true }) async {
         guard let saved = state.readySnapshot?.selection,
               PhoneModelPickerProjection.workThinking(value)?.canChange(to: effort) == true,
               let choice = WorkModelSelection(plan: saved.plan, model: saved.model, effort: effort) else { return }
-        await save(choice, replacing: saved)
+        await save(choice, replacing: saved, isWriteCurrent: isWriteCurrent)
     }
 
-    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?) async {
-        guard scopeIsCurrent, !Task.isCancelled, state.eligibility.allows(choice) else { return }
+    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?,
+                      isWriteCurrent: @escaping NativeDispatchGate) async {
+        guard scopeIsCurrent, isWriteCurrent(), !Task.isCancelled, state.eligibility.allows(choice) else { return }
         generation &+= 1
         let mine = generation
         state.saveState = .saving(choice)
@@ -340,7 +360,7 @@ public final class PhoneModelPickerWorkSelection {
             // The prior write can change the revision before this pick runs.
             state.readState = .unavailable
         }) { isLatest in
-            let current: NativeDispatchGate = { self.owns(mine) && isLatest() }
+            let current: NativeDispatchGate = { self.owns(mine) && isLatest() && isWriteCurrent() }
             defer {
                 if self.owns(mine), !isLatest() { self.state.readState = .unavailable }
             }
@@ -397,14 +417,27 @@ public final class PhoneModelPickerWorkSelection {
                 state.readState = .failed
                 return
             }
+            if case let .saved(saved) = result {
+                let reconciled = WorkModelSelectionSnapshot(
+                    revision: saved.revision,
+                    selection: saved.selection,
+                    efforts: saved.efforts.isEmpty ? base.efforts : saved.efforts
+                )
+                guard current(), !Task.isCancelled else {
+                    if scopeIsCurrent {
+                        state.readState = .unavailable
+                        onWriteInvalidated?()
+                    }
+                    return
+                }
+                state.snapshot = reconciled
+                state.readState = .ready
+                onSaveCompleted?(reconciled)
+                return
+            }
             guard current() else { return }
             guard !Task.isCancelled else {
                 state.readState = .failed
-                return
-            }
-            if case let .saved(saved) = result {
-                state.snapshot = .init(revision: saved.revision, selection: saved.selection, efforts: base.efforts)
-                state.readState = .ready
                 return
             }
 
@@ -496,7 +529,7 @@ public final class PhoneModelPickerWorkSelection {
     /// per-source timeout so plans #3-#4 are never starved by earlier reads.
     private func refreshMachines(for eligibility: WorkPlanEligibilitySnapshot?, within budget: PhoneModelPickerRead,
                                  isCurrent: @escaping NativeDispatchGate) async {
-        guard let readMachines else { return }
+        guard readMachines != nil else { return }
         guard let eligibility else {
             for plan in state.planMachines.keys {
                 state.planMachineStates[plan] = .failed
@@ -511,11 +544,8 @@ public final class PhoneModelPickerWorkSelection {
             of: (AccountPlan, [WorkPlanMachine]?).self
         ) { group in
             for plan in plans {
-                group.addTask { @MainActor in
-                    let answer = await budget.withinSource {
-                        try? await readMachines(plan, isCurrent)
-                    } ?? nil
-                    return (plan, answer)
+                group.addTask { [self] in
+                    await self.readMachinesForPlan(plan, within: budget, isCurrent: isCurrent)
                 }
             }
             var collected: [(AccountPlan, [WorkPlanMachine]?)] = []
@@ -541,5 +571,14 @@ public final class PhoneModelPickerWorkSelection {
         }
         state.planMachines = nextMachines
         state.planMachineStates = nextStates
+    }
+
+    private func readMachinesForPlan(_ plan: AccountPlan, within budget: PhoneModelPickerRead,
+                                     isCurrent: @escaping NativeDispatchGate) async -> (AccountPlan, [WorkPlanMachine]?) {
+        guard let readMachines else { return (plan, nil) }
+        let answer = await budget.withinSource {
+            try? await readMachines(plan, isCurrent)
+        } ?? nil
+        return (plan, answer)
     }
 }

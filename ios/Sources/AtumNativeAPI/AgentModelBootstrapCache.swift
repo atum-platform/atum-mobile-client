@@ -317,6 +317,33 @@ public final class AgentModelBootstrapCache: @unchecked Sendable {
         save(entry, accountID: accountID, principal: principal)
     }
 
+    /// Removes rich `.work` snapshots for one account (e.g. when Work consent is revoked)
+    /// while preserving `.cloud` snapshots.
+    public func clearWorkSnapshots(accountID: String) {
+        lock.withLock {
+            guard let accountKey = Self.accountStorageKey(accountID),
+                  var bucket = defaults.dictionary(forKey: accountKey) else { return }
+            var changed = false
+            for (agentKey, rawValue) in bucket {
+                guard let data = rawValue as? Data,
+                      let decoded = try? decoder.decode(AgentModelChipSnapshot.self, from: data) else {
+                    continue
+                }
+                if case .work = decoded.route {
+                    bucket.removeValue(forKey: agentKey)
+                    changed = true
+                }
+            }
+            if changed {
+                if bucket.isEmpty {
+                    defaults.removeObject(forKey: accountKey)
+                } else {
+                    defaults.set(bucket, forKey: accountKey)
+                }
+            }
+        }
+    }
+
     /// Wipes cached snapshots for one account (or all accounts when `accountID == nil`),
     /// along with legacy `ModelPickerPreferencesStore` resolved models.
     public func clear(accountID: String?) {

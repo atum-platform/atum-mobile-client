@@ -139,6 +139,19 @@ public struct PhoneModelPickerRead: Sendable {
         return result
     }
 
+    /// Independent per-source bounded variant of `scoped` (capped by `overallDeadline`)
+    /// so a slow offer or destination read can never exhaust the overall budget and
+    /// starve sibling Work or machine reads.
+    @MainActor public func scopedWithinSource<Value: Sendable>(
+        isCurrent: @escaping @MainActor () -> Bool,
+        _ read: @escaping @MainActor () async -> PhoneModelPickerReadResult<Value>
+    ) async -> PhoneModelPickerReadResult<Value> {
+        guard !Task.isCancelled, isCurrent() else { return .unavailable }
+        let result = await withinSource(read) ?? .failed
+        guard !Task.isCancelled, isCurrent() else { return .unavailable }
+        return result
+    }
+
     @MainActor public func withinSource<Value: Sendable>(
         _ read: @escaping @MainActor () async -> Value
     ) async -> Value? {
