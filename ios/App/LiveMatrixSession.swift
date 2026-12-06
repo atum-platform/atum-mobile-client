@@ -1471,19 +1471,16 @@ final class LiveMatrixSession {
             defer { if self.sessionEpoch == epoch { self.rosterSubscriptionTask = nil } }
             while self.desiredRoomSubscriptions != self.appliedRoomSubscriptions {
                 let desired = self.desiredRoomSubscriptions
-                let removals = self.appliedRoomSubscriptions.subtracting(desired)
-                let additions = desired.subtracting(self.appliedRoomSubscriptions)
                 do {
                     try self.runtime.requireCurrent()
-                    if !removals.isEmpty {
-                        try service.removeRoomSubscriptions(roomIds: removals.sorted())
-                        self.appliedRoomSubscriptions.subtract(removals)
+                    if desired.isEmpty {
+                        try service.removeRoomSubscriptions(roomIds: self.appliedRoomSubscriptions.sorted())
+                    } else {
+                        // The SDK replaces the subscription set and computes the delta internally.
+                        try await service.setRoomSubscriptions(roomIds: desired.sorted())
                     }
-                    if !additions.isEmpty {
-                        try await service.setRoomSubscriptions(roomIds: additions.sorted())
-                        guard self.sessionEpoch == epoch, !Task.isCancelled else { return }
-                        self.appliedRoomSubscriptions.formUnion(additions)
-                    }
+                    guard self.sessionEpoch == epoch, !Task.isCancelled else { return }
+                    self.appliedRoomSubscriptions = desired
                 } catch { return } // The next room publication or sync recovery can retry.
             }
         }
