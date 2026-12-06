@@ -84,7 +84,7 @@ public enum RowPreview {
             public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false,
                         workProtocolHidden: Bool = false, backingEventIDs: Set<String> = [],
                         isLocalEcho: Bool = false) {
-                entry = .init(preview, backingEventIDs: backingEventIDs)
+                entry = .init(preview, backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
                 self.redactedJSON = redactedJSON
                 self.fallbackNotice = fallbackNotice
                 self.workProtocolHidden = workProtocolHidden
