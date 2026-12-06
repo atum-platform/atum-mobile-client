@@ -171,7 +171,6 @@ struct S6WelcomeScreen: View {
                         .accessibilityHidden(true)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 50)
         }
         .buttonStyle(WelcomeSignInButtonStyle(
             look: look(entry), inset: kit.space(.s4), verticalInset: kit.space(.s2)))
@@ -359,6 +358,9 @@ private struct WelcomeSignInButtonStyle: ButtonStyle {
             .foregroundStyle(look.ink)
             .padding(.horizontal, inset)
             .padding(.vertical, verticalInset)
+            // After the inset, so a one-line label stays 50 pt and only a
+            // two-line AX3–AX5 label grows past it.
+            .frame(maxWidth: .infinity, minHeight: 50)
             .background(Capsule().fill(look.fill))
             .overlay {
                 if let edge = look.edge {

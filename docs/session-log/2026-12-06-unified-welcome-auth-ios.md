@@ -79,3 +79,8 @@ device checks are still to run (see Caveats).
   The mark is capped at 32 pt. On compact height the usage-data row's top gap is `.s3`, matching the consent and legal lines.
 - Verification: `swiftc -parse` (default and `-swift-version 6`) OK, `design_lint.py` OK (0 new), `pre-push-public` PASS.
   Still no app-target build or UI-test run locally. `ui-tests.yml` on the PR head remains the proof.
+
+## Review round 2 fix (Gemini 4 Neon)
+
+- **P1 — button height:** the 50 pt `minHeight` frame moved from the label's `ZStack` into `WelcomeSignInButtonStyle`, after the
+  `.s2` vertical inset, so idle and busy buttons are 50 pt again (not 66 pt) and only two-line AX3–AX5 labels grow; fits SE's 647 pt.
