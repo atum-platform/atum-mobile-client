@@ -171,7 +171,9 @@ private struct ChatMediaDropDelegate: DropDelegate {
     func dropEntered(info: DropInfo) { targeted = validateDrop(info: info) }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        targeted ? DropProposal(operation: .copy) : DropProposal(operation: .forbidden)
+        let valid = validateDrop(info: info)
+        if targeted != valid { targeted = valid }
+        return DropProposal(operation: valid ? .copy : .cancel)
     }
 
     func dropExited(info: DropInfo) { targeted = false }
@@ -238,7 +240,7 @@ struct ChatMediaDropOverlay: View {
 /// Photos and files pasted into the composer field (Paste in the edit menu,
 /// or Command-V). The field stays SwiftUI's own vertical `TextField`, so its
 /// growth, focus, Dynamic Type, dictation and `composer.field` identity are
-/// unchanged; this zero-size background finds the `UITextView` behind it
+/// unchanged; this non-interactive background finds the `UITextView` behind it
 /// (iOS 16 to 26) and adopts UIKit's own paste route on it:
 ///
 /// - `pasteConfiguration`: while the gate is open the text view also accepts
@@ -349,27 +351,41 @@ final class ComposerMediaPasteHandler: NSObject, UITextPasteDelegate {
     private var original: UIPasteConfiguration?
     private var media: UIPasteConfiguration?
     private weak var installedOn: UITextView?
+    private var appliedAccepts = false
 
     func apply(to view: UITextView) {
         if installedOn !== view {
+            guard !(view.pasteDelegate is ComposerMediaPasteHandler) else { return }
             original = view.pasteConfiguration
             media = Self.mediaConfiguration(extending: original)
             installedOn = view
+            appliedAccepts = false
         }
-        if view.pasteDelegate !== self {
-            forwarded = view.pasteDelegate
-            view.pasteDelegate = self
+        if accepts {
+            if view.pasteDelegate !== self {
+                guard !(view.pasteDelegate is ComposerMediaPasteHandler) else { return }
+                forwarded = view.pasteDelegate
+                view.pasteDelegate = self
+            }
+        } else if view.pasteDelegate === self {
+            view.pasteDelegate = forwarded as? any UITextPasteDelegate
+            forwarded = nil
         }
-        let wanted = accepts ? media : original
-        if view.pasteConfiguration !== wanted { view.pasteConfiguration = wanted }
+        // UIResponder.pasteConfiguration copies on assignment, so gate on the
+        // applied state rather than object identity to avoid per-keystroke churn.
+        if appliedAccepts != accepts {
+            view.pasteConfiguration = accepts ? media : original
+            appliedAccepts = accepts
+        }
     }
 
     func uninstall(from view: UITextView) {
         guard installedOn === view else { return }
         if view.pasteDelegate === self { view.pasteDelegate = forwarded as? any UITextPasteDelegate }
-        view.pasteConfiguration = original
+        if appliedAccepts { view.pasteConfiguration = original }
         installedOn = nil
         forwarded = nil
+        appliedAccepts = false
     }
 
     static func mediaConfiguration(extending base: UIPasteConfiguration?) -> UIPasteConfiguration {
