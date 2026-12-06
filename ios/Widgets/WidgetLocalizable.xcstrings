@@ -1,0 +1,420 @@
+{
+  "sourceLanguage": "vi",
+  "strings": {
+    "desktop.atum.account.signedOut": {
+      "comment": "Generated from pinned phone copy: desktop.atum.account.signedOut",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signed out"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未ログイン"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa đăng nhập"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未登录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未登入"
+          }
+        }
+      }
+    },
+    "desktop.atum.roster.assistant": {
+      "comment": "Generated from pinned phone copy: desktop.atum.roster.assistant",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atum"
+          }
+        }
+      }
+    },
+    "desktop.atum.roster.signIn": {
+      "comment": "Generated from pinned phone copy: desktop.atum.roster.signIn",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログイン"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đăng nhập"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登入"
+          }
+        }
+      }
+    },
+    "desktop.atum.roster.title": {
+      "comment": "Generated from pinned phone copy: desktop.atum.roster.title",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャット"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trò chuyện"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對話"
+          }
+        }
+      }
+    },
+    "desktop.dm.noMessages": {
+      "comment": "Generated from pinned phone copy: desktop.dm.noMessages",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No messages yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだメッセージはありません"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa có tin nhắn"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還沒有訊息"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.a11yChatUnread": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.a11yChatUnread",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat, unread"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trò chuyện, có tin chưa đọc"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.a11yChatsUnread": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.a11yChatsUnread",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats, %1$lld unread"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trò chuyện, %1$lld chưa đọc"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.a11yNamedUnread": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.a11yNamedUnread",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$lld unread"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$lld chưa đọc"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.allCaughtUp": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.allCaughtUp",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All caught up"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã đọc hết"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.askAtum": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.askAtum",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask Atum"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hỏi Atum"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.chatDescription": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.chatDescription",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep one chat or assistant a tap away."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giữ một cuộc trò chuyện hoặc trợ lý trong tầm một chạm."
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.chatDisplayName": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.chatDisplayName",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trò chuyện"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.chatsDescription": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.chatsDescription",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See unread chats and open one with a tap."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xem các cuộc trò chuyện chưa đọc và mở bằng một chạm."
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.chooseChat": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.chooseChat",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a chat"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn cuộc trò chuyện"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.unreadCount": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.unreadCount",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld unread"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld chưa đọc"
+          }
+        }
+      }
+    },
+    "shared.matrix-phone-widget-copy.copy.updatedAt": {
+      "comment": "Temporary pre-import copy: shared.matrix-phone-widget-copy.copy.updatedAt",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated %1$@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cập nhật %1$@"
+          }
+        }
+      }
+    },
+    "src.matrix.roster-create-copy.copies.filterUnread": {
+      "comment": "Generated from pinned phone copy: src.matrix.roster-create-copy.copies.filterUnread",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unread"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未読"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa đọc"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未读"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未讀"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

@@ -76,16 +76,18 @@ private struct ChatRestoreSignals: Equatable {
     let waiting: Bool
 }
 
-private struct HomeSnapshotPublication: Equatable {
+struct HomeSnapshotPublication: Equatable {
     let scope: ChatListSnapshotSession.Scope?
     let authoritative: Bool
     let rows: [HomeRow]
+    let appIconCount: Int
 }
 
 struct AppRoot: View {
     @State private var model: LiveAppModel
     @State private var reporting = LiveReporting.shared
-    @State private var router = Router()
+    @State private var router: Router
+    @Environment(\.scenePhase) private var scenePhase
     @State private var rosterStore = RosterStore()
     /// HC-3: my assistants' typing, for Home's working atom.
     @State private var assistantActivity = HomeAssistantActivity()
@@ -117,12 +119,26 @@ struct AppRoot: View {
     @Environment(\.colorScheme) private var scheme
 
     init(model: LiveAppModel? = nil) {
-        let design = try! LiveDesign()
-        self.design = design
-        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy))
+        design = model == nil ? LiveCaptureRuntime.shared.design : try! LiveDesign()
+        let model = model ?? LiveCaptureRuntime.shared.model
+        _model = State(initialValue: model)
+        _router = State(initialValue: model.widgetRouter)
     }
 
     var body: some View {
+        withRootAlertsAndAccountBindings(
+            withRootSheetPresentations(
+                withRootLifecycleBindings(
+                    withWidgetAndCaptureBindings(
+                        withRootEnvironment(stageContent)
+                    )
+                )
+            )
+        )
+    }
+
+    @ViewBuilder
+    private var stageContent: some View {
         ZStack {
             design.color("ground", scheme: scheme).ignoresSafeArea()
             switch model.stage {
@@ -217,175 +233,229 @@ struct AppRoot: View {
                 }
             }
         }
-        .foregroundStyle(design.color("ink", scheme: scheme))
-        .tint(design.color("ink", scheme: scheme))
-        .atumDesign(design)
-        // The account's beta features for every Store under the shell (W4-Z2).
-        .environment(\.atumBetaFeatures, model.betaFeatures)
-        // REL-B2 / OPT-3: propagate third-party AI provider consent to every
-        // assistant management surface under the shell (persona, handle,
-        // routines, model picker, Desk).
-        .environment(\.atumAIProviderConsentAllowed,
-                     AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
-        .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
-        .focusEffectDisabled()
-        .task {
-            configureRouter()
-            LiveRemoteNotificationRelay.shared.attach(
-                onToken: { token in Task { await model.receiveRemoteNotificationToken(token) } },
-                onFailure: { error in model.remoteNotificationRegistrationFailed(error) },
-                onRoomIntent: { roomID in router.receivePushIntent(roomID: roomID) }
-            )
-            LiveRemoteNotificationRelay.shared.presents = { model.presentsNotification(roomID: $0) }
-            LiveRemoteNotificationRelay.shared.update(screen: router.pushScreen)
-            model.appLanguage = design.locale
-            model.configureCompanyWorkspace(copy: CompanyCopy(design: design))
-            // The scene phase reaches the model through the relay, so this
-            // body never depends on it.
-            model.observeScenePhase()
-            await model.bootstrap()
-        }
-        .onChange(of: router.pushIntentGeneration, initial: true) { _, _ in
-            guard let roomID = router.latestPushIntentRoomID else { return }
-            handlePushRoomIntent(roomID)
-        }
-        .onChange(of: router.pushScreen, initial: true) { _, screen in
-            LiveRemoteNotificationRelay.shared.update(screen: screen)
-        }
-        .onChange(of: model.pushRoutingReady) { _, _ in validatePendingPush() }
-        // Room classification runs whether or not the shell is mounted: a cold
-        // notification is validated behind the boot screen, before the shell.
-        .task(id: roomClassificationInput) {
-            reconcileRoomClassification()
-            validatePendingPush()
-            attemptChatRestore()
-        }
-        .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
-            validatePendingPush()
-        }
-        .atumFullScreenCover(item: $legalLinks.presented) { page in
-            SafariView(url: page.url).ignoresSafeArea()
-        }
-        .atumFullScreenCover(item: Binding(
-            get: { model.appContentPage },
-            set: { if $0 == nil { model.dismissAppContent() } }
-        )) { page in
-            // REL-B4: a third-party app's own page, in the browser that never
-            // reaches a checkout (`LinkPolicy.appContentDecision`).
-            AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
-                .ignoresSafeArea()
-        }
-        .atumSheet(item: Binding(
-            get: { model.appOnboarding },
-            set: { if $0 == nil { model.cancelAppOnboarding() } }
-        )) { item in
-            AppOnboardingSheet(
-                presentation: model.appOnboarding ?? item,
-                design: design,
-                start: model.continueAppOnboarding,
-                retry: model.retryAppOnboarding,
-                update: model.updateAppIntake,
-                submit: model.submitAppIntake,
-                dismiss: model.cancelAppOnboarding
-            )
+    }
+
+    private func withRootEnvironment<Content: View>(_ content: Content) -> some View {
+        content
+            .foregroundStyle(design.color("ink", scheme: scheme))
+            .tint(design.color("ink", scheme: scheme))
             .atumDesign(design)
-        }
-        .atumSheet(item: $roomlessAppFallback) { request in
-            ContinueOnMacSheet(request: request, design: design) {
-                roomlessAppFallback = nil
+            // The account's beta features for every Store under the shell (W4-Z2).
+            .environment(\.atumBetaFeatures, model.betaFeatures)
+            // REL-B2 / OPT-3: propagate third-party AI provider consent to every
+            // assistant management surface under the shell (persona, handle,
+            // routines, model picker, Desk).
+            .environment(\.atumAIProviderConsentAllowed,
+                         AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
+            .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
+            .environment(\.voiceCaptureSettings, model.voiceCaptureSettings)
+            .focusEffectDisabled()
+    }
+
+    private func withWidgetAndCaptureBindings<Content: View>(_ content: Content) -> some View {
+        content
+            .onOpenURL { url in
+                if let route = WidgetRoute(url: url) {
+                    model.holdWidgetActivation(.route(route))
+                    routePendingWidget()
+                } else if let id = CaptureStopURL.captureID(from: url), let controller = model.captureController {
+                    Task { await controller.stopAndSend(captureID: id, trigger: .islandCompactTap) }
+                }
             }
-            .atumDesign(design)
-        }
-        .atumSheet(isPresented: $statusRecoverySheet, onDismiss: {
-            let allowUnfinished = statusAllowUnfinishedAfterLegacySave
-            statusAllowUnfinishedAfterLegacySave = false
-            guard statusSavedLegacyKey else { return }
-            statusSavedLegacyKey = false
-            Task { await performStatusSignOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: allowUnfinished) }
-        }) {
-            RecoveryKeySheet(design: design, mode: .saveBeforeSignOut,
-                             load: {
-                                 model.currentRecoveryKey().map(RecoveryKeyLoadResult.value)
-                                     ?? .unavailable
-                             },
-                             primary: {
-                                 model.markRecoveryKeySaved()
-                                 statusSavedLegacyKey = true
-                                 return true
-                             })
-        }
-        .atumSheet(item: $statusPendingRecoverySave, onDismiss: {
-            guard statusSavedPendingKey else { return }
-            statusSavedPendingKey = false
-            if model.statusRequiresRecoverySave { statusRecoverySheet = true }
-            else { Task { await performStatusSignOut() } }
-        }) { pending in
-            if let security = securityActions {
-                NavigationStack {
-                    RecoveryKeySaveView(design: design, id: pending.id, actions: security,
-                                        mode: .beforeSignOut(signOut: {
-                                            statusSavedPendingKey = true
-                                            return true
-                                        }),
-                                        onSaved: {},
-                                        close: { statusPendingRecoverySave = nil },
-                                        keepRecoveryAndSignOut: { await model.signOutKeepingRecovery(pending.id) })
+            .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
+            .onChange(of: scenePhase) { _, _ in routePendingWidget() }
+            .onChange(of: model.widgetGeneration) { _, _ in routePendingWidget() }
+            .onChange(of: model.widgetRosterReady) { _, _ in routePendingWidget() }
+            .onChange(of: model.chatListIsAuthoritative) { _, _ in routePendingWidget() }
+            .onChange(of: model.chatListHoldExpired) { _, _ in routePendingWidget() }
+            .onChange(of: model.stage) { _, stage in
+                if case .signedOut = stage { router.cancelWidgetAction(reason: .signedOut) }
+            }
+            .background {
+                CaptureOverlayAnchor(request: captureOverlayRequest)
+            }
+    }
+
+    private func withRootLifecycleBindings<Content: View>(_ content: Content) -> some View {
+        content
+            .task {
+                configureRouter()
+                LiveRemoteNotificationRelay.shared.attach(
+                    onToken: { token in Task { await model.receiveRemoteNotificationToken(token) } },
+                    onFailure: { error in model.remoteNotificationRegistrationFailed(error) },
+                    onRoomIntent: { roomID in router.receivePushIntent(roomID: roomID) }
+                )
+                LiveRemoteNotificationRelay.shared.presents = { model.presentsNotification(roomID: $0) }
+                LiveRemoteNotificationRelay.shared.update(screen: router.pushScreen)
+                model.appLanguage = design.locale
+                model.configureCompanyWorkspace(copy: CompanyCopy(design: design))
+                // The scene phase reaches the model through the relay, so this
+                // body never depends on it.
+                model.observeScenePhase()
+                await model.bootstrap()
+            }
+            .onChange(of: router.pushIntentGeneration, initial: true) { _, _ in
+                guard let roomID = router.latestPushIntentRoomID else { return }
+                handlePushRoomIntent(roomID)
+            }
+            .onChange(of: router.pushScreen, initial: true) { _, screen in
+                LiveRemoteNotificationRelay.shared.update(screen: screen)
+            }
+            .onChange(of: model.pushRoutingReady) { _, _ in
+                validatePendingPush()
+                routePendingWidget()
+            }
+            .onChange(of: model.captureSetupRequest, initial: true) { _, request in
+                router.presentCaptureSetup(request: request)
+            }
+            .onChange(of: model.captureChatRequest) { _, request in
+                guard let request else { return }
+                router.dismissAccount()
+                requestRoomOpen(request.roomID)
+            }
+            // Room classification runs whether or not the shell is mounted: a cold
+            // notification is validated behind the boot screen, before the shell.
+            .task(id: roomClassificationInput) {
+                reconcileRoomClassification()
+                validatePendingPush()
+                routePendingWidget()
+                attemptChatRestore()
+            }
+            .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
+                validatePendingPush()
+                routePendingWidget()
+            }
+    }
+
+    private func withRootSheetPresentations<Content: View>(_ content: Content) -> some View {
+        content
+            .atumFullScreenCover(item: $legalLinks.presented) { page in
+                SafariView(url: page.url).ignoresSafeArea()
+            }
+            .atumFullScreenCover(item: Binding(
+                get: { model.appContentPage },
+                set: { if $0 == nil { model.dismissAppContent() } }
+            )) { page in
+                // REL-B4: a third-party app's own page, in the browser that never
+                // reaches a checkout (`LinkPolicy.appContentDecision`).
+                AppContentBrowser(url: page.url, design: design) { model.dismissAppContent() }
+                    .ignoresSafeArea()
+            }
+            .atumSheet(item: Binding(
+                get: { model.appOnboarding },
+                set: { if $0 == nil { model.cancelAppOnboarding() } }
+            )) { item in
+                AppOnboardingSheet(
+                    presentation: model.appOnboarding ?? item,
+                    design: design,
+                    start: model.continueAppOnboarding,
+                    retry: model.retryAppOnboarding,
+                    update: model.updateAppIntake,
+                    submit: model.submitAppIntake,
+                    dismiss: model.cancelAppOnboarding
+                )
+                .atumDesign(design)
+            }
+            .atumSheet(item: $roomlessAppFallback) { request in
+                ContinueOnMacSheet(request: request, design: design) {
+                    roomlessAppFallback = nil
                 }
                 .atumDesign(design)
             }
-        }
-        .confirmationDialog(
-            design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
-            isPresented: $confirmsStatusSignOut,
-            titleVisibility: .visible
-        ) {
-            Button(design.text("desktop.dm.signOut"), role: .destructive) {
-                Task { await performStatusSignOut() }
+            .atumSheet(isPresented: $statusRecoverySheet, onDismiss: {
+                let allowUnfinished = statusAllowUnfinishedAfterLegacySave
+                statusAllowUnfinishedAfterLegacySave = false
+                guard statusSavedLegacyKey else { return }
+                statusSavedLegacyKey = false
+                Task { await performStatusSignOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: allowUnfinished) }
+            }) {
+                RecoveryKeySheet(design: design, mode: .saveBeforeSignOut,
+                                 load: {
+                                     model.currentRecoveryKey().map(RecoveryKeyLoadResult.value)
+                                         ?? .unavailable
+                                 },
+                                 primary: {
+                                     model.markRecoveryKeySaved()
+                                     statusSavedLegacyKey = true
+                                     return true
+                                 })
             }
-            Button(design.text("src.matrix.chat-copy.copies.cancel")) {}
-        } message: {
-            Text(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutBody"))
-        }
-        .recoverySignOutTimeoutAlert(design: design, isPresented: $statusRecoverySignOutTimedOut,
-                                    wait: { Task { await performStatusSignOut() } }, signOut: {
-            if model.statusRequiresRecoverySave {
-                statusAllowUnfinishedAfterLegacySave = true
-                statusRecoverySheet = true
-            } else {
-                Task { await performStatusSignOut(allowUnfinishedRecovery: true) }
+            .atumSheet(item: $statusPendingRecoverySave, onDismiss: {
+                guard statusSavedPendingKey else { return }
+                statusSavedPendingKey = false
+                if model.statusRequiresRecoverySave { statusRecoverySheet = true }
+                else { Task { await performStatusSignOut() } }
+            }) { pending in
+                if let security = securityActions {
+                    NavigationStack {
+                        RecoveryKeySaveView(design: design, id: pending.id, actions: security,
+                                            mode: .beforeSignOut(signOut: {
+                                                statusSavedPendingKey = true
+                                                return true
+                                            }),
+                                            onSaved: {},
+                                            close: { statusPendingRecoverySave = nil },
+                                            keepRecoveryAndSignOut: { await model.signOutKeepingRecovery(pending.id) })
+                    }
+                    .atumDesign(design)
+                }
             }
-        })
-        .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
-               isPresented: $statusSignOutError) {
-            Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
-            Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
-        }
-        .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
-               isPresented: Binding(get: { model.appRouteFailed },
-                                    set: { if !$0 { model.dismissAppRouteFailure() } })) {
-            Button(design.text("src.matrix.chat-copy.copies.dismiss"), role: .cancel) {
-                model.dismissAppRouteFailure()
+    }
+
+    private func withRootAlertsAndAccountBindings<Content: View>(_ content: Content) -> some View {
+        content
+            .confirmationDialog(
+                design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutTitle"),
+                isPresented: $confirmsStatusSignOut,
+                titleVisibility: .visible
+            ) {
+                Button(design.text("desktop.dm.signOut"), role: .destructive) {
+                    Task { await performStatusSignOut() }
+                }
+                Button(design.text("src.matrix.chat-copy.copies.cancel")) {}
+            } message: {
+                Text(design.text("src.matrix.mobile-copy.mobilePhoneCopy.signOutBody"))
             }
-        }
-        .onChange(of: model.appOnboardingReadyRoomID) { _, roomID in
-            guard roomID != nil, let canonical = model.consumeAppOnboardingReadyRoom() else { return }
-            Task { _ = await openRoomAndRoute(canonical) }
-        }
-        .onChange(of: model.accountScopeGeneration, initial: true) { _, _ in
-            guard appliedAccountScopeGeneration != model.accountScopeGeneration else { return }
-            appliedAccountScopeGeneration = model.accountScopeGeneration
-            // Only a scope that replaces a signed-in account discards its
-            // routes. The first account after none keeps a notification
-            // tapped while booting; each scope then reopens its last chat.
-            let replacesAccount = appliedAccountScopeID != nil
-            appliedAccountScopeID = model.accountScopeID
-            router.applyAccountScope(replacesAccount: replacesAccount)
-        }
-        // A listing hire belongs to the account it was picked under: a new
-        // (or no) account lets it go, mid-hire included.
-        .onChange(of: model.listingHireAccount, initial: true) { _, account in
-            listingHire.accountChanged(to: account)
-        }
+            .recoverySignOutTimeoutAlert(design: design, isPresented: $statusRecoverySignOutTimedOut,
+                                        wait: { Task { await performStatusSignOut() } }, signOut: {
+                if model.statusRequiresRecoverySave {
+                    statusAllowUnfinishedAfterLegacySave = true
+                    statusRecoverySheet = true
+                } else {
+                    Task { await performStatusSignOut(allowUnfinishedRecovery: true) }
+                }
+            })
+            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
+                   isPresented: $statusSignOutError) {
+                Button(design.text("src.matrix.chat-copy.copies.retry")) { beginStatusSignOut() }
+                Button(design.text("src.matrix.chat-copy.copies.cancel"), role: .cancel) {}
+            }
+            .alert(design.text("src.matrix.chat-copy.copies.errorGeneric"),
+                   isPresented: Binding(get: { model.appRouteFailed },
+                                        set: { if !$0 { model.dismissAppRouteFailure() } })) {
+                Button(design.text("src.matrix.chat-copy.copies.dismiss"), role: .cancel) {
+                    model.dismissAppRouteFailure()
+                }
+            }
+            .onChange(of: model.appOnboardingReadyRoomID) { _, roomID in
+                guard roomID != nil, let canonical = model.consumeAppOnboardingReadyRoom() else { return }
+                Task { _ = await openRoomAndRoute(canonical) }
+            }
+            .onChange(of: model.accountScopeGeneration, initial: true) { _, _ in
+                guard appliedAccountScopeGeneration != model.accountScopeGeneration else { return }
+                appliedAccountScopeGeneration = model.accountScopeGeneration
+                // Only a scope that replaces a signed-in account discards its
+                // routes. The first account after none keeps a notification
+                // tapped while booting; each scope then reopens its last chat.
+                let replacesAccount = appliedAccountScopeID != nil
+                appliedAccountScopeID = model.accountScopeID
+                router.applyAccountScope(replacesAccount: replacesAccount)
+            }
+            // A listing hire belongs to the account it was picked under: a new
+            // (or no) account lets it go, mid-hire included.
+            .onChange(of: model.listingHireAccount, initial: true) { _, account in
+                listingHire.accountChanged(to: account)
+            }
     }
 
     private func beginSignIn() {
@@ -519,8 +589,19 @@ struct AppRoot: View {
                        })
                 .onChange(of: HomeSnapshotPublication(scope: snapshotScope,
                                                       authoritative: model.chatListIsAuthoritative,
-                                                      rows: home.rows), initial: true) { _, publication in
-                    model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows)
+                                                      rows: home.rows, appIconCount: home.appIconCount),
+                          initial: true) { _, publication in
+                    model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows, home: home)
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let count = model.voiceCaptureSettings?.confirmations.count, count > 0 {
+                        Button(CaptureCopy(design: design).confirmBanner(count)) {
+                            router.presentSettings(.legacy("voiceCapture"))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(design.color("cell", scheme: scheme))
+                        .accessibilityIdentifier("capture.home.confirmations")
+                    }
                 }
                 .navigationDestination(for: String.self) { roomID in
                     chatHost(account, roomID: roomID)
@@ -897,7 +978,7 @@ struct AppRoot: View {
                 makeService: { model.accountDeletionService() },
                 // The server ended every session at acceptance; the recovery
                 // key belongs to an account that is going away.
-                signOut: { await model.signOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: true) },
+                signOut: { await model.signOutAfterAccountDeletion() },
                 open: { UIApplication.shared.open($0) })
         )
     }
@@ -1516,6 +1597,7 @@ struct AppRoot: View {
     private func routeRoom(_ roomID: String, stagedCold: Bool = false,
                            requiringCompany: String? = nil,
                            message: ChatSearchEventTarget? = nil,
+                           clearsNotifications: Bool = true,
                            isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) async -> RoomOpenResult {
         func fenceHolds() -> Bool {
             guard isCurrent() else { return false }
@@ -1588,7 +1670,7 @@ struct AppRoot: View {
         let alreadyStaged = openRoomID(for: authoritativeDestination) == openedRoomID
         if model.conversation?.roomID == openedRoomID { model.conversation?.openTrace?.markNavigation() }
         open(openedRoomID, in: authoritativeDestination)
-        if !alreadyStaged {
+        if clearsNotifications, !alreadyStaged {
             await LivePushRouting.removeDeliveredNotifications(for: openedRoomID)
         }
         return .opened
@@ -1755,6 +1837,62 @@ struct AppRoot: View {
                                                     conversationTypeClaims: Set(input.typeClaims))
     }
 
+    private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
+        guard scenePhase != .background, let controller = model.captureController else { return nil }
+        return .init(state: controller.state, controller: controller, design: design)
+    }
+
+    private func routePendingWidget() {
+        guard scenePhase == .active, model.widgetRosterReady,
+              let generation = model.widgetGeneration,
+              let action = router.widgetAction(generation: generation, adapter: model.widgetRouteAdapter) else { return }
+        if action.navigation == .askAtum, !model.chatListIsAuthoritative,
+           !model.chatListHoldExpired, model.liveMatrix?.error == nil { return }
+        let target: String? = switch action.navigation {
+        case .home: nil
+        case let .chat(roomID): roomID
+        case .askAtum: model.widgetAtumRoomID
+        }
+        reconcileRoomClassification()
+        guard let landing = router.takeWidgetLanding(action, roomID: target, decide: {
+            model.liveMatrix?.roomRosterProvenance == .synced ? pendingRoomDecision($0) : .deny
+        }) else { return }
+
+        func focusComposer(roomID: String) {
+            if action.navigation == .askAtum, model.conversation?.roomID == roomID {
+                model.conversation?.pendingComposerAction = .focus(action.id)
+            }
+        }
+        let targetRoomID: String
+        switch landing {
+        case .home:
+            router.showHomeRoot()
+            return
+        case let .alreadyOpen(roomID):
+            router.dismissAccount()
+            focusComposer(roomID: roomID)
+            return
+        case let .open(roomID): targetRoomID = roomID
+        }
+        router.dismissAccount()
+        let request = router.claimNavigation()
+        Task {
+            guard request == router.navigationGeneration, model.widgetGeneration == generation else { return }
+            let result = await routeRoom(targetRoomID, clearsNotifications: false, isCurrent: {
+                model.widgetGeneration == generation && model.canOpenPushedRoom(targetRoomID)
+            })
+            if result == .opened, router.activeRoomID == targetRoomID { focusComposer(roomID: targetRoomID) }
+        }
+    }
+
+    private func pendingRoomDecision(_ roomID: String) -> Router.PendingRoomDecision {
+        RoomPushDecision.decide(
+            canOpen: model.canOpenPushedRoom(roomID),
+            destination: roomDestination(for: roomID),
+            awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID)
+        )
+    }
+
     private func validatePendingPush() {
         // The claims are registered before the decision reads them, so a
         // company-typed DM is never classified before its claim is known
@@ -1763,13 +1901,127 @@ struct AppRoot: View {
         if router.pendingDeepLinkRoomID != nil { reconcileRoomClassification() }
         router.validatePendingDeepLink(
             sessionAndRosterAreReady: model.pushRoutingReady
-        ) {
-            RoomPushDecision.decide(
-                canOpen: model.canOpenPushedRoom($0),
-                destination: roomDestination(for: $0),
-                awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory($0)
-            )
+        ) { pendingRoomDecision($0) }
+    }
+
+}
+
+/// Completion can finish an existing cover. Only an in-flight capture can open one.
+struct CaptureOverlayPresentation {
+    private(set) var presentedID: UUID?
+
+    mutating func update(_ state: CaptureController.State, isBackground: Bool) {
+        guard !isBackground else { end(); return }
+        switch state {
+        case let .recording(capture), let .saving(capture):
+            presentedID = capture.id
+        case let .completed(capture, _) where capture.id == presentedID:
+            break
+        case .idle, .starting, .completed:
+            end()
         }
     }
 
+    mutating func end() { presentedID = nil }
+}
+
+/// A scene-local window lets the recording cover stay reachable over chat
+/// sheets and browsers without dismissing those presentations.
+private struct CaptureOverlayAnchor: UIViewRepresentable {
+    struct Request {
+        let state: CaptureController.State
+        let controller: CaptureController
+        let design: LiveDesign
+    }
+
+    var request: Request?
+
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        NotificationCenter.default.addObserver(view, selector: #selector(Anchor.sceneDidEnterBackground(_:)),
+                                               name: UIScene.didEnterBackgroundNotification, object: nil)
+        return view
+    }
+
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.request = request
+        view.updatePresentation(state: request?.state)
+    }
+
+    static func dismantleUIView(_ view: Anchor, coordinator: Void) {
+        NotificationCenter.default.removeObserver(view, name: UIScene.didEnterBackgroundNotification, object: nil)
+        view.endPresentation()
+    }
+
+    final class Anchor: UIView {
+        var request: Request?
+        private var overlayWindow: UIWindow?
+        private weak var previousKeyWindow: UIWindow?
+        private var presentation = CaptureOverlayPresentation()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updatePresentation(state: request?.controller.state)
+        }
+
+        @objc func sceneDidEnterBackground(_ notification: Notification) {
+            guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+            // UIKit can background the scene before SwiftUI updates the anchor.
+            endPresentation()
+        }
+
+        func updatePresentation(state: CaptureController.State?) {
+            guard let request, let state, let scene = window?.windowScene else { endPresentation(); return }
+            let previousID = presentation.presentedID
+            presentation.update(state, isBackground: scene.activationState == .background)
+            guard previousID != presentation.presentedID else { return }
+            hideOverlayWindow()
+            guard let id = presentation.presentedID else { return }
+            previousKeyWindow = scene.keyWindow
+            let overlay = UIWindow(windowScene: scene)
+            overlay.windowLevel = .alert
+            overlay.overrideUserInterfaceStyle = window?.overrideUserInterfaceStyle ?? AtumAppearance.current().interfaceStyle
+            let host = UIHostingController(rootView: Cover(request: request, onFinished: { [weak self] in
+                guard let self, self.presentation.presentedID == id else { return }
+                self.endPresentation()
+            }))
+            host.view.backgroundColor = .clear
+            overlay.rootViewController = host
+            overlayWindow = overlay
+            overlay.makeKeyAndVisible()
+        }
+
+        func endPresentation() {
+            presentation.end()
+            hideOverlayWindow()
+        }
+
+        private func hideOverlayWindow() {
+            let wasKey = overlayWindow?.isKeyWindow == true
+            overlayWindow?.isHidden = true
+            overlayWindow = nil
+            if wasKey { previousKeyWindow?.makeKey() }
+            previousKeyWindow = nil
+        }
+    }
+
+    private struct Cover: View {
+        let request: Request
+        let onFinished: () -> Void
+        @State private var presented = false
+
+        var body: some View {
+            Color.clear
+                .task { presented = true }
+                .atumFullScreenCover(isPresented: $presented) {
+                    if let phase = VoiceCaptureOverlay.Phase(request.controller.state) {
+                        VoiceCaptureOverlay(design: request.design, phase: phase, stop: {
+                            guard let id = request.controller.recordingID else { return }
+                            Task { await request.controller.stopAndSend(captureID: id, trigger: .inAppOverlay) }
+                        }, onFinished: onFinished)
+                        .interactiveDismissDisabled()
+                    }
+                }
+        }
+    }
 }

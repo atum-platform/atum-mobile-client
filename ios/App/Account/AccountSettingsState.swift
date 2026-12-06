@@ -79,6 +79,10 @@ enum AccountSettingsRow: String, CaseIterable, Sendable {
     case reporting
     case mutedChats = "muted-chats"
     case purchased
+    /// Settings › Voice capture (action-button-voice §3.5): its row sits on
+    /// the Notifications page, after the permission row, and opens
+    /// `VoiceCaptureSettingsPage`.
+    case voiceCapture = "voice-capture"
 }
 
 /// Where Settings opens: the index (`section == nil`), a section, or one row
@@ -123,6 +127,7 @@ struct AccountSettingsRoute: Hashable, Sendable {
         "reporting": AccountSettingsRoute(section: .privacy, row: .reporting),
         "versions": AccountSettingsRoute(section: .general, row: .update),
         "about": AccountSettingsRoute(section: .general, row: .update),
+        "voiceCapture": AccountSettingsRoute(section: .notifications, row: .voiceCapture),
     ]
 
     /// Old destination ids → their new home (desktop `SETTINGS_LEGACY_ROUTES`,

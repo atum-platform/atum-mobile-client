@@ -1,0 +1,357 @@
+import AtumChat
+import AtumNativeAPI
+@testable import AtumMobile
+import Foundation
+import XCTest
+
+@MainActor
+final class CaptureDeliveryTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let owner = CaptureQueue.Owner(account: ShareAccount(userID: "@owner:test", generation: UUID()),
+                                           deviceID: "FIXTUREDEVICE")
+    private let roomID = "!voiceCapture:matrix.example"
+
+    func testRelaunchReusesCiphertextAndReconcileFindsOriginalBeforeIntakeCleanup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = CaptureContractFixture.id
+        let queue = CaptureQueue(root: root)
+        let files = try enqueue(in: queue)
+        var date = start
+        var uploads: [Data] = []
+        var submitted = 0
+        var scans = 0
+        var intakes = 0
+        let operations = CaptureDelivery.Operations(
+            ensureRoom: { self.roomID },
+            upload: { data, _ in
+                uploads.append(data)
+                if uploads.count == 1 { throw URLError(.networkConnectionLost) }
+                return "mxc://matrix.example/ciphertextId"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendCapture: { _, _, _, _, _, willSubmit in
+                try willSubmit()
+                submitted += 1
+                throw URLError(.networkConnectionLost)
+            },
+            sendReceipt: { _, _, willSubmit in
+                try willSubmit()
+                return "$terminalReceipt"
+            },
+            reconcile: { _, match, boundary in
+                XCTAssertEqual(match, .capture(id))
+                XCTAssertEqual(boundary, "$anchor")
+                scans += 1
+                return .found("$recordedEvent")
+            },
+            intake: { input in
+                intakes += 1
+                XCTAssertEqual(input.eventId, "$recordedEvent")
+                XCTAssertEqual(input.startDeviceId, self.owner.deviceID)
+                return try CaptureContractFixture.job("status_R1")
+            },
+            status: { _ in [] }
+        )
+        func delivery(_ queue: CaptureQueue) -> CaptureDelivery {
+            .init(queue: queue, root: root, owner: owner, operations: operations, isCurrent: { true }, now: { date })
+        }
+        try await delivery(queue).deliver(consentVersion: 1, locale: "vi", syncObservedAt: nil)
+        let originalDescriptor = try Data(contentsOf: files.descriptor)
+        XCTAssertEqual(uploads.count, 1)
+
+        let relaunched = CaptureQueue(root: root, now: { date })
+        let resumed = delivery(relaunched)
+        date = start + 6
+        try await resumed.deliver(consentVersion: 1, locale: "en", syncObservedAt: nil)
+        XCTAssertEqual(uploads.count, 2)
+        XCTAssertEqual(uploads[0], uploads[1])
+        XCTAssertEqual(try Data(contentsOf: files.descriptor), originalDescriptor)
+        XCTAssertEqual(submitted, 1)
+        XCTAssertEqual(intakes, 0)
+
+        date += 119
+        try await resumed.deliver(consentVersion: 1, locale: "en", syncObservedAt: date)
+        XCTAssertEqual(scans, 0)
+        XCTAssertEqual(submitted, 1)
+        date += 1
+        try await resumed.deliver(consentVersion: 1, locale: "en", syncObservedAt: date)
+        XCTAssertEqual(scans, 1)
+        XCTAssertEqual(submitted, 1)
+        XCTAssertEqual(intakes, 1)
+        XCTAssertEqual(try relaunched.items(owner: owner).first?.state, .intakeAccepted)
+        for url in [files.caf, files.ogg, files.encrypted, files.descriptor] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        }
+
+        try await resumed.postReceipts(syncObservedAt: date, body: { _ in "Saved to Inbox" })
+        XCTAssertEqual(try relaunched.items(owner: owner).first?.receiptPosted, true)
+        date += 7 * 24 * 60 * 60 - 1
+        try await relaunched.recover()
+        XCTAssertEqual(try relaunched.items(owner: owner).first?.state, .intakeAccepted)
+        date += 1
+        try await relaunched.recover()
+        XCTAssertTrue(try relaunched.items(owner: owner).isEmpty)
+    }
+
+    func testMediaLimitHoldsCaptureAcrossRelaunch() async throws {
+        try await assertHeld("mediaTooLarge", failedUpload: { _ in throw CaptureDelivery.Failure.mediaTooLarge })
+    }
+
+    func testNonJSONUpload413HoldsCaptureAcrossRelaunch() async throws {
+        try await assertHeld("mediaTooLarge", failedUpload: { bytes in
+            let request = URLRequest(url: try XCTUnwrap(URL(string: "https://matrix.example/_matrix/media/v3/upload")))
+            return try await CaptureDelivery.uploadMedia(bytes, request: request) { request in
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
+                XCTAssertEqual(request.httpBody, bytes)
+                return (Data("Payload Too Large".utf8), 413)
+            }
+        })
+    }
+
+    func testIntake413HoldsSentCaptureAcrossRelaunch() async throws {
+        try await assertHeld("mediaTooLarge", rejectIntake: true)
+    }
+
+    func testRoomChangeHoldsCaptureAcrossRelaunch() async throws {
+        try await assertHeld("roomChanged", changeRoom: true, failedUpload: { _ in
+            throw URLError(.networkConnectionLost)
+        })
+    }
+
+    private func assertHeld(_ expected: String, changeRoom: Bool = false, rejectIntake: Bool = false,
+                            failedUpload: (@MainActor (Data) async throws -> String)? = nil) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        let files = try enqueue(in: queue)
+        var date = start
+        var room = roomID
+        var roomLookups = 0
+        var uploads = 0
+        var sends = 0
+        var intakes = 0
+        let operations = CaptureDelivery.Operations(
+            ensureRoom: {
+                roomLookups += 1
+                return room
+            },
+            upload: { bytes, _ in
+                uploads += 1
+                if let failedUpload { return try await failedUpload(bytes) }
+                return "mxc://matrix.example/ciphertextId"
+            },
+            latestEvent: { _ in "$anchor" },
+            sendCapture: { _, _, _, _, _, willSubmit in
+                sends += 1
+                try willSubmit()
+                return "$capture"
+            },
+            sendReceipt: { _, _, _ in throw CaptureQueue.Failure.invalidState },
+            reconcile: { _, _, _ in throw CaptureQueue.Failure.invalidState },
+            intake: { _ in
+                intakes += 1
+                throw CaptureIntakeClient.Failure(status: 413, code: nil)
+            },
+            status: { _ in [] }
+        )
+        func delivery(_ queue: CaptureQueue) -> CaptureDelivery {
+            .init(queue: queue, root: root, owner: owner, operations: operations, isCurrent: { true }, now: { date })
+        }
+        let original = delivery(queue)
+        try await original.deliver(consentVersion: 1, locale: "en", syncObservedAt: nil)
+        if changeRoom {
+            XCTAssertEqual(try original.nextDeliveryRetry(), start + 5)
+            date += 5
+            room = "!newCaptureRoom:matrix.example"
+            try await original.deliver(consentVersion: 1, locale: "en", syncObservedAt: nil)
+        }
+        let held = try XCTUnwrap(queue.items(owner: owner).first)
+        XCTAssertEqual(held.lastError, expected)
+        XCTAssertEqual(held.state, rejectIntake ? .sent : .uploading)
+        XCTAssertNil(try original.nextDeliveryRetry())
+        let retained = [files.caf, files.ogg, files.encrypted, files.descriptor,
+                        files.directory.appendingPathComponent("meta.json"),
+                        files.directory.appendingPathComponent("delivery.json")]
+        let data = try retained.map { try Data(contentsOf: $0) }
+
+        let relaunchedQueue = CaptureQueue(root: root, now: { date })
+        let relaunched = delivery(relaunchedQueue)
+        date += 8 * 24 * 60 * 60
+        try await relaunchedQueue.recover()
+        for _ in 0..<2 {
+            try await relaunched.deliver(consentVersion: 1, locale: "en", syncObservedAt: date)
+            XCTAssertNil(try relaunched.nextDeliveryRetry())
+        }
+        XCTAssertEqual(try relaunchedQueue.items(owner: owner).first?.lastError, expected)
+        XCTAssertEqual(try retained.map { try Data(contentsOf: $0) }, data)
+        XCTAssertEqual(roomLookups, changeRoom ? 2 : 1)
+        XCTAssertEqual(uploads, 1)
+        XCTAssertEqual(sends, rejectIntake ? 1 : 0)
+        XCTAssertEqual(intakes, rejectIntake ? 1 : 0)
+    }
+
+    func testCompleteNegativeReconcileAllowsExactlyOneResend() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = CaptureQueue(root: root)
+        _ = try enqueue(in: queue)
+        var date = start
+        var sends = 0
+        var intakes = 0
+        var scans: [CaptureReconcile.Result] = []
+        var visible = false
+        let sender = owner.account.userID
+        let matchID = CaptureContractFixture.id
+        let marker = """
+            {"type":"m.room.message","content":{"msgtype":"m.audio","io.atum.capture":{"v":1,"id":"\(matchID.uuidString.lowercased())"}}}
+            """
+        let operations = CaptureDelivery.Operations(
+            ensureRoom: { self.roomID },
+            upload: { _, _ in "mxc://matrix.example/ciphertextId" },
+            latestEvent: { _ in "$anchor" },
+            sendCapture: { _, _, _, _, _, willSubmit in
+                try willSubmit()
+                sends += 1
+                throw URLError(.networkConnectionLost)
+            },
+            sendReceipt: { _, _, _ in throw CaptureQueue.Failure.invalidState },
+            reconcile: { _, match, boundary in
+                XCTAssertEqual(match, .capture(matchID))
+                XCTAssertEqual(boundary, "$anchor")
+                let result = try await CaptureReconcile.scan(sender: sender, match: match, boundary: boundary, read: { _ in
+                    let ids = visible ? ["$resent", "$reaction", "$redaction", "$anchor"] : ["$reaction", "$redaction", "$anchor"]
+                    return .init(chunk: ids.map { .init(event_id: $0, sender: sender, type: "m.room.encrypted") }, end: nil)
+                }, decrypt: { id in
+                    switch id {
+                    case "$reaction": return try .init(json: #"{"type":"m.reaction","content":{}}"#)
+                    case "$redaction": return try .init(json: #"{"type":"m.room.redaction","content":{}}"#)
+                    default: return try .init(json: marker)
+                    }
+                })
+                scans.append(result)
+                return result
+            },
+            intake: { request in
+                intakes += 1
+                XCTAssertEqual(request.eventId, "$resent")
+                return try CaptureContractFixture.job("status_received")
+            },
+            status: { _ in [] }
+        )
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, operations: operations,
+                                       isCurrent: { true }, now: { date })
+        try await delivery.deliver(consentVersion: 1, locale: "en", syncObservedAt: nil)
+        XCTAssertEqual(sends, 1)
+        date += 120
+        try await delivery.deliver(consentVersion: 1, locale: "en", syncObservedAt: date)
+        XCTAssertEqual(sends, 2)
+        date += 120
+        try await delivery.deliver(consentVersion: 1, locale: "en", syncObservedAt: date)
+        XCTAssertEqual(sends, 2)
+        XCTAssertEqual(intakes, 0)
+        visible = true
+        try await delivery.deliver(consentVersion: 1, locale: "en", syncObservedAt: date)
+        XCTAssertEqual(scans, [.absent, .absent, .found("$resent")])
+        XCTAssertEqual(sends, 2)
+        XCTAssertEqual(intakes, 1)
+        XCTAssertEqual(try queue.items(owner: owner).first?.state, .intakeAccepted)
+    }
+
+    func testReceiptFailureStillPrunesExpiredSidecarAndRetainsCursor() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var date = start
+        let store = CaptureStatusStore(root: root, owner: owner, now: { date })
+        let expired = try CaptureContractFixture.job("status_R1")
+        let expiredID = try XCTUnwrap(expired.captureID)
+        try store.persistPage([expired])
+        var posted = try XCTUnwrap(store.record(expiredID))
+        try posted.receipts[0].send.submitting(at: date)
+        try posted.receipts[0].send.posted("$receipt")
+        try store.save(posted)
+
+        date += 7 * 24 * 60 * 60
+        let freshID = UUID()
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(expired)) as? [String: Any])
+        payload["captureId"] = freshID.uuidString.lowercased()
+        payload["statusRevision"] = expired.statusRevision + 1
+        let fresh = try JSONDecoder().decode(CaptureJob.self, from: JSONSerialization.data(withJSONObject: payload))
+        try store.persistPage([fresh])
+        let operations = CaptureDelivery.Operations(
+            ensureRoom: { throw CaptureRoomFailure.unavailable },
+            upload: { _, _ in throw CaptureRoomFailure.unavailable },
+            latestEvent: { _ in nil },
+            sendCapture: { _, _, _, _, _, _ in throw CaptureRoomFailure.unavailable },
+            sendReceipt: { _, _, _ in throw URLError(.networkConnectionLost) },
+            reconcile: { _, _, _ in .incomplete },
+            intake: { _ in throw CaptureRoomFailure.unavailable },
+            status: { _ in [] }
+        )
+        let delivery = CaptureDelivery(queue: CaptureQueue(root: root), root: root, owner: owner,
+                                       operations: operations, isCurrent: { true }, now: { date })
+        do {
+            try await delivery.postReceipts(syncObservedAt: date)
+            XCTFail("Expected the fresh receipt failure")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
+        XCTAssertNil(try store.record(expiredID))
+        XCTAssertNotNil(try store.record(freshID))
+        XCTAssertEqual(try store.cursor, fresh.statusRevision)
+    }
+
+    private func enqueue(in queue: CaptureQueue) throws -> CaptureQueue.Files {
+        let id = CaptureContractFixture.id
+        let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
+        try Data([1]).write(to: caf)
+        let files = try queue.files(id: id, owner: owner)
+        try CaptureContractFixture.oggHeader.write(to: files.ogg)
+        try queue.markEncoding(id)
+        try queue.enqueue(id, metadata: XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [12])))
+        return files
+    }
+
+    func testEveryShellOperationCarriesBothBearerHeadersAndUsesP1RouteShape() async throws {
+        let fixture = try JSONDecoder().decode(CaptureIntake.self, from: CaptureContractFixture.payload("intake"))
+        let accepted = try CaptureContractFixture.job("status_received")
+        let envelope = try JSONSerialization.data(withJSONObject: [
+            "job": JSONSerialization.jsonObject(with: JSONEncoder().encode(accepted))
+        ])
+        var requests: [URLRequest] = []
+        let api = CaptureIntakeClient(isCurrent: { true },
+                                      binding: { .init(accountBearer: "account-bearer", matrixBearer: "matrix-bearer") },
+                                      transport: { request in
+            requests.append(request)
+            if request.httpMethod == "GET" { return (Data("{\"jobs\":[]}".utf8), 200) }
+            switch request.url?.lastPathComponent {
+            case "captures", "decision": return (envelope, 200)
+            case "cancel": return (try CaptureContractFixture.payload("command_stop_requested_response"), 202)
+            default: return (Data(), 204)
+            }
+        })
+        try await api.register(roomID: accepted.roomId)
+        _ = try await api.intake(fixture)
+        _ = try await api.status(since: 3)
+        _ = try await api.decide(captureID: CaptureContractFixture.id,
+                                 .init(action: .inbox, agentUserId: nil, transcriptSha256: String(repeating: "a", count: 64)))
+        let outcome = try await api.cancel(captureID: CaptureContractFixture.id)
+        XCTAssertEqual(outcome, .stopRequested)
+        try await api.revokeGrant(captureID: CaptureContractFixture.id)
+        try await api.setAliases(agentUserID: "@raymond:matrix.example", aliases: ["ray"])
+        XCTAssertEqual(requests.compactMap(\.httpMethod), ["PUT", "POST", "GET", "POST", "POST", "DELETE", "PUT"])
+        XCTAssertEqual(requests[2].url?.query, "since=3")
+        XCTAssertNil(requests[5].httpBody)
+        for request in requests {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer account-bearer")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Atum-Matrix-Authorization"), "Bearer matrix-bearer")
+            XCTAssertEqual(request.url?.host, "api.atumplatform.com")
+            XCTAssertTrue(request.url?.path.hasPrefix("/api/matrix/v1/captures") == true)
+        }
+        let body = try XCTUnwrap(requests[1].httpBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertNil(object["authenticated"])
+        XCTAssertEqual(object["startDeviceId"] as? String, "FIXTUREDEVICE")
+    }
+}

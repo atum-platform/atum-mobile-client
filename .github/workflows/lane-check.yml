@@ -1,8 +1,8 @@
 name: Lane check (hosted)
 # Pre-PR check for a worker branch on a standard GitHub-hosted macOS runner, so
 # lanes no longer need a Debug build and focused tests on the build Mac.
-# Dispatch it from main (the file only has to exist there) and name the branch
-# to check in `ref`; pushing a wip/ branch with no PR starts no other workflow.
+# Dispatch from a ref containing the desired workflow inputs and name the
+# branch or SHA to check in `ref`.
 # See docs/ci-lane-check.md.
 on:
   workflow_dispatch:
@@ -16,6 +16,14 @@ on:
         default: ""
       swift_filter:
         description: "swift test --filter regex; 'all' runs the whole package; empty skips swift test"
+        required: false
+        default: ""
+      extension_tests:
+        description: "Space-separated Scheme:Target[/Class] selectors; empty skips extension tests"
+        required: false
+        default: ""
+      python_tests:
+        description: "unittest filename pattern in scripts/tests, followed by generator checks"
         required: false
         default: ""
 permissions:
@@ -68,6 +76,21 @@ jobs:
           else
             swift test --package-path ios -j 2 --filter "$FILTER"
           fi
+      - name: Python generator tests and drift checks
+        if: inputs.python_tests != ''
+        env:
+          PATTERN: ${{ inputs.python_tests }}
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts/tests -p "$PATTERN" -v 2>&1 | tee "$RUNNER_TEMP/python-tests.log"
+          count=$(grep -E '^Ran [1-9][0-9]* tests? in ' "$RUNNER_TEMP/python-tests.log") || {
+            echo "::error::The requested Python pattern executed zero tests"
+            exit 1
+          }
+          echo "Python: $count" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/generate-widget-assets.py --check
+          python3 scripts/generate-widget-localization.py --check
+          python3 scripts/generate-voice-localization.py --check
       - name: Debug build of the app and tests without signing
         run: |
           set -euo pipefail
@@ -95,12 +118,80 @@ jobs:
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             -resultBundlePath "$RUNNER_TEMP/lane.xcresult" \
             "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
-      - name: Upload result bundle
-        if: failure()
+      - name: Extension tests
+        if: inputs.extension_tests != ''
+        env:
+          SELECTORS: ${{ inputs.extension_tests }}
+        run: |
+          set -euo pipefail
+          read -r -a selectors <<< "$SELECTORS"
+          if [ "${#selectors[@]}" -eq 0 ]; then
+            echo "::error::Expected at least one extension test selector"
+            exit 1
+          fi
+          status=0
+          for i in "${!selectors[@]}"; do
+            selector=${selectors[$i]}
+            if [[ ! $selector =~ ^[A-Za-z0-9_]+:[A-Za-z0-9_]+(/[A-Za-z0-9_]+)?$ ]]; then
+              echo "::error::Expected an extension test selector of the form Scheme:Target[/Class]"
+              exit 1
+            fi
+            scheme=${selector%%:*}
+            xcodebuild -project ios/AtumMobile.xcodeproj -scheme "$scheme" -configuration Debug \
+              -destination "$IOS_DESTINATION" -destination-timeout 60 \
+              -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+              -jobs 3 -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+              -resultBundlePath "$RUNNER_TEMP/ext-$i.xcresult" \
+              "-only-testing:${selector#*:}" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO test || status=1
+          done
+          exit "$status"
+      - name: Report executed test counts
+        if: always() && (inputs.app_tests != '' || inputs.extension_tests != '')
+        env:
+          APP_TESTS: ${{ inputs.app_tests }}
+          EXTENSION_TESTS: ${{ inputs.extension_tests }}
+        run: |
+          python3 -c '
+          import json, os, pathlib, subprocess
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          bundles = {}
+          if os.environ["APP_TESTS"]:
+              bundles["lane"] = "AtumMobileTests"
+          for i, selector in enumerate(os.environ["EXTENSION_TESTS"].split()):
+              bundles[f"ext-{i}"] = selector
+          failed = False
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              for name, target in bundles.items():
+                  bundle = root / f"{name}.xcresult"
+                  try:
+                      result = json.loads(subprocess.check_output(
+                          ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(bundle), "--compact"],
+                          text=True,
+                      ))
+                      total = result["totalTestCount"]
+                      passed = result["passedTests"]
+                      failures = result["failedTests"]
+                      executed = total - result["skippedTests"]
+                      report = f"{target}: {executed} executed, {total} total, {passed} passed, {failures} failed"
+                  except (subprocess.CalledProcessError, KeyError, ValueError):
+                      executed = 0
+                      report = f"{target}: no readable test results"
+                  print(report)
+                  print(f"- {report}", file=summary)
+                  if executed <= 0:
+                      print(f"::error::{target} executed zero tests")
+                      failed = True
+          raise SystemExit(int(failed))
+          '
+      - name: Upload result bundles
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lane-check-xcresult
-          path: ${{ runner.temp }}/lane.xcresult
+          path: |
+            ${{ runner.temp }}/lane.xcresult
+            ${{ runner.temp }}/ext-*.xcresult
           retention-days: 3
           if-no-files-found: ignore
       - name: Shut down simulator
