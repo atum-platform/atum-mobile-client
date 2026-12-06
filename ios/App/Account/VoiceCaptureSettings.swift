@@ -863,8 +863,7 @@ struct VoiceCaptureSettingsPage: View {
                 }
             }
         } footer: {
-            footer(copy.privacy)
-                .accessibilityIdentifier("capture.privacy")
+            privacyFooter
         }
     }
 
@@ -916,6 +915,33 @@ struct VoiceCaptureSettingsPage: View {
             .foregroundStyle(atum.kitColor(.danger, scheme: scheme))
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("capture.error")
+    }
+
+    /// The privacy note as one text per sentence. At AX3 in a 320 pt column
+    /// the whole paragraph is taller than the screen, so no scroll position
+    /// shows all of it; every sentence fits on screen, and VoiceOver reads
+    /// them in order inside the one `capture.privacy` container.
+    private var privacyFooter: some View {
+        VStack(alignment: .leading, spacing: kit.space(.s1)) {
+            ForEach(Array(Self.sentences(copy.privacy).enumerated()), id: \.offset) { index, sentence in
+                footer(sentence)
+                    .accessibilityIdentifier("capture.privacy.\(index)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("capture.privacy")
+    }
+
+    /// `text` split at Foundation's sentence boundaries (UAX #29, so `。`
+    /// ends a sentence too), trimmed; the whole text when it has none.
+    static func sentences(_ text: String) -> [String] {
+        var sentences: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
+            guard let sentence = sentence?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !sentence.isEmpty else { return }
+            sentences.append(sentence)
+        }
+        return sentences.isEmpty ? [text] : sentences
     }
 
     private func footer(_ value: String) -> some View {

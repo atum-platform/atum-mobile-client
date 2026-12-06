@@ -129,3 +129,17 @@ If either repeats on the next hosted run, quarantine it with a tracking entry as
 | Scratch `swiftc -typecheck -swift-version 6`, iOS 26 simulator SDK | The three UI test files (with a thin `AtumUITestCase` and `ScriptedScenarios` stub) and a stub of the overlay's modifier chain report 0 errors. |
 | `python3 scripts/design_lint.py`, `python3 -m unittest tests/test_ios_project_sources.py`, `git diff --check`, `bash scripts/pre-push-public origin/main HEAD` | All passed. |
 | Hosted simulator | Not run in this lane (no `xcodebuild`, no push). The coordinator's next hosted run is the evidence. |
+
+## Hosted UI r2 fixes (PR #152 @ `ad35c843`, run 47629881710)
+
+`origin/main` `23622a03` (v1.0.2) was merged first. Conflicts: `AppRoot.init` keeps the shared `LiveCaptureRuntime` model and widget router; `LiveCaptureRuntime` now builds the model with main's `LiveAppModel(copyCatalog:appLanguage:)`. `clearAccountCaches` keeps the widget publisher unbind together with main's bootstrap and `WorkStartupReads` resets. `project.pbxproj` is W5a's XcodeGen output with main's delta applied (`AgentPetStage.swift` removed by #157, `MARKETING_VERSION = 1.0.2`), and it matches `xcodegen generate` except for the checkout-folder group name.
+
+Three tests still failed on hosted CI. Each cause below comes from the run's step logs.
+
+| Test | Root cause | Fix |
+| --- | --- | --- |
+| `VoiceCaptureOverlayUITests.testOverlayIsOneAccessibleButton` | Only `capture.overlay.timer` leaked. `limit`, `instruction` and the instruction text were already absorbed. The timer is the one text inside a `TimelineView`, and its content escaped the overlay's `.accessibilityElement(children: .ignore)`. | The `TimelineView` is `.accessibilityHidden(true)`. The time is visible on screen, and VoiceOver reads the single "Stop and send" element. |
+| `testAccessibilityActivateStops` | After the stop, the label changed to Saving, but `app.buttons["capture.overlay"]` still matched. On iOS 26, `accessibilityAddTraits(isRecording ? .isButton : [])` does not drop a trait that was added earlier on the same element. | `OverlayAccessibility` is a branching modifier. While recording, the element is `.isButton` with a hint and an activate action. After the stop, it is a different plain element with the same `capture.overlay` id and label, and `.isButton` removed. Taps still go to the backdrop, so `testTapAnywhereStopsAndSendsOnce` and `testOverlayAt320PointsAndAX3` are unchanged. |
+| `VoiceCaptureSettingsUITests.testFitsA320PointColumnAtAX3` | `revealFully`'s drags swung ±71.7 pt between "bottom below the list" and "top above the list". The four-sentence privacy footer (about 330 characters, footnote at AX3, 320 pt column) is about 40 pt taller than the whole list, so no scroll position can show all of it. | The footer renders one `Text` per sentence, using Foundation `.bySentences` (UAX #29, so `。` ends a sentence too). The texts sit in a `capture.privacy` container (`children: .contain`) with ids `capture.privacy.0…3`. The test reveals each sentence and runs the same `assertFullyInside` on it. The longest English sentence is about 380 pt tall at AX3. `testPrivacyFooterSplitsIntoSentences` (AppTests) covers the split. |
+
+The copy itself is unchanged. The desktop-owned string is split only when it is drawn.

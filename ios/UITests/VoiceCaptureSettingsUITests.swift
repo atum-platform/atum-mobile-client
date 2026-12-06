@@ -214,7 +214,8 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(reveal(chat, in: app))
         chat.tap()
         XCTAssertEqual(probe(app, "openedChat"), "1")
-        XCTAssertTrue(reveal(element(app, "capture.privacy"), in: app))
+        XCTAssertTrue(reveal(element(app, "capture.privacy.0"), in: app))
+        XCTAssertTrue(element(app, "capture.privacy").exists)
     }
 
     // MARK: Status
@@ -396,7 +397,10 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 10))
         let page = app.collectionViews.firstMatch
         XCTAssertLessThanOrEqual(page.frame.width, 320 + Self.framePoints)
-        for id in ["capture.command.stop", "capture.setup.button", "capture.rules.queued", "capture.privacy"] {
+        // The privacy note is one text per sentence: the whole paragraph is
+        // taller than the screen at AX3, every sentence must fit on it.
+        let sentences = (0..<4).map { "capture.privacy.\($0)" }
+        for id in ["capture.command.stop", "capture.setup.button", "capture.rules.queued"] + sentences {
             let target = element(app, id)
             XCTAssertTrue(revealFully(target, in: app), id)
             assertFullyInside(target, page)

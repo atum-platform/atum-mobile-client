@@ -69,6 +69,21 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
         XCTAssertEqual(projected.waiting, 0)
     }
 
+    /// The privacy footer renders one text per sentence so each fits the
+    /// screen at AX3 in a 320 pt column; `。` ends a sentence as `.` does.
+    func testPrivacyFooterSplitsIntoSentences() {
+        let english = "Recordings are encrypted. To route one, your iPhone shares that recording’s key. "
+            + "Notes keep the text; the audio isn’t copied to Drive."
+        XCTAssertEqual(VoiceCaptureSettingsPage.sentences(english), [
+            "Recordings are encrypted.",
+            "To route one, your iPhone shares that recording’s key.",
+            "Notes keep the text; the audio isn’t copied to Drive.",
+        ])
+        XCTAssertEqual(VoiceCaptureSettingsPage.sentences("録音は暗号化されています。音声はDriveにコピーされません。"),
+                       ["録音は暗号化されています。", "音声はDriveにコピーされません。"])
+        XCTAssertEqual(VoiceCaptureSettingsPage.sentences("No terminator"), ["No terminator"])
+    }
+
     private func enqueue(_ id: UUID, in queue: CaptureQueue) throws -> UUID {
         let caf = try queue.begin(id: id, owner: owner, recordedAt: start, timeZone: .gmt, source: .control)
         try Data([1]).write(to: caf)

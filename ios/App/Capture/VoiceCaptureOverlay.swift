@@ -52,9 +52,9 @@ struct VoiceCaptureOverlay: View {
 
     var body: some View {
         // Not a SwiftUI `Button`: a Button keeps `.isButton` in every phase
-        // (adding `[]` never removes it) and its label's texts stay visible
-        // to accessibility under `.ignore`. One plain element carries the
-        // button trait only while there is something to stop. The tap belongs
+        // and its label's texts stay visible to accessibility under
+        // `.ignore`. One plain element is a button only while there is
+        // something to stop (`OverlayAccessibility`). The tap belongs
         // to the backdrop, which fills the safe areas too, so a touch under
         // the status bar or by the home indicator still stops: the whole
         // screen is the control (§3.4). The words and the mic hold no
@@ -68,12 +68,8 @@ struct VoiceCaptureOverlay: View {
                     .contentShape(Rectangle())
                     .onTapGesture(perform: stopIfRecording)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityHint(isRecording ? copy.overlayInstruction : "")
-            .accessibilityAddTraits(isRecording ? .isButton : [])
-            .accessibilityAction { stopIfRecording() }
-            .accessibilityIdentifier("capture.overlay")
+            .modifier(OverlayAccessibility(isRecording: isRecording, label: accessibilityLabel,
+                                           hint: copy.overlayInstruction, stop: { stopIfRecording() }))
             .task(id: phase) {
                 guard case .finished = phase else { return }
                 try? await Task.sleep(for: Self.finishedHold)
@@ -98,6 +94,10 @@ struct VoiceCaptureOverlay: View {
                 TimelineView(.periodic(from: startedAt, by: 1)) { context in
                     timer(elapsed: max(0, context.date.timeIntervalSince(startedAt)))
                 }
+                // A TimelineView's content escapes the overlay's `.ignore`
+                // and surfaced as its own element; the time is on the screen,
+                // VoiceOver reads the one "Stop and send" element.
+                .accessibilityHidden(true)
                 caption(copy.overlayLimit, font: kit.font(.callout))
                     .accessibilityIdentifier("capture.overlay.limit")
                 caption(copy.overlayInstruction, font: .title3)
@@ -173,6 +173,36 @@ struct VoiceCaptureOverlay: View {
         let minutes = whole / 60
         let rest = whole % 60
         return (minutes < 10 ? "0" : "") + "\(minutes):" + (rest < 10 ? "0" : "") + "\(rest)"
+    }
+}
+
+/// The overlay's one accessibility element. While recording it is a button
+/// whose activate stops; after the stop it is a different, plain element that
+/// only announces saving or sent. Toggling the trait on one element is not
+/// enough: `accessibilityAddTraits([])` after `.isButton` leaves XCTest and
+/// VoiceOver with a button, so the two phases are two branches.
+private struct OverlayAccessibility: ViewModifier {
+    let isRecording: Bool
+    let label: String
+    let hint: String
+    let stop: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        if isRecording {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityHint(hint)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { stop() }
+                .accessibilityIdentifier("capture.overlay")
+        } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityRemoveTraits(.isButton)
+                .accessibilityIdentifier("capture.overlay")
+        }
     }
 }
 
