@@ -14,6 +14,17 @@ public struct WorkConsentPrompt: Equatable, Hashable, Sendable {
     public let trigger: Trigger
     public let replyToEventID: String?
 
+    public init(plan: ChatSubscriptionFallback.Plan, scope: Scope, trigger: Trigger, replyToEventID: String? = nil) {
+        self.plan = plan
+        self.scope = scope
+        self.trigger = trigger
+        self.replyToEventID = replyToEventID
+    }
+
+    /// The plan the one-tap Allow resumes: only a prompt about an
+    /// individually paused plan names one.
+    public var resumePlan: ChatSubscriptionFallback.Plan? { scope == .planPaused ? plan : nil }
+
     /// Reads either a full Matrix event or the notice content.
     public static func parse(json: String?) -> Self? {
         AtumTurnMarkers.object(json).flatMap(AtumTurnMarkers.content).flatMap(parse(content:))
@@ -43,5 +54,41 @@ public struct WorkConsentPrompt: Equatable, Hashable, Sendable {
         }
 
         return Self(plan: plan, scope: scope, trigger: trigger, replyToEventID: replyToEventID)
+    }
+}
+
+/// The admitted Work consent notice the chat shows its card for: the latest
+/// one from the room's own assistant, with its event ID so an answer or a
+/// Not now can retire exactly that notice.
+public struct WorkConsentNotice: Equatable, Hashable, Sendable {
+    public let eventID: String
+    public let prompt: WorkConsentPrompt
+
+    public init(eventID: String, prompt: WorkConsentPrompt) {
+        self.eventID = eventID
+        self.prompt = prompt
+    }
+
+    /// The latest admitted notice in a raw (unfolded) transcript. My own
+    /// items, other senders and rooms that do not admit the notice never count.
+    public static func latest<Items: BidirectionalCollection>(_ items: Items, context: RoomContext) -> Self?
+        where Items.Element == ChatItem {
+        for item in items.reversed() {
+            guard let prompt = item.workConsentPrompt else { continue }
+            guard !item.isOwn, context.admitsWorkConsentPrompt(from: item.sender),
+                  let eventID = item.eventID else { continue }
+            return Self(eventID: eventID, prompt: prompt)
+        }
+        return nil
+    }
+}
+
+public extension RoomContext {
+    /// A Work consent notice is admitted only in the owner's private chat
+    /// with an assistant, from that chat's own assistant: never from another
+    /// sender, my own account, a company room or the Chief of Staff room.
+    func admitsWorkConsentPrompt(from sender: String) -> Bool {
+        kind == .assistant && companyTurnScope == nil && !isCompanyPrivateCos
+            && sender != ownUserID && workingLineSenderID == sender
     }
 }

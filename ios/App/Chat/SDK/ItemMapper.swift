@@ -97,7 +97,15 @@ final class ItemMapper {
         let hiddenPlaintext = isHiddenPlaintext(event, content: content)
         let originalJSON = Self.originalOrLatestJson(for: event, isEdited: content.isEdited)
         let hiddenWorkProtocol = WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
-        let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol
+        // REQ-WORK-CONSENT-UX-01: a Work consent notice is an empty `m.notice`.
+        // Only the owner's private assistant chat admits it, from that chat's
+        // own assistant (`RoomContext.admitsWorkConsentPrompt`); anyone else's
+        // never draws a row or a card.
+        let consentPrompt = !event.isOwn && content.kind == .notice && content.body.isEmpty
+            ? WorkConsentPrompt.parse(json: originalJSON) : nil
+        let admitsConsentPrompt = room.context.admitsWorkConsentPrompt(from: event.sender)
+        let hiddenForeignConsentPrompt = consentPrompt != nil && !admitsConsentPrompt
+        let hiddenFromTranscript = hiddenPlaintext || hiddenWorkProtocol || hiddenForeignConsentPrompt
         let media = hiddenFromTranscript ? nil : ChatMedia.fromTimelineContent(event.content)
         let kind: ChatItem.Kind = hiddenFromTranscript ? .roomState : Self.presentationKind(content.kind, media: media)
         let sender = event.sender
@@ -156,6 +164,8 @@ final class ItemMapper {
            room.context.transientAgentUserIDs.contains(sender) {
             item.subscriptionFallback = ChatSubscriptionFallback.parse(json: originalJSON)
         }
+        // The projection folds it away; the chat shows its card above the composer.
+        if admitsConsentPrompt { item.workConsentPrompt = consentPrompt }
         if room.context.showsGroupThreads, !hiddenFromTranscript,
            case let .msgLike(message) = event.content, case .message = message.kind {
             if message.threadRoot == nil {

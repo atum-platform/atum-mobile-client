@@ -456,6 +456,8 @@ struct ChatScreen: View {
             }
             .modifier(ChatLookSync(context: lookContext, model: lookModel,
                                    scope: store.ownUserID + "\u{1F}" + store.roomID))
+            // REQ-WORK-CONSENT-UX-01: the fallback line's Allow, private assistant chat only.
+            .environment(\.workConsentActions, workConsent)
             .onDisappear { onPresentationChanged(false) }
             .onAppear { links.openCompanyBoard = onOpenCompanyBoard }
             // Desktop's `role="status"`: an accepted Stop transition is read
@@ -509,6 +511,12 @@ struct ChatScreen: View {
             if store.kind == .assistant, conversationChat?.banner == nil {
                 ProtonTopUpChatNotice(design: design)
             }
+            // REQ-WORK-CONSENT-UX-01: the latest consent notice from this
+            // chat's own assistant, as one calm card above the composer.
+            if let workConsent, let notice = store.workConsentNotice {
+                WorkConsentCard(design: design, notice: notice, actions: workConsent)
+                    .id(notice.eventID)
+            }
             if let banner = conversationChat?.banner {
                 // Read-only is the platform's word: no composer, only the banner.
                 ConversationReadOnlyBanner(text: banner, design: design)
@@ -526,6 +534,15 @@ struct ChatScreen: View {
 
     /// REL-B2: the consent card's Allow, in any chat the host gates.
     private var aiConsentGate: (@MainActor () -> Void)? { aiConsentAllow }
+
+    /// REQ-WORK-CONSENT-UX-01: Work consent actions only in the owner's own
+    /// assistant chat (never a company room, conversation or thread). The
+    /// timeline admits the notice by sender and room on its own side too.
+    private var workConsent: WorkConsentActions? {
+        guard store.kind == .assistant, info?.company == nil, conversationChat == nil, thread == nil
+        else { return nil }
+        return infoActions.assistantModels?.workConsent
+    }
 
     /// The composer, split out of `body` so the type checker stays within its
     /// time limit (TS-6b's thread placeholder tipped the inline call over).

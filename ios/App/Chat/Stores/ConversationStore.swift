@@ -230,6 +230,9 @@ final class LiveConversationStore: ConversationStore {
 
     private(set) var snapshot = Snapshot.empty
     private(set) var agentScreenAskEventID: String?
+    /// The latest Work consent notice from this private chat's own assistant
+    /// (`WorkConsentNotice.latest`), for the card above the composer.
+    private(set) var workConsentNotice: WorkConsentNotice?
     private(set) var channelTurnRefreshRevision: UInt64 = 0
     @ObservationIgnored private var channelTurnRefresh = CompanyTurnBindingRefresh()
     /// Set only when its state or pill changes (`publishFollow()`).
@@ -1145,6 +1148,9 @@ final class LiveConversationStore: ConversationStore {
         }
         if agentScreenAskEventID != publication.agentScreenAskEventID {
             agentScreenAskEventID = publication.agentScreenAskEventID
+        }
+        if workConsentNotice != publication.workConsentNotice {
+            workConsentNotice = publication.workConsentNotice
         }
         identityAliases = publication.echoAliases
         mappedSenderIDs = publication.mappedSenderIDs

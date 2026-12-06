@@ -16,6 +16,18 @@ public struct WorkAccountConsentRecord: Decodable, Equatable, Sendable {
     public let revokedAt: Int64?
     public let pausedPlans: [Plan]
 
+    /// A record built in the app (previews, tests, a host's last known
+    /// state). The decoder below is the only path that admits wire data.
+    public init(state: State, alsoWhenScheduled: Bool, revision: Int64, grantedAt: Int64? = nil,
+                revokedAt: Int64? = nil, pausedPlans: [Plan] = []) {
+        self.state = state
+        self.alsoWhenScheduled = alsoWhenScheduled
+        self.revision = revision
+        self.grantedAt = grantedAt
+        self.revokedAt = revokedAt
+        self.pausedPlans = pausedPlans
+    }
+
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: Field.self)
         try fields.closed(["state", "alsoWhenScheduled", "revision", "grantedAt", "revokedAt", "pausedPlans"])
@@ -40,6 +52,20 @@ public struct WorkAccountConsentRecord: Decodable, Equatable, Sendable {
             guard grantedAt != nil, revision >= 1, revokedAt == nil else { throw ContractViolation.invariant }
         }
         pausedPlans = plans
+    }
+}
+
+public extension WorkAccountConsentRecord {
+    /// The owner's assistants may use `plan` interactively: consent is on
+    /// and the plan is not individually paused.
+    func allows(_ plan: Plan) -> Bool { state == .on && !pausedPlans.contains(plan) }
+
+    /// The prompt no longer needs an answer: its plan is allowed, and scheduled
+    /// use is on when the prompt is about scheduled use (its scope or a
+    /// routine that asked). Anything less keeps the card.
+    func satisfies(_ prompt: WorkConsentPrompt) -> Bool {
+        guard allows(prompt.plan) else { return false }
+        return prompt.scope == .scheduled || prompt.trigger == .routine ? alsoWhenScheduled : true
     }
 }
 

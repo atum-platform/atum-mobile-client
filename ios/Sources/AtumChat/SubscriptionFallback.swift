@@ -144,6 +144,8 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
                 if let replyTo = item.replyTo, notices[replyTo] == nil { notices[replyTo] = fallback }
                 continue
             }
+            // A Work consent notice is not a reply either.
+            if item.workConsentPrompt != nil { continue }
             guard item.kind.isEventContent, !item.isProgressLine, !item.isRedacted, !item.redactedAsEndedTurn
             else { continue }
             return item.answeredByFallback ?? item.eventID.flatMap { notices[$0] }
@@ -167,7 +169,8 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
     }
 
     /// Desktop `matrixFoldSubscriptionFallbacks`: a fallback notice is never a
-    /// row of its own. Each one marks the answer it replies to (same sender,
+    /// row of its own, and neither is an admitted Work consent notice (its card
+    /// sits above the composer; it marks no answer). Each one marks the answer it replies to (same sender,
     /// already in view), which draws the line; a notice whose answer is not in
     /// view shows nothing. Order is kept; my own items are never read as one.
     ///
@@ -177,7 +180,7 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
     /// (`ChatItem.foldedNoticeEventID`) for `ReadPolicy` to aim the receipt
     /// at, though it never draws a row.
     public static func fold(_ items: [ChatItem]) -> [ChatItem] {
-        guard items.contains(where: { !$0.isOwn && $0.subscriptionFallback != nil }) else { return items }
+        guard items.contains(where: { !$0.isOwn && $0.isFoldedNotice }) else { return items }
         var notices: [String: ChatSubscriptionFallback] = [:]
         for item in items where !item.isOwn {
             if let fallback = item.subscriptionFallback, let replyTo = item.replyTo {
@@ -188,7 +191,7 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
         folded.reserveCapacity(items.count)
         for item in items {
             if item.isOwn { folded.append(item); continue }
-            if item.subscriptionFallback != nil {
+            if item.isFoldedNotice {
                 if let eventID = item.eventID,
                    let host = folded.lastIndex(where: { $0.kind.isEventContent }) {
                     folded[host].foldedNoticeEventID = eventID
@@ -205,4 +208,10 @@ public struct ChatSubscriptionFallback: Equatable, Hashable, Sendable {
         }
         return folded
     }
+}
+
+extension ChatItem {
+    /// A notice the transcript never draws as a row: the fallback descriptor
+    /// or an admitted Work consent prompt.
+    var isFoldedNotice: Bool { subscriptionFallback != nil || workConsentPrompt != nil }
 }
