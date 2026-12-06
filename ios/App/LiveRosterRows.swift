@@ -739,6 +739,7 @@ enum LiveRosterRows {
     static func isPrivateCosHomeRow(_ room: ChatListSnapshot.Room,
                                     agents: [AgentsResponse.Agent],
                                     bindings: CompanyPrivateCosBindings) -> Bool {
+        if let roomID = room.previewRoomID, bindings.roomIDs.contains(roomID) { return true }
         if bindings.roomIDs.contains(room.roomID) || bindings.roomIDs.contains(room.id) { return true }
         if let principal = room.assistantPrincipal, bindings.agentPrincipals.contains(principal) { return true }
         if let user = room.assistantMatrixUserID, bindings.agentUserIDs.contains(user) { return true }
@@ -937,7 +938,8 @@ enum LiveRosterRows {
                     isFounder: isFounder,
                     claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType),
                     roomAvatarURL: room.avatarURL,
-                    usesLiveRosterPreview: true, isRetainedRosterPreview: room.isRetainedPreview
+                    previewState: room.previewState, previewIdentity: room.previewIdentity,
+                    localPreviewFallbackState: room.localPreviewFallbackState
                 ))
                 continue
             }
@@ -1068,7 +1070,9 @@ enum LiveRosterRows {
                     isMuted: backingRoom?.isMuted ?? false,
                     canOpen: true,
                     awaitsStart: awaitsStart,
-                    usesLiveRosterPreview: backingRoom != nil, isRetainedRosterPreview: backingRoom?.isRetainedPreview == true
+                    previewRoomID: backingRoom?.roomID, previewState: backingRoom?.previewState,
+                    previewIdentity: backingRoom?.previewIdentity,
+                    localPreviewFallbackState: backingRoom?.localPreviewFallbackState
                 ))
             }
         }
@@ -1199,7 +1203,8 @@ enum LiveRosterRows {
             isMuted: room.isMuted,
             isAppBotRoom: isBotRoom,
             claimsConversationType: TeamSpaceRoomType.isClaimed(room.roomType),
-            usesLiveRosterPreview: true, isRetainedRosterPreview: room.isRetainedPreview
+            previewState: room.previewState, previewIdentity: room.previewIdentity,
+            localPreviewFallbackState: room.localPreviewFallbackState
         )
     }
 

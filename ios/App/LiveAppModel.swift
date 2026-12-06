@@ -360,10 +360,21 @@ final class LiveAppModel {
     private var metadata: MASMetadata?
     private var context: Context? {
         didSet {
-            let accountChanged = oldValue?.runtime.ticket.session.userID != context?.runtime.ticket.session.userID
+            let previousAccountID = oldValue?.runtime.ticket.session.userID
+            let nextAccountID = context?.runtime.ticket.session.userID
+            let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
+                    ModelNameMemory.clear(accountID: previousAccountID)
+                }
                 assistantProjections.retire()
                 applePurchases.bind(accountID: nil, api: nil)
+                if let domainClient, let accountID = nextAccountID {
+                    assistantProjections.bindModelBootstrap(modelBootstrapStore)
+                    configureModelBootstrapStore(client: domainClient, accountID: accountID)
+                } else {
+                    modelBootstrapStore.reset(clearDurableCache: false)
+                }
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
@@ -420,8 +431,11 @@ final class LiveAppModel {
         applyWalletRefresh(result, request: request, client: client)
     }
 
-    init(domainClient: NativeDomainClient? = nil, copyCatalog: AtumCopy? = try? AtumCopy()) {
+    init(domainClient: NativeDomainClient? = nil,
+         copyCatalog: AtumCopy? = try? AtumCopy(),
+         appLanguage: String = "vi") {
         self.copyCatalog = copyCatalog
+        self.appLanguage = appLanguage
         let marker = OIDCInstallationMarker()
         self.marker = marker
         recovery = MatrixRecoveryKeychain()
@@ -558,6 +572,12 @@ final class LiveAppModel {
             appWorkspaceReads.cancelReads()
             retireWorkModelPickers()
             assistantProjections.retire()
+            assistantProjections.bindModelBootstrap(modelBootstrapStore)
+            if let domainClient, let accountID = context?.runtime.ticket.session.userID {
+                configureModelBootstrapStore(client: domainClient, accountID: accountID)
+            } else {
+                modelBootstrapStore.reset(clearDurableCache: false)
+            }
             bindNativeDisplayReaders()
             configureHandleDirectory()
             rebindPhoneApprovals()
@@ -578,7 +598,99 @@ final class LiveAppModel {
     @ObservationIgnored private var modelOffers = [NativeID: ManagedModelPickerState<ManagedModelSnapshot>]()
     @ObservationIgnored private var modelDestinations = [NativeID: ManagedModelPickerState<ManagedModelDestinationSnapshot>]()
     @ObservationIgnored private let workModelPickers = NSHashTable<PhoneModelPickerWorkSelection>.weakObjects()
+    private let modelBootstrapStore = LiveModelBootstrapStore()
     private let assistantProjections = LiveAssistantProjections()
+
+    private func configureModelBootstrapStore(client: NativeDomainClient, accountID: String) {
+        let generation = accountScopeGeneration
+        let accountCurrent: NativeDispatchGate = { [weak self] in
+            guard let self else { return false }
+            return self.accountScopeGeneration == generation
+                && self.domainClient === client
+                && self.context?.runtime.ticket.session.userID == accountID
+        }
+        let transport = ModelBootstrapTransport(
+            readOffer: { [weak self] principal in
+                guard let self, accountCurrent() else { return .unavailable }
+                return await self.readAssistantModels(for: principal, client: client, isCurrent: accountCurrent)
+            },
+            readDestination: { [weak self] principal in
+                guard let self, accountCurrent() else { return .unavailable }
+                return await self.readAssistantModelDestinations(for: principal, client: client,
+                                                                 isCurrent: accountCurrent)
+            },
+            readWorkSelection: { principal, isCurrent in
+                try await client.workSelection(agentPrincipal: principal, isCurrent: isCurrent)
+            },
+            readWorkEligibility: { principal, isCurrent in
+                try await client.workPlanEligibility(agentPrincipal: principal, isCurrent: isCurrent)
+            },
+            readWorkMachines: { plan, isCurrent in
+                try await client.workPlanMachines(plan: plan, isCurrent: isCurrent)
+            },
+            writeWorkSelection: { [weak self] targetPrincipal, selection, revision, isCurrent in
+                guard let self, await self.aiConsentFreshAnswer() == .allowed, isCurrent() else {
+                    throw NativeDomainClientFailure.cancelled
+                }
+                let consentRevision = self.aiConsentRevision
+                return try await client.setWorkSelection(
+                    agentPrincipal: targetPrincipal, selection: selection,
+                    expectedRevision: revision,
+                    isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return isCurrent()
+                            && self.aiConsentRevision == consentRevision
+                            && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                    }
+                )
+            },
+            readAccount: {
+                PhoneSubscriptionAccountReads(
+                    chatGPT: { try await client.chatGPTRelayStatus() },
+                    openCodeGo: { try await client.providerConnectionsStatus() },
+                    accountConnections: { try await client.accountConnections() },
+                    isCurrent: accountCurrent
+                )
+            },
+            fetchBootstrap: { principals, includeAccount, sinceRevision, etag, isCurrent in
+                try await client.agentModelBootstrap(
+                    principals: principals,
+                    includeAccount: includeAccount,
+                    sinceRevision: sinceRevision,
+                    etag: etag,
+                    isCurrent: isCurrent
+                )
+            }
+        )
+        modelBootstrapStore.bind(
+            accountID: accountID,
+            transport: transport,
+            allowsWorkReads: { [weak self] in
+                guard let self else { return false }
+                return AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            },
+            onWorkSelectionSaved: { [weak self] targetPrincipal, reconciled, saveGate in
+                guard let self, accountCurrent(), saveGate(),
+                      AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent),
+                      let roomID = self.liveMatrix?.rooms.first(where: {
+                          self.agentForRoom($0.roomID)?.principal == targetPrincipal
+                      })?.roomID else { return }
+                let consentRevision = self.aiConsentRevision
+                let liveFence: NativeDispatchGate = { [weak self] in
+                    guard let self else { return false }
+                    return accountCurrent()
+                        && saveGate()
+                        && self.aiConsentRevision == consentRevision
+                        && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                }
+                self.refreshAssistantPlaceAfterChange(
+                    roomID: roomID, client: client, principal: targetPrincipal,
+                    update: .work(reconciled), extraFence: liveFence
+                )
+            },
+            isCurrent: accountCurrent
+        )
+    }
 
     private func retireWorkModelPickers() {
         for picker in workModelPickers.allObjects { picker.retire() }
@@ -1208,6 +1320,7 @@ final class LiveAppModel {
             // person's already-authorized transaction forward from its
             // non-secret journal.
             ModelNameMemory.clear(accountID: current.runtime.ticket.session.userID)
+            modelBootstrapStore.reset(clearDurableCache: true, accountID: current.runtime.ticket.session.userID)
             clearChatListSnapshot()
             roomCreation.clear()
             context = nil
@@ -2744,11 +2857,6 @@ final class LiveAppModel {
         return assistantProjections.cachedPlace(for: NativeDisplayAssistantID(binding.agent))
     }
 
-    func cachedAssistantPet(roomID: String) -> NativeDisplayValue<NativeDisplayPet>? {
-        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
-        return assistantProjections.cachedPet(for: NativeDisplayAssistantID(binding.agent))
-    }
-
     func assistantDefinitionActions(roomID: String) -> AssistantDefinitionActions? {
         guard domainClient != nil, agentForRoom(roomID) != nil else { return nil }
         return AssistantDefinitionActions(
@@ -2768,22 +2876,6 @@ final class LiveAppModel {
                                                             snapshot: snapshot, name: name)
             }
         )
-    }
-
-    /// One observable companion reader per assistant, shared by the card and chat.
-    func assistantPet(roomID: String) -> AgentPetReader? {
-        guard let binding = assistantProjectionBinding(roomID: roomID) else { return nil }
-        let scopeCurrent = binding.isCurrent
-        return assistantProjections.pet(for: binding.agent, client: binding.client, isCurrent: scopeCurrent) { [weak self] in
-            guard let self, await self.aiConsentFreshAnswer() == .allowed, scopeCurrent() else { return nil }
-            let consentRevision = self.aiConsentRevision
-            return { [weak self] in
-                guard let self else { return false }
-                return scopeCurrent()
-                    && self.aiConsentRevision == consentRevision
-                    && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
-            }
-        }
     }
 
     /// The loaded place for this assistant, suitable for the card, chat title and roster.
@@ -2830,17 +2922,25 @@ final class LiveAppModel {
     }
 
     private func refreshAssistantPlaceAfterChange(roomID: String, client: NativeDomainClient, principal: NativeID,
-                                                 update: LiveAssistantProjections.PlaceUpdate? = nil) {
-        guard let binding = assistantProjectionBinding(roomID: roomID), binding.client === client,
+                                                 update: LiveAssistantProjections.PlaceUpdate? = nil,
+                                                 extraFence: NativeDispatchGate? = nil) {
+        guard extraFence?() != false,
+              let binding = assistantProjectionBinding(roomID: roomID), binding.client === client,
               binding.agent.principal == principal else { return }
-        refreshAssistantPlace(binding, update: update)
+        refreshAssistantPlace(binding, update: update, extraFence: extraFence)
     }
 
     private func refreshAssistantPlace(_ binding: AssistantProjectionBinding,
-                                       update: LiveAssistantProjections.PlaceUpdate? = nil) {
+                                       update: LiveAssistantProjections.PlaceUpdate? = nil,
+                                       extraFence: NativeDispatchGate? = nil) {
+        let effectiveCurrent: NativeDispatchGate = if let extraFence {
+            { binding.isCurrent() && extraFence() }
+        } else {
+            binding.isCurrent
+        }
         Task { [assistantProjections] in
             await assistantProjections.loadPlace(for: binding.agent, client: binding.client,
-                                                 accountID: binding.accountID, isCurrent: binding.isCurrent,
+                                                 accountID: binding.accountID, isCurrent: effectiveCurrent,
                                                  refresh: true, update: update)
         }
     }
@@ -2862,7 +2962,10 @@ final class LiveAppModel {
                                                      work: work, selectionIsCurrent: selectionIsCurrent)
             },
             faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue),
-            isCurrent: current
+            isCurrent: current,
+            // REQ-WORK-CONSENT-UX-01: the private assistant chat's consent card
+            // and fallback-line Allow; never a company or Chief of Staff room.
+            workConsent: admitsWorkConsent(roomID: roomID) ? workConsentActions() : nil
         )
     }
 
@@ -2925,6 +3028,9 @@ final class LiveAppModel {
                 guard let self, current(),
                       AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent) else { return nil }
                 let principal = agent.principal
+                if let shared = self.modelBootstrapStore.sharedWorkSelection(for: principal) {
+                    return shared
+                }
                 let calls = WorkSelectionCalls(
                     read: { targetPrincipal, isCurrent in
                         try await client.workSelection(agentPrincipal: targetPrincipal, isCurrent: isCurrent)
@@ -2937,7 +3043,7 @@ final class LiveAppModel {
                             throw NativeDomainClientFailure.cancelled
                         }
                         let consentRevision = self.aiConsentRevision
-                        let result = try await client.setWorkSelection(
+                        return try await client.setWorkSelection(
                             agentPrincipal: targetPrincipal, selection: selection,
                             expectedRevision: revision,
                             isCurrent: { [weak self] in
@@ -2947,21 +3053,41 @@ final class LiveAppModel {
                                     && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
                             }
                         )
-                        if case .saved = result, current() {
-                            self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal)
-                        }
-                        return result
                     },
                     readMachines: { plan, isCurrent in
                         try await client.workPlanMachines(plan: plan, isCurrent: isCurrent)
                     }
                 )
-                let picker = PhoneModelPickerWorkSelection(agentPrincipal: principal, calls: calls,
-                                                           isCurrent: current)
+                let picker = PhoneModelPickerWorkSelection(
+                    agentPrincipal: principal,
+                    calls: calls,
+                    isCurrent: current,
+                    onSaveCompleted: { [weak self] reconciled, saveGate in
+                        guard let self, current(), saveGate(),
+                              AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent) else { return }
+                        let consentRevision = self.aiConsentRevision
+                        let liveFence: NativeDispatchGate = { [weak self] in
+                            guard let self else { return false }
+                            return current()
+                                && saveGate()
+                                && self.aiConsentRevision == consentRevision
+                                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                        }
+                        self.modelBootstrapStore.recordWorkSelection(reconciled, for: principal)
+                        self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal,
+                                                              update: .work(reconciled), extraFence: liveFence)
+                    },
+                    onWriteInvalidated: { [weak self] in
+                        guard let self, current() else { return }
+                        self.modelBootstrapStore.invalidate(agentPrincipal: principal)
+                    }
+                )
                 self.workModelPickers.add(picker)
                 return picker
             },
-            faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue)
+            faceKey: .init(accountID: accountID, roomID: roomID, principal: agent.principal.rawValue),
+            bootstrapStore: modelBootstrapStore,
+            agentPrincipal: agent.principal
         )
     }
 
@@ -3320,9 +3446,15 @@ final class LiveAppModel {
     private func readAssistantModels(roomID: String) async -> AssistantModelLoadResult {
         guard let client = domainClient, let agent = agentForRoom(roomID) else { return .failed }
         let current = modelPickerScope(client: client, roomID: roomID, principal: agent.principal)
+        return await readAssistantModels(for: agent.principal, client: client, isCurrent: current)
+    }
+
+    private func readAssistantModels(for principal: NativeID,
+                                     client: NativeDomainClient,
+                                     isCurrent: @escaping NativeDispatchGate) async -> AssistantModelLoadResult {
         do {
-            let value = try await modelOfferState(for: agent.principal).read(isCurrent: current) {
-                try await client.managedModels(agentPrincipal: agent.principal)
+            let value = try await modelOfferState(for: principal).read(isCurrent: isCurrent) {
+                try await client.managedModels(agentPrincipal: principal)
             }
             return .value(value)
         } catch let failure as NativeDomainClientFailure {
@@ -3370,6 +3502,9 @@ final class LiveAppModel {
         }
         switch result {
         case let .saved(value):
+            modelBootstrapStore.recordOffer(value, for: agent.principal)
+            modelBootstrapStore.recordWorkSelection(.init(revision: value.revision, selection: nil),
+                                                    for: agent.principal)
             refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: agent.principal,
                                              update: .work(.init(revision: value.revision, selection: nil)))
             return .saved(value)
@@ -3382,10 +3517,17 @@ final class LiveAppModel {
         -> AssistantModelDestinationLoadResult {
         guard let client = domainClient, let agent = agentForRoom(roomID) else { return .failed }
         let current = modelPickerScope(client: client, roomID: roomID, principal: agent.principal)
-        let destinationState = modelDestinationState(for: agent.principal)
+        return await readAssistantModelDestinations(for: agent.principal, client: client, isCurrent: current)
+    }
+
+    private func readAssistantModelDestinations(for principal: NativeID,
+                                                client: NativeDomainClient,
+                                                isCurrent: @escaping NativeDispatchGate) async
+        -> AssistantModelDestinationLoadResult {
+        let destinationState = modelDestinationState(for: principal)
         do {
-            let snapshot = try await destinationState.read(isCurrent: current) {
-                try await client.managedModelDestinations(agentPrincipal: agent.principal)
+            let snapshot = try await destinationState.read(isCurrent: isCurrent) {
+                try await client.managedModelDestinations(agentPrincipal: principal)
             }
             return .value(snapshot)
         } catch let failure as NativeDomainClientFailure {
@@ -3633,14 +3775,106 @@ final class LiveAppModel {
                 guard let client, current() else { return nil }
                 return try? await client.workPlanConsent(plan: plan, isCurrent: current)
             },
-            revokeConsent: { plan in
+            revokeConsent: { [weak self] plan in
                 guard let client, current() else { return false }
                 do {
                     try await client.revokeWorkPlanConsent(plan: plan, isCurrent: current)
+                    self?.modelBootstrapStore.invalidateAccount()
                     return true
                 } catch {
                     return false
                 }
+            },
+            readAccountConsent: { [weak self] in
+                guard let client, current() else { return nil }
+                let record = try? await client.readWorkAccountConsent(isCurrent: current)
+                guard current() else { return nil }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            setAccountConsent: { [weak self] alsoWhenScheduled, resumePlan in
+                guard let client, current() else { return nil }
+                let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: alsoWhenScheduled,
+                                                                     resumePlan: resumePlan, isCurrent: current)
+                guard current() else { return nil }
+                if record != nil { self?.modelBootstrapStore.invalidateAccount() }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            revokeAccountConsent: { [weak self] in
+                guard let client, current() else { return nil }
+                let record = try? await client.revokeWorkAccountConsent(isCurrent: current)
+                guard current() else { return nil }
+                if record != nil {
+                    self?.modelBootstrapStore.invalidateAccount()
+                    self?.modelBootstrapStore.clearDurableWorkFaces()
+                }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            }
+        )
+    }
+
+    // MARK: Work account consent (REQ-WORK-CONSENT-UX-01)
+
+    /// This account scope's last Work consent record (from any read, Allow or
+    /// switch change) and the consent notices answered or dismissed in this
+    /// session. Both end with the account scope.
+    private struct WorkConsentSession {
+        var generation: UInt64
+        var record: WorkAccountConsentRecord?
+        var resolved: Set<String> = []
+    }
+
+    private var workConsentSession = WorkConsentSession(generation: 0)
+
+    private func currentWorkConsentSession(_ generation: UInt64) -> WorkConsentSession {
+        guard generation == accountScopeGeneration else { return WorkConsentSession(generation: generation) }
+        return workConsentSession.generation == generation ? workConsentSession
+            : WorkConsentSession(generation: generation)
+    }
+
+    /// Keeps a server record for this scope and hands it back (nil stays nil:
+    /// a failure never replaces the last record).
+    private func noteWorkAccountConsent(_ record: WorkAccountConsentRecord?,
+                                        generation: UInt64) -> WorkAccountConsentRecord? {
+        guard let record, generation == accountScopeGeneration else { return record }
+        var session = currentWorkConsentSession(generation)
+        session.record = record
+        workConsentSession = session
+        return record
+    }
+
+    /// The chat's consent card and the fallback line's Allow, bound to this
+    /// account and client. Allow always also covers scheduled routines
+    /// (blueprint §2.3 Flow 2).
+    func workConsentActions() -> WorkConsentActions? {
+        guard let client = domainClient else { return nil }
+        let generation = accountScopeGeneration
+        let current: @MainActor () -> Bool = { [weak self] in
+            self?.accountScopeGeneration == generation && self?.domainClient === client
+        }
+        return WorkConsentActions(
+            read: { [weak self] in
+                guard current() else { return nil }
+                let record = try? await client.readWorkAccountConsent(isCurrent: current)
+                guard current() else { return nil }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            allow: { [weak self] resumePlan in
+                guard current() else { return nil }
+                let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: true, resumePlan: resumePlan,
+                                                                     isCurrent: current)
+                guard current() else { return nil }
+                if record != nil { self?.modelBootstrapStore.invalidateAccount() }
+                return self?.noteWorkAccountConsent(record, generation: generation)
+            },
+            known: { [weak self] in self?.currentWorkConsentSession(generation).record },
+            isResolved: { [weak self] eventID in
+                self?.currentWorkConsentSession(generation).resolved.contains(eventID) == true
+            },
+            resolve: { [weak self] eventID in
+                guard let self, current() else { return }
+                var session = self.currentWorkConsentSession(generation)
+                session.resolved.insert(eventID)
+                self.workConsentSession = session
             }
         )
     }
@@ -3670,6 +3904,9 @@ final class LiveAppModel {
         }
         guard isCurrent(), aiConsentRevision == consentRevision,
               AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return .unavailable }
+        if case .confirmed = result {
+            modelBootstrapStore.invalidateAccount()
+        }
         return result
     }
 
@@ -3751,7 +3988,8 @@ final class LiveAppModel {
         ) { fence, id, isCurrent in
             try await write(client, agent.principal, fence, id, isCurrent)
         }
-        if case .saved = result {
+        if case let .saved(saved) = result {
+            modelBootstrapStore.recordDestination(saved, for: agent.principal)
             let affectsCloudRoute: Bool = switch choice {
             case .subscription: true
             case let .destination(destination, _, _): destination.isCloud
@@ -6467,7 +6705,6 @@ final class LiveAppModel {
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
         await refreshDomainReads()
-        assistantProjections.refreshVisiblePets()
         for agent in agentsRead.value?.agents ?? [] where assistantProjections.didRequestPlace(for: agent) {
             if let binding = assistantProjectionBinding(for: agent) { refreshAssistantPlace(binding) }
         }
@@ -6740,6 +6977,20 @@ final class LiveAppModel {
         }
     }
 
+    /// REQ-WORK-CONSENT-UX-01: Work consent actions belong to a personal
+    /// room only: none of the rooms without personal exits
+    /// (`offersPersonalExits`: the Chief of Staff and notes rooms), and no
+    /// company room, conversation or quarantined room. A room the directory
+    /// has not classified yet keeps them; `ChatScreen` gates on the room's
+    /// own context (`RoomContext.admitsWorkConsent`) too.
+    func admitsWorkConsent(roomID: String) -> Bool {
+        guard offersPersonalExits(roomID: roomID) else { return false }
+        switch companyWorkspace.roomClassification(roomID) {
+        case .personal, .unknown: return true
+        case .company, .conversation, .quarantined, .privateCos, .notesSelf: return false
+        }
+    }
+
     /// Private-CoS and notes rooms keep no personal exits (desktop `private-cos-chrome.tsx`:
     /// no leave, delete or block; the notes room is the owner's alone).
     func offersPersonalExits(roomID: String) -> Bool {
@@ -6882,6 +7133,7 @@ final class LiveAppModel {
         }
         matrix.onRoomsChanged = { [weak self, weak matrix] rooms in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.invalidateCachedRosterPreviews(using: matrix, rooms: rooms)
             if matrix.roomRosterProvenance == .synced {
                 self.roomPublicationRevision &+= 1
                 if let accountID = self.context?.runtime.ticket.session.userID {
@@ -7250,11 +7502,13 @@ final class LiveAppModel {
                                                  reader: reader, recoveryOperations: recoveryOperations)
     }
 
-    func signIn() async {
+    /// `entry`: the Welcome screen's chosen way in (`atum_entry`). Nil from
+    /// every re-authentication path (sign in again, retry, domain sign-in).
+    func signIn(entry: SignInEntry? = nil) async {
         guard case .signedOut = stage, !signOutInProgress, bootstrapTask == nil,
               signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
         if sdkMatrixLoginEnabled {
-            await signInWithSDK()
+            await signInWithSDK(entry: entry)
             return
         }
         stage = .authorizingMatrix
@@ -7277,7 +7531,7 @@ final class LiveAppModel {
             let signIn = try makeSignIn(clients: clients, metadata: metadata)
             failurePhase = "matrix_authorization"
             let matrix = try await signIn.matrix(deviceID: Self.newDeviceID(),
-                                                 sessionReader: reader)
+                                                 sessionReader: reader, entry: entry)
             preparingMatrixGrant = OIDCRevocationGrant(delivery: matrix.delivery)
 
             LiveAuthDiagnostics.recordSuccess(phase: "matrix_authorization")
@@ -7364,7 +7618,7 @@ final class LiveAppModel {
         }
     }
 
-    private func signInWithSDK() async {
+    private func signInWithSDK(entry: SignInEntry?) async {
         stage = .authorizingMatrix
         LiveAuthDiagnostics.clear()
         sdkMatrixRetryRequiresSignIn = false
@@ -7398,7 +7652,8 @@ final class LiveAppModel {
             unadmittedInstallation = (installation, reader)
             let (sessionStore, domainStore) = signInStores(generation: installation.generation,
                                                           clients: clients, metadata: metadata)
-            let request = CombinedSDKAuthorization(deviceID: Self.newDeviceID(), clientID: clients.matrix)
+            let request = CombinedSDKAuthorization(deviceID: Self.newDeviceID(), clientID: clients.matrix,
+                                                   entry: entry)
             phase = "sdk_matrix_authorization"
             let prepareGrant: MatrixLiveRuntime.CombinedGrantPreparation = { grant, verified, passphrase in
                 phase = "sdk_matrix_account_binding"
@@ -8386,7 +8641,8 @@ final class LiveAppModel {
         roomMutationQueue.cancelAll()
         roomPublicationRevision = 0
 
-        let matrix = LiveMatrixSession(runtime: current.runtime, avatarThumbnailScope: avatarThumbnailScope)
+        let matrix = LiveMatrixSession(runtime: current.runtime, avatarThumbnailScope: avatarThumbnailScope,
+                                       cachedRoster: cachedChatList)
         liveMatrix = matrix
         observeInvites(on: matrix)
         installCaptureSession(matrix)
@@ -9448,7 +9704,7 @@ final class LiveAppModel {
             }
             let replacement = LiveMatrixSession(runtime: runtime,
                                                 avatarThumbnailScope: session.avatarThumbnailScope,
-                                                displaySnapshot: session.displaySnapshot)
+                                                displaySnapshot: session.displaySnapshot, cachedRoster: cachedChatList)
             observeInvites(on: replacement)
             let replacementContext = Context(installation: current.installation,
                                              sessionStore: current.sessionStore,
@@ -9545,6 +9801,7 @@ final class LiveAppModel {
             officialAccountsCadence.begin(scope: $0, now: Date())
         } ?? false
         async let rosterRefresh = refreshAgentRoster(using: domainClient)
+        async let modelBootstrapWarm: Void = modelBootstrapStore.warmAccount()
         async let appsResponse = readApps(using: domainClient)
         async let officialAccountsResponse = readOfficialAccounts(if: readOfficial,
                                                                   using: domainClient)
@@ -9553,9 +9810,9 @@ final class LiveAppModel {
         async let walletResponse = readWallet(using: domainClient)
         let lifecycleGeneration = assistantLifecycleGeneration
         async let lifecycleCapability = readAssistantLifecycleCapability(using: domainClient)
-        let (_, appsResult, officialAccountsResult, storeCatalogResult,
+        let (_, _, appsResult, officialAccountsResult, storeCatalogResult,
              walletResult, lifecycleResult) = await (
-            rosterRefresh, appsResponse, officialAccountsResponse, storeCatalogResponse,
+            rosterRefresh, modelBootstrapWarm, appsResponse, officialAccountsResponse, storeCatalogResponse,
             walletResponse, lifecycleCapability
         )
         guard self.domainClient === domainClient, context?.runtime === current.runtime,
@@ -10302,24 +10559,61 @@ final class LiveAppModel {
     /// paints photos and real previews instead of letters.
     func recordChatListSnapshot(scope: ChatListSnapshotSession.Scope?, rows: [HomeRow], home: HomePresentation) {
         guard let scope, scope == chatListSnapshotScope, chatListIsAuthoritative,
+              let matrix = liveMatrix,
               context?.installation.id == scope.installationID,
               context?.runtime.ticket.session.userID == scope.accountID,
               let shareAccount else { return }
         widgetPublisher?.observe(home, accountGeneration: shareAccount.generation, isAuthoritative: true)
         let snapshot = rows.map { row in
             var snapshot = row.snapshotRow
-            if row.isRetainedRosterPreview { snapshot.discardPreview() }
             if let agent = agentsRead.value?.agents.first(where: { "agent:" + $0.id.rawValue == row.id }) {
                 snapshot.assistantPrincipal = agent.principal.rawValue
                 snapshot.assistantMatrixUserID = agent.matrixUser?.rawValue
             }
             return snapshot
         }
+        let resolved = ChatListSnapshot.authoritative(cached: cachedChatList, live: snapshot)
+        // A rendered Home update can arrive after a newer Matrix invalidation.
+        saveChatListSnapshot(removingInvalidatedPreviews(from: resolved, using: matrix, rooms: matrix.rooms),
+                             for: scope)
+    }
+
+    /// Clear proven invalidations even when Home is hidden or its catalogs
+    /// are still loading. A missing room-list row alone is transient.
+    private func invalidateCachedRosterPreviews(using matrix: LiveMatrixSession, rooms: [LiveMatrixRoomRow]) {
+        guard let scope = chatListSnapshotScope, let cached = savedChatList,
+              context?.installation.id == scope.installationID,
+              context?.runtime.ticket.session.userID == scope.accountID else { return }
+        saveChatListSnapshot(removingInvalidatedPreviews(from: cached, using: matrix, rooms: rooms), for: scope)
+    }
+
+    private func removingInvalidatedPreviews(from snapshot: [ChatListSnapshot.Room], using matrix: LiveMatrixSession,
+                                             rooms: [LiveMatrixRoomRow]) -> [ChatListSnapshot.Room] {
+        let states = Dictionary(rooms.map { ($0.roomID, $0.localPreviewFallbackState ?? $0.previewState) },
+                                uniquingKeysWith: { first, _ in first })
+        let evidence = matrix.rosterPreviewEvidence
+        return snapshot.compactMap { row -> ChatListSnapshot.Room? in
+            guard let roomID = row.previewRoomKey, roomID.hasPrefix("!"), row.kind != .invitation else { return row }
+            if let membership = matrix.roomMembership(roomID), membership != .joined { return nil }
+            let invalidated = row.previewIdentity.map { evidence.invalidates($0, in: roomID) } == true
+            let state = invalidated ? .invalidated : states[roomID]
+            guard let state, state.clearsCachedPreview else { return row }
+            if row.previewState == state, row.latestEventAt == nil, row.previewIdentity == nil { return row }
+            var cleared = row
+            cleared.discardPreview()
+            cleared.previewState = state
+            return cleared
+        }
+    }
+
+    private func saveChatListSnapshot(_ snapshot: [ChatListSnapshot.Room], for scope: ChatListSnapshotSession.Scope) {
         guard snapshot != savedChatList else { return }
         do {
             try chatListSnapshots.save(snapshot, for: scope)
-            savedChatList = snapshot
-        } catch { /* A later authoritative update can retry the write. */ }
+        } catch {
+            return
+        }
+        savedChatList = snapshot
     }
 
     private func clearChatListSnapshot() {
@@ -10333,6 +10627,8 @@ final class LiveAppModel {
     private func clearAccountCaches(accountID: String?) async {
         ModelNameMemory.clear(accountID: accountID)
         bindWidgetPublisher(nil)
+        modelBootstrapStore.reset(clearDurableCache: true, accountID: accountID)
+        WorkStartupReads.shared.reset()
         await shareIntake.clearAccount()
         await AvatarDiskCache().removeAll()
         NotificationRoomPublisher.removeAll()
@@ -10652,6 +10948,10 @@ final class LiveAppModel {
         if answerChanged {
             if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
                 retireWorkModelPickers()
+                modelBootstrapStore.revokeWorkAccess()
+                assistantProjections.revokeWorkAccess()
+            } else {
+                modelBootstrapStore.invalidateAccount()
             }
             liveMatrix?.lifecycle?.reevaluateSendQueues(answerChanged: true)
         }

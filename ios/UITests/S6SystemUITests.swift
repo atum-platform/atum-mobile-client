@@ -20,7 +20,7 @@ final class S6SystemUITests: TranscriptUITestCase {
         let welcome = launchS6("welcome")
         XCTAssertTrue(element(welcome, "welcome.screen").waitForExistence(timeout: 15))
         XCTAssertTrue(welcome.staticTexts["Trợ lý của bạn, ở mọi nơi."].exists)
-        XCTAssertTrue(welcome.buttons["Tiếp tục"].exists)
+        assertThreeWaysIn(welcome)
         XCTAssertTrue(welcome.links["Điều khoản"].exists)
         XCTAssertTrue(welcome.links["Chính sách quyền riêng tư"].exists)
         assertS6TextSafe(welcome)
@@ -51,7 +51,8 @@ final class S6SystemUITests: TranscriptUITestCase {
         useLightAppearance()
         let axWelcome = launchS6("welcome", contentSize: Self.ax5Size)
         XCTAssertTrue(element(axWelcome, "welcome.screen").waitForExistence(timeout: 15))
-        XCTAssertTrue(axWelcome.buttons["Tiếp tục"].isHittable)
+        XCTAssertTrue(element(axWelcome, "live-sign-in-apple").isHittable)
+        XCTAssertTrue(element(axWelcome, "live-sign-in-email").exists)
         keepScreenshot("U-S6-2-welcome-light-ax5-vi", of: axWelcome)
     }
 
@@ -68,10 +69,26 @@ final class S6SystemUITests: TranscriptUITestCase {
         keepScreenshot("U-S6-3-welcome-expired-light-vi", of: expired)
         expired.terminate()
 
+        // The idle frames, to prove the busy state moves nothing.
+        let idle = launchS6("welcome")
+        XCTAssertTrue(element(idle, "live-sign-in-apple").waitForExistence(timeout: 15))
+        let idleFrames = Self.signInIdentifiers.map { element(idle, $0).frame }
+        idle.terminate()
+
+        // Scripted busy is the Apple way in.
         let busy = launchS6("welcome.busy", disablesAnimations: false)
-        let busyButton = element(busy, "live-sign-in")
+        let busyButton = element(busy, "live-sign-in-apple")
         XCTAssertTrue(busyButton.waitForExistence(timeout: 15))
         XCTAssertEqual(busyButton.label, "Đang đăng nhập")
+        XCTAssertEqual(Self.signInIdentifiers.map { element(busy, $0).frame }, idleFrames,
+                       "the busy state must keep every way-in button's frame")
+        for (identifier, label) in [("live-sign-in-google", "Tiếp tục với Google"),
+                                    ("live-sign-in-email", "Tiếp tục với email")] {
+            let peer = element(busy, identifier)
+            XCTAssertTrue(peer.exists, "\(identifier) must stay while busy")
+            XCTAssertEqual(peer.label, label)
+            if peer.elementType == .button { XCTAssertFalse(peer.isEnabled, "\(identifier) must be disabled") }
+        }
         let spokenBusy = busy.staticTexts["Đang đăng nhập"]
         if spokenBusy.exists {
             XCTAssertEqual(spokenBusy.frame, busyButton.frame,
@@ -84,7 +101,7 @@ final class S6SystemUITests: TranscriptUITestCase {
         useDarkAppearance()
         defer { useLightAppearance() }
         let darkBusy = launchS6("welcome.busy", disablesAnimations: false)
-        XCTAssertTrue(element(darkBusy, "live-sign-in").waitForExistence(timeout: 15))
+        XCTAssertTrue(element(darkBusy, "live-sign-in-apple").waitForExistence(timeout: 15))
         keepScreenshot("U-S6-4-welcome-busy-dark-vi", of: darkBusy)
     }
 
@@ -672,7 +689,7 @@ final class S6SystemUITests: TranscriptUITestCase {
         usage.switches.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(waitFor(3) { (usage.value as? String) == "0" }, "the usage switch did not turn off")
 
-        element(app, "live-sign-in").tap()
+        element(app, "live-sign-in-apple").tap()
         XCTAssertTrue(element(app, "ai-consent.sheet").waitForExistence(timeout: 5), boundedHierarchy(app))
         XCTAssertTrue(app.staticTexts["Cho phép AI bên thứ ba cho trợ lý?"].exists)
         // Finalize (a): the sheet names the processor and keeps the people-chat promise.
@@ -690,7 +707,7 @@ final class S6SystemUITests: TranscriptUITestCase {
         // Declining keeps a way forward: the signed-in app and its Sign out.
         element(app, "scripted.sign-out").tap()
         XCTAssertTrue(element(app, "welcome.screen").waitForExistence(timeout: 5))
-        element(app, "live-sign-in").tap()
+        element(app, "live-sign-in-email").tap()
         XCTAssertTrue(element(app, "scripted.signed-in").waitForExistence(timeout: 5))
         XCTAssertFalse(waitFor(3) { self.element(app, "ai-consent.sheet").exists },
                        "the question came back after sign-out and sign-in")
@@ -951,6 +968,32 @@ final class S6SystemUITests: TranscriptUITestCase {
         let frame = app.windows.firstMatch.frame
         let value = luminance(of: app.screenshot(), at: CGPoint(x: 3, y: frame.midY))
         XCTAssertLessThan(value, 0.35, "\(screen) did not render dark", file: file, line: line)
+    }
+
+    private static let signInIdentifiers = ["live-sign-in-apple", "live-sign-in-google", "live-sign-in-email"]
+
+    /// REQ-AUTH-UNIFIED-WELCOME-01: Welcome offers the three ways in, Apple
+    /// first, then Google, then email, top to bottom (the VoiceOver order),
+    /// each at least 50 pt tall, and no longer the single Continue.
+    @MainActor
+    private func assertThreeWaysIn(_ app: XCUIApplication,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        let labels = ["Tiếp tục với Apple", "Tiếp tục với Google", "Tiếp tục với email"]
+        let buttons = Self.signInIdentifiers.map { element(app, $0) }
+        for (button, label) in zip(buttons, labels) {
+            XCTAssertTrue(button.waitForExistence(timeout: 5), label, file: file, line: line)
+            XCTAssertEqual(button.label, label, file: file, line: line)
+            XCTAssertTrue(button.isHittable, "\(label) must fit without scrolling", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 50, label, file: file, line: line)
+        }
+        XCTAssertLessThan(buttons[0].frame.minY, buttons[1].frame.minY, "Apple comes first", file: file, line: line)
+        XCTAssertLessThan(buttons[1].frame.minY, buttons[2].frame.minY, "Google before email", file: file, line: line)
+        XCTAssertEqual(buttons[0].frame.width, buttons[1].frame.width, accuracy: 1,
+                       "Apple is as prominent as Google", file: file, line: line)
+        XCTAssertFalse(element(app, "live-sign-in").exists, "the old single Continue", file: file, line: line)
+        let order = app.buttons.allElementsBoundByIndex.map(\.identifier)
+            .filter { Self.signInIdentifiers.contains($0) }
+        XCTAssertEqual(order, Self.signInIdentifiers, "VoiceOver order", file: file, line: line)
     }
 
     @MainActor

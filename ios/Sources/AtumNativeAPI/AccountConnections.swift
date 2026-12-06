@@ -28,7 +28,7 @@ public enum AccountConnectionsReadMode: Sendable, Equatable {
 }
 
 /// The three plans in the order the desktop lists them (`ACCOUNT_PLANS`).
-public enum AccountPlan: String, CaseIterable, Sendable, Hashable, Decodable {
+public enum AccountPlan: String, CaseIterable, Sendable, Hashable, Codable {
     case codex, claude, antigravity
 
     init?(registryID: String) {

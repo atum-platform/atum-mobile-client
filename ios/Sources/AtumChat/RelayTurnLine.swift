@@ -120,7 +120,7 @@ public enum RelayTurnLine {
     /// the model that answered, a cost or a price.
     public static func answeredByFallback(_ fallback: ChatSubscriptionFallback) -> (line: Phrase, why: Phrase) {
         (Phrase("src.matrix.model-picker-copy.COPY.fallbackAnswer"),
-         Phrase("src.matrix.model-picker-copy.COPY.fallbackWhy." + fallback.why.rawValue,
+         Phrase("src.matrix.model-picker-copy.COPY.fallbackWhy." + fallback.why.legacyCopyKey,
                 [.text(fallback.plan.productName)]))
     }
 

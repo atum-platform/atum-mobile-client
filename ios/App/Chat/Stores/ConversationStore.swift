@@ -234,6 +234,9 @@ final class LiveConversationStore: ConversationStore {
 
     private(set) var snapshot = Snapshot.empty
     private(set) var agentScreenAskEventID: String?
+    /// The latest Work consent notice from this private chat's own assistant
+    /// (`WorkConsentNotice.latest`), for the card above the composer.
+    private(set) var workConsentNotice: WorkConsentNotice?
     private(set) var channelTurnRefreshRevision: UInt64 = 0
     @ObservationIgnored private var channelTurnRefresh = CompanyTurnBindingRefresh()
     /// Set only when its state or pill changes (`publishFollow()`).
@@ -477,6 +480,14 @@ final class LiveConversationStore: ConversationStore {
         return info.context
     }
     private var contextRevision: UInt64 = 0
+
+    /// REQ-WORK-CONSENT-UX-01: the owner's private assistant chat
+    /// (`RoomContext.admitsWorkConsent`), never a company room or the Chief
+    /// of Staff room. Observable through `kind` and `contextRevision`.
+    var admitsWorkConsent: Bool {
+        _ = contextRevision
+        return kind == .assistant && info.context.admitsWorkConsent
+    }
 
     #if DEBUG
     /// Scripted hosts replace only the final report transport, after the real
@@ -1066,6 +1077,8 @@ final class LiveConversationStore: ConversationStore {
     /// than linger on a signal nobody is listening to (never faked, B10).
     func detach() {
         agentScreenAskEventID = nil
+        // A reclassified room re-reads its notice; a stale card never survives.
+        workConsentNotice = nil
         generation &+= 1
         encryptionRefresh?.cancel()
         encryptionRefresh = nil
@@ -1156,6 +1169,9 @@ final class LiveConversationStore: ConversationStore {
         }
         if agentScreenAskEventID != publication.agentScreenAskEventID {
             agentScreenAskEventID = publication.agentScreenAskEventID
+        }
+        if workConsentNotice != publication.workConsentNotice {
+            workConsentNotice = publication.workConsentNotice
         }
         identityAliases = publication.echoAliases
         mappedSenderIDs = publication.mappedSenderIDs

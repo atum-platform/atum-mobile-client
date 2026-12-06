@@ -17,7 +17,15 @@ enum MatrixSDKLoginFailure: Error, Equatable {
 struct CombinedSDKAuthorization {
     let deviceID: String
     let clientID: String
+    /// The Welcome screen's chosen way in. Added as `atum_entry` only after
+    /// the SDK's URL passes `checkedCombinedAuthorizationURL`; nil adds nothing.
+    var entry: SignInEntry? = nil
     let ephemeral = true
+
+    /// The URL the browser opens: the checked SDK URL, plus `atum_entry`.
+    func browserURL(_ checked: URL) -> URL {
+        entry.map { MASProduction.withEntry(checked, $0) } ?? checked
+    }
 
     #if ATUM_MATRIX_SDK_COMBINED_OAUTH
     func makeAuthorization(on client: Client, metadata: MASMetadata) async throws -> OAuthAuthorizationData {
@@ -405,9 +413,9 @@ final class MatrixLiveRuntime {
         var committing: MatrixCustodyTicket?
         var custodyOwnsGrant = false
         do {
-            let (url, state, nonce) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
+            let (checked, state, nonce) = try MASProduction.checkedCombinedAuthorizationURL(authorization.loginUrl(),
                 deviceID: request.deviceID, endpoint: metadata.authorizationEndpoint)
-            let callback = try await presenter.authorizeSDK(url, state: state, issuer: metadata.issuer,
+            let callback = try await presenter.authorizeSDK(request.browserURL(checked), state: state, issuer: metadata.issuer,
                                                            ephemeral: request.ephemeral)
             try Task.checkCancellation()
             guard try marker.load() == installation else { throw MatrixCustodyFailure.recoveryRequired }
@@ -1288,6 +1296,7 @@ final class MatrixLiveRuntime {
             .homeserverUrl(url: homeserver)
             .disableWellKnownLookup(disableWellKnownLookup: true)
             .sqliteStore(config: sqlite)
+            .enableAutomaticBackPagination(enableAutomaticBackPagination: true)
             .disableAutomaticTokenRefresh()
             // The pinned signing initializer cannot retry a rejected cached
             // identity. The backup flag can create a backup without a user

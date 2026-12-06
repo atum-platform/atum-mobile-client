@@ -321,6 +321,27 @@ final class ComposerUITests: WS3UITestCase {
         }
     }
 
+    /// REQ-2026-12-06-02: an app chat's + is the same native menu, listing the
+    /// app's own composer routes in manifest order with their app-language
+    /// names (the synthetic manifest places Readings and Match, and Top up,
+    /// which the phone keeps off). App chats take no files: no Photos, no Files.
+    @MainActor
+    func testAppChatPlusMenuListsTheManifestActionsInOrder() {
+        let app = launchChat(.botMoonNotice, extra: [AtumLaunchArguments.scriptedAppPanelFlag, "pages"])
+        let add = element(app, AccessibilityID.mediaAdd)
+        XCTAssertTrue(add.waitForExistence(timeout: Self.waitSeconds))
+        add.tap()
+        let readings = element(app, "chat.attach.app.readings")
+        let match = element(app, "chat.attach.app.match")
+        XCTAssertTrue(readings.waitForExistence(timeout: Self.waitSeconds), "the app's + menu did not open")
+        XCTAssertTrue(match.exists)
+        XCTAssertLessThan(readings.frame.minY, match.frame.minY, "the actions are not in manifest order")
+        XCTAssertTrue(readings.label.contains("Luận Giải"), "the action is not named in the app language")
+        XCTAssertFalse(element(app, "chat.attach.app.top-up").exists, "the phone offers Top up")
+        XCTAssertFalse(element(app, "chat.attach.photos").exists, "an app chat offers Photos")
+        XCTAssertFalse(element(app, "chat.attach.files").exists, "an app chat offers Files")
+    }
+
     /// U4: the row exists at the first check after the tap with the literal
     /// text and a clock; the field is empty, the keyboard stays, and more
     /// typing lands in the field. U4b, one read signal (desktop #89): once

@@ -66,6 +66,8 @@ public enum PhoneModelPickerReadResult<Value: Sendable>: Sendable {
     }
 }
 
+extension PhoneModelPickerReadResult: Equatable where Value: Equatable {}
+
 /// A destination can name the saved model from cache while a new picker session
 /// waits for its own readback. Only a settled read or write makes it actionable.
 public struct PhoneModelPickerDestinationRead: Sendable {
@@ -75,6 +77,11 @@ public struct PhoneModelPickerDestinationRead: Sendable {
     public init(cached: ManagedModelDestinationSnapshot? = nil, canRead: Bool) {
         snapshot = cached
         state = canRead ? .loading : .unavailable
+    }
+
+    public init(snapshot: ManagedModelDestinationSnapshot?, state: PhoneModelPickerReadState) {
+        self.snapshot = snapshot
+        self.state = state
     }
 
     public var readySnapshot: ManagedModelDestinationSnapshot? {
@@ -90,31 +97,62 @@ public struct PhoneModelPickerDestinationRead: Sendable {
 }
 
 /// A monotonic budget shared by the reads started on a single picker load.
+/// Each independent source read receives its own `sourceLimit` timeout starting
+/// when that read begins (capped by `overallLimit`) so later parallel plan reads
+/// are never starved by an earlier stage's latency.
+///
+/// The consolidated `model-bootstrap` attempt is further bounded to
+/// `consolidatedLimit` (default ≤ 2.5 s, scaled to `overallLimit / 3` for shorter
+/// test budgets) while explicitly reserving remaining budget for the parallel
+/// legacy fallback so a slow/failing consolidated call can never starve legacy reads.
 public struct PhoneModelPickerRead: Sendable {
+    public static let defaultConsolidatedCap: Duration = .milliseconds(2_500)
+
     private let now: @MainActor @Sendable () -> ContinuousClock.Instant
     private let sleepUntil: @MainActor @Sendable (ContinuousClock.Instant) async throws -> Void
-    private let sourceDeadline: ContinuousClock.Instant
+    private let sourceLimit: Duration
+    private let consolidatedLimit: Duration
+    private let reservedLegacyBudget: Duration
     private let overallDeadline: ContinuousClock.Instant
 
-    public init(sourceLimit: Duration = .seconds(4), overallLimit: Duration = .seconds(8)) {
+    public init(sourceLimit: Duration = .seconds(4),
+                overallLimit: Duration = .seconds(8),
+                consolidatedLimit: Duration? = nil) {
         let clock = ContinuousClock()
         self.init(start: clock.now, sourceLimit: sourceLimit, overallLimit: overallLimit,
+                  consolidatedLimit: consolidatedLimit,
                   now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) })
     }
 
     init(start: ContinuousClock.Instant, sourceLimit: Duration, overallLimit: Duration,
+         consolidatedLimit: Duration? = nil,
          now: @escaping @MainActor @Sendable () -> ContinuousClock.Instant,
          sleepUntil: @escaping @MainActor @Sendable (ContinuousClock.Instant) async throws -> Void) {
         self.now = now
         self.sleepUntil = sleepUntil
+        self.sourceLimit = sourceLimit
+        let effectiveConsolidated = consolidatedLimit ?? min(Self.defaultConsolidatedCap, overallLimit / 3)
+        self.consolidatedLimit = max(.zero, effectiveConsolidated)
+        let maxReservable = overallLimit > self.consolidatedLimit ? (overallLimit - self.consolidatedLimit) : .zero
+        self.reservedLegacyBudget = min(sourceLimit, maxReservable)
         overallDeadline = start.advanced(by: overallLimit)
-        sourceDeadline = min(start.advanced(by: sourceLimit), overallDeadline)
     }
 
     @MainActor public func withinOverall<Value: Sendable>(
         _ read: @escaping @MainActor () async -> Value
     ) async -> Value? {
         await bounded(until: overallDeadline, read)
+    }
+
+    /// Runs a consolidated `model-bootstrap` attempt within its dedicated sub-budget,
+    /// explicitly preserving `reservedLegacyBudget` before `overallDeadline` so a slow
+    /// consolidated request always leaves room for the parallel legacy fallback reads.
+    @MainActor public func withinConsolidated<Value: Sendable>(
+        _ read: @escaping @MainActor () async -> Value
+    ) async -> Value? {
+        let legacyCutoff = overallDeadline.advanced(by: .zero - reservedLegacyBudget)
+        let deadline = min(now().advanced(by: consolidatedLimit), legacyCutoff)
+        return await bounded(until: deadline, read)
     }
 
     /// An expired budget is a failure. A retired scope settles as unavailable
@@ -129,10 +167,24 @@ public struct PhoneModelPickerRead: Sendable {
         return result
     }
 
-    @MainActor func withinSource<Value: Sendable>(
+    /// Independent per-source bounded variant of `scoped` (capped by `overallDeadline`)
+    /// so a slow offer or destination read can never exhaust the overall budget and
+    /// starve sibling Work or machine reads.
+    @MainActor public func scopedWithinSource<Value: Sendable>(
+        isCurrent: @escaping @MainActor () -> Bool,
+        _ read: @escaping @MainActor () async -> PhoneModelPickerReadResult<Value>
+    ) async -> PhoneModelPickerReadResult<Value> {
+        guard !Task.isCancelled, isCurrent() else { return .unavailable }
+        let result = await withinSource(read) ?? .failed
+        guard !Task.isCancelled, isCurrent() else { return .unavailable }
+        return result
+    }
+
+    @MainActor public func withinSource<Value: Sendable>(
         _ read: @escaping @MainActor () async -> Value
     ) async -> Value? {
-        await bounded(until: sourceDeadline, read)
+        let deadline = min(now().advanced(by: sourceLimit), overallDeadline)
+        return await bounded(until: deadline, read)
     }
 
     @MainActor private func bounded<Value: Sendable>(
@@ -255,6 +307,17 @@ public final class PhoneModelPickerAccount {
         next.accountConnections = registry
         next.accountConnectionsState = .ready
         published = next
+    }
+
+    /// Hydrates account status directly from a consolidated bootstrap snapshot
+    /// (used by `LiveModelBootstrapStore` and Slice 3B's `model-bootstrap` endpoint).
+    public func applyBootstrap(_ snapshot: PhoneSubscriptionAccount,
+                               isCurrent: @escaping @MainActor () -> Bool) {
+        guard isCurrent() else { return }
+        readGeneration += 1
+        registryGeneration += 1
+        isCurrentScope = isCurrent
+        published = snapshot
     }
 
     public func retire(keepingSettled: Bool = false) {

@@ -53,6 +53,7 @@ public struct AgentsRead: Sendable {
     private static let scheduleStopOrigin = "https://api.atumplatform.com"
     private static let agentsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/agents")!
     private static let openAgentCatalogURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/agents?catalog=open")!
+    private static let agentModelBootstrapURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/agents/model-bootstrap")!
     private static let agentLifecycleURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/agents/lifecycle")!
     private static let appsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/apps")!
     private static let officialAccountsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/official-accounts")!
@@ -1466,35 +1467,6 @@ public struct AgentsRead: Sendable {
         return snapshot
     }
 
-    /// The assistant's pet (desktop `requestMatrixAgentPet`), read only.
-    public func agentPet(assistantID: NativeID) async throws -> AgentPetSelection {
-        try await read(AgentPetSelection.self, url: try agentURL(assistantID, suffix: "pet"),
-                       maximumResponseBodyBytes: 4_096)
-    }
-
-    /// Saves the assistant's pet binding (desktop `requestMatrixAgentPet` with a
-    /// write): revision-fenced, never replayed. A 409 is the platform's
-    /// conflict; any other failure may still have landed, so the caller reads.
-    public func writeAgentPet(assistantID: NativeID, agent: String,
-                              value: AgentPetWrite,
-                              isCurrent: NativeDispatchGate = { true }) async throws -> AgentPetSelection {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let saved = try await request(AgentPetSelection.self, url: try agentURL(assistantID, suffix: "pet"),
-                                      method: "PUT", body: body, acceptsAssistantNameRefusal: false,
-                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
-                                      isCurrent: isCurrent)
-        guard value.isAcknowledged(by: saved, agent: agent) else { throw NativeDomainClientFailure.invalidResponse }
-        return saved
-    }
-
-    /// The assistant's pet shelf and the account's own pets (desktop
-    /// `requestMatrixAgentPetCatalog`), read only.
-    public func agentPetCatalog(assistantID: NativeID) async throws -> AgentPetCatalog {
-        try await read(AgentPetCatalog.self, url: try agentURL(assistantID, suffix: "pets"))
-    }
-
     public func agentRoutines(assistantID: NativeID) async throws -> AgentRoutinesSnapshot {
         let snapshot = try await read(AgentRoutinesSnapshot.self,
                                       url: try agentURL(assistantID, suffix: "routines"),
@@ -1662,6 +1634,98 @@ public struct AgentsRead: Sendable {
         try await read(ProviderConnectionsStatus.self, url: Self.providerConnectionsURL)
     }
 
+    /// `atum.agent-model-bootstrap/1` (`REQ-SUBSCRIPTION-RELAY-10X-01` Slice 3B):
+    /// consolidated single-call model bootstrap (`cloudOffer`, `destinations`,
+    /// `workSelection`, `planEligibility` with live-ranked machines, optional
+    /// `homePlacementSummary`, and optional `accountSnapshot`).
+    ///
+    /// - `200 OK`: decodes and validates the full batch (`withoutSecrets` + Zod invariants).
+    /// - `304 Not Modified`: returns `.notModified`.
+    /// - `404 Not Found` / `501 Not Implemented`: returns `.unsupported` so callers fall back
+    ///   seamlessly to Slice 3A's parallelized legacy endpoints until Platform deploys `0606`.
+    public func agentModelBootstrap(
+        principals: [NativeID] = [],
+        includeAccount: Bool = true,
+        sinceRevision: Int64? = nil,
+        etag: String? = nil,
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> ModelBootstrapFetchOutcome {
+        var uniquePrincipals: [NativeID] = []
+        var seenPrincipals = Set<NativeID>()
+        for principal in principals where seenPrincipals.insert(principal).inserted {
+            uniquePrincipals.append(principal)
+        }
+        guard uniquePrincipals.count <= AgentModelBootstrapContract.maxAgents else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        if let sinceRevision, !(0...NativeAPI.maximumInteger).contains(sinceRevision) {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        var components = URLComponents(url: Self.agentModelBootstrapURL, resolvingAgainstBaseURL: false)
+        var queryItems: [URLQueryItem] = []
+        if !uniquePrincipals.isEmpty {
+            queryItems.append(URLQueryItem(name: "principals",
+                                           value: uniquePrincipals.map(\.rawValue).joined(separator: ",")))
+        }
+        if includeAccount {
+            queryItems.append(URLQueryItem(name: "includeAccount", value: "1"))
+        }
+        if let sinceRevision {
+            queryItems.append(URLQueryItem(name: "sinceRevision", value: String(sinceRevision)))
+        }
+        if !queryItems.isEmpty {
+            components?.queryItems = queryItems
+        }
+        guard let url = components?.url else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        var headers: [String: String] = [:]
+        if let etag, Self.isValidETagHeader(etag) {
+            headers["If-None-Match"] = etag
+        }
+        let result = try await response(
+            url: url,
+            method: "GET",
+            body: nil,
+            maximumRequestBodyBytes: 0,
+            maximumResponseBodyBytes: AgentModelBootstrapContract.maxResponseBytes,
+            extraHeaders: headers,
+            acceptedStatuses: [200, 304, 404, 501],
+            allowNonJSONStatuses: [404, 501],
+            isCurrent: isCurrent
+        )
+        switch result.status {
+        case 404, 501:
+            return .unsupported
+        case 304:
+            return .notModified
+        case 200:
+            let wire: AgentModelBootstrapWire
+            do {
+                wire = try AgentModelBootstrapWire.decode(from: result.body)
+            } catch {
+                throw NativeDomainClientFailure.invalidResponse
+            }
+            let responseETag = Self.header("ETag", in: result.headers).flatMap {
+                Self.isValidETagHeader($0) ? $0 : nil
+            }
+            do {
+                return .batch(try wire.toBatchResponse(etag: responseETag, now: .now))
+            } catch {
+                throw NativeDomainClientFailure.invalidResponse
+            }
+        default:
+            throw NativeDomainClientFailure.invalidResponse
+        }
+    }
+
+    private static func isValidETagHeader(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= 256 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            scalar.value >= 0x20 && scalar.value <= 0x7E
+        }
+    }
+
     /// `atum.account-connections/1`: every plan and connection of the account
     /// and the Macs each plan is on. The desktop's own read
     /// (`account_connections_read` on device-services), over the same
@@ -1752,6 +1816,47 @@ public struct AgentsRead: Sendable {
         }
         let record = try decode(WorkPlanConsentRecord.self, data: answer)
         guard record.provider == plan, record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
+    }
+
+    /// The signed-in owner's account-wide Work consent.
+    public func readWorkAccountConsent(
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        try await workAccountConsent(WorkAccountConsentReadRequest(), isCurrent: isCurrent)
+    }
+
+    /// Allow Work across the account and optionally resume one paused plan.
+    public func setWorkAccountConsent(
+        alsoWhenScheduled: Bool, resumePlan: WorkAccountConsentRecord.Plan? = nil,
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        let record = try await workAccountConsent(WorkAccountConsentSetRequest(
+            alsoWhenScheduled: alsoWhenScheduled, resumePlan: resumePlan?.workRelayID
+        ), isCurrent: isCurrent)
+        guard record.state == .on, record.alsoWhenScheduled == alsoWhenScheduled,
+              resumePlan.map({ !record.pausedPlans.contains($0) }) ?? true else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return record
+    }
+
+    /// Turn off account-wide Work consent and return the server's off record.
+    public func revokeWorkAccountConsent(
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        let record = try await workAccountConsent(WorkAccountConsentRevokeRequest(), isCurrent: isCurrent)
+        guard record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
+        return record
+    }
+
+    private func workAccountConsent(
+        _ request: some Encodable, isCurrent: NativeDispatchGate
+    ) async throws -> WorkAccountConsentRecord {
+        let answer = try await phoneDeviceServices(request: JSONEncoder().encode(request), isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return try decode(WorkAccountConsentRecord.self, data: answer)
     }
 
     /// A single compare-and-swap. The picker owns the eligibility and retry
@@ -2048,6 +2153,7 @@ public struct AgentsRead: Sendable {
                           maximumResponseBodyBytes: Int,
                           extraHeaders: [String: String] = [:],
                           acceptedStatuses: Set<Int> = [200],
+                          allowNonJSONStatuses: Set<Int> = [],
                           reportsAuthenticationFailure: Bool = true,
                           retriesUnauthenticated: Bool = true,
                           dispatchGate: NativeDispatchGate? = nil,
@@ -2061,7 +2167,8 @@ public struct AgentsRead: Sendable {
                                       companyWire: companyWire,
                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
                                       maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                      extraHeaders: extraHeaders, dispatchGate: dispatchGate, isCurrent: isCurrent)
+                                      extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses,
+                                      dispatchGate: dispatchGate, isCurrent: isCurrent)
         try requireActiveTask()
         if acceptedStatuses.contains(first.status) { return first }
         if first.status == 422, acceptsAssistantNameRefusal {
@@ -2083,7 +2190,8 @@ public struct AgentsRead: Sendable {
                                        companyWire: companyWire,
                                        maximumRequestBodyBytes: maximumRequestBodyBytes,
                                        maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                       extraHeaders: extraHeaders, dispatchGate: dispatchGate, isCurrent: isCurrent)
+                                       extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses,
+                                       dispatchGate: dispatchGate, isCurrent: isCurrent)
         try requireActiveTask()
         if acceptedStatuses.contains(second.status) { return second }
         if second.status == 422, acceptsAssistantNameRefusal {
@@ -2253,6 +2361,7 @@ public struct AgentsRead: Sendable {
                          body: Data?, companyWire: CompanyWire? = nil, maximumRequestBodyBytes: Int,
                          maximumResponseBodyBytes: Int,
                          extraHeaders: [String: String] = [:],
+                         allowNonJSONStatuses: Set<Int> = [],
                          canSend: DeskSendCheck? = nil,
                          dispatchGate: NativeDispatchGate? = nil,
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
@@ -2319,6 +2428,10 @@ public struct AgentsRead: Sendable {
                       return value == CompanyInviteReadiness.profile && method == "GET"
                           && url.path == Self.companyCapabilitiesURL.path && companyWire == .v1_3
                   }
+                  if name == "If-None-Match" {
+                      return method == "GET" && url.path == Self.agentModelBootstrapURL.path
+                          && Self.isValidETagHeader(value)
+                  }
                   return name == AgentHomeContract.wireHeader && value == AgentHomeContract.wireVersion
               })
         else { throw NativeDomainClientFailure.invalidRequest }
@@ -2334,7 +2447,8 @@ public struct AgentsRead: Sendable {
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let operation = NativeDomainBoundedOperation(request: request, protocolClasses: protocolClasses,
                                                      timeout: url.path == CloudScheduleStop.path ? 40 : 15,
-                                                     maximumBodyBytes: maximumResponseBodyBytes)
+                                                     maximumBodyBytes: maximumResponseBodyBytes,
+                                                     allowNonJSONStatuses: allowNonJSONStatuses)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 // Keep the context checks and URLSession start in one main-actor turn.
@@ -2399,7 +2513,7 @@ public struct AgentsRead: Sendable {
 
     private func agentURL(_ id: NativeID, suffix: String) throws -> URL {
         guard ["definition", "avatar", "presentation", "models", "model-choice",
-               "model-destinations", "routines", "pet", "pets"].contains(suffix),
+               "model-destinations", "routines"].contains(suffix),
               let url = URL(string: Self.baseURL.absoluteString + "/agents/" + id.rawValue + "/" + suffix)
         else { throw NativeDomainClientFailure.invalidRequest }
         return url
@@ -2436,7 +2550,8 @@ public struct AgentsRead: Sendable {
         let phoneTail = String(url.path.dropFirst((phoneRoot + "/").count))
         if url.path == phoneRoot || (url.path.hasPrefix(phoneRoot + "/") && UUID(uuidString: phoneTail) != nil) { return url.query == nil }
         if url.path == Self.baseURL.path + "/cloud/controller-keys" { return url.query == nil }
-        let allowedPaths = [MASHTTP.domainMeURL.path, Self.agentsURL.path, Self.agentLifecycleURL.path,
+        let allowedPaths = [MASHTTP.domainMeURL.path, Self.agentsURL.path, Self.agentModelBootstrapURL.path,
+                            Self.agentLifecycleURL.path,
                             Self.appsURL.path, Self.lookGalleryURL.path, Self.officialAccountsURL.path,
                             Self.storeCatalogURL.path,
                             Self.walletURL.path, Self.walletHistoryURL.path, Self.aliasLookupURL.path, Self.aliasSearchURL.path,
@@ -2465,6 +2580,30 @@ public struct AgentsRead: Sendable {
         if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
         if url.path == Self.agentsURL.path, url.query != nil { return url.query == "catalog=open" }
+        if url.path == Self.agentModelBootstrapURL.path {
+            if query.isEmpty { return url.query == nil }
+            guard Set(query.map(\.name)).count == query.count,
+                  query.allSatisfy({ ["principals", "includeAccount", "sinceRevision"].contains($0.name)
+                      && $0.value != nil }) else { return false }
+            for item in query {
+                guard let value = item.value else { return false }
+                switch item.name {
+                case "principals":
+                    let parts = value.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+                    guard !parts.isEmpty, parts.count <= AgentModelBootstrapContract.maxAgents,
+                          Set(parts).count == parts.count,
+                          parts.allSatisfy({ (try? NativeID($0)) != nil }) else { return false }
+                case "includeAccount":
+                    guard value == "0" || value == "1" else { return false }
+                case "sinceRevision":
+                    guard let rev = Int64(value), String(rev) == value,
+                          (0...NativeAPI.maximumInteger).contains(rev) else { return false }
+                default:
+                    return false
+                }
+            }
+            return true
+        }
         if url.path == Self.aliasLookupURL.path {
             guard query.count == 1, query[0].name == "handle", let value = query[0].value,
                   (try? NativeHandle(value)) != nil else { return false }
@@ -2541,7 +2680,7 @@ public struct AgentsRead: Sendable {
         if parts[1] == "home" { return isAgentHomePath(Array(parts.dropFirst(2))) }
         if parts.count == 2 {
             return ["definition", "avatar", "presentation", "models", "model-choice",
-                    "model-destinations", "routines", "pet", "pets"].contains(parts[1])
+                    "model-destinations", "routines"].contains(parts[1])
         }
         return parts.count == 4 && parts[1] == "routines" && parts[3] == "runs"
             && (try? NativeID(parts[2])) != nil
@@ -2591,6 +2730,13 @@ public struct AgentsRead: Sendable {
     }
 }
 
+public extension PhoneRegistryError {
+    /// Shell's structured refusal for a consent-gated Work selection write.
+    var isWorkConsentRequired: Bool {
+        error == .forbidden && details?.reason == "work_consent_required"
+    }
+}
+
 private struct NativeDomainHTTPResponse: Sendable {
     let status: Int
     let headers: [String: String]
@@ -2606,6 +2752,7 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
     private let maximumBodyBytes: Int
     private let timeout: TimeInterval
     private let expectedMediaType: String
+    private let allowNonJSONStatuses: Set<Int>
     private var session: URLSession?
     private var task: URLSessionTask?
     private var continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>?
@@ -2616,12 +2763,14 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
     private var finished = false
 
     init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, timeout: TimeInterval,
-         maximumBodyBytes: Int, expectedMediaType: String = "application/json") {
+         maximumBodyBytes: Int, expectedMediaType: String = "application/json",
+         allowNonJSONStatuses: Set<Int> = []) {
         self.request = request
         self.protocolClasses = protocolClasses
         self.timeout = timeout
         self.maximumBodyBytes = maximumBodyBytes
         self.expectedMediaType = expectedMediaType
+        self.allowNonJSONStatuses = allowNonJSONStatuses
     }
 
     func start(_ continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>) {
@@ -2704,14 +2853,23 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let response = response as? HTTPURLResponse, response.url == request.url,
-              let contentType = response.value(forHTTPHeaderField: "Content-Type"),
-              let mediaType = contentType.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
-              mediaType.trimmingCharacters(in: .whitespacesAndNewlines)
-                  .caseInsensitiveCompare(expectedMediaType) == .orderedSame else {
+        guard let response = response as? HTTPURLResponse, response.url == request.url else {
             completionHandler(.cancel)
             finish(.failure(NativeDomainClientFailure.invalidResponse))
             return
+        }
+        // RFC 9110: 304 Not Modified carries no message body and may omit Content-Type.
+        // Selected status codes (e.g. 404/501 on optional bootstrap endpoints) may also return
+        // proxy/CDN HTML or empty bodies.
+        if response.statusCode != 304 && !allowNonJSONStatuses.contains(response.statusCode) {
+            guard let contentType = response.value(forHTTPHeaderField: "Content-Type"),
+                  let mediaType = contentType.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
+                  mediaType.trimmingCharacters(in: .whitespacesAndNewlines)
+                      .caseInsensitiveCompare(expectedMediaType) == .orderedSame else {
+                completionHandler(.cancel)
+                finish(.failure(NativeDomainClientFailure.invalidResponse))
+                return
+            }
         }
         if let rawLength = response.value(forHTTPHeaderField: "Content-Length") {
             guard !rawLength.isEmpty, rawLength.allSatisfy({ $0.isASCII && $0.isNumber }),

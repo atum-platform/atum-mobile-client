@@ -189,7 +189,7 @@ struct ChatInfoActions {
     var assistantRetire: AssistantRetireActions?
     /// After a confirmed retirement: the host leaves the chat.
     var onAssistantRetired: (() -> Void)?
-    /// Opens the Store on the shelf the card's Pet and Skills rows lead to
+    /// Opens the Store on the shelf the card's Skills row leads to
     /// (desktop's `openShelf`). Nil in hosts without a Store.
     var openStore: ((StoreSectionKind) -> Void)?
     /// "Delete chat" / "Leave group" (`ChatExitPolicy`), confirmed first.
@@ -323,7 +323,10 @@ struct AssistantModelActions {
                           WorkModelSelectionSnapshot?, @escaping NativeDispatchGate) async -> AssistantModelSaveResult
     /// This room and assistant in the same account session as the read.
     var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
-    var isCurrent: @MainActor () -> Bool = { true }
+    var isCurrent: NativeDispatchGate = { true }
+    /// The owner's private assistant chat's Work consent card and the
+    /// fallback line's Allow (REQ-WORK-CONSENT-UX-01). Nil: neither is drawn.
+    var workConsent: WorkConsentActions? = nil
 }
 
 typealias AssistantModelDestinationLoadResult = PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>
@@ -342,7 +345,7 @@ enum AssistantModelDestinationSaveResult {
 
 struct AssistantModelDestinationActions {
     let matrixAccountID: String
-    let isCurrent: @MainActor () -> Bool
+    let isCurrent: NativeDispatchGate
     let read: () async -> AssistantModelDestinationLoadResult
     let readOffer: () async -> AssistantModelLoadResult
     let save: @MainActor (ManagedModelDestinationSnapshot, ManagedModelDestinationID, String,
@@ -353,6 +356,10 @@ struct AssistantModelDestinationActions {
     var makeWorkSelection: (@MainActor () -> PhoneModelPickerWorkSelection?)?
     /// The same key as `AssistantModelActions.faceKey`.
     var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
+    /// Shared account-scoped model bootstrap store (Slice 3A). Nil in scripted hosts.
+    var bootstrapStore: LiveModelBootstrapStore? = nil
+    /// Agent principal for keying into `bootstrapStore`.
+    var agentPrincipal: NativeID? = nil
 }
 
 enum AssistantAvatarSaveResult { case saved, failed }
@@ -512,6 +519,8 @@ struct ChatInfoHome: View {
                 ChatPanelCloseButton(design: design, close: close)
             }
         }
+        // On an app's ground the home's bar takes the ground's tone and ink.
+        .modifier(AppPanelBarScope(design: design))
         .confirmationDialog(confirmationTitle, isPresented: isConfirming,
                             titleVisibility: .visible, presenting: confirmation) { confirmation in
             switch confirmation {

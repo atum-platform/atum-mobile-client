@@ -75,6 +75,10 @@ final class KitGlyphTests: XCTestCase {
             XCTAssertTrue(name.hasPrefix("ph."), alias)
             XCTAssertNotNil(UIImage(named: name), "\(alias) → \(name) is not in Assets.xcassets")
         }
+        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 288)
+        for name in PhosphorSymbols.curatedNames {
+            XCTAssertNotNil(UIImage(named: "ph." + name), "ph.\(name) is not in Assets.xcassets")
+        }
     }
 
     /// Every typed glyph the views use has a Phosphor mapping, so no call

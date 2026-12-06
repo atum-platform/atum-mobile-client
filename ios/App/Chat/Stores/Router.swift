@@ -508,9 +508,9 @@ final class Router: RouterOpening {
         }
     }
 
-    /// The Store shelf an assistant card asked for (Pet → Pets, "Find more
-    /// skills" → Skills, desktop's `openShelf`). The Store scrolls to it once
-    /// and clears it; a later request replaces it.
+    /// The Store shelf requested from outside the Store tab (for example,
+    /// "Find more skills" → Skills, desktop's `openShelf`). The Store scrolls
+    /// to it once and clears it; a later request replaces it.
     private(set) var storeShelfRequest: StoreSectionKind?
 
     /// Shows the Store at its root, scrolled to `shelf`.

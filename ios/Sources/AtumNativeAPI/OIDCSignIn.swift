@@ -53,13 +53,14 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
     /// Starts an explicit first sign-in only after copy-only custody inventory
     /// proves that no Matrix record survives. Recovery and sign-out own every
     /// nonempty state; opening a browser must never be the first discovery of it.
-    public func matrix(deviceID: String, sessionReader: MatrixSessionReader) async throws -> OIDCMatrixSignIn {
+    public func matrix(deviceID: String, sessionReader: MatrixSessionReader,
+                       entry: SignInEntry? = nil) async throws -> OIDCMatrixSignIn {
         guard !busy else { throw OIDCFailure.browserBusy }
         try sessionReader.requireAbsent()
         busy = true; defer { busy = false }
         var issued: OIDCRevocationGrant?
         do {
-            let delivery = try await grant(.matrix(deviceID: deviceID)) { issued = $0 }
+            let delivery = try await grant(.matrix(deviceID: deviceID), entry: entry) { issued = $0 }
             let device = try await transport.matrixWhoami(grant: delivery.grant)
             try Task.checkCancellation()
             return OIDCMatrixSignIn(device: device, delivery: delivery)
@@ -219,9 +220,10 @@ public struct OIDCMatrixSignIn: Sendable, CustomStringConvertible, CustomDebugSt
         return delivery.grant
     }
 
-    private func grant(_ kind: OIDCFlow.Kind, onIssued: ((OIDCRevocationGrant) -> Void)? = nil) async throws -> MASCodeDelivery {
+    private func grant(_ kind: OIDCFlow.Kind, entry: SignInEntry? = nil,
+                       onIssued: ((OIDCRevocationGrant) -> Void)? = nil) async throws -> MASCodeDelivery {
         try Task.checkCancellation()
-        let flow = try flows.begin(kind, clients: clients, metadata: metadata)
+        let flow = try flows.begin(kind, clients: clients, metadata: metadata, entry: entry)
         defer { flows.cancel(flow.state) }
         let callback = try await authorize(flow)
         try Task.checkCancellation()

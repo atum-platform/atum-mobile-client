@@ -74,8 +74,9 @@ public enum RowPreview {
             var preview: LatestEvent { entry.preview }
             let redactedJSON: String?
             /// An agent-turns/1.7 fallback notice (`ChatSubscriptionFallback.parse`
-            /// accepted its raw content): never a row in the chat, so never the
-            /// roster's second line either.
+            /// accepted its raw content) or a Work consent notice
+            /// (`WorkConsentPrompt.parse`): never a row in the chat, so never
+            /// the roster's second line either.
             let fallbackNotice: Bool
             let workProtocolHidden: Bool
             let isLocalEcho: Bool
@@ -83,7 +84,7 @@ public enum RowPreview {
             public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false,
                         workProtocolHidden: Bool = false, backingEventIDs: Set<String> = [],
                         isLocalEcho: Bool = false) {
-                entry = .init(preview, backingEventIDs: backingEventIDs)
+                entry = .init(preview, backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
                 self.redactedJSON = redactedJSON
                 self.fallbackNotice = fallbackNotice
                 self.workProtocolHidden = workProtocolHidden
@@ -95,7 +96,8 @@ public enum RowPreview {
                 self.init(preview: preview,
                           redactedJSON: preview.content == .redacted ? originalJSON : nil,
                           fallbackNotice: preview.mayBeFallbackNotice
-                              && ChatSubscriptionFallback.parse(json: originalJSON) != nil,
+                              && (ChatSubscriptionFallback.parse(json: originalJSON) != nil
+                                  || WorkConsentPrompt.parse(json: originalJSON) != nil),
                           workProtocolHidden: WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON),
                           backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
             }

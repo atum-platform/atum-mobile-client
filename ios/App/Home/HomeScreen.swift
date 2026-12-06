@@ -82,10 +82,10 @@ struct HomeRow: Identifiable, Equatable {
     /// HC-7: the room's `m.lowpriority` tag, for the long-press toggle. Live
     /// rows only (a cached row reads false until the live list arrives).
     var isLowPriority = false
-    /// The live row owns its preview slot even when empty.
-    var usesLiveRosterPreview = false
-    /// Kept by the current Matrix session while the live timeline is truncated.
-    var isRetainedRosterPreview = false
+    var previewRoomID: String?
+    var previewState: RosterPreview.State?
+    var previewIdentity: RosterPreview.Identity?
+    var localPreviewFallbackState: RosterPreview.State?
     /// A one-to-one chat's other member (never a room ID) and their bare,
     /// directory-verified handle. Live only, like `memberCount`.
     var partnerUserID: String?
@@ -221,6 +221,9 @@ struct HomeRow: Identifiable, Equatable {
             isWaitingForRoom: row.isWaitingForRoom,
             awaitsStart: row.awaitsStart, isFounder: row.isFounder
         )
+        previewRoomID = row.previewRoomID
+        previewState = row.previewState
+        previewIdentity = row.previewIdentity
     }
 
     /// The exact state a cold launch paints. Only already-displayable fields
@@ -239,7 +242,7 @@ struct HomeRow: Identifiable, Equatable {
         case .verified: .verified
         case nil: nil
         }
-        return ChatListSnapshot.Room(
+        var snapshot = ChatListSnapshot.Room(
             id: id, roomID: roomID, kind: kind, name: name,
             verification: verification,
             avatarURL: avatarURL?.absoluteString,
@@ -255,6 +258,7 @@ struct HomeRow: Identifiable, Equatable {
                                         sendState: .sent),
             latestEventAt: latestEventAt,
             latestWasDeliveryNotice: latestWasDeliveryNotice,
+            previewRoomID: previewRoomID, previewState: previewState, previewIdentity: previewIdentity,
             unreadCount: badgeInput.hasUnreadActivity ? max(1, badgeInput.notifications) : 0,
             notificationCount: badgeInput.notifications,
             highlightCount: badgeInput.highlights,
@@ -263,6 +267,11 @@ struct HomeRow: Identifiable, Equatable {
             isWaitingForRoom: isWaitingForRoom,
             awaitsStart: awaitsStart, isFounder: isFounder
         )
+        if let localPreviewFallbackState {
+            snapshot.discardPreview()
+            snapshot.previewState = localPreviewFallbackState
+        }
+        return snapshot
     }
     var canDeleteAppRoom: Bool { kind == .app && !roomID.hasPrefix("app:") }
 
@@ -320,8 +329,10 @@ struct HomeRow: Identifiable, Equatable {
             isWaitingForRoom: room.isAwaitingRoom,
             awaitsStart: room.awaitsStart, isFounder: room.isFounder
         )
-        usesLiveRosterPreview = room.usesLiveRosterPreview
-        isRetainedRosterPreview = room.isRetainedRosterPreview
+        previewRoomID = room.previewRoomID
+        previewState = room.previewState
+        previewIdentity = room.previewIdentity
+        localPreviewFallbackState = room.localPreviewFallbackState
         isLowPriority = room.isLowPriority
     }
 

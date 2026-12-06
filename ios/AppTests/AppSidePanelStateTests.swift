@@ -166,6 +166,48 @@ final class AppSidePanelStateTests: XCTestCase {
         XCTAssertEqual(AppPanelGlyph.aliases.count, 24)
     }
 
+    /// Plug-and-play Phosphor collection: every curated icon resolves directly,
+    /// every legacy alias target is in `PhosphorSymbols.curatedNames`, and unknown
+    /// names fall back deterministically to `"app-window"`.
+    func testAppPanelGlyphResolvesCuratedNamesAliasesAndFallback() {
+        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 288)
+        for (alias, target) in AppPanelGlyph.aliases {
+            XCTAssertTrue(
+                PhosphorSymbols.curatedNames.contains(target),
+                "Alias \(alias) -> \(target) is missing from PhosphorSymbols.curatedNames"
+            )
+        }
+        XCTAssertEqual(AppPanelGlyph.resolvedName("books"), "books")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("book-2"), "book-open-text")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("hearts"), "heart")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("yin-yang"), "yin-yang")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("cards"), "cards")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("clock-search"), "clock")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("checklist"), "list-checks")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("  Hearts  "), "heart")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("  BOOK-2\n"), "book-open-text")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("unknown-future-icon"), "app-window")
+        XCTAssertEqual(AppPanelGlyph.resolvedName("   "), "app-window")
+    }
+
+    /// Composer actions stay locale-reactive via `localizedLabel(locale:)` and
+    /// `LiveAppModel.init(appLanguage:)` avoids the startup `"vi"` race.
+    func testComposerActionIsLocaleReactiveAndLiveAppModelHonorsInitialLanguage() throws {
+        let routeLabel = try NativeAPI.decode(
+            AppWorkspaceSnapshot.RouteLabel.self,
+            from: Data(#"{"vi":"Luận Giải","en":"Readings","ja":"鑑定","zh-Hant":"解讀"}"#.utf8)
+        )
+        let action = AppBotComposerAction(routeID: "readings", routeLabel: routeLabel, locale: "vi", icon: "book-2")
+        XCTAssertEqual(action.label, "Luận Giải")
+        XCTAssertEqual(action.localizedLabel(locale: "en"), "Readings")
+        XCTAssertEqual(action.localizedLabel(locale: "ja-JP"), "鑑定")
+        XCTAssertEqual(action.localizedLabel(locale: "zh-Hant-TW"), "解讀")
+        XCTAssertEqual(action.localizedLabel(locale: "zh-hant"), "解讀")
+
+        let model = LiveAppModel(copyCatalog: nil, appLanguage: "en")
+        XCTAssertEqual(model.appLanguage, "en")
+    }
+
     func testCopyKeysAreInThePinnedExport() throws {
         let design = try LiveDesign()
         for key in [AppCardCopy.done, AppCardCopy.appCaption, AppCardCopy.openApp, AppCardCopy.verified,

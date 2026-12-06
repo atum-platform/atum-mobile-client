@@ -39,19 +39,32 @@ public struct PhoneModelPickerWorkSelectionState: Equatable, Sendable {
     public fileprivate(set) var saveState: SaveState = .idle
     public fileprivate(set) var planEligibility: WorkPlanEligibilitySnapshot?
     /// Each selectable plan's Macs from the owner's Work subscription read
-    /// (desktop `agentPlans.machines`). A plan whose read failed has none,
-    /// so its rows stay choosable, as before.
+    /// (desktop `agentPlans.machines`). Retained on transient refresh failures
+    /// with explicit failure state in `planMachineStates` rather than wiping to empty.
     public fileprivate(set) var planMachines: [AccountPlan: [WorkPlanMachine]] = [:]
+    /// Per-plan machine read status so transient failures surface explicitly
+    /// without erasing the last verified machine list.
+    public fileprivate(set) var planMachineStates: [AccountPlan: PhoneModelPickerReadState] = [:]
     /// The plan-eligibility read's own state: the phone's counterpart of the
     /// desktop's `readAgentPlans` settling (pending, a value, or `null`).
     public fileprivate(set) var eligibilityState: PhoneModelPickerReadState = .unavailable
+
+    /// True when showing a preserved eligibility snapshot after a failed refresh.
+    public var isEligibilityStale: Bool {
+        planEligibility != nil && eligibilityState == .failed
+    }
+
+    /// Plans whose latest machine refresh failed (last verified machines preserved).
+    public var failedMachinePlans: Set<AccountPlan> {
+        Set(planMachineStates.compactMap { $0.value == .failed ? $0.key : nil })
+    }
 
     public var readySnapshot: WorkModelSelectionSnapshot? {
         readState == .ready ? snapshot : nil
     }
 
     public var eligibility: WorkModelEligibility {
-        guard planEligibility != nil else { return .unknown }
+        guard eligibilityState == .ready, planEligibility != nil else { return .unknown }
         return .known(Set(selectableModels.map(\.choice)))
     }
 
@@ -166,6 +179,8 @@ public final class PhoneModelPickerWorkSelection {
     private let writeSelection: WriteSelection
     private let readMachines: WorkSelectionCalls.ReadMachines?
     private let isCurrent: NativeDispatchGate
+    private let onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)?
+    private let onWriteInvalidated: (@MainActor () -> Void)?
     private var state = PhoneModelPickerWorkSelectionState()
     private var retired = false
     @ObservationIgnored private var generation: UInt64 = 0
@@ -179,7 +194,9 @@ public final class PhoneModelPickerWorkSelection {
     }
 
     public convenience init(agentPrincipal: NativeID, calls: WorkSelectionCalls,
-                            isCurrent: @escaping NativeDispatchGate) {
+                            isCurrent: @escaping NativeDispatchGate,
+                            onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)? = nil,
+                            onWriteInvalidated: (@MainActor () -> Void)? = nil) {
         self.init(agentPrincipal: agentPrincipal,
                   readSelection: { try await calls.read(agentPrincipal, $0) },
                   readEligibility: { try await calls.readEligibility(agentPrincipal, $0) },
@@ -187,19 +204,25 @@ public final class PhoneModelPickerWorkSelection {
                       try await calls.write(agentPrincipal, selection, revision, current)
                   },
                   readMachines: calls.readMachines,
-                  isCurrent: isCurrent)
+                  isCurrent: isCurrent,
+                  onSaveCompleted: onSaveCompleted,
+                  onWriteInvalidated: onWriteInvalidated)
     }
 
     public init(agentPrincipal: NativeID, readSelection: @escaping ReadSelection,
                 readEligibility: @escaping ReadEligibility, writeSelection: @escaping WriteSelection,
                 readMachines: WorkSelectionCalls.ReadMachines? = nil,
-                isCurrent: @escaping NativeDispatchGate) {
+                isCurrent: @escaping NativeDispatchGate,
+                onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)? = nil,
+                onWriteInvalidated: (@MainActor () -> Void)? = nil) {
         self.agentPrincipal = agentPrincipal
         self.readSelection = readSelection
         self.readEligibility = readEligibility
         self.writeSelection = writeSelection
         self.readMachines = readMachines
         self.isCurrent = isCurrent
+        self.onSaveCompleted = onSaveCompleted
+        self.onWriteInvalidated = onWriteInvalidated
     }
 
     public func reload(within budget: PhoneModelPickerRead = .init()) async {
@@ -217,7 +240,8 @@ public final class PhoneModelPickerWorkSelection {
             let task = Task {
                 defer { reloadTask = nil }
                 guard current() else { return }
-                state.planEligibility = nil
+                // Retain last verified eligibility & machines while refreshing
+                // so transient failures never wipe verified state to nil.
                 async let selection = refreshSelection(within: budget, isCurrent: current)
                 async let eligibility: Void = refreshEligibility(within: budget, isCurrent: current)
                 _ = await (selection, eligibility)
@@ -225,6 +249,56 @@ public final class PhoneModelPickerWorkSelection {
             reloadTask = (mine, task)
             await task.value
             return
+        }
+    }
+
+    /// Hydrates this picker from a shared bootstrap snapshot (e.g. `LiveModelBootstrapStore`
+    /// or Slice 3B's single-call `model-bootstrap` response) without wiping newer local state.
+    public func applyBootstrap(selection: WorkModelSelectionSnapshot?,
+                               selectionState: PhoneModelPickerReadState,
+                               eligibility: WorkPlanEligibilitySnapshot?,
+                               eligibilityState: PhoneModelPickerReadState,
+                               machines: [AccountPlan: [WorkPlanMachine]],
+                               machineStates: [AccountPlan: PhoneModelPickerReadState]) {
+        guard scopeIsCurrent else { return }
+        if case .saving = state.saveState { return }
+        if let selection, accepts(selection) {
+            state.snapshot = selection
+            state.readState = selectionState
+        } else if selection == nil, selectionState == .unavailable {
+            state.snapshot = nil
+            state.readState = .unavailable
+        } else if selection == nil, state.snapshot == nil {
+            state.readState = selectionState
+        } else if selectionState == .failed {
+            state.readState = .failed
+        }
+        if let eligibility {
+            state.planEligibility = eligibility
+            state.eligibilityState = eligibilityState
+        } else if eligibilityState == .failed {
+            state.eligibilityState = .failed
+        } else if state.planEligibility == nil {
+            state.eligibilityState = eligibilityState
+        }
+        if !machines.isEmpty || eligibility != nil {
+            for (plan, list) in machines {
+                state.planMachines[plan] = list
+            }
+            for (plan, status) in machineStates {
+                state.planMachineStates[plan] = status
+            }
+            if let eligibility {
+                let selectable = Set(eligibility.plans.compactMap {
+                    $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil
+                })
+                state.planMachines = state.planMachines.filter { selectable.contains($0.key) }
+                state.planMachineStates = state.planMachineStates.filter { selectable.contains($0.key) }
+            }
+        } else {
+            for (plan, status) in machineStates {
+                state.planMachineStates[plan] = status
+            }
         }
     }
 
@@ -240,9 +314,21 @@ public final class PhoneModelPickerWorkSelection {
 
     private func record(_ snapshot: WorkModelSelectionSnapshot, confirmed: Bool) {
         guard scopeIsCurrent, accepts(snapshot) else { return }
+        let preservedEfforts = (snapshot.efforts.isEmpty && snapshot.selection != nil)
+            ? (state.snapshot?.efforts ?? [])
+            : snapshot.efforts
+        let reconciled = WorkModelSelectionSnapshot(
+            revision: snapshot.revision,
+            selection: snapshot.selection,
+            efforts: preservedEfforts
+        )
+        let targetReadState: PhoneModelPickerReadState = confirmed ? .ready : .unavailable
+        if state.saveState == .idle, state.readState == targetReadState, state.snapshot == reconciled {
+            return
+        }
         generation &+= 1
-        state.snapshot = snapshot
-        state.readState = confirmed ? .ready : .unavailable
+        state.snapshot = reconciled
+        state.readState = targetReadState
         state.saveState = .idle
     }
 
@@ -255,19 +341,22 @@ public final class PhoneModelPickerWorkSelection {
         state.readState = .unavailable
     }
 
-    public func save(_ choice: WorkModelSelection) async {
-        await save(choice, replacing: nil)
+    public func save(_ choice: WorkModelSelection,
+                     isWriteCurrent: @escaping NativeDispatchGate = { true }) async {
+        await save(choice, replacing: nil, isWriteCurrent: isWriteCurrent)
     }
 
-    public func changeEffort(to effort: ManagedModelEffort) async {
+    public func changeEffort(to effort: ManagedModelEffort,
+                             isWriteCurrent: @escaping NativeDispatchGate = { true }) async {
         guard let saved = state.readySnapshot?.selection,
               PhoneModelPickerProjection.workThinking(value)?.canChange(to: effort) == true,
               let choice = WorkModelSelection(plan: saved.plan, model: saved.model, effort: effort) else { return }
-        await save(choice, replacing: saved)
+        await save(choice, replacing: saved, isWriteCurrent: isWriteCurrent)
     }
 
-    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?) async {
-        guard scopeIsCurrent, !Task.isCancelled, state.eligibility.allows(choice) else { return }
+    private func save(_ choice: WorkModelSelection, replacing previous: WorkModelSelection?,
+                      isWriteCurrent: @escaping NativeDispatchGate) async {
+        guard scopeIsCurrent, isWriteCurrent(), !Task.isCancelled, state.eligibility.allows(choice) else { return }
         generation &+= 1
         let mine = generation
         state.saveState = .saving(choice)
@@ -279,7 +368,7 @@ public final class PhoneModelPickerWorkSelection {
             // The prior write can change the revision before this pick runs.
             state.readState = .unavailable
         }) { isLatest in
-            let current: NativeDispatchGate = { self.owns(mine) && isLatest() }
+            let current: NativeDispatchGate = { self.owns(mine) && isLatest() && isWriteCurrent() }
             defer {
                 if self.owns(mine), !isLatest() { self.state.readState = .unavailable }
             }
@@ -306,7 +395,7 @@ public final class PhoneModelPickerWorkSelection {
             current() && self.state.eligibility.allows(choice)
                 && (choice.effort.map { self.state.readySnapshot?.efforts.contains($0) == true } ?? true)
         }
-        if current(), state.planEligibility == nil, !Task.isCancelled {
+        if current(), state.eligibilityState != .ready, !Task.isCancelled {
             state.saveState = .failed(.other)
         }
         for attempt in 0...1 {
@@ -336,14 +425,27 @@ public final class PhoneModelPickerWorkSelection {
                 state.readState = .failed
                 return
             }
+            if case let .saved(saved) = result {
+                let reconciled = WorkModelSelectionSnapshot(
+                    revision: saved.revision,
+                    selection: saved.selection,
+                    efforts: saved.efforts.isEmpty ? base.efforts : saved.efforts
+                )
+                guard current(), !Task.isCancelled else {
+                    if scopeIsCurrent {
+                        state.readState = .unavailable
+                        onWriteInvalidated?()
+                    }
+                    return
+                }
+                state.snapshot = reconciled
+                state.readState = .ready
+                onSaveCompleted?(reconciled, current)
+                return
+            }
             guard current() else { return }
             guard !Task.isCancelled else {
                 state.readState = .failed
-                return
-            }
-            if case let .saved(saved) = result {
-                state.snapshot = .init(revision: saved.revision, selection: saved.selection, efforts: base.efforts)
-                state.readState = .ready
                 return
             }
 
@@ -418,28 +520,73 @@ public final class PhoneModelPickerWorkSelection {
             state.eligibilityState = .unavailable
             return
         }
-        state.planEligibility = answer
-        state.eligibilityState = answer == nil ? .failed : .ready
+        if let answer {
+            state.planEligibility = answer
+            state.eligibilityState = .ready
+        } else {
+            // Preserve the last verified eligibility snapshot on transient refresh failure
+            // while surfacing explicit `.failed` status (never error-as-empty).
+            state.eligibilityState = .failed
+        }
         if machines { await refreshMachines(for: answer, within: budget, isCurrent: isCurrent) }
     }
 
     /// Desktop `agentPlans.machines`: each selectable plan's Macs, so a model
     /// whose Macs are all off waits and every plan row can name its Macs.
+    /// Runs every selectable plan's read in parallel with its own independent
+    /// per-source timeout so plans #3-#4 are never starved by earlier reads.
     private func refreshMachines(for eligibility: WorkPlanEligibilitySnapshot?, within budget: PhoneModelPickerRead,
                                  isCurrent: @escaping NativeDispatchGate) async {
-        guard let readMachines, let eligibility else {
-            state.planMachines = [:]
+        guard readMachines != nil else { return }
+        guard let eligibility else {
+            for plan in state.planMachines.keys {
+                state.planMachineStates[plan] = .failed
+            }
             return
         }
         let plans = eligibility.plans.compactMap { $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil }
-        var machines: [AccountPlan: [WorkPlanMachine]] = [:]
         for plan in plans {
-            let answer = await budget.withinSource {
-                try? await readMachines(plan, isCurrent)
-            } ?? nil
-            guard isCurrent(), !Task.isCancelled else { return }
-            if let answer { machines[plan] = answer }
+            state.planMachineStates[plan] = .loading
         }
-        state.planMachines = machines
+        let results: [(AccountPlan, [WorkPlanMachine]?)] = await withTaskGroup(
+            of: (AccountPlan, [WorkPlanMachine]?).self
+        ) { group in
+            for plan in plans {
+                group.addTask { [self] in
+                    await self.readMachinesForPlan(plan, within: budget, isCurrent: isCurrent)
+                }
+            }
+            var collected: [(AccountPlan, [WorkPlanMachine]?)] = []
+            collected.reserveCapacity(plans.count)
+            for await item in group {
+                collected.append(item)
+            }
+            return collected
+        }
+        guard isCurrent(), !Task.isCancelled else { return }
+        let selectableSet = Set(plans)
+        var nextMachines = state.planMachines.filter { selectableSet.contains($0.key) }
+        var nextStates = state.planMachineStates.filter { selectableSet.contains($0.key) }
+        for (plan, answer) in results {
+            if let answer {
+                nextMachines[plan] = answer
+                nextStates[plan] = .ready
+            } else {
+                // Keep the last verified machine snapshot on transient failure,
+                // and mark this plan's read state explicitly as failed.
+                nextStates[plan] = .failed
+            }
+        }
+        state.planMachines = nextMachines
+        state.planMachineStates = nextStates
+    }
+
+    private func readMachinesForPlan(_ plan: AccountPlan, within budget: PhoneModelPickerRead,
+                                     isCurrent: @escaping NativeDispatchGate) async -> (AccountPlan, [WorkPlanMachine]?) {
+        guard let readMachines else { return (plan, nil) }
+        let answer = await budget.withinSource {
+            try? await readMachines(plan, isCurrent)
+        } ?? nil
+        return (plan, answer)
     }
 }

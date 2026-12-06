@@ -50,7 +50,6 @@
 		19B9AC4ED1423C55C21839EB /* ConversationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADD7F230B5EC24982633DC95 /* ConversationViews.swift */; };
 		19F0FAC657A520263D94BDCD /* LiveAssistantProjectionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FC8D43205624A8E684CCA3D /* LiveAssistantProjectionsTests.swift */; };
 		19FE82364689403C854D9211 /* WidgetRoutingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9889A5CB8AFDF0BF9A8D600B /* WidgetRoutingUITests.swift */; };
-		1A814B80171A4C95CE78EB6E /* AgentPetStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEAFE7EC57D01C758C62B955 /* AgentPetStage.swift */; };
 		1AA6D05769CB4EED3259B8A2 /* ChatMediaPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000FBC7D5C7CC34FF0DD758 /* ChatMediaPresentation.swift */; };
 		1AD284D9D09E12BAA94C60E4 /* WidgetProviders.swift in Sources */ = {isa = PBXBuildFile; fileRef = C602343A6C8F29FA6D323E59 /* WidgetProviders.swift */; };
 		1AD41E78A49825E6CBA2DD01 /* SDKTimelineSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5700387D0A5F802386263D0 /* SDKTimelineSource.swift */; };
@@ -1088,7 +1087,6 @@
 		FDD998A751DE15F60B742024 /* AppStoreCaptureUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreCaptureUITests.swift; sourceTree = "<group>"; };
 		FE09EC837F5D02840D34BB11 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		FE9832C39E8B526348BAD2F0 /* AccountSettingsStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSettingsStateTests.swift; sourceTree = "<group>"; };
-		FEAFE7EC57D01C758C62B955 /* AgentPetStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPetStage.swift; sourceTree = "<group>"; };
 		FEE3B1614AFCA3D03B2B1D6F /* ListingHireStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListingHireStateTests.swift; sourceTree = "<group>"; };
 		FF0240095B2782772868203F /* T3Code-ModelPicker-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "T3Code-ModelPicker-NOTICE.txt"; sourceTree = "<group>"; };
 		FF24603753D3B4F72078B922 /* AttachSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachSheet.swift; sourceTree = "<group>"; };
@@ -2061,7 +2059,6 @@
 			isa = PBXGroup;
 			children = (
 				D9470CFB7F7B6AB54CBD31E1 /* AgentDeskPage.swift */,
-				FEAFE7EC57D01C758C62B955 /* AgentPetStage.swift */,
 				A0C7A780280FAA98EA785C42 /* AgentPlaceGlyph.swift */,
 				A8E28A78D35C95FA4D9D23F1 /* AppPanelPages.swift */,
 				CCD5AAA5DB301D749DE40E08 /* AssistantCard.swift */,
@@ -2799,7 +2796,6 @@
 				204EC04D424AFB5286C8D444 /* AgentDeskLive.swift in Sources */,
 				1606B3B7D16C9CC28D07B44E /* AgentDeskModel.swift in Sources */,
 				2DB9A8F7189DC2537CFFC71B /* AgentDeskPage.swift in Sources */,
-				1A814B80171A4C95CE78EB6E /* AgentPetStage.swift in Sources */,
 				3B11B761B9F7BE2F81ED8743 /* AgentPlaceGlyph.swift in Sources */,
 				2C670B3ACCE503BCC1FF55AC /* AgentScreenDriving.swift in Sources */,
 				702E768C18CE612ADE86F823 /* AgentScreenHost.swift in Sources */,
@@ -3460,7 +3456,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -3544,7 +3540,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

@@ -108,10 +108,13 @@ public enum PhoneModelPickerProjection {
             let machines = (state.planMachines[model.choice.plan] ?? []).filter {
                 $0.models.map { listed in listed.contains(model.choice.model) } ?? true
             }
-            let macsOff = !machines.isEmpty && machines.allSatisfy { !$0.online }
+            let machineState = state.planMachineStates[model.choice.plan]
+            let machinesConfirmed = machineState == nil || machineState == .ready
+            let macsOff = machinesConfirmed && !machines.isEmpty && machines.allSatisfy { !$0.online }
+            let canSelect = state.eligibilityState == .ready && !macsOff
             return WorkRow(id: model.choice, displayName: name,
-                           selected: current?.matchesModel(model.choice) == true, selectable: !macsOff,
-                           machines: machines)
+                           selected: current?.matchesModel(model.choice) == true, selectable: canSelect,
+                           machines: machinesConfirmed ? machines : [])
         }
         if let saved = state.snapshot?.selection, SubscriptionModelListing.isListed(saved.model, plan: saved.plan),
            !rows.contains(where: { $0.id.matchesModel(saved) }),
@@ -556,15 +559,21 @@ public enum PhoneModelPickerProjection {
         public let model: String?
         public let connectionLabel: String?
         public let planUnavailable: PlanUnavailable?
+        /// Optional reasoning effort carried by a durable cached chip face so
+        /// frame 0 renders provider mark + model name + reasoning effort before
+        /// the live offer read lands.
+        public let effort: ManagedModelEffort?
 
         public init(name: String, source: ManagedModelDestinationSource, model: String? = nil,
                     connectionLabel: String? = nil,
-                    planUnavailable: PlanUnavailable? = nil) {
+                    planUnavailable: PlanUnavailable? = nil,
+                    effort: ManagedModelEffort? = nil) {
             self.name = name
             self.source = source
             self.model = model
             self.connectionLabel = connectionLabel
             self.planUnavailable = planUnavailable
+            self.effort = effort
         }
 
         fileprivate init(subscription row: Row) {
@@ -878,8 +887,10 @@ extension PhoneModelPickerProjection {
         case let .work(face)?:
             return face.selection.effort
         case let .cloud(face)?:
-            guard face.source == .atum, let offer, offer.choice.model == face.model else { return nil }
-            return offer.currentEffort
+            if face.source == .atum, let offer, offer.choice.model == face.model {
+                return offer.currentEffort
+            }
+            return face.effort
         case .remembered?, nil:
             return nil
         }

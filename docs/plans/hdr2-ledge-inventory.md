@@ -90,7 +90,7 @@ The 15 marked **ledge** below had no soft edge before HDR2.
 | `Chat/Views/ChatScreen.swift:382` | sheet | `ContinueOnMacSheet` | soft (root reinstalled `atumDesign`) | soft (`atumSheet`) |
 | `Chat/Views/ChatScreen.swift:440` | cover | `SafariView` | system controller (not app-drawn) | soft (`atumFullScreenCover`) |
 | `Chat/Views/ChatScreen.swift:443` | cover | `MediaViewer` | **automatic → hard (ledge)** | soft (`atumFullScreenCover`) |
-| `Chat/Views/Composer.swift:549` | sheet | `AttachSheet` | soft (root reinstalled `atumDesign`) | soft (`atumSheet`) |
+| `Chat/Views/Composer.swift:549` | ~~sheet~~ | ~~`AttachSheet`~~ | n/a: 6 Dec 2026 (REQ-2026-12-06-02) the `+` is a native `Menu` (`AttachMenuContent`), no sheet | n/a |
 | `Chat/Views/Composer.swift:787` | sheet | `PhoneConversationModelPicker` | soft (root reinstalled `atumDesign`) | soft (`atumSheet`) |
 | `Chat/Views/MessageMenu.swift:642` | sheet | `MessageActionsSheet` | soft (root reinstalled `atumDesign`) | soft (`atumSheet`) |
 | `Chat/Views/MessageMenu.swift:645` | sheet | `SelectTextSheet` | **automatic → hard (ledge)** | soft (`atumSheet`) |

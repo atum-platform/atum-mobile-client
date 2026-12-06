@@ -127,9 +127,6 @@ struct ChatScreen: View {
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
     @State private var composerModelPresented = false
-    /// PET-SEAT: the composer's measured drop from its top to its glass,
-    /// where the companion's feet stand.
-    @State private var composerSurfaceInset: CGFloat = 0
     @State private var addPeoplePresented = false
     @State private var agentScreenPresented = false
     /// HC-6: the chat's own search (desktop header search).
@@ -238,6 +235,9 @@ struct ChatScreen: View {
                 ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize,
                                  warm: lookActions?.warm)
             }
+            // REQ-2026-12-06-04 Slice 2: photos and files dropped on the chat
+            // (transcript or composer) go to the tray, by the `+`'s rules.
+            .modifier(mediaDropTarget(covered: covered, scheme: columnScheme))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -456,6 +456,8 @@ struct ChatScreen: View {
             }
             .modifier(ChatLookSync(context: lookContext, model: lookModel,
                                    scope: store.ownUserID + "\u{1F}" + store.roomID))
+            // REQ-WORK-CONSENT-UX-01: the fallback line's Allow, private assistant chat only.
+            .environment(\.workConsentActions, workConsent)
             .onDisappear { onPresentationChanged(false) }
             .onAppear { links.openCompanyBoard = onOpenCompanyBoard }
             // Desktop's `role="status"`: an accepted Stop transition is read
@@ -499,7 +501,7 @@ struct ChatScreen: View {
 
     /// The composer's place: REL-B2's consent card in an unconsented
     /// assistant chat, a read-only banner, or the composer (with the top-up
-    /// notice and the pet). Split out of `body` for the type checker.
+    /// notice). Split out of `body` for the type checker.
     @ViewBuilder private func composerArea(covered: Bool) -> some View {
         if let allowAI = aiConsentGate {
             // REL-B2: nothing reaches the assistant until Allow.
@@ -509,23 +511,57 @@ struct ChatScreen: View {
             if store.kind == .assistant, conversationChat?.banner == nil {
                 ProtonTopUpChatNotice(design: design)
             }
+            // REQ-WORK-CONSENT-UX-01: the latest consent notice from this
+            // chat's own assistant, as one calm card above the composer.
+            if let workConsent, let notice = store.workConsentNotice {
+                WorkConsentCard(design: design, notice: notice, actions: workConsent)
+                    .id(notice.eventID)
+            }
             if let banner = conversationChat?.banner {
                 // Read-only is the platform's word: no composer, only the banner.
                 ConversationReadOnlyBanner(text: banner, design: design)
             } else {
-                // Desktop keeps the companion off the first-run greeting,
-                // company channels and conversations (`app.tsx:6122`).
-                if store.kind == .assistant, info?.company == nil,
-                   conversationChat == nil, firstRunContext == nil {
-                    AgentPetStage(store: store, design: design, away: covered, floorDrop: composerSurfaceInset)
-                }
                 composer(modelVisible: !covered)
             }
         }
     }
 
+    /// REQ-2026-12-06-04 Slice 2: whether a drop on this chat stages media,
+    /// by the same room rules as the composer's `+` (`chatAttachmentsClosedReason`
+    /// is set for every conversation chat), never while editing, behind the
+    /// consent card, under a sheet or the search bar, or while a voice note
+    /// is being recorded.
+    private func mediaDropTarget(covered: Bool, scheme: ColorScheme) -> ChatMediaDropTarget {
+        let accepts = acceptsDroppedMedia(covered: covered)
+        let store = store
+        return ChatMediaDropTarget(accepts: accepts, design: design, scheme: scheme) { providers in
+            store.mediaComposer.importItemProviders(providers, acceptsMedia: accepts)
+        }
+    }
+
+    private func acceptsDroppedMedia(covered: Bool) -> Bool {
+        MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+            attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: store.kind, hasClosedReason: conversationChat != nil,
+                isReadOnly: conversationChat?.banner != nil, isComposerHidden: search.isOpen),
+            isEditing: store.editTarget != nil,
+            aiConsentBlocked: aiConsentGate != nil,
+            isCovered: covered,
+            isVoiceNoteLedgeShown: mediaPresenter.voiceNoteLedgeShown)
+    }
+
     /// REL-B2: the consent card's Allow, in any chat the host gates.
     private var aiConsentGate: (@MainActor () -> Void)? { aiConsentAllow }
+
+    /// REQ-WORK-CONSENT-UX-01: Work consent actions only in the owner's own
+    /// assistant chat (never a company room, the Chief of Staff room, a
+    /// conversation or a thread). The
+    /// timeline admits the notice by sender and room on its own side too.
+    private var workConsent: WorkConsentActions? {
+        guard store.admitsWorkConsent, info?.company == nil, conversationChat == nil, thread == nil
+        else { return nil }
+        return infoActions.assistantModels?.workConsent
+    }
 
     /// The composer, split out of `body` so the type checker stays within its
     /// time limit (TS-6b's thread placeholder tipped the inline call over).
@@ -538,8 +574,7 @@ struct ChatScreen: View {
                             modelPickerPresented: $composerModelPresented,
                             turnStopActions: turnStop,
                             placeholder: thread?.composerPlaceholder,
-                            voiceNotes: thread == nil ? voiceNotes : nil,
-                            surfaceInset: $composerSurfaceInset)
+                            voiceNotes: thread == nil ? voiceNotes : nil)
     }
 
     /// Add people (a new conversation with the larger group; not on a read-only

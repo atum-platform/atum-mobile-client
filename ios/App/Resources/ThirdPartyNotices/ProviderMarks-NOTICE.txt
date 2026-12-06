@@ -1,4 +1,4 @@
-Provider marks in the model picker and Settings > Connections
+Provider marks in the model picker, Settings > Connections and the Welcome screen
 
 The app bundles small provider marks (ios/App/Assets.xcassets/ProviderMarks)
 only to identify the provider named beside each one. No endorsement is
@@ -69,3 +69,12 @@ provider-marks/ANTIGRAVITY-LICENSE.txt).
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+Google "G" (google.svg), on the Welcome screen's Continue with Google button
+only: Google's four-colour sign-in mark, drawn with the same paths and
+colours as the Atum desktop's Google button
+(atum-platform/atum-desktop apps/desktop/src/components/brand/google-mark.tsx).
+It is used as Google's sign-in branding guidelines describe
+(https://developers.google.com/identity/branding-guidelines). It is not
+open-source artwork and is not licensed for any other use; Google keeps its
+trademark rights.

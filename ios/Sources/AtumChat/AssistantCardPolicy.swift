@@ -15,7 +15,6 @@ public enum AssistantCardRow: String, CaseIterable, Hashable, Sendable {
     case instructions
     case home
     case model
-    case pet
     case skills
     case routines
     /// Desktop's "Delete {name}…" (`assistant-card.tsx:445-461`): last, and
@@ -33,20 +32,18 @@ public struct AssistantCardCapabilities: Equatable, Sendable {
     public var persona: AssistantPersona.Kind
     public var hasHome: Bool
     public var hasModel: Bool
-    public var hasPet: Bool
     public var hasSkills: Bool
     public var hasRoutines: Bool
     /// The host can reach the platform's retire route.
     public var canRetire: Bool
 
     public init(canMessage: Bool, persona: AssistantPersona.Kind, hasHome: Bool,
-                hasModel: Bool, hasPet: Bool, hasSkills: Bool, hasRoutines: Bool,
+                hasModel: Bool, hasSkills: Bool, hasRoutines: Bool,
                 canRetire: Bool = false) {
         self.canMessage = canMessage
         self.persona = persona
         self.hasHome = hasHome
         self.hasModel = hasModel
-        self.hasPet = hasPet
         self.hasSkills = hasSkills
         self.hasRoutines = hasRoutines
         self.canRetire = canRetire
@@ -54,10 +51,6 @@ public struct AssistantCardCapabilities: Equatable, Sendable {
 }
 
 public enum AssistantCardLayout {
-    /// Desktop's Pet row exists only where there is a Store to choose a pet
-    /// in (`assistant-card.tsx:737-752`, `store = Boolean(snapshot.apps)`).
-    public static func showsPet(storeAvailable: Bool) -> Bool { storeAvailable }
-
     /// Desktop's Skills row exists only when the assistant has skills
     /// (`assistant-card.tsx:754-758`, `SkillsRow` returns null at zero).
     public static func showsSkills(count: Int) -> Bool { count > 0 }
@@ -81,7 +74,6 @@ public enum AssistantCardLayout {
         }
         if capabilities.hasHome { rows.append(.home) }
         if capabilities.hasModel { rows.append(.model) }
-        if capabilities.hasPet { rows.append(.pet) }
         if capabilities.hasSkills { rows.append(.skills) }
         if capabilities.hasRoutines { rows.append(.routines) }
         if AssistantRetirePolicy.offersDelete(isPrimary: role == .primary,

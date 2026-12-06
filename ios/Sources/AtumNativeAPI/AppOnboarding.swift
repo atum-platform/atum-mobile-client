@@ -880,26 +880,48 @@ public struct AppWorkspaceSnapshot: Decodable, Equatable, Sendable {
         }
     }
 
-    /// A route's two names. Desktop `appLocalizedCopy(route.label, locale, route.id)`:
-    /// Vietnamese for `vi`, English for every other locale.
+    /// A route's localized names (open BCP-47 locale map, 1–16 locales).
+    /// Resolves through `LocalizedCopyResolver` with backwards-compatible `.vi` / `.en` accessors.
     public struct RouteLabel: Decodable, Equatable, Sendable {
-        public let vi: String
-        public let en: String
+        public let values: [String: String]
+
+        public var vi: String { localized(locale: "vi") }
+        public var en: String { localized(locale: "en") }
+
+        public init(values: [String: String]) {
+            self.values = values
+        }
 
         public init(vi: String, en: String) {
-            self.vi = vi
-            self.en = en
+            self.values = ["vi": vi, "en": en]
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["vi", "en"])
-            vi = try c.string("vi", minimum: 1, maximum: 120)
-            en = try c.string("en", minimum: 1, maximum: 120)
+            guard (1...LocalizedCopyResolver.maximumLocaleCount).contains(c.allKeys.count) else {
+                throw ContractViolation.invalidValue
+            }
+            var copy: [String: String] = [:]
+            for key in c.allKeys {
+                let locale = try checkedString(
+                    key.stringValue,
+                    minimum: LocalizedCopyResolver.minimumKeyLength,
+                    maximum: LocalizedCopyResolver.maximumKeyLength,
+                    pattern: LocalizedCopyResolver.bcp47KeyPattern
+                )
+                let phrase = try c.decode(String.self, forKey: key)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !phrase.isEmpty, phrase.utf16.count <= 120 else {
+                    throw ContractViolation.invalidValue
+                }
+                copy[locale] = phrase
+            }
+            guard !copy.isEmpty else { throw ContractViolation.invalidValue }
+            values = copy
         }
 
-        public func localized(locale: String) -> String {
-            locale.lowercased().hasPrefix("vi") ? vi : en
+        public func localized(locale: String, fallback: String = "") -> String {
+            LocalizedCopyResolver.resolve(values, locale: locale, fallback: fallback)
         }
     }
 }

@@ -333,8 +333,7 @@ final class LiveCaptureRuntime: VoiceCaptureControlling {
 
     private init() {
         design = try! LiveDesign()
-        model = LiveAppModel(copyCatalog: design.copy)
-        model.appLanguage = design.locale
+        model = LiveAppModel(copyCatalog: design.copy, appLanguage: design.locale)
         model.configureWidgetPublisher(design: design)
     }
 
