@@ -77,6 +77,7 @@ targets:
       # (App/Debug/ScriptedNotificationPoster.swift).
       - path: Notifications/CommunicationNotification.swift
       - path: Notifications/ScriptedNotificationFixtures.swift
+      - path: Notifications/CaptureQueuedCategory.swift
       - path: Shared/ShareSuggestions.swift
       - path: Shared/AtumIntents
       - path: Widgets/WidgetLocalizable.xcstrings
@@ -358,6 +359,10 @@ targets:
       - target: AtumMobile
       - package: AtumDesign
         product: AtumChat
+      - package: AtumDesign
+        product: AtumNativeAPI
+      - package: AtumDesign
+        product: AtumVoiceNote
       - package: MatrixRustSDK
     settings:
       base:
