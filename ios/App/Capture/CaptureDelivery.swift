@@ -1,0 +1,440 @@
+import AtumChat
+import AtumNativeAPI
+import Foundation
+
+enum CaptureProtectedFiles {
+    static func prepare(_ directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700,
+                                                             .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var directory = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+    }
+
+    static func write(_ value: some Encodable, at file: URL) throws {
+        try writeBytes(JSONEncoder().encode(value), at: file)
+    }
+
+    static func writeBytes(_ bytes: Data, at file: URL) throws {
+        try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
+struct CaptureEventContent: Codable, Equatable, Sendable {
+    static let key = "io.atum.capture"
+
+    private(set) var v = 1
+    let id: String
+    let recorded_at: String
+    let source: CaptureSource
+    let tz: String
+    let device_id: String
+
+    init(item: CaptureQueue.Item) {
+        id = item.id.uuidString.lowercased()
+        recorded_at = ISO8601DateFormatter().string(from: item.recordedAt)
+        source = item.source
+        tz = item.tz
+        device_id = item.startDeviceId
+    }
+
+    static func filename(recordedAt: Date, timeZoneID: String) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = Calendar(identifier: .gregorian)
+        format.timeZone = TimeZone(identifier: timeZoneID) ?? TimeZone(secondsFromGMT: 0)
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        return "capture-" + format.string(from: recordedAt) + ".ogg"
+    }
+}
+
+/// The descriptor is the commit marker for the pair. A crash before it is
+/// written leaves bytes that were never eligible for upload.
+enum CapturePreparedFiles {
+    static func loadOrPrepare(note: @autoclosure () throws -> OutgoingVoiceNote,
+                              files: CaptureQueue.Files) throws -> VoiceNoteMatrixSend.Prepared {
+        let descriptorData: Data
+        do {
+            descriptorData = try Data(contentsOf: files.descriptor)
+        } catch CocoaError.fileReadNoSuchFile {
+            let prepared = try VoiceNoteMatrixSend.prepare(note())
+            try CaptureProtectedFiles.writeBytes(prepared.ciphertext, at: files.encrypted)
+            try CaptureProtectedFiles.write(prepared.descriptor, at: files.descriptor)
+            return prepared
+        }
+        let descriptor = try JSONDecoder().decode(VoiceNoteMatrixSend.Descriptor.self, from: descriptorData)
+        let bytes = try Data(contentsOf: files.encrypted)
+        return try .init(ciphertext: bytes, descriptor: descriptor)
+    }
+}
+
+@MainActor
+final class CaptureDelivery {
+    enum Failure: Error {
+        case admission, mediaTooLarge, invalidUpload, roomChanged
+    }
+
+    struct Operations {
+        let ensureRoom: @MainActor () async throws -> String
+        let upload: @MainActor (Data, String) async throws -> String
+        let latestEvent: @MainActor (String) async throws -> String?
+        let sendCapture: @MainActor (OutgoingVoiceNote, VoiceNoteMatrixSend.Descriptor, String, String,
+                                    CaptureEventContent, @MainActor () throws -> Void) async throws -> String
+        let sendReceipt: @MainActor (String, String, @MainActor () throws -> Void) async throws -> String
+        let reconcile: @MainActor (String, CaptureReconcile.Match, String?) async throws -> CaptureReconcile.Result
+        let intake: @MainActor (CaptureIntake) async throws -> CaptureJob
+        let status: @MainActor (Int64) async throws -> [CaptureJob]
+    }
+
+    private struct Progress: Codable {
+        var roomID: String?
+        var mxc: String?
+        var boundary: String?
+        var send = CaptureEventSend()
+        var locale: String?
+        var nextAttemptAt: Date?
+    }
+
+    private struct ManifestOwner: Decodable {
+        let userID: String
+        let generation: UUID
+        let startDeviceId: String?
+        let deviceID: String?
+    }
+
+    private let queue: CaptureQueue
+    private let root: URL
+    private let owner: CaptureQueue.Owner
+    private let operations: Operations
+    private let isCurrent: NativeDispatchGate
+    private let now: @MainActor () -> Date
+    private let statusStore: CaptureStatusStore
+    private var delivering = false
+    private var polling = false
+    private var postingReceipts = false
+
+    private(set) var lastIntakeAt: Date?
+
+    init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, operations: Operations,
+         isCurrent: @escaping NativeDispatchGate, now: @escaping @MainActor () -> Date = Date.init) {
+        self.queue = queue
+        self.root = root
+        self.owner = owner
+        self.operations = operations
+        self.isCurrent = isCurrent
+        self.now = now
+        statusStore = CaptureStatusStore(root: root, owner: owner, now: now)
+    }
+
+    convenience init(queue: CaptureQueue, root: URL, owner: CaptureQueue.Owner, matrix: LiveMatrixSession,
+                     room: CaptureRoom, intake: CaptureIntakeClient, isCurrent: @escaping NativeDispatchGate) {
+        self.init(queue: queue, root: root, owner: owner, operations: Operations(
+            ensureRoom: { try await room.ensure() },
+            upload: { bytes, roomID in
+                guard try await matrix.requirePrivateCaptureRoom(matrix.room(id: roomID)) else {
+                    throw CaptureRoomFailure.notPrivate
+                }
+                let client = matrix.runtime.client
+                let limit = try await client.getMaxMediaUploadSize()
+                guard UInt64(bytes.count) <= limit else { throw Failure.mediaTooLarge }
+                try matrix.runtime.requireCurrent()
+                guard isCurrent() else { throw Failure.admission }
+                let url = try await client.uploadMedia(mimeType: "application/octet-stream", data: bytes,
+                                                       progressWatcher: nil)
+                guard Self.isLocalMedia(url, userID: owner.account.userID) else { throw Failure.invalidUpload }
+                return url
+            },
+            latestEvent: { roomID in
+                try await matrix.captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
+            },
+            sendCapture: { note, descriptor, url, roomID, marker, willSubmit in
+                let room = try matrix.room(id: roomID)
+                let extra = try JSONSerialization.jsonObject(with: JSONEncoder().encode(marker))
+                return try await VoiceNoteMatrixSend.send(
+                    prepared: descriptor, metadata: note.metadata, filename: note.filename, url: url,
+                    extra: [CaptureEventContent.key: extra], room: room, verifiedEncrypted: true,
+                    isCurrent: isCurrent, readEncryption: { try await matrix.requirePrivateCaptureRoom(room) },
+                    willSubmit: willSubmit
+                )
+            },
+            sendReceipt: { message, roomID, willSubmit in
+                let room = try matrix.room(id: roomID)
+                return try await VoiceNoteMatrixSend.sendMessage(
+                    message, room: room, verifiedEncrypted: true, isCurrent: isCurrent,
+                    readEncryption: { try await matrix.requirePrivateCaptureRoom(room) }, willSubmit: willSubmit
+                )
+            },
+            reconcile: { roomID, match, boundary in
+                try await matrix.captureReconcile(roomID: roomID, sender: owner.account.userID,
+                                                  match: match, boundary: boundary)
+            },
+            intake: { try await intake.intake($0) },
+            status: { try await intake.status(since: $0) }
+        ), isCurrent: isCurrent)
+    }
+
+    func jobs() throws -> [CaptureJob] {
+        try requireCurrent()
+        return try statusStore.records().map(\.job).sorted { $0.statusRevision > $1.statusRevision }
+    }
+
+    func recordDecision(_ job: CaptureJob) throws {
+        try requireCurrent()
+        try statusStore.persist(job)
+    }
+
+    func deleteStatusHistory() throws {
+        try statusStore.delete()
+    }
+
+    /// I1 runs this on foreground, enqueue, and BGProcessingTask. The same
+    /// instance coalesces overlapping entry points and fences account changes.
+    func deliver(consentVersion: Int, locale: String, syncObservedAt: Date?) async throws {
+        guard !delivering, consentVersion == 1 else { return }
+        delivering = true
+        defer { delivering = false }
+        for item in try ownedItems() where [.queued, .uploading, .sent].contains(item.state) {
+            try requireCurrent()
+            do {
+                try await deliver(item, locale: locale, syncObservedAt: syncObservedAt)
+            } catch {
+                try requireCurrent()
+                try deferAttempt(item, error: error)
+            }
+        }
+    }
+
+    func nextDeliveryRetry() throws -> Date? {
+        try requireCurrent()
+        return try ownedItems().filter { [.queued, .uploading, .sent].contains($0.state) }
+            .compactMap { item -> Date? in
+                let progress = try readProgress(progressURL(item))
+                guard progress.send.state != .unconfirmed else { return nil }
+                return progress.nextAttemptAt
+            }.min()
+    }
+
+    /// A foreground/BG batch may contain jobs from other phones. Preserve all
+    /// jobs for status UI, and the store creates pending receipts only for ours.
+    func pollStatus() async throws {
+        guard !polling else { return }
+        polling = true
+        defer { polling = false }
+        while true {
+            try requireCurrent()
+            let jobs = try await operations.status(statusStore.cursor)
+            try requireCurrent()
+            try statusStore.persistPage(jobs)
+            if jobs.count < 50 { return }
+        }
+    }
+
+    func nextStatusPollDelay() throws -> TimeInterval? {
+        if try jobs().contains(where: { $0.command?.state == .queued }) { return 2 }
+        if let lastIntakeAt, now().timeIntervalSince(lastIntakeAt) < 120 { return 10 }
+        return nil
+    }
+
+    func postReceipts(syncObservedAt: Date?, body: @MainActor (CaptureStatusStore.Receipt) -> String = { $0.localizedBody() }) async throws {
+        guard !postingReceipts else { return }
+        postingReceipts = true
+        defer { postingReceipts = false }
+        try requireCurrent()
+        var firstFailure: (any Error)?
+        for record in try statusStore.records() where record.job.postingDeviceId == owner.deviceID {
+            try requireCurrent()
+            do {
+                try await post(record, syncObservedAt: syncObservedAt, body: body)
+            } catch {
+                try requireCurrent()
+                if firstFailure == nil { firstFailure = error }
+            }
+        }
+        if let firstFailure { throw firstFailure }
+        try statusStore.pruneExpired()
+    }
+
+    private func deliver(_ item: CaptureQueue.Item, locale: String, syncObservedAt: Date?) async throws {
+        let files = try queue.files(id: item.id, owner: item.owner)
+        let file = files.directory.appendingPathComponent("delivery.json")
+        var progress = try readProgress(file)
+        if let retry = progress.nextAttemptAt, retry > now() { return }
+        if progress.send.state == .unconfirmed, !progress.send.canReconcile(syncObservedAt: syncObservedAt) { return }
+        guard let metadata = item.voiceMetadata else { throw CaptureQueue.Failure.invalidState }
+
+        let roomID = try await operations.ensureRoom()
+        try requireCurrent()
+        guard progress.roomID == nil || progress.roomID == roomID else { throw Failure.roomChanged }
+        progress.nextAttemptAt = nil
+        progress.roomID = roomID
+        if progress.locale == nil { progress.locale = locale }
+        try CaptureProtectedFiles.write(progress, at: file)
+
+        let filename = CaptureEventContent.filename(recordedAt: item.recordedAt, timeZoneID: item.tz)
+        let note = try Self.note(files: files, metadata: metadata, filename: filename)
+        let prepared = try CapturePreparedFiles.loadOrPrepare(note: note, files: files)
+        if progress.mxc == nil {
+            try queue.updateDelivery(id: item.id, owner: item.owner) { $0.state = .uploading }
+            let url = try await operations.upload(prepared.ciphertext, roomID)
+            try requireCurrent()
+            progress.mxc = url
+            try CaptureProtectedFiles.write(progress, at: file)
+        }
+        guard let url = progress.mxc, let locale = progress.locale else { throw CaptureQueue.Failure.invalidState }
+
+        if progress.send.state == .unconfirmed {
+            let result = try await operations.reconcile(roomID, .capture(item.id), progress.boundary)
+            try requireCurrent()
+            try progress.send.reconcile(result)
+            try CaptureProtectedFiles.write(progress, at: file)
+        }
+        if progress.send.state == .pending {
+            progress.boundary = try await operations.latestEvent(roomID)
+            try requireCurrent()
+            let eventID = try await operations.sendCapture(note, prepared.descriptor, url, roomID,
+                                                           CaptureEventContent(item: item)) {
+                try self.requireCurrent()
+                try progress.send.submitting(at: self.now())
+                try CaptureProtectedFiles.write(progress, at: file)
+            }
+            try requireCurrent()
+            try progress.send.posted(eventID)
+            try CaptureProtectedFiles.write(progress, at: file)
+        }
+        guard let eventID = progress.send.eventID else { return }
+        try queue.updateDelivery(id: item.id, owner: item.owner) {
+            $0.state = .sent
+            $0.eventID = eventID
+            $0.mxc = url
+        }
+        let marker = CaptureEventContent(item: item)
+        let request = CaptureIntake(captureId: marker.id, roomId: roomID, eventId: eventID, startDeviceId: marker.device_id,
+                                    media: .init(mxc: url, descriptor: prepared.descriptor), durationMs: metadata.duration,
+                                    recordedAt: marker.recorded_at, tz: marker.tz, source: marker.source,
+                                    locale: locale, routingConsent: 1)
+        let job = try await operations.intake(request)
+        try requireCurrent()
+        try statusStore.persist(job)
+        try queue.updateDelivery(id: item.id, owner: item.owner) {
+            $0.state = .intakeAccepted
+            $0.lastError = nil
+        }
+        do { try FileManager.default.removeItem(at: file) }
+        catch CocoaError.fileNoSuchFile {}
+        lastIntakeAt = now()
+    }
+
+    private func post(_ snapshot: CaptureStatusStore.Record, syncObservedAt: Date?,
+                      body: @MainActor (CaptureStatusStore.Receipt) -> String) async throws {
+        let job = snapshot.job
+        guard let id = job.captureID else { throw NativeDomainClientFailure.invalidResponse }
+        for receipt in snapshot.receipts where receipt.send.state != .posted {
+            var send = receipt.send
+            if send.state == .unconfirmed {
+                guard send.canReconcile(syncObservedAt: syncObservedAt) else { continue }
+                let result = try await operations.reconcile(job.roomId, .receipt(id, revision: receipt.content.revision), job.eventId)
+                try saveReceipt(send: &send, result: result, id: id, revision: receipt.content.revision)
+            }
+            if send.state == .pending {
+                let message = try receipt.content.message(body: body(receipt), replyTo: job.eventId)
+                let eventID = try await operations.sendReceipt(message, job.roomId) {
+                    try self.requireCurrent()
+                    try send.submitting(at: self.now())
+                    try self.saveReceipt(send, id: id, revision: receipt.content.revision)
+                }
+                try saveReceipt(send: &send, result: .found(eventID), id: id, revision: receipt.content.revision)
+            }
+        }
+        try requireCurrent()
+        guard let record = try statusStore.record(id),
+              let item = try ownedItems().first(where: { $0.id == id && $0.state == .intakeAccepted }),
+              record.receipts.contains(where: { $0.terminal && $0.send.state == .posted })
+                || (record.job.command?.state == .replyPublished
+                    && record.receipts.contains(where: { $0.code == "R3" && $0.send.state == .posted }))
+        else { return }
+        try queue.updateDelivery(id: item.id, owner: item.owner) { $0.receiptPosted = true }
+        try queue.removeAfterReceipt(id: item.id, owner: item.owner)
+    }
+
+    private func saveReceipt(send: inout CaptureEventSend, result: CaptureReconcile.Result,
+                             id: UUID, revision: Int64) throws {
+        try send.reconcile(result)
+        try saveReceipt(send, id: id, revision: revision)
+    }
+
+    private func saveReceipt(_ send: CaptureEventSend, id: UUID, revision: Int64) throws {
+        try requireCurrent()
+        guard var record = try statusStore.record(id),
+              let index = record.receipts.firstIndex(where: { $0.content.revision == revision }) else {
+            throw CaptureQueue.Failure.invalidState
+        }
+        record.receipts[index].send = send
+        try statusStore.save(record)
+    }
+
+    private func requireCurrent() throws {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw Failure.admission }
+    }
+
+    private func deferAttempt(_ item: CaptureQueue.Item, error: any Error) throws {
+        let current = try queue.updateDelivery(id: item.id, owner: item.owner) {
+            $0.attempts += 1
+            $0.lastError = error is CaptureIntakeClient.Failure ? "intakeRefused" : "deliveryFailed"
+        }
+        if current.state == .intakeAccepted { return }
+        let delays: [TimeInterval] = [5, 30, 120, 600]
+        let file = try progressURL(item)
+        var progress = try readProgress(file)
+        progress.nextAttemptAt = current.attempts <= delays.count ? now().addingTimeInterval(delays[current.attempts - 1]) : nil
+        try CaptureProtectedFiles.write(progress, at: file)
+    }
+
+    private func progressURL(_ item: CaptureQueue.Item) throws -> URL {
+        try queue.files(id: item.id, owner: item.owner).directory.appendingPathComponent("delivery.json")
+    }
+
+    private func readProgress(_ file: URL) throws -> Progress {
+        do { return try JSONDecoder().decode(Progress.self, from: Data(contentsOf: file)) }
+        catch CocoaError.fileReadNoSuchFile { return Progress() }
+    }
+
+    private func ownedItems() throws -> [CaptureQueue.Item] {
+        // The C1 queue uses the original device and generation as its write
+        // capability. Same-account rebinds keep that capability for the file,
+        // while every outbound operation uses today's live bound session.
+        let directories: [URL]
+        do { directories = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        var owners = [owner]
+        for directory in directories where UUID(uuidString: directory.lastPathComponent) != nil {
+            let file = directory.appendingPathComponent("meta.json")
+            guard let attributes = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  attributes.isRegularFile == true, attributes.isSymbolicLink != true, (attributes.fileSize ?? .max) <= 64 * 1024,
+                  let bytes = try? Data(contentsOf: file),
+                  let manifest = try? JSONDecoder().decode(ManifestOwner.self, from: bytes),
+                  manifest.userID == owner.account.userID, let deviceID = manifest.startDeviceId ?? manifest.deviceID
+            else { continue }
+            let found = CaptureQueue.Owner(account: ShareAccount(userID: manifest.userID, generation: manifest.generation),
+                                           deviceID: deviceID)
+            if !owners.contains(found) { owners.append(found) }
+        }
+        return try owners.flatMap { try queue.items(owner: $0) }.sorted { $0.recordedAt < $1.recordedAt }
+    }
+
+    private static func note(files: CaptureQueue.Files, metadata: VoiceNoteMetadata, filename: String) throws -> OutgoingVoiceNote {
+        let data = try Data(contentsOf: files.ogg)
+        guard data.count <= 16 * 1024 * 1024, let note = OutgoingVoiceNote(bytes: data, metadata: metadata, filename: filename)
+        else { throw Failure.mediaTooLarge }
+        return note
+    }
+
+    private static func isLocalMedia(_ value: String, userID: String) -> Bool {
+        guard let separator = userID.firstIndex(of: ":"), value.hasPrefix("mxc://") else { return false }
+        let parts = value.dropFirst("mxc://".count).split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[0] == userID[userID.index(after: separator)...]
+            && parts[1].wholeMatch(of: #/[a-zA-Z0-9_-]+/#) != nil
+    }
+}

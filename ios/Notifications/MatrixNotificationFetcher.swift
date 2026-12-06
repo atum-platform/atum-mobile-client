@@ -12,7 +12,8 @@ actor MatrixNotificationFetcher {
     static let shared = MatrixNotificationFetcher()
     private var busy = false
 
-    func fetch(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws -> FetchedNotification {
+    func fetch(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
+        -> (notification: FetchedNotification, captureID: UUID?) {
         guard !busy else { throw NotificationFallbackReason.fetchBusy }
         busy = true
         defer { busy = false }
@@ -115,11 +116,19 @@ actor MatrixNotificationFetcher {
             try? await client.pause()
             try delegate.requireCurrent()
             try Task.checkCancellation()
-            return FetchedNotification(result: result, face: face)
+            return (FetchedNotification(result: result, face: face),
+                    Self.queuedCaptureID(status, result: result, eventID: eventID))
         } catch {
             try? await client.pause()
             throw error
         }
+    }
+
+    static func queuedCaptureID(_ status: NotificationStatus, result: RichPushPresentation.Result, eventID: String) -> UUID? {
+        guard case .content = result, case let .event(item) = status,
+              case let .timeline(event) = item.event, event.eventId() == eventID,
+              case .messageLike(.roomMessage(.text, _))? = try? event.content() else { return nil }
+        return CaptureQueuedCategory.captureID(trustedEventJSON: item.rawEvent, eventID: eventID)
     }
 
     /// Apply presentation preferences only to events the SDK notification
