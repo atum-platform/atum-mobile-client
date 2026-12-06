@@ -65,35 +65,49 @@ jobs:
           ONLY: ${{ github.event.inputs.only }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib
+          import json, os, pathlib, re
           local = set(os.environ["LOCAL_ONLY"].split())
           only = os.environ.get("ONLY", "").split()
-          import re
           # Select test classes, not files: one file can hold several classes
           # (ComposerAndMenuUITests.swift holds ComposerUITests, MessageMenuUITests,
           # TurnStopUITests and PhoneModelPickerVisualsUITests), and a file-stem
           # selector matches no class, so those tests silently never ran.
-          names = []
+          classes = set()
+          methods = set()
           for path in sorted(pathlib.Path("ios/UITests").glob("*UITests.swift")):
               if path.stem in local:
                   continue
-              found = re.findall(r"^\s*(?:final\s+)?class\s+(\w+UITests)\s*:", path.read_text(), re.M)
-              names += [c for c in found if c not in local]
-          classes = sorted(set(names))
+              source = path.read_text()
+              declarations = list(re.finditer(r"^[ \t]*(?:final\s+)?class\s+(\w+)\s*:", source, re.M))
+              for index, match in enumerate(declarations):
+                  name = match[1]
+                  if not name.endswith("UITests") or name in local:
+                      continue
+                  classes.add(name)
+                  end = declarations[index + 1].start() if index + 1 < len(declarations) else len(source)
+                  tests = re.findall(r"^\s*func\s+(test\w*)\s*\(\s*\)", source[match.end():end], re.M)
+                  methods.update(f"{name}/{test}" for test in tests)
           hosted = os.environ["HOSTED_TESTS"].split()
-          selectors = classes + hosted
+          selectors = sorted(classes) + hosted
           if only:
               # A class name selects its class and its hosted methods; an exact
               # Class/testMethod selector selects that one method when its class
               # is eligible or it is a hosted method (comparing only class names
               # made method selectors plan an empty matrix).
               picked = []
+              unavailable = []
+              excluded = set(os.environ["LOCAL_ONLY_TESTS"].split() + os.environ["QUARANTINE"].split())
               for token in only:
                   if "/" in token:
-                      if token in hosted or token.split("/", 1)[0] in classes:
-                          picked.append(token)
+                      matches = [token] if token in hosted or (token in methods and token not in excluded) else []
                   else:
-                      picked += [s for s in selectors if s.split("/", 1)[0] == token]
+                      matches = [s for s in selectors if s.split("/", 1)[0] == token]
+                  if matches:
+                      picked.extend(matches)
+                  else:
+                      unavailable.append(token)
+              if unavailable:
+                  raise SystemExit("Unavailable UITest selectors: " + ", ".join(sorted(set(unavailable))))
               names = sorted(set(picked))
           else:
               names = sorted(selectors)
@@ -170,13 +184,42 @@ jobs:
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             -resultBundlePath "$RUNNER_TEMP/ui-${{ matrix.shard.index }}.xcresult" \
             "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
+      - name: Report executed test counts
+        if: always()
+        env:
+          SHARD_INDEX: ${{ matrix.shard.index }}
+          CLASSES: ${{ matrix.shard.classes }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/ui-$SHARD_INDEX.xcresult"
+          if [ ! -d "$bundle" ]; then
+            echo "::error::The UI shard has no test result bundle"
+            exit 1
+          fi
+          result=$(xcrun xcresulttool get test-results summary --path "$bundle" --compact)
+          python3 -c '
+          import json, os, sys
+          result = json.loads(sys.argv[1])
+          total = result["totalTestCount"]
+          passed = result["passedTests"]
+          failures = result["failedTests"]
+          executed = total - result["skippedTests"]
+          classes = os.environ["CLASSES"]
+          report = f"AtumMobileUITests ({classes}): {executed} executed, {total} total, {passed} passed, {failures} failed"
+          print(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"- {report}", file=summary)
+          if executed <= 0:
+              raise SystemExit("::error::The UI shard executed zero tests")
+          ' "$result"
       - name: Upload result bundle
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-${{ matrix.shard.index }}-xcresult
           path: ${{ runner.temp }}/ui-${{ matrix.shard.index }}.xcresult
           retention-days: 7
+          if-no-files-found: ignore
       - name: Shut down simulator
         if: always()
         run: xcrun simctl shutdown all || true

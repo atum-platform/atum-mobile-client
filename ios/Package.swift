@@ -17,7 +17,7 @@ let package = Package(
         .package(url: "https://github.com/vector-im/ogg-swift.git", exact: "0.8.3")
     ],
     targets: [
-        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
+        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
                 sources: ["Sources/AtumDesign"], resources: [.copy("Vendor/AtumDesign")]),
         .target(name: "AtumPrototype", dependencies: ["AtumDesign", "AtumNativeAPI"], path: "Sources/AtumPrototype", resources: [.copy("Fixtures")]),
         .target(name: "AtumNativeAPI", dependencies: ["AtumChat"], path: "Sources/AtumNativeAPI"),

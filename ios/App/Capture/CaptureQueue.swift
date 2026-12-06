@@ -1,0 +1,323 @@
+import AtumChat
+import AtumNativeAPI
+import AtumVoiceNote
+import Foundation
+
+/// The app process is the only writer. Intents that record run in that process.
+@MainActor
+final class CaptureQueue {
+    struct Owner: Equatable, Sendable {
+        let account: ShareAccount
+        let deviceID: String
+    }
+
+    enum State: String, Codable, Sendable {
+        case recording, encoding, queued, uploading, sent, intakeAccepted, unrecoverable
+
+        var isDeliveryState: Bool {
+            switch self {
+            case .queued, .uploading, .sent, .intakeAccepted: true
+            case .recording, .encoding, .unrecoverable: false
+            }
+        }
+    }
+
+    struct Item: Codable, Identifiable, Sendable {
+        private(set) var v = 2
+        let id: UUID
+        let userID: String
+        let generation: UUID
+        let startDeviceId: String
+        let recordedAt: Date
+        let tz: String
+        let source: CaptureSource
+        var state: State = .recording
+        var attempts = 0
+        var lastError: String?
+        var eventID: String?
+        var mxc: String?
+        var receiptPosted = false
+        fileprivate(set) var terminalReceiptAt: Date?
+        private(set) var durationMs: Int?
+        private(set) var waveform: [UInt16]?
+        private(set) var recovered = false
+        private(set) var recoveredAt: Date?
+        var unrecoverableAt: Date?
+
+        var owner: Owner {
+            Owner(account: ShareAccount(userID: userID, generation: generation), deviceID: startDeviceId)
+        }
+
+        var voiceMetadata: VoiceNoteMetadata? {
+            guard let durationMs, let waveform else { return nil }
+            return VoiceNoteMetadata(duration: durationMs, waveform: waveform,
+                                     maximumMilliseconds: VoiceCaptureFormat.maximumMilliseconds)
+        }
+
+        fileprivate mutating func queue(_ metadata: VoiceNoteMetadata, recoveredAt: Date?) {
+            durationMs = metadata.duration
+            waveform = metadata.waveform
+            recovered = recoveredAt != nil
+            self.recoveredAt = recoveredAt
+            state = .queued
+            lastError = nil
+        }
+    }
+
+    struct Files: Sendable {
+        let directory: URL
+        var caf: URL { directory.appendingPathComponent("capture.caf") }
+        var ogg: URL { directory.appendingPathComponent("capture.ogg") }
+        var encrypted: URL { directory.appendingPathComponent("capture.enc") }
+        var descriptor: URL { directory.appendingPathComponent("descriptor.json") }
+        fileprivate var metadata: URL { directory.appendingPathComponent("meta.json") }
+    }
+
+    enum Failure: Error {
+        case unavailable, invalidState, accountChanged
+    }
+
+    private static let retention: TimeInterval = 7 * 24 * 60 * 60
+    private let root: URL
+    private let now: () -> Date
+    private let fm = FileManager.default
+    private var live: Set<UUID> = []
+    private var recovering: Set<UUID> = []
+
+    init(root: URL, now: @escaping () -> Date = Date.init) {
+        self.root = root
+        self.now = now
+    }
+
+    convenience init() throws {
+        guard let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.atum.mobile.shared")
+        else { throw Failure.unavailable }
+        self.init(root: group.appendingPathComponent("CaptureQueue", isDirectory: true))
+    }
+
+    func begin(id: UUID, owner: Owner, recordedAt: Date, timeZone: TimeZone, source: CaptureSource) throws -> URL {
+        let paths = files(id)
+        guard !owner.account.userID.isEmpty, !owner.deviceID.isEmpty,
+              !fm.fileExists(atPath: paths.directory.path) else { throw Failure.invalidState }
+        try prepareDirectory(root, intermediates: true)
+        try prepareDirectory(paths.directory, intermediates: false)
+        let item = Item(id: id, userID: owner.account.userID, generation: owner.account.generation,
+                        startDeviceId: owner.deviceID, recordedAt: recordedAt, tz: timeZone.identifier, source: source)
+        try write(item)
+        live.insert(id)
+        return paths.caf
+    }
+
+    func markEncoding(_ id: UUID) throws {
+        guard live.contains(id) else { throw Failure.invalidState }
+        var item = try read(id)
+        guard item.state == .recording else { throw Failure.invalidState }
+        item.state = .encoding
+        try write(item)
+    }
+
+    func enqueue(_ id: UUID, metadata: VoiceNoteMetadata) throws {
+        guard live.contains(id) else { throw Failure.invalidState }
+        try commitEncoding(id, metadata: metadata, recoveredAt: nil)
+        live.remove(id)
+    }
+
+    /// Only used before the recorder starts or when the live encode proves the clip is too short.
+    func discardLive(_ id: UUID) throws {
+        guard live.remove(id) != nil else { throw Failure.invalidState }
+        try fm.removeItem(at: files(id).directory)
+    }
+
+    /// Gives a failed live encode one local retry without reporting a crash recovery.
+    func retryEncoding(_ id: UUID) async -> Bool {
+        guard live.remove(id) != nil else { return false }
+        return await recoverRecording(id, afterRelaunch: false)
+    }
+
+    func recover() async throws {
+        for snapshot in try allItems() {
+            guard let item = try? read(snapshot.id) else { continue }
+            switch item.state {
+            case .unrecoverable:
+                if let since = item.unrecoverableAt, now().timeIntervalSince(since) >= Self.retention {
+                    try fm.removeItem(at: files(item.id).directory)
+                }
+            case .intakeAccepted:
+                if let since = item.terminalReceiptAt, now().timeIntervalSince(since) >= Self.retention {
+                    try fm.removeItem(at: files(item.id).directory)
+                } else {
+                    try removeAcceptedMedia(item.id)
+                }
+            default:
+                _ = await recoverRecording(item.id, afterRelaunch: true)
+            }
+        }
+    }
+
+    func items(owner: Owner) throws -> [Item] {
+        try allItems().filter { $0.owner == owner }
+    }
+
+    func files(id: UUID, owner: Owner) throws -> Files {
+        _ = try ownedItem(id, owner: owner)
+        return files(id)
+    }
+
+    /// Delivery updates use the latest on-disk item and never change its owner or recording metadata.
+    @discardableResult
+    func updateDelivery(id: UUID, owner: Owner, _ update: (inout Item) -> Void) throws -> Item {
+        var item = try ownedItem(id, owner: owner)
+        guard item.state.isDeliveryState else { throw Failure.invalidState }
+        let previous = item
+        update(&item)
+        guard item.id == previous.id, item.owner == previous.owner, item.state.isDeliveryState,
+              previous.state != .intakeAccepted || item.state == .intakeAccepted,
+              item.recordedAt == previous.recordedAt, item.tz == previous.tz,
+              item.source == previous.source,
+              item.voiceMetadata == previous.voiceMetadata, item.recoveredAt == previous.recoveredAt else {
+            throw Failure.invalidState
+        }
+        try write(item)
+        if item.state == .intakeAccepted { try removeAcceptedMedia(id) }
+        return item
+    }
+
+    /// Called after posting a terminal receipt. Keep its metadata for reconciliation.
+    func removeAfterReceipt(id: UUID, owner: Owner) throws {
+        var item = try ownedItem(id, owner: owner)
+        guard item.state == .intakeAccepted, item.receiptPosted else { throw Failure.invalidState }
+        if item.terminalReceiptAt == nil {
+            item.terminalReceiptAt = now()
+            try write(item)
+        }
+        try removeAcceptedMedia(id)
+    }
+
+    private func removeAcceptedMedia(_ id: UUID) throws {
+        let paths = files(id)
+        for url in [paths.caf, paths.ogg, paths.encrypted, paths.descriptor] {
+            do { try fm.removeItem(at: url) }
+            catch CocoaError.fileNoSuchFile {}
+        }
+    }
+
+    func deleteUnrecoverable(id: UUID, owner: Owner) throws {
+        guard try ownedItem(id, owner: owner).state == .unrecoverable else { throw Failure.invalidState }
+        try fm.removeItem(at: files(id).directory)
+    }
+
+    func deleteAccount(userID: String) throws {
+        for item in try allItems() where item.userID == userID {
+            try fm.removeItem(at: files(item.id).directory)
+            live.remove(item.id)
+        }
+    }
+
+    private func recoverRecording(_ id: UUID, afterRelaunch: Bool) async -> Bool {
+        guard !live.contains(id), !recovering.contains(id), var item = try? read(id),
+              item.state == .recording || item.state == .encoding else { return false }
+        recovering.insert(id)
+        defer { recovering.remove(id) }
+        let paths = files(id)
+        item.state = .encoding
+        do {
+            try write(item)
+            let metadata = try await Task.detached(priority: .utility) {
+                try VoiceNoteAudio.finishStreaming(source: paths.caf,
+                                                   maximumMilliseconds: VoiceCaptureFormat.maximumMilliseconds,
+                                                   output: paths.ogg)
+            }.value
+            try commitEncoding(id, metadata: metadata, recoveredAt: afterRelaunch ? now() : nil)
+            return true
+        } catch {
+            guard var current = try? read(id), current.state == .encoding else { return false }
+            switch error {
+            case VoiceNoteAudioError.invalidAudio, VoiceNoteAudioError.tooShort,
+                 CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile:
+                current.state = .unrecoverable
+                current.unrecoverableAt = now()
+                current.lastError = "unrecoverable"
+            default:
+                // A protected or full filesystem can become available on a later launch.
+                current.lastError = "encodingFailed"
+            }
+            try? write(current)
+            return false
+        }
+    }
+
+    private func commitEncoding(_ id: UUID, metadata: VoiceNoteMetadata, recoveredAt: Date?) throws {
+        var item = try read(id)
+        guard item.state == .recording || item.state == .encoding else { throw Failure.invalidState }
+        let values = try files(id).ogg.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size > 0 else { throw Failure.invalidState }
+        item.queue(metadata, recoveredAt: recoveredAt)
+        try write(item)
+    }
+
+    private func ownedItem(_ id: UUID, owner: Owner) throws -> Item {
+        let item = try read(id)
+        guard item.owner == owner else { throw Failure.accountChanged }
+        return item
+    }
+
+    private func files(_ id: UUID) -> Files {
+        Files(directory: root.appendingPathComponent(id.uuidString.lowercased(), isDirectory: true))
+    }
+
+    private func read(_ id: UUID) throws -> Item {
+        let paths = files(id)
+        let directory = try paths.directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let meta = try paths.metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard directory.isDirectory == true, directory.isSymbolicLink != true,
+              meta.isRegularFile == true, meta.isSymbolicLink != true, (meta.fileSize ?? .max) <= 64 * 1024 else {
+            throw Failure.invalidState
+        }
+        let data = try Data(contentsOf: paths.metadata)
+        let decoder = JSONDecoder()
+        struct Version: Decodable { let v: Int }
+        let version = try decoder.decode(Version.self, from: data).v
+        let item: Item
+        if version == 1, var legacy = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            legacy["startDeviceId"] = legacy.removeValue(forKey: "deviceID")
+            legacy["v"] = 2
+            item = try decoder.decode(Item.self, from: JSONSerialization.data(withJSONObject: legacy))
+        } else {
+            item = try decoder.decode(Item.self, from: data)
+        }
+        guard item.v == 2, item.id == id else { throw Failure.invalidState }
+        return item
+    }
+
+    private func write(_ item: Item) throws {
+        let url = files(item.id).metadata
+        let data = try JSONEncoder().encode(item)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func allItems() throws -> [Item] {
+        let directories: [URL]
+        do {
+            directories = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
+        return directories.compactMap { directory in
+            guard let id = UUID(uuidString: directory.lastPathComponent),
+                  files(id).directory.lastPathComponent == directory.lastPathComponent else { return nil }
+            return try? read(id)
+        }.sorted { $0.recordedAt < $1.recordedAt }
+    }
+
+    private func prepareDirectory(_ directory: URL, intermediates: Bool) throws {
+        let attributes: [FileAttributeKey: Any] = [
+            .posixPermissions: 0o700,
+            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+        ]
+        try fm.createDirectory(at: directory, withIntermediateDirectories: intermediates, attributes: attributes)
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+}

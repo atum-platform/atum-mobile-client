@@ -190,7 +190,12 @@ public final class VoiceNoteEngine: ObservableObject {
             state = .finishing
             let current = generation
             finishing = Task { [weak self] in
-                let work = Task.detached(priority: .userInitiated) { try VoiceNoteAudio.finish(file) }
+                let work = Task.detached(priority: .userInitiated) {
+                    switch file.policy {
+                    case .temporary: try VoiceNoteAudio.finish(file)
+                    case .durableCapture: try VoiceNoteAudio.finishCapture(file)
+                    }
+                }
                 let result = await work.result
                 guard let self, self.generation == current else { return }
                 self.finishing = nil

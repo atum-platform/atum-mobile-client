@@ -14,7 +14,8 @@ here.
    pull request. No other workflow runs on such a push: `public-client.yml`
    runs on pull requests and on `main`; `ui-tests.yml` and `public-guard.yml`
    run only on pull requests.
-3. The coordinator dispatches the check from `main`, naming the branch:
+3. The coordinator dispatches the check from a ref that contains the workflow
+   inputs it needs, naming the branch to test:
 
    ```sh
    gh workflow run lane-check.yml --ref main \
@@ -26,15 +27,33 @@ here.
    - `app_tests`: space-separated `AtumMobileTests` classes, `all`, or empty
      to skip.
    - `swift_filter`: a `swift test --filter` regex, `all`, or empty to skip.
+   - `extension_tests` accepts space-separated `Scheme:Target[/Class]`
+     selectors and runs each one independently. The widget smoke test uses
+     `AtumWidgets:AtumWidgetsTests`.
+   - `python_tests` accepts a unittest filename pattern under `scripts/tests`, such
+     as `test_generate_*.py`. The workflow also runs all three widget and
+     capture generators with `--check`.
 
    The Debug build-for-testing always runs. The run summary records the exact
-   commit it checked.
+   commit it checked. Each requested Xcode test run must report at least one
+   executed test, excluding skips. The summary records test counts by selector.
 4. On a green run for that commit, the coordinator merges or pushes the lane
    into its pull request. The full PR checks then run once.
 5. The coordinator deletes the `wip/<lane>` branch once it has been folded in.
 
-Dispatch from `main` even for branches cut before this workflow existed: the
-workflow file comes from `main`, and the branch under test comes from `ref`.
+The dispatch ref selects the workflow file. The `ref` input selects the code
+under test. For a worker branch introducing new inputs, point the dispatch ref
+at that branch until those inputs are present on `main`.
+
+```sh
+gh workflow run lane-check.yml --ref wip/widgets-foundation \
+  -f ref=wip/widgets-foundation \
+  -f extension_tests=AtumWidgets:AtumWidgetsTests \
+  -f python_tests='test_generate_*.py' -f app_tests=all
+```
+
+Regenerate `ios/AtumMobile.xcodeproj` from `ios/project.yml` with XcodeGen
+2.46.0 (`cd ios && xcodegen generate`).
 
 ## What stays on the build Mac
 
@@ -48,4 +67,4 @@ workflow file comes from `main`, and the branch under test comes from `ref`.
 
 - Hosted macOS concurrency is shared with the pull-request checks. With several
   PRs in flight, a lane check can queue behind their shards.
-- A failing run keeps its `.xcresult` for 3 days.
+- Lane checks and UI shards retain their `.xcresult` bundles for 3 days.
