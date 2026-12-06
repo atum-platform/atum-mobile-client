@@ -1,3 +1,5 @@
+import AppIntents
+import BackgroundTasks
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -67,6 +69,8 @@ struct AtumMobileApp: App {
             ScriptedHomeHost(roster: roster)
         } else if AtumScriptedLaunch.selection?.voiceCapture == true {
             ScriptedCaptureHost()
+        } else if ScriptedWidgetRouteHost.isSelected {
+            ScriptedWidgetRouteHost()
         } else {
             AppRoot()
         }
@@ -270,7 +274,12 @@ final class LiveRemoteNotificationRelay {
 final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-AtumScripted") { return true }
+        #endif
+        LiveCaptureRuntime.shared.register()
         return true
     }
 
@@ -298,11 +307,127 @@ final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        guard let roomID = LivePushRouting.roomID(
-            from: response.notification.request.content.userInfo
-        ) else { return }
+        let content = response.notification.request.content
+        if response.actionIdentifier == CaptureQueuedCategory.stopIdentifier {
+            guard let id = CaptureNotificationStop.captureID(category: content.categoryIdentifier,
+                                                             userInfo: content.userInfo) else { return }
+            await LiveCaptureRuntime.shared.model.stopQueuedCaptureFromNotification(id)
+            return
+        }
+        guard let roomID = LivePushRouting.roomID(from: content.userInfo) else { return }
         await MainActor.run {
             LiveRemoteNotificationRelay.shared.deliver(roomID: roomID)
         }
+    }
+}
+
+
+/// The app scene, background tasks and intents all use the same model and recorder.
+@MainActor
+final class LiveCaptureRuntime: VoiceCaptureControlling {
+    static let shared = LiveCaptureRuntime()
+    private static let deliveryTaskID = "com.atum.mobile.capture.deliver"
+
+    let model: LiveAppModel
+    let design: LiveDesign
+
+    private init() {
+        design = try! LiveDesign()
+        model = LiveAppModel(copyCatalog: design.copy)
+        model.appLanguage = design.locale
+        model.configureWidgetPublisher(design: design)
+    }
+
+    func register() {
+        let navigation: any AtumWidgetNavigating = LiveWidgetNavigation(model: model)
+        let controller: any VoiceCaptureControlling = self
+        AppDependencyManager.shared.add(dependency: navigation)
+        AppDependencyManager.shared.add(dependency: controller)
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.deliveryTaskID, using: .main) { task in
+            MainActor.assumeIsolated {
+                let completion = DeliveryTaskCompletion(task)
+                let work = Task {
+                    let success = await self.model.runBackgroundCaptureDelivery()
+                    completion.finish(success: success && !Task.isCancelled)
+                }
+                task.expirationHandler = {
+                    work.cancel()
+                    Task { @MainActor in completion.finish(success: false) }
+                }
+            }
+        }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            var categories = await center.notificationCategories()
+            let stop = UNNotificationAction(identifier: CaptureQueuedCategory.stopIdentifier,
+                                            title: CaptureCopy(design: design).notifyStop, options: .destructive)
+            categories = categories.filter { $0.identifier != CaptureQueuedCategory.identifier }
+            categories.insert(UNNotificationCategory(identifier: CaptureQueuedCategory.identifier,
+                                                     actions: [stop], intentIdentifiers: []))
+            center.setNotificationCategories(categories)
+        }
+        Task { await model.recoverCaptureAtLaunch() }
+    }
+
+    private final class DeliveryTaskCompletion {
+        private var task: BGTask?
+
+        init(_ task: BGTask) { self.task = task }
+
+        @MainActor func finish(success: Bool) {
+            guard let task else { return }
+            self.task = nil
+            task.setTaskCompleted(success: success)
+        }
+    }
+
+    static func scheduleDelivery(at date: Date?) {
+        let scheduler = BGTaskScheduler.shared
+        guard let date else {
+            scheduler.cancel(taskRequestWithIdentifier: deliveryTaskID)
+            return
+        }
+        // Submitting the same identifier replaces the previous pending request.
+        let request = BGProcessingTaskRequest(identifier: deliveryTaskID)
+        request.earliestBeginDate = date
+        request.requiresNetworkConnectivity = true
+        do { try scheduler.submit(request) }
+        catch { LiveAuthDiagnostics.record(phase: "capture_background_schedule", error: error) }
+    }
+
+    func toggle(source: CaptureSource) async {
+        await model.prepareForCaptureIntent()
+        await model.captureController?.toggle(source: source)
+    }
+
+    func stopAndSend(captureID: UUID, trigger: StopTrigger) async {
+        await model.captureController?.stopAndSend(captureID: captureID, trigger: trigger)
+    }
+}
+
+enum CaptureStopURL {
+    static func captureID(from url: URL) -> UUID? {
+        let prefix = "atum-capture://stop?id="
+        let raw = url.absoluteString
+        guard raw.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(raw.dropFirst(prefix.count)))
+    }
+}
+
+@MainActor
+final class CaptureNotificationStop {
+    private var dispatched = Set<UUID>()
+
+    nonisolated static func captureID(category: String, userInfo: [AnyHashable: Any]) -> UUID? {
+        guard category == CaptureQueuedCategory.identifier,
+              let id = userInfo[CaptureQueuedCategory.captureIDKey] as? String else { return nil }
+        return UUID(uuidString: id)
+    }
+
+    func perform(_ id: UUID, cancel: @MainActor (UUID) async throws -> Void) async throws {
+        // Claim before suspension. The server's cancellation is idempotent
+        // across process restarts with the same capture ID.
+        guard dispatched.insert(id).inserted else { return }
+        try await cancel(id)
     }
 }

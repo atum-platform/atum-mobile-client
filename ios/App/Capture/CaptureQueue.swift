@@ -1,6 +1,7 @@
 import AtumChat
 import AtumNativeAPI
 import AtumVoiceNote
+import CryptoKit
 import Foundation
 
 /// The app process is the only writer. Intents that record run in that process.
@@ -48,6 +49,14 @@ final class CaptureQueue {
             Owner(account: ShareAccount(userID: userID, generation: generation), deviceID: startDeviceId)
         }
 
+        var isHeld: Bool {
+            switch state {
+            case .unrecoverable: true
+            case .queued, .uploading, .sent: lastError == "mediaTooLarge" || lastError == "roomChanged"
+            default: false
+            }
+        }
+
         var voiceMetadata: VoiceNoteMetadata? {
             guard let durationMs, let waveform else { return nil }
             return VoiceNoteMetadata(duration: durationMs, waveform: waveform,
@@ -78,7 +87,7 @@ final class CaptureQueue {
     }
 
     private static let retention: TimeInterval = 7 * 24 * 60 * 60
-    private let root: URL
+    let root: URL
     private let now: () -> Date
     private let fm = FileManager.default
     private var live: Set<UUID> = []
@@ -158,6 +167,10 @@ final class CaptureQueue {
         try allItems().filter { $0.owner == owner }
     }
 
+    func items(accountUserID: String) throws -> [Item] {
+        try allItems().filter { $0.userID == accountUserID }
+    }
+
     func files(id: UUID, owner: Owner) throws -> Files {
         _ = try ownedItem(id, owner: owner)
         return files(id)
@@ -206,11 +219,38 @@ final class CaptureQueue {
         try fm.removeItem(at: files(id).directory)
     }
 
+    func deleteHeld(id: UUID, owner: Owner) throws {
+        guard try ownedItem(id, owner: owner).isHeld else { throw Failure.invalidState }
+        // C2's delivery journal lives alongside the recording. Status records
+        // for this capture may exist on several local device scopes.
+        let status = statusDirectory(userID: owner.account.userID)
+        let devices: [URL]
+        do {
+            devices = try fm.contentsOfDirectory(at: status, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        } catch CocoaError.fileReadNoSuchFile {
+            devices = []
+        }
+        for device in devices {
+            let attributes = try device.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard attributes.isDirectory == true, attributes.isSymbolicLink != true else { continue }
+            do { try fm.removeItem(at: device.appendingPathComponent(id.uuidString.lowercased() + ".json")) }
+            catch CocoaError.fileNoSuchFile {}
+        }
+        try fm.removeItem(at: files(id).directory)
+    }
+
+    private func statusDirectory(userID: String) -> URL {
+        let scope = SHA256.hash(data: Data(userID.utf8)).map { String(format: "%02x", $0) }.joined()
+        return root.appendingPathComponent("Status", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
+    }
+
     func deleteAccount(userID: String) throws {
         for item in try allItems() where item.userID == userID {
             try fm.removeItem(at: files(item.id).directory)
             live.remove(item.id)
         }
+        do { try fm.removeItem(at: statusDirectory(userID: userID)) }
+        catch CocoaError.fileNoSuchFile {}
     }
 
     private func recoverRecording(_ id: UUID, afterRelaunch: Bool) async -> Bool {

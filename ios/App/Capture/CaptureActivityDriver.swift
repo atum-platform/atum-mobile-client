@@ -9,6 +9,8 @@ struct CaptureActivityState: Equatable, Sendable {
     let endsAt: Date
     let phase: Phase
 
+    var staleDate: Date? { phase == .recording ? startedAt + 570 : nil }
+
     fileprivate var dismissalDelay: TimeInterval {
         switch phase {
         case .tooShort: 2
@@ -94,6 +96,6 @@ final class CaptureActivityDriver: CaptureActivityDriving {
 
     private func content(_ state: CaptureActivityState) -> ActivityContent<Attributes.ContentState> {
         ActivityContent(state: .init(phase: state.phase, startedAt: state.startedAt, endsAt: state.endsAt),
-                        staleDate: state.phase == .recording ? state.endsAt : nil)
+                        staleDate: state.staleDate)
     }
 }

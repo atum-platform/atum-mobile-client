@@ -76,16 +76,19 @@ private struct ChatRestoreSignals: Equatable {
     let waiting: Bool
 }
 
-private struct HomeSnapshotPublication: Equatable {
+struct HomeSnapshotPublication: Equatable {
     let scope: ChatListSnapshotSession.Scope?
     let authoritative: Bool
     let rows: [HomeRow]
+    let appIconCount: Int
 }
 
 struct AppRoot: View {
     @State private var model: LiveAppModel
     @State private var reporting = LiveReporting.shared
-    @State private var router = Router()
+    @State private var router: Router
+    @State private var dismissedCaptureID: UUID?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var rosterStore = RosterStore()
     /// HC-3: my assistants' typing, for Home's working atom.
     @State private var assistantActivity = HomeAssistantActivity()
@@ -117,9 +120,10 @@ struct AppRoot: View {
     @Environment(\.colorScheme) private var scheme
 
     init(model: LiveAppModel? = nil) {
-        let design = try! LiveDesign()
-        self.design = design
-        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy))
+        design = model == nil ? LiveCaptureRuntime.shared.design : try! LiveDesign()
+        let model = model ?? LiveCaptureRuntime.shared.model
+        _model = State(initialValue: model)
+        _router = State(initialValue: model.widgetRouter)
     }
 
     var body: some View {
@@ -228,7 +232,28 @@ struct AppRoot: View {
         .environment(\.atumAIProviderConsentAllowed,
                      AIProviderConsentPolicy.allowsAssistantContent(model.aiProviderConsent))
         .environment(\.atumAllowAIProviderConsent, { model.setAIProviderConsent(.allowed) })
+        .environment(\.voiceCaptureSettings, model.voiceCaptureSettings)
         .focusEffectDisabled()
+        .onOpenURL { url in
+            if let route = WidgetRoute(url: url) {
+                model.holdWidgetActivation(.route(route))
+                routePendingWidget()
+            } else if let id = CaptureStopURL.captureID(from: url), let controller = model.captureController {
+                Task { await controller.stopAndSend(captureID: id, trigger: .islandCompactTap) }
+            }
+        }
+        .onChange(of: router.widgetArrival) { _, _ in routePendingWidget() }
+        .onChange(of: scenePhase) { _, _ in routePendingWidget() }
+        .onChange(of: model.widgetGeneration) { _, _ in routePendingWidget() }
+        .onChange(of: model.widgetRosterReady) { _, _ in routePendingWidget() }
+        .onChange(of: model.chatListIsAuthoritative) { _, _ in routePendingWidget() }
+        .onChange(of: model.chatListHoldExpired) { _, _ in routePendingWidget() }
+        .onChange(of: model.stage) { _, stage in
+            if case .signedOut = stage { router.cancelWidgetAction(reason: .signedOut) }
+        }
+        .background {
+            CaptureOverlayAnchor(request: captureOverlayRequest)
+        }
         .task {
             configureRouter()
             LiveRemoteNotificationRelay.shared.attach(
@@ -252,16 +277,29 @@ struct AppRoot: View {
         .onChange(of: router.pushScreen, initial: true) { _, screen in
             LiveRemoteNotificationRelay.shared.update(screen: screen)
         }
-        .onChange(of: model.pushRoutingReady) { _, _ in validatePendingPush() }
+        .onChange(of: model.pushRoutingReady) { _, _ in
+            validatePendingPush()
+            routePendingWidget()
+        }
+        .onChange(of: model.captureSetupRequest) { _, _ in
+            router.presentSettings(.legacy("voiceCapture"))
+        }
+        .onChange(of: model.captureChatRequest) { _, request in
+            guard let request else { return }
+            router.dismissAccount()
+            requestRoomOpen(request.roomID)
+        }
         // Room classification runs whether or not the shell is mounted: a cold
         // notification is validated behind the boot screen, before the shell.
         .task(id: roomClassificationInput) {
             reconcileRoomClassification()
             validatePendingPush()
+            routePendingWidget()
             attemptChatRestore()
         }
         .onChange(of: model.companyWorkspace.classificationRevision) { _, _ in
             validatePendingPush()
+            routePendingWidget()
         }
         .atumFullScreenCover(item: $legalLinks.presented) { page in
             SafariView(url: page.url).ignoresSafeArea()
@@ -519,8 +557,19 @@ struct AppRoot: View {
                        })
                 .onChange(of: HomeSnapshotPublication(scope: snapshotScope,
                                                       authoritative: model.chatListIsAuthoritative,
-                                                      rows: home.rows), initial: true) { _, publication in
-                    model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows)
+                                                      rows: home.rows, appIconCount: home.appIconCount),
+                          initial: true) { _, publication in
+                    model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows, home: home)
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let count = model.voiceCaptureSettings?.confirmations.count, count > 0 {
+                        Button(CaptureCopy(design: design).confirmBanner(count)) {
+                            router.presentSettings(.legacy("voiceCapture"))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(design.color("cell", scheme: scheme))
+                        .accessibilityIdentifier("capture.home.confirmations")
+                    }
                 }
                 .navigationDestination(for: String.self) { roomID in
                     chatHost(account, roomID: roomID)
@@ -897,7 +946,7 @@ struct AppRoot: View {
                 makeService: { model.accountDeletionService() },
                 // The server ended every session at acceptance; the recovery
                 // key belongs to an account that is going away.
-                signOut: { await model.signOut(confirmedRecoverySaved: true, allowUnfinishedRecovery: true) },
+                signOut: { await model.signOutAfterAccountDeletion() },
                 open: { UIApplication.shared.open($0) })
         )
     }
@@ -1516,6 +1565,7 @@ struct AppRoot: View {
     private func routeRoom(_ roomID: String, stagedCold: Bool = false,
                            requiringCompany: String? = nil,
                            message: ChatSearchEventTarget? = nil,
+                           clearsNotifications: Bool = true,
                            isCurrent: @escaping HomeSearchSources.IsCurrent = { true }) async -> RoomOpenResult {
         func fenceHolds() -> Bool {
             guard isCurrent() else { return false }
@@ -1588,7 +1638,7 @@ struct AppRoot: View {
         let alreadyStaged = openRoomID(for: authoritativeDestination) == openedRoomID
         if model.conversation?.roomID == openedRoomID { model.conversation?.openTrace?.markNavigation() }
         open(openedRoomID, in: authoritativeDestination)
-        if !alreadyStaged {
+        if clearsNotifications, !alreadyStaged {
             await LivePushRouting.removeDeliveredNotifications(for: openedRoomID)
         }
         return .opened
@@ -1755,6 +1805,73 @@ struct AppRoot: View {
                                                     conversationTypeClaims: Set(input.typeClaims))
     }
 
+    private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
+        guard scenePhase != .background, let id = captureOverlayID, let controller = model.captureController else {
+            return nil
+        }
+        return .init(id: id, controller: controller, design: design, onFinished: { dismissedCaptureID = id })
+    }
+
+    private var captureOverlayID: UUID? {
+        guard let controller = model.captureController else { return nil }
+        switch controller.state {
+        case let .recording(capture), let .saving(capture), let .completed(capture, _):
+            return capture.id == dismissedCaptureID ? nil : capture.id
+        case .idle, .starting: return nil
+        }
+    }
+
+    private func routePendingWidget() {
+        guard scenePhase == .active, model.widgetRosterReady,
+              let generation = model.widgetGeneration,
+              let action = router.widgetAction(generation: generation, adapter: model.widgetRouteAdapter) else { return }
+        if action.navigation == .askAtum, !model.chatListIsAuthoritative,
+           !model.chatListHoldExpired, model.liveMatrix?.error == nil { return }
+        let target: String? = switch action.navigation {
+        case .home: nil
+        case let .chat(roomID): roomID
+        case .askAtum: model.widgetAtumRoomID
+        }
+        reconcileRoomClassification()
+        guard let landing = router.takeWidgetLanding(action, roomID: target, decide: {
+            model.liveMatrix?.roomRosterProvenance == .synced ? pendingRoomDecision($0) : .deny
+        }) else { return }
+
+        func focusComposer(roomID: String) {
+            if action.navigation == .askAtum, model.conversation?.roomID == roomID {
+                model.conversation?.pendingComposerAction = .focus(action.id)
+            }
+        }
+        let targetRoomID: String
+        switch landing {
+        case .home:
+            router.showHomeRoot()
+            return
+        case let .alreadyOpen(roomID):
+            router.dismissAccount()
+            focusComposer(roomID: roomID)
+            return
+        case let .open(roomID): targetRoomID = roomID
+        }
+        router.dismissAccount()
+        let request = router.claimNavigation()
+        Task {
+            guard request == router.navigationGeneration, model.widgetGeneration == generation else { return }
+            let result = await routeRoom(targetRoomID, clearsNotifications: false, isCurrent: {
+                model.widgetGeneration == generation && model.canOpenPushedRoom(targetRoomID)
+            })
+            if result == .opened, router.activeRoomID == targetRoomID { focusComposer(roomID: targetRoomID) }
+        }
+    }
+
+    private func pendingRoomDecision(_ roomID: String) -> Router.PendingRoomDecision {
+        RoomPushDecision.decide(
+            canOpen: model.canOpenPushedRoom(roomID),
+            destination: roomDestination(for: roomID),
+            awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory(roomID)
+        )
+    }
+
     private func validatePendingPush() {
         // The claims are registered before the decision reads them, so a
         // company-typed DM is never classified before its claim is known
@@ -1763,13 +1880,86 @@ struct AppRoot: View {
         if router.pendingDeepLinkRoomID != nil { reconcileRoomClassification() }
         router.validatePendingDeepLink(
             sessionAndRosterAreReady: model.pushRoutingReady
-        ) {
-            RoomPushDecision.decide(
-                canOpen: model.canOpenPushedRoom($0),
-                destination: roomDestination(for: $0),
-                awaitsDirectory: model.companyWorkspace.awaitsConversationDirectory($0)
-            )
+        ) { pendingRoomDecision($0) }
+    }
+
+}
+
+/// A scene-local window lets the recording cover stay reachable over chat
+/// sheets and browsers without dismissing those presentations.
+private struct CaptureOverlayAnchor: UIViewRepresentable {
+    struct Request {
+        let id: UUID
+        let controller: CaptureController
+        let design: LiveDesign
+        let onFinished: () -> Void
+    }
+
+    var request: Request?
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.request = request
+        view.updatePresentation()
+    }
+
+    static func dismantleUIView(_ view: Anchor, coordinator: Void) {
+        view.endPresentation()
+    }
+
+    final class Anchor: UIView {
+        var request: Request?
+        private var overlayWindow: UIWindow?
+        private weak var previousKeyWindow: UIWindow?
+        private var presentedID: UUID?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updatePresentation()
+        }
+
+        func updatePresentation() {
+            guard let request, let scene = window?.windowScene else { endPresentation(); return }
+            guard presentedID != request.id else { return }
+            endPresentation()
+            previousKeyWindow = scene.keyWindow
+            let overlay = UIWindow(windowScene: scene)
+            overlay.windowLevel = .alert
+            let host = UIHostingController(rootView: Cover(request: request))
+            host.view.backgroundColor = .clear
+            overlay.rootViewController = host
+            overlayWindow = overlay
+            presentedID = request.id
+            overlay.makeKeyAndVisible()
+        }
+
+        func endPresentation() {
+            let wasKey = overlayWindow?.isKeyWindow == true
+            overlayWindow?.isHidden = true
+            overlayWindow = nil
+            presentedID = nil
+            if wasKey { previousKeyWindow?.makeKey() }
+            previousKeyWindow = nil
         }
     }
 
+    private struct Cover: View {
+        let request: Request
+        @State private var presented = false
+
+        var body: some View {
+            Color.clear
+                .task { presented = true }
+                .atumFullScreenCover(isPresented: $presented) {
+                    if let phase = VoiceCaptureOverlay.Phase(request.controller.state) {
+                        VoiceCaptureOverlay(design: request.design, phase: phase, stop: {
+                            guard let id = request.controller.recordingID else { return }
+                            Task { await request.controller.stopAndSend(captureID: id, trigger: .inAppOverlay) }
+                        }, onFinished: request.onFinished)
+                        .interactiveDismissDisabled()
+                    }
+                }
+        }
+    }
 }
