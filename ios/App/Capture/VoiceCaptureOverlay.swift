@@ -99,10 +99,8 @@ struct VoiceCaptureOverlay: View {
                 // VoiceOver reads the one "Stop and send" element.
                 .accessibilityHidden(true)
                 caption(copy.overlayLimit, font: kit.font(.callout))
-                    .accessibilityIdentifier("capture.overlay.limit")
                 caption(copy.overlayInstruction, font: .title3)
                     .foregroundStyle(atum.color(.ink, scheme: scheme))
-                    .accessibilityIdentifier("capture.overlay.instruction")
             case .saving:
                 ProgressView()
                 caption(copy.saving, font: .title3)
@@ -137,6 +135,7 @@ struct VoiceCaptureOverlay: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 0.7 : 1)
+            .accessibilityHidden(true)
     }
 
     private func title(_ phase: CaptureActivityState.Phase) -> String {
