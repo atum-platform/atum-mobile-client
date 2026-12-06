@@ -57,13 +57,22 @@ struct ChatEntity: AppEntity {
 }
 
 struct ChatEntityQuery: EntityQuery {
+    // The widget extension resolves configuration entities; `ChatEntityCatalog` (F1,
+    // `Widgets/Providers`) scopes them to the current generation and needs identity to suggest.
     func entities(for identifiers: [ChatEntity.ID]) async throws -> [ChatEntity] {
+        #if ATUM_WIDGET_EXTENSION
+        ChatEntityCatalog.live().entities(for: identifiers)
+        #else
         []
+        #endif
     }
 
     func suggestedEntities() async throws -> [ChatEntity] {
-        // F1 connects this to the generation-consistent W1 snapshot store.
+        #if ATUM_WIDGET_EXTENSION
+        ChatEntityCatalog.live().suggestedEntities()
+        #else
         []
+        #endif
     }
 }
 
