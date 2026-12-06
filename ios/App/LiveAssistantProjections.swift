@@ -13,7 +13,7 @@ final class LiveAssistantProjections {
 
     private typealias AgentKey = NativeDisplayAssistantID
     private enum PlaceRead {
-        case resolved(AgentPlaceProjection, verified: Bool)
+        case resolved(AgentPlaceProjection, verified: Bool, work: WorkModelSelectionSnapshot?)
         case withdrawn
         case failed
     }
@@ -21,7 +21,7 @@ final class LiveAssistantProjections {
     @ObservationIgnored private var pets = [AgentKey: AgentPetReader]()
     @ObservationIgnored private var placeReads = [AgentKey: Task<Void, Never>]()
     @ObservationIgnored private var requestedPlaces = Set<AgentKey>()
-    @ObservationIgnored private var workReadbacks = [AgentKey: WorkModelSelectionSnapshot]()
+    @ObservationIgnored private let workReadbackLedger = AgentPlaceWorkReadbackLedger<AgentKey>()
     @ObservationIgnored private var committedMoves = [AgentKey: AgentHomeMoveProgress]()
     @ObservationIgnored private var displayCache: (NativeDisplaySnapshots, NativeDisplaySnapshots.Generation)?
     @ObservationIgnored private weak var modelBootstrap: LiveModelBootstrapStore?
@@ -96,7 +96,7 @@ final class LiveAssistantProjections {
         pets.removeValue(forKey: key)?.retire()
         placeReads.removeValue(forKey: key)?.cancel()
         requestedPlaces.remove(key)
-        workReadbacks[key] = nil
+        workReadbackLedger.remove(key)
         committedMoves[key] = nil
         places[key] = nil
     }
@@ -107,6 +107,14 @@ final class LiveAssistantProjections {
         for pet in pets.values { pet.refreshIfObserved() }
     }
 
+    /// Cancels in-flight place reads and clears cached Work readbacks immediately when
+    /// AI provider consent is revoked so no late Work reply can enter projection state.
+    func revokeWorkAccess() {
+        for read in placeReads.values { read.cancel() }
+        placeReads.removeAll()
+        workReadbackLedger.revokeWorkAccess()
+    }
+
     func loadPlace(for agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String,
                    isCurrent: @escaping NativeDispatchGate, refresh: Bool = false, update: PlaceUpdate? = nil) async {
         guard isCurrent(), !Task.isCancelled else { return }
@@ -114,8 +122,9 @@ final class LiveAssistantProjections {
         let work: WorkModelSelectionSnapshot?
         switch update {
         case let .work(snapshot):
-            if let previous = workReadbacks[key], snapshot.revision < previous.revision { return }
-            workReadbacks[key] = snapshot
+            // Never record `workReadbacks` before the network reads settle and the live
+            // sheet/room/consent fence passes at final adoption time.
+            guard workReadbackLedger.canAcceptWorkUpdate(snapshot, for: key, isCurrent: isCurrent) else { return }
             work = snapshot
         case let .moved(move):
             guard move.agentPrincipal == agent.principal, move.ownerUserID.rawValue == accountID,
@@ -125,6 +134,7 @@ final class LiveAssistantProjections {
                 if move.updatedAtPlatform < previous.updatedAtPlatform { return }
             }
             committedMoves[key] = move
+            workReadbackLedger.clearPlace(for: key)
             places[key] = nil
             setCachedPlace(nil, for: key)
             work = nil
@@ -145,13 +155,17 @@ final class LiveAssistantProjections {
             self.placeReads[key] = nil
             guard isCurrent() else { return }
             switch place {
-            case .resolved(let projection, let verified):
+            case .resolved(let projection, let verified, let adoptedWork):
+                guard self.workReadbackLedger.adopt(place: projection, work: adoptedWork,
+                                                    for: key, isCurrent: isCurrent) else { return }
                 if verified { self.setCachedPlace(.init(projection), for: key) }
                 self.places[key] = projection
             case .withdrawn:
+                self.workReadbackLedger.clearPlace(for: key)
                 self.setCachedPlace(nil, for: key)
                 self.places[key] = nil
             case .failed:
+                self.workReadbackLedger.clearPlace(for: key)
                 self.places[key] = nil
             }
         }
@@ -165,7 +179,7 @@ final class LiveAssistantProjections {
         pets.removeAll()
         placeReads.removeAll()
         requestedPlaces.removeAll()
-        workReadbacks.removeAll()
+        workReadbackLedger.removeAll()
         committedMoves.removeAll()
         places.removeAll()
     }
@@ -203,7 +217,7 @@ final class LiveAssistantProjections {
             }
         }
         if let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: nil, macs: []) {
-            return .resolved(place, verified: true)
+            return .resolved(place, verified: true, work: nil)
         }
         guard answering == .cloud else { return .failed }
 
@@ -215,9 +229,8 @@ final class LiveAssistantProjections {
         } else {
             work = try? await client.workSelection(agentPrincipal: agent.principal, isCurrent: isCurrent)
         }
-        guard isCurrent(), !Task.isCancelled, var snapshot = work else { return .failed }
-        if let previous = workReadbacks[key], previous.revision > snapshot.revision { snapshot = previous }
-        workReadbacks[key] = snapshot
+        guard isCurrent(), !Task.isCancelled, let rawSnapshot = work else { return .failed }
+        let snapshot = workReadbackLedger.effectiveWorkSnapshot(rawSnapshot, for: key)
         let macs: [WorkPlanMachine]?
         if let selection = snapshot.selection {
             if let modelBootstrap {
@@ -231,6 +244,6 @@ final class LiveAssistantProjections {
         guard isCurrent(), !Task.isCancelled,
               let place = AgentPlaceProjection.resolve(home: home, answering: answering, work: snapshot, macs: macs ?? [])
         else { return .failed }
-        return .resolved(place, verified: home != nil && macs != nil)
+        return .resolved(place, verified: home != nil && macs != nil, work: snapshot)
     }
 }

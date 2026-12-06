@@ -16,6 +16,7 @@ public struct AgentModelBootstrapRecord: Equatable, Sendable {
     public let planEligibilityState: PhoneModelPickerReadState
     public let planMachines: [AccountPlan: [WorkPlanMachine]]
     public let planMachineStates: [AccountPlan: PhoneModelPickerReadState]
+    public let rankedMachineIDs: [AccountPlan: [NativeID]]
     public let homePlacementSummary: AgentHomePlacementSummary?
     public let revision: Int64?
 
@@ -28,6 +29,7 @@ public struct AgentModelBootstrapRecord: Equatable, Sendable {
                 planEligibilityState: PhoneModelPickerReadState = .unavailable,
                 planMachines: [AccountPlan: [WorkPlanMachine]] = [:],
                 planMachineStates: [AccountPlan: PhoneModelPickerReadState] = [:],
+                rankedMachineIDs: [AccountPlan: [NativeID]] = [:],
                 homePlacementSummary: AgentHomePlacementSummary? = nil,
                 revision: Int64? = nil) {
         self.agentPrincipal = agentPrincipal
@@ -39,6 +41,7 @@ public struct AgentModelBootstrapRecord: Equatable, Sendable {
         self.planEligibilityState = planEligibilityState
         self.planMachines = planMachines
         self.planMachineStates = planMachineStates
+        self.rankedMachineIDs = rankedMachineIDs
         self.homePlacementSummary = homePlacementSummary
         self.revision = revision
     }
@@ -209,10 +212,10 @@ public final class LiveModelBootstrapStore {
     @ObservationIgnored private var workGeneration: UInt64 = 0
     @ObservationIgnored private var isScopeCurrent: NativeDispatchGate = { false }
     @ObservationIgnored private var allowsWorkReads: @MainActor () -> Bool = { true }
+    @ObservationIgnored private var onWorkSelectionSaved: (@MainActor (NativeID, WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)?
     @ObservationIgnored private var accountLoadedAt: ContinuousClock.Instant?
     @ObservationIgnored private var planMachinesLoadedAt: [AccountPlan: ContinuousClock.Instant] = [:]
-    @ObservationIgnored private var lastSnapshotRevision: Int64?
-    @ObservationIgnored private var bootstrapETags: [BootstrapETagKey: String] = [:]
+    @ObservationIgnored private var bootstrapValidators: [BootstrapScopeKey: BootstrapCacheValidator] = [:]
     @ObservationIgnored private var bootstrapEndpointUnsupported = false
     @ObservationIgnored private var accountEpoch: UInt64 = 0
     @ObservationIgnored private var workPickers: [NativeID: PhoneModelPickerWorkSelection] = [:]
@@ -236,6 +239,7 @@ public final class LiveModelBootstrapStore {
     public func bind(accountID: String,
                      transport: ModelBootstrapTransport,
                      allowsWorkReads: @escaping @MainActor () -> Bool = { true },
+                     onWorkSelectionSaved: (@MainActor (NativeID, WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)? = nil,
                      isCurrent: @escaping NativeDispatchGate) {
         let departingAccountID = self.accountID ?? self.lastBoundAccountID
         let switchedAccount = departingAccountID != nil && departingAccountID != accountID
@@ -247,6 +251,7 @@ public final class LiveModelBootstrapStore {
         self.lastBoundAccountID = accountID
         self.transport = transport
         self.allowsWorkReads = allowsWorkReads
+        self.onWorkSelectionSaved = onWorkSelectionSaved
         let generation = scopeGeneration
         self.isScopeCurrent = { [weak self] in
             guard let self else { return false }
@@ -261,6 +266,7 @@ public final class LiveModelBootstrapStore {
         resetInMemory(resetStartupReads: true)
         accountID = nil
         transport = nil
+        onWorkSelectionSaved = nil
         isScopeCurrent = { false }
         if clearDurableCache {
             durableCache.clear(accountID: targetAccount)
@@ -292,8 +298,7 @@ public final class LiveModelBootstrapStore {
         planMachinesLoadedAt.removeAll()
         accountPlanMachines.removeAll()
         accountPlanMachineStates.removeAll()
-        lastSnapshotRevision = nil
-        bootstrapETags.removeAll()
+        bootstrapValidators.removeAll()
         accountEpoch &+= 1
         for key in entries.keys {
             entries[key]?.workSelection = nil
@@ -398,13 +403,23 @@ public final class LiveModelBootstrapStore {
             agentPrincipal: agentPrincipal,
             calls: calls,
             isCurrent: pickerCurrent,
-            onSaveCompleted: { [weak self] reconciled in
+            onSaveCompleted: { [weak self] reconciled, writeCurrent in
                 guard let self,
                       self.scopeGeneration == generation,
                       self.workGeneration == startWorkGeneration,
                       self.isScopeCurrent(),
-                      self.allowsWorkReads() else { return }
+                      self.allowsWorkReads(),
+                      writeCurrent() else { return }
+                let liveFence: NativeDispatchGate = { [weak self] in
+                    guard let self else { return false }
+                    return self.scopeGeneration == generation
+                        && self.workGeneration == startWorkGeneration
+                        && self.isScopeCurrent()
+                        && self.allowsWorkReads()
+                        && writeCurrent()
+                }
                 self.recordWorkSelection(reconciled, for: agentPrincipal, syncPicker: false)
+                self.onWorkSelectionSaved?(agentPrincipal, reconciled, liveFence)
             },
             onWriteInvalidated: { [weak self] in
                 guard let self,
@@ -458,28 +473,37 @@ public final class LiveModelBootstrapStore {
                 }
             }
             if let fetch = transport.fetchBootstrap, !self.bootstrapEndpointUnsupported || force {
-                let etagKey = BootstrapETagKey(principals: [], includeAccount: true)
-                let matchingETag = (!force && self.accountLoadedAt != nil) ? self.bootstrapETags[etagKey] : nil
-                let outcome = try? await fetch(
-                    [], true,
-                    matchingETag != nil ? self.lastSnapshotRevision : nil,
-                    matchingETag,
-                    current
-                )
+                let scopeKey = BootstrapScopeKey(principals: [], includeAccount: true)
+                let validator = (!force && self.accountLoadedAt != nil) ? self.bootstrapValidators[scopeKey] : nil
+                let outcome: ModelBootstrapFetchOutcome? = await budget.withinConsolidated {
+                    try? await fetch(
+                        [], true,
+                        validator?.snapshotRevision,
+                        validator?.etag,
+                        current
+                    )
+                } ?? nil
                 guard current(), !Task.isCancelled else { return }
                 if let outcome {
                     switch outcome {
                     case let .batch(batch):
                         self.bootstrapEndpointUnsupported = false
-                        if let etag = batch.etag {
-                            self.bootstrapETags[etagKey] = etag
+                        if batch.etag != nil || batch.snapshotRevision != nil {
+                            self.bootstrapValidators[scopeKey] = BootstrapCacheValidator(
+                                etag: batch.etag,
+                                snapshotRevision: batch.snapshotRevision
+                            )
                         }
                         self.applyBootstrap(batch, generation: generation, workGeneration: startWorkGeneration)
                         return
                     case .notModified:
                         self.bootstrapEndpointUnsupported = false
                         if self.accountEpoch == startAccountEpoch {
-                            self.accountLoadedAt = self.now()
+                            let refreshedAt = self.now()
+                            self.accountLoadedAt = refreshedAt
+                            for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready {
+                                self.planMachinesLoadedAt[plan] = refreshedAt
+                            }
                         }
                         return
                     case .unsupported:
@@ -544,39 +568,66 @@ public final class LiveModelBootstrapStore {
                     self.inFlightAgentTasks[agentPrincipal] = nil
                 }
             }
-            // Slice 3B single-call seam: try consolidated `GET /api/matrix/v1/agents/model-bootstrap` first.
+            // Slice 3B single-call seam: try consolidated `GET /api/matrix/v1/agents/model-bootstrap` first,
+            // strictly bounded within `budget.withinConsolidated` so a slow/failing consolidated call
+            // never starves the parallel Slice 3A legacy fallback reads.
             if let fetch = transport.fetchBootstrap, !self.bootstrapEndpointUnsupported || force {
-                let includeAccount = !self.isAccountFresh()
-                let etagKey = BootstrapETagKey(principals: [agentPrincipal], includeAccount: includeAccount)
-                let matchingETag = (!force && self.entries[agentPrincipal]?.loadedAt != nil)
-                    ? self.bootstrapETags[etagKey] : nil
-                let outcome = try? await fetch(
-                    [agentPrincipal],
-                    includeAccount,
-                    matchingETag != nil ? self.lastSnapshotRevision : nil,
-                    matchingETag,
-                    current
-                )
+                let hasFreshAccountFacts = self.isAccountFresh()
+                    && (!workAllowed || AccountPlan.allCases.allSatisfy { self.freshPlanMachines(for: $0) != nil })
+                let includeAccount = !hasFreshAccountFacts
+                let scopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: includeAccount)
+                let validator = (!force && self.entries[agentPrincipal]?.loadedAt != nil)
+                    ? self.bootstrapValidators[scopeKey] : nil
+                let outcome: ModelBootstrapFetchOutcome? = await budget.withinConsolidated {
+                    try? await fetch(
+                        [agentPrincipal],
+                        includeAccount,
+                        validator?.snapshotRevision,
+                        validator?.etag,
+                        current
+                    )
+                } ?? nil
                 guard current(), !Task.isCancelled else { return AgentEntry() }
                 if let outcome {
                     switch outcome {
                     case let .batch(batch):
                         self.bootstrapEndpointUnsupported = false
-                        if let etag = batch.etag {
-                            self.bootstrapETags[etagKey] = etag
+                        if batch.etag != nil || batch.snapshotRevision != nil {
+                            self.bootstrapValidators[scopeKey] = BootstrapCacheValidator(
+                                etag: batch.etag,
+                                snapshotRevision: batch.snapshotRevision
+                            )
                         }
                         self.applyBootstrap(batch, generation: generation, workGeneration: startWorkGeneration)
                         guard current(), !Task.isCancelled else { return AgentEntry() }
+                        if !includeAccount, workCurrent(),
+                           let record = batch.agents.first(where: { $0.agentPrincipal == agentPrincipal }) {
+                            await self.resolveMissingRankedMachineFactsIfNeeded(
+                                for: agentPrincipal,
+                                record: record,
+                                fetch: fetch,
+                                generation: generation,
+                                workGeneration: startWorkGeneration,
+                                within: budget,
+                                isCurrent: current,
+                                workCurrent: workCurrent
+                            )
+                            guard current(), !Task.isCancelled else { return AgentEntry() }
+                        }
                         return self.entries[agentPrincipal] ?? AgentEntry()
                     case .notModified:
                         self.bootstrapEndpointUnsupported = false
                         guard let existingEntry = self.entries[agentPrincipal] else { break }
                         var updated = existingEntry
                         if updated.epoch == startEpoch {
-                            updated.loadedAt = self.now()
+                            let refreshedAt = self.now()
+                            updated.loadedAt = refreshedAt
                             self.entries[agentPrincipal] = updated
                             if includeAccount {
-                                self.accountLoadedAt = self.now()
+                                self.accountLoadedAt = refreshedAt
+                                for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready {
+                                    self.planMachinesLoadedAt[plan] = refreshedAt
+                                }
                             }
                         }
                         return updated
@@ -719,9 +770,6 @@ public final class LiveModelBootstrapStore {
         guard scopeGeneration == generation, isScopeCurrent() else { return }
         let canWriteWork = workGeneration == expectedWorkGeneration && allowsWorkReads()
         let timestamp = now()
-        if let rev = batch.snapshotRevision {
-            lastSnapshotRevision = max(lastSnapshotRevision ?? .min, rev)
-        }
         if let account = batch.account {
             accountState.applyBootstrap(account, isCurrent: isScopeCurrent)
             accountLoadedAt = timestamp
@@ -776,21 +824,22 @@ public final class LiveModelBootstrapStore {
                     merged.workSelectionState = record.workSelectionState
                 } else if record.workSelectionState == .failed {
                     merged.workSelectionState = .failed
+                } else if record.workSelection == nil, record.workSelectionState == .unavailable {
+                    merged.workSelection = nil
+                    merged.workSelectionState = .unavailable
                 }
                 if let eligibility = record.planEligibility {
                     merged.planEligibility = eligibility
                     merged.planEligibilityState = record.planEligibilityState
+                    let selectableSet = Set(eligibility.plans.compactMap {
+                        $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil
+                    })
+                    merged.planMachines = merged.planMachines.filter { selectableSet.contains($0.key) }
+                    merged.planMachineStates = merged.planMachineStates.filter { selectableSet.contains($0.key) }
                 } else if record.planEligibilityState == .failed {
                     merged.planEligibilityState = .failed
                 }
-                let effectiveMachines = record.planMachines.isEmpty ? batch.planMachines : record.planMachines
-                let effectiveStates = record.planMachineStates.isEmpty ? batch.planMachineStates : record.planMachineStates
-                for (plan, list) in effectiveMachines {
-                    merged.planMachines[plan] = list
-                }
-                for (plan, state) in effectiveStates {
-                    merged.planMachineStates[plan] = state
-                }
+                applyResolvedRecordMachines(record: record, batch: batch, into: &merged)
             }
             merged.loadedAt = timestamp
             entries[record.agentPrincipal] = merged
@@ -799,6 +848,100 @@ public final class LiveModelBootstrapStore {
             }
             persistDurableChip(for: record.agentPrincipal, entry: merged)
         }
+    }
+
+    /// Resolves per-agent ranked machine IDs against fresh cached account facts (from
+    /// `accountSnapshot` or prior `planMachines` reads) and inline record machines,
+    /// preserving live/online status and ranked order. When any ranked UUID still lacks
+    /// facts, never synthesizes fake `.offline` machines or marks the plan `.ready`.
+    private func applyResolvedRecordMachines(record: AgentModelBootstrapRecord,
+                                             batch: ModelBootstrapBatchResponse,
+                                             into merged: inout AgentEntry) {
+        let handledRankedPlans = Set(record.rankedMachineIDs.keys)
+        for (plan, rankedIDs) in record.rankedMachineIDs {
+            var factByID: [NativeID: WorkPlanMachine] = [:]
+            if accountPlanMachineStates[plan] == .ready, let cached = accountPlanMachines[plan] {
+                for machine in cached { factByID[machine.id] = machine }
+            }
+            if let batchMachines = batch.planMachines[plan] {
+                for machine in batchMachines { factByID[machine.id] = machine }
+            }
+            if let inlineMachines = record.planMachines[plan] {
+                for machine in inlineMachines { factByID[machine.id] = machine }
+            }
+            var resolved: [WorkPlanMachine] = []
+            resolved.reserveCapacity(rankedIDs.count)
+            var missingFact = false
+            for id in rankedIDs {
+                if let machine = factByID[id] {
+                    resolved.append(machine)
+                } else {
+                    missingFact = true
+                }
+            }
+            if missingFact {
+                merged.planMachines[plan] = resolved
+                merged.planMachineStates[plan] = .unavailable
+            } else {
+                merged.planMachines[plan] = resolved
+                merged.planMachineStates[plan] = .ready
+            }
+        }
+        let fallbackMachines = record.planMachines.isEmpty ? batch.planMachines : record.planMachines
+        let fallbackStates = record.planMachineStates.isEmpty ? batch.planMachineStates : record.planMachineStates
+        for (plan, list) in fallbackMachines where !handledRankedPlans.contains(plan) {
+            merged.planMachines[plan] = list
+        }
+        for (plan, state) in fallbackStates where !handledRankedPlans.contains(plan) {
+            merged.planMachineStates[plan] = state
+        }
+    }
+
+    /// When an agent-only (`includeAccount=0`) bootstrap returns ranked machine UUIDs
+    /// absent from cached account facts, performs one bounded `includeAccount=1` refresh
+    /// (with targeted `planMachines` fallback) so reachable Macs resolve to true liveness
+    /// instead of remaining unconfirmed or being fabricated as offline.
+    private func resolveMissingRankedMachineFactsIfNeeded(
+        for agentPrincipal: NativeID,
+        record: AgentModelBootstrapRecord,
+        fetch: @escaping ModelBootstrapTransport.FetchBootstrap,
+        generation: UInt64,
+        workGeneration expectedWorkGeneration: UInt64,
+        within budget: PhoneModelPickerRead,
+        isCurrent: @escaping NativeDispatchGate,
+        workCurrent: @escaping NativeDispatchGate
+    ) async {
+        let missingPlans: [AccountPlan] = record.rankedMachineIDs.keys.filter { plan in
+            entries[agentPrincipal]?.planMachineStates[plan] == .unavailable
+        }
+        guard !missingPlans.isEmpty, workCurrent(), !Task.isCancelled else { return }
+
+        let accountScopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: true)
+        let refreshOutcome: ModelBootstrapFetchOutcome? = await budget.withinSource {
+            try? await fetch([agentPrincipal], true, nil, nil, isCurrent)
+        } ?? nil
+        guard isCurrent(), workCurrent(), !Task.isCancelled else { return }
+        if case let .batch(accountBatch)? = refreshOutcome {
+            if accountBatch.etag != nil || accountBatch.snapshotRevision != nil {
+                bootstrapValidators[accountScopeKey] = BootstrapCacheValidator(
+                    etag: accountBatch.etag,
+                    snapshotRevision: accountBatch.snapshotRevision
+                )
+            }
+            applyBootstrap(accountBatch, generation: generation, workGeneration: expectedWorkGeneration)
+            return
+        }
+
+        // If `includeAccount=1` was unavailable or timed out, try targeted per-plan reads.
+        for plan in missingPlans {
+            guard workCurrent(), !Task.isCancelled else { return }
+            _ = await planMachines(for: plan, force: true, budget: budget)
+        }
+        guard isCurrent(), workCurrent(), !Task.isCancelled, var updated = entries[agentPrincipal] else { return }
+        let emptyBatch = ModelBootstrapBatchResponse(agents: [])
+        applyResolvedRecordMachines(record: record, batch: emptyBatch, into: &updated)
+        entries[agentPrincipal] = updated
+        syncWorkPicker(for: agentPrincipal, with: updated)
     }
 
     // MARK: - Projection & Shared Component Coalesced Helpers
@@ -925,8 +1068,7 @@ public final class LiveModelBootstrapStore {
         entry.loadedAt = nil
         entry.epoch &+= 1
         entries[agentPrincipal] = entry
-        lastSnapshotRevision = nil
-        clearBootstrapETags(for: agentPrincipal)
+        clearBootstrapValidators(for: agentPrincipal)
         persistDurableChip(for: agentPrincipal, entry: entry)
     }
 
@@ -940,8 +1082,7 @@ public final class LiveModelBootstrapStore {
         entry.loadedAt = nil
         entry.epoch &+= 1
         entries[agentPrincipal] = entry
-        lastSnapshotRevision = nil
-        clearBootstrapETags(for: agentPrincipal)
+        clearBootstrapValidators(for: agentPrincipal)
         workPickers[agentPrincipal]?.invalidateSelectionRead()
         persistDurableChip(for: agentPrincipal, entry: entry)
     }
@@ -971,8 +1112,7 @@ public final class LiveModelBootstrapStore {
         entry.loadedAt = nil
         entry.epoch &+= 1
         entries[agentPrincipal] = entry
-        lastSnapshotRevision = nil
-        clearBootstrapETags(for: agentPrincipal)
+        clearBootstrapValidators(for: agentPrincipal)
         if syncPicker {
             workPickers[agentPrincipal]?.recordConfirmedSelection(reconciled)
         }
@@ -983,8 +1123,7 @@ public final class LiveModelBootstrapStore {
         guard isScopeCurrent() else { return }
         accountState.landed(registry)
         planMachinesLoadedAt.removeAll()
-        lastSnapshotRevision = nil
-        bootstrapETags.removeAll()
+        bootstrapValidators.removeAll()
         accountEpoch &+= 1
     }
 
@@ -997,8 +1136,7 @@ public final class LiveModelBootstrapStore {
         entry.loadedAt = nil
         entry.epoch &+= 1
         entries[agentPrincipal] = entry
-        lastSnapshotRevision = nil
-        clearBootstrapETags(for: agentPrincipal)
+        clearBootstrapValidators(for: agentPrincipal)
     }
 
     /// Immediately invalidates account-level subscription, consent, and plan-machine caches
@@ -1018,8 +1156,7 @@ public final class LiveModelBootstrapStore {
         accountLoadedAt = nil
         planMachinesLoadedAt.removeAll()
         accountEpoch &+= 1
-        lastSnapshotRevision = nil
-        bootstrapETags.removeAll()
+        bootstrapValidators.removeAll()
         for key in entries.keys {
             entries[key]?.loadedAt = nil
             entries[key]?.epoch &+= 1
@@ -1028,13 +1165,18 @@ public final class LiveModelBootstrapStore {
 
     // MARK: - Private Helpers
 
-    private struct BootstrapETagKey: Hashable, Sendable {
+    private struct BootstrapScopeKey: Hashable, Sendable {
         let principals: [NativeID]
         let includeAccount: Bool
     }
 
-    private func clearBootstrapETags(for agentPrincipal: NativeID) {
-        bootstrapETags = bootstrapETags.filter { !$0.key.principals.contains(agentPrincipal) }
+    private struct BootstrapCacheValidator: Equatable, Sendable {
+        let etag: String?
+        let snapshotRevision: Int64?
+    }
+
+    private func clearBootstrapValidators(for agentPrincipal: NativeID) {
+        bootstrapValidators = bootstrapValidators.filter { !$0.key.principals.contains(agentPrincipal) }
     }
 
     private struct EligibilityAndMachinesResult: Sendable {
@@ -1073,8 +1215,7 @@ public final class LiveModelBootstrapStore {
         accountPlanMachineStates.removeAll()
         accountLoadedAt = nil
         planMachinesLoadedAt.removeAll()
-        lastSnapshotRevision = nil
-        bootstrapETags.removeAll()
+        bootstrapValidators.removeAll()
         bootstrapEndpointUnsupported = false
         accountEpoch &+= 1
         if resetStartupReads {

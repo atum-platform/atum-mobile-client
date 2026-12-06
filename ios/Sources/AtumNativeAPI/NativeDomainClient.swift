@@ -1720,6 +1720,7 @@ public struct AgentsRead: Sendable {
             maximumResponseBodyBytes: AgentModelBootstrapContract.maxResponseBytes,
             extraHeaders: headers,
             acceptedStatuses: [200, 304, 404, 501],
+            allowNonJSONStatuses: [404, 501],
             isCurrent: isCurrent
         )
         switch result.status {
@@ -2181,6 +2182,7 @@ public struct AgentsRead: Sendable {
                           maximumResponseBodyBytes: Int,
                           extraHeaders: [String: String] = [:],
                           acceptedStatuses: Set<Int> = [200],
+                          allowNonJSONStatuses: Set<Int> = [],
                           reportsAuthenticationFailure: Bool = true,
                           retriesUnauthenticated: Bool = true,
                           dispatchGate: NativeDispatchGate? = nil,
@@ -2194,7 +2196,8 @@ public struct AgentsRead: Sendable {
                                       companyWire: companyWire,
                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
                                       maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                      extraHeaders: extraHeaders, dispatchGate: dispatchGate, isCurrent: isCurrent)
+                                      extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses,
+                                      dispatchGate: dispatchGate, isCurrent: isCurrent)
         try requireActiveTask()
         if acceptedStatuses.contains(first.status) { return first }
         if first.status == 422, acceptsAssistantNameRefusal {
@@ -2216,7 +2219,8 @@ public struct AgentsRead: Sendable {
                                        companyWire: companyWire,
                                        maximumRequestBodyBytes: maximumRequestBodyBytes,
                                        maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                       extraHeaders: extraHeaders, dispatchGate: dispatchGate, isCurrent: isCurrent)
+                                       extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses,
+                                       dispatchGate: dispatchGate, isCurrent: isCurrent)
         try requireActiveTask()
         if acceptedStatuses.contains(second.status) { return second }
         if second.status == 422, acceptsAssistantNameRefusal {
@@ -2386,6 +2390,7 @@ public struct AgentsRead: Sendable {
                          body: Data?, companyWire: CompanyWire? = nil, maximumRequestBodyBytes: Int,
                          maximumResponseBodyBytes: Int,
                          extraHeaders: [String: String] = [:],
+                         allowNonJSONStatuses: Set<Int> = [],
                          canSend: DeskSendCheck? = nil,
                          dispatchGate: NativeDispatchGate? = nil,
                          isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
@@ -2471,7 +2476,8 @@ public struct AgentsRead: Sendable {
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let operation = NativeDomainBoundedOperation(request: request, protocolClasses: protocolClasses,
                                                      timeout: url.path == CloudScheduleStop.path ? 40 : 15,
-                                                     maximumBodyBytes: maximumResponseBodyBytes)
+                                                     maximumBodyBytes: maximumResponseBodyBytes,
+                                                     allowNonJSONStatuses: allowNonJSONStatuses)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 // Keep the context checks and URLSession start in one main-actor turn.
@@ -2775,6 +2781,7 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
     private let maximumBodyBytes: Int
     private let timeout: TimeInterval
     private let expectedMediaType: String
+    private let allowNonJSONStatuses: Set<Int>
     private var session: URLSession?
     private var task: URLSessionTask?
     private var continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>?
@@ -2785,12 +2792,14 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
     private var finished = false
 
     init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, timeout: TimeInterval,
-         maximumBodyBytes: Int, expectedMediaType: String = "application/json") {
+         maximumBodyBytes: Int, expectedMediaType: String = "application/json",
+         allowNonJSONStatuses: Set<Int> = []) {
         self.request = request
         self.protocolClasses = protocolClasses
         self.timeout = timeout
         self.maximumBodyBytes = maximumBodyBytes
         self.expectedMediaType = expectedMediaType
+        self.allowNonJSONStatuses = allowNonJSONStatuses
     }
 
     func start(_ continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>) {
@@ -2879,7 +2888,9 @@ private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelega
             return
         }
         // RFC 9110: 304 Not Modified carries no message body and may omit Content-Type.
-        if response.statusCode != 304 {
+        // Selected status codes (e.g. 404/501 on optional bootstrap endpoints) may also return
+        // proxy/CDN HTML or empty bodies.
+        if response.statusCode != 304 && !allowNonJSONStatuses.contains(response.statusCode) {
             guard let contentType = response.value(forHTTPHeaderField: "Content-Type"),
                   let mediaType = contentType.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
                   mediaType.trimmingCharacters(in: .whitespacesAndNewlines)

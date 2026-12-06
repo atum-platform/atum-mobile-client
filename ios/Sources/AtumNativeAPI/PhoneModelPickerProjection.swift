@@ -108,7 +108,8 @@ public enum PhoneModelPickerProjection {
             let machines = (state.planMachines[model.choice.plan] ?? []).filter {
                 $0.models.map { listed in listed.contains(model.choice.model) } ?? true
             }
-            let machinesConfirmed = state.planMachineStates[model.choice.plan] != .failed
+            let machineState = state.planMachineStates[model.choice.plan]
+            let machinesConfirmed = machineState == nil || machineState == .ready
             let macsOff = machinesConfirmed && !machines.isEmpty && machines.allSatisfy { !$0.online }
             let canSelect = state.eligibilityState == .ready && !macsOff
             return WorkRow(id: model.choice, displayName: name,

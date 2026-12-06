@@ -9,8 +9,87 @@ public enum AgentModelBootstrapContract {
     public static let maxAgents = 64
     public static let maxPlanFacts = 64
     public static let maxPlanModels = 64
+    public static let maxRankedMachines = 16
     public static let maxResponseBytes = 1_048_576
     static let catalogueOrder16 = ["codex", "claude", "antigravity", "opencode-go"]
+    static let workPlanProviders = ["codex", "claude", "antigravity"]
+
+    static func isValidOpenCodeGoModelID(_ value: String) -> Bool {
+        guard (1...200).contains(value.utf16.count) else { return false }
+        return value.range(of: #"\Aopencode-go/[A-Za-z0-9][A-Za-z0-9._-]*\z"#, options: .regularExpression) != nil
+    }
+}
+
+/// All 9 frozen Platform `WORK_MODEL_EFFORTS` values (`work-relay-effort-v2.ts:13`,
+/// `0606_work_liveness_and_bootstrap.sql:723`).
+public enum WorkBootstrapEffort: String, CaseIterable, Hashable, Decodable, Sendable {
+    case none, minimal, low, medium, high, xhigh, max, ultra, ultrathink
+
+    /// Projects into the 3 reasoning levels supported by the phone's Work picker controls.
+    public var supportedPhoneEffort: ManagedModelEffort? {
+        switch self {
+        case .low: .low
+        case .medium: .medium
+        case .high: .high
+        case .none, .minimal, .xhigh, .max, .ultra, .ultrathink: nil
+        }
+    }
+}
+
+/// Frozen Platform `WorkRelayStoredSelectionBodySchema` (`work-relay-effort-v2.ts:28-31`):
+/// accepts all 4 Work plans (`codex`, `claude`, `antigravity`, `opencode-go`), all 9
+/// frozen effort values on the 3-plan branch, and optional `deviceServiceId` Mac pin.
+public struct WorkBootstrapStoredSelection: Decodable, Equatable, Sendable {
+    public let plan: String
+    public let model: String
+    public let effort: WorkBootstrapEffort?
+    public let deviceServiceID: NativeID?
+
+    public init(plan: String, model: String, effort: WorkBootstrapEffort? = nil, deviceServiceID: NativeID? = nil) {
+        self.plan = plan
+        self.model = model
+        self.effort = effort
+        self.deviceServiceID = deviceServiceID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Field.self)
+        guard try c.value("provider", as: String.self) == "atum-work" else {
+            throw ContractViolation.invalidValue
+        }
+        let parsedPlan: String = try c.value("plan")
+        let parsedModel: String = try c.value("model")
+        guard (1...200).contains(parsedModel.utf16.count) else {
+            throw ContractViolation.invalidValue
+        }
+        if parsedPlan == "opencode-go" {
+            // WorkRelaySelectionBody16Schema forbids `effort` on `opencode-go`.
+            try c.closed(["provider", "plan", "model", "deviceServiceId"])
+            guard AgentModelBootstrapContract.isValidOpenCodeGoModelID(parsedModel) else {
+                throw ContractViolation.invalidValue
+            }
+            plan = parsedPlan
+            model = parsedModel
+            effort = nil
+            deviceServiceID = try c.optional("deviceServiceId")
+        } else if AgentModelBootstrapContract.workPlanProviders.contains(parsedPlan) {
+            try c.closed(["provider", "plan", "model", "effort", "deviceServiceId"])
+            plan = parsedPlan
+            model = parsedModel
+            effort = try c.optional("effort")
+            deviceServiceID = try c.optional("deviceServiceId")
+        } else {
+            throw ContractViolation.invalidValue
+        }
+    }
+
+    /// Projects into the phone's 3-plan `WorkModelSelection` UI control model.
+    /// Extended efforts (`none`, `minimal`, `xhigh`, `max`, `ultra`, `ultrathink`)
+    /// project to `effort: nil` while preserving plan and model; `opencode-go` returns `nil`.
+    public var projectedPhoneSelection: WorkModelSelection? {
+        guard let accountPlan = AccountPlan(rawValue: plan) else { return nil }
+        return WorkModelSelection(plan: accountPlan, model: model, effort: effort?.supportedPhoneEffort)
+    }
 }
 
 /// Summary of an agent's authoritative home placement returned inside
@@ -66,8 +145,17 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
         public let cloudOffer: ManagedModelSnapshot
         public let destinations: ManagedModelDestinationSnapshot
         public let workSelection: WorkModelSelectionSnapshot
+        public let rawWorkSelection: WorkBootstrapStoredSelection?
+        public let rawWorkEfforts: [WorkBootstrapEffort]
         public let planEligibility: PlanEligibilityWithMachines
         public let homePlacementSummary: AgentHomePlacementSummary?
+
+        /// True when Platform stored a valid Work selection outside the phone's 3-plan
+        /// UI controls (e.g. `opencode-go`), so callers do not misread `selection == nil`
+        /// as "cloud model confirmed".
+        public var hasUnsupportedPhoneWorkSelection: Bool {
+            rawWorkSelection != nil && workSelection.selection == nil
+        }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
@@ -80,6 +168,8 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
             destinations = try c.value("destinations")
             let workWire: WorkSelectionWire = try c.value("workSelection")
             workSelection = workWire.snapshot
+            rawWorkSelection = workWire.rawSelection
+            rawWorkEfforts = workWire.rawEfforts
             planEligibility = try c.value("planEligibility")
             homePlacementSummary = try c.nullable("homePlacementSummary")
             guard cloudOffer.agentPrincipal == agentPrincipal,
@@ -91,27 +181,37 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
 
     struct WorkSelectionWire: Decodable {
         let snapshot: WorkModelSelectionSnapshot
+        let rawSelection: WorkBootstrapStoredSelection?
+        let rawEfforts: [WorkBootstrapEffort]
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
             try c.closed(["revision", "selection", "efforts"])
             let revision = try c.integer("revision")
-            let selection: WorkModelSelection? = try c.nullable("selection")
-            let rawEfforts: [String] = try c.value("efforts")
-            guard !rawEfforts.isEmpty, rawEfforts.count <= 3 else {
+            let storedSelection: WorkBootstrapStoredSelection? = try c.nullable("selection")
+            let rawStrings: [String] = try c.value("efforts")
+            guard !rawStrings.isEmpty, rawStrings.count <= WorkBootstrapEffort.allCases.count else {
                 throw ContractViolation.invalidValue
             }
-            var seen = Set<ManagedModelEffort>()
-            var efforts: [ManagedModelEffort] = []
-            for raw in rawEfforts {
-                guard let level = ManagedModelEffort(wireID: raw),
-                      level.isDestinationWriteEffort,
+            var seen = Set<WorkBootstrapEffort>()
+            var parsedEfforts: [WorkBootstrapEffort] = []
+            parsedEfforts.reserveCapacity(rawStrings.count)
+            for raw in rawStrings {
+                guard let level = WorkBootstrapEffort(rawValue: raw),
                       seen.insert(level).inserted else {
                     throw ContractViolation.invalidValue
                 }
-                efforts.append(level)
+                parsedEfforts.append(level)
             }
-            snapshot = WorkModelSelectionSnapshot(revision: revision, selection: selection, efforts: efforts)
+            let supportedSet = Set(parsedEfforts.compactMap(\.supportedPhoneEffort))
+            let projectedEfforts: [ManagedModelEffort] = [.low, .medium, .high].filter { supportedSet.contains($0) }
+            rawSelection = storedSelection
+            rawEfforts = parsedEfforts
+            snapshot = WorkModelSelectionSnapshot(
+                revision: revision,
+                selection: storedSelection?.projectedPhoneSelection,
+                efforts: projectedEfforts
+            )
         }
     }
 
@@ -199,8 +299,16 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
             let id: String
         }
 
-        func toMachine(plan: AccountPlan, factByID: [NativeID: WorkPlanMachine], now: Date) throws -> WorkPlanMachine {
+        var hasInlineLiveness: Bool {
+            liveness != nil || online != nil || status != nil || lastHeartbeatAt != nil
+        }
+
+        /// Resolves this ranked machine entry against known facts or inline telemetry.
+        /// Returns `nil` when neither inline liveness nor a matching account fact is
+        /// present, so missing facts NEVER fabricate a fake `.offline` machine.
+        func resolveMachine(plan: AccountPlan, factByID: [NativeID: WorkPlanMachine], now: Date) throws -> WorkPlanMachine? {
             let factMachine = factByID[deviceServiceID]
+            guard hasInlineLiveness || factMachine != nil else { return nil }
             let resolvedOnline: Bool
             let resolvedLiveness: WorkLivenessState?
             if let liveness {
@@ -237,9 +345,11 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                 )
                 resolvedOnline = resolved.online
                 resolvedLiveness = resolved.liveness
+            } else if let factMachine {
+                resolvedOnline = factMachine.online
+                resolvedLiveness = factMachine.liveness
             } else {
-                resolvedOnline = factMachine?.online ?? false
-                resolvedLiveness = factMachine?.liveness
+                return nil
             }
             return WorkPlanMachine(
                 id: deviceServiceID,
@@ -271,7 +381,12 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                 machines = try c.value("machines")
                 guard AgentModelBootstrapContract.catalogueOrder16.contains(plan),
                       (status == .selectable) == !models.isEmpty,
-                      Set(models.map(\.id)).count == models.count else {
+                      Set(models.map(\.id)).count == models.count,
+                      plan != "opencode-go" || models.allSatisfy({
+                          AgentModelBootstrapContract.isValidOpenCodeGoModelID($0.id)
+                      }),
+                      machines.count <= AgentModelBootstrapContract.maxRankedMachines,
+                      Set(machines.map(\.deviceServiceID)).count == machines.count else {
                     throw ContractViolation.invariant
                 }
             }
@@ -320,8 +435,8 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                 public struct SnapshotModel: Decodable, Equatable, Sendable {
                     public let id: String
                     public let displayName: String
-                    public let efforts: [ManagedModelEffort]?
-                    public let defaultEffort: ManagedModelEffort?
+                    public let efforts: [WorkBootstrapEffort]?
+                    public let defaultEffort: WorkBootstrapEffort?
 
                     public init(from decoder: Decoder) throws {
                         let c = try decoder.container(keyedBy: Field.self)
@@ -330,14 +445,14 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                                           pattern: "[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
                         displayName = try AccountConnections.label(c.value("displayName"), maximum: 200)
                         if let rawEfforts = try c.optional("efforts", as: [String].self) {
-                            guard !rawEfforts.isEmpty, rawEfforts.count <= 3 else {
+                            guard !rawEfforts.isEmpty, rawEfforts.count <= WorkBootstrapEffort.allCases.count else {
                                 throw ContractViolation.invalidValue
                             }
-                            var seen = Set<ManagedModelEffort>()
-                            var parsed: [ManagedModelEffort] = []
+                            var seen = Set<WorkBootstrapEffort>()
+                            var parsed: [WorkBootstrapEffort] = []
+                            parsed.reserveCapacity(rawEfforts.count)
                             for raw in rawEfforts {
-                                guard let level = ManagedModelEffort(wireID: raw),
-                                      level.isDestinationWriteEffort,
+                                guard let level = WorkBootstrapEffort(rawValue: raw),
                                       seen.insert(level).inserted else {
                                     throw ContractViolation.invalidValue
                                 }
@@ -348,8 +463,7 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                             efforts = nil
                         }
                         if let rawDefault = try c.optional("defaultEffort", as: String.self) {
-                            guard let level = ManagedModelEffort(wireID: rawDefault),
-                                  level.isDestinationWriteEffort,
+                            guard let level = WorkBootstrapEffort(rawValue: rawDefault),
                                   efforts?.contains(level) == true else {
                                 throw ContractViolation.invariant
                             }
@@ -441,7 +555,9 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                 facts = try c.value("facts")
                 rankedMachines = try c.value("rankedMachines")
                 guard facts.count <= AgentModelBootstrapContract.maxPlanFacts,
-                      Set(facts.map(\.deviceServiceID)).count == facts.count else {
+                      Set(facts.map(\.deviceServiceID)).count == facts.count,
+                      rankedMachines.count <= AgentModelBootstrapContract.maxRankedMachines,
+                      Set(rankedMachines.map(\.deviceServiceID)).count == rankedMachines.count else {
                     throw ContractViolation.invariant
                 }
             }
@@ -451,8 +567,20 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                       facts.allSatisfy({ $0.provider == expectedPlan }) else {
                     throw ContractViolation.invariant
                 }
-                if expectedPlan == "opencode-go", consent.alsoWhenScheduled == true {
-                    throw ContractViolation.invariant
+                if expectedPlan == "opencode-go" {
+                    guard consent.alsoWhenScheduled != true else {
+                        throw ContractViolation.invariant
+                    }
+                    for fact in facts {
+                        if let models = fact.models {
+                            guard models.allSatisfy({
+                                AgentModelBootstrapContract.isValidOpenCodeGoModelID($0.id)
+                                    && $0.efforts == nil && $0.defaultEffort == nil
+                            }) else {
+                                throw ContractViolation.invariant
+                            }
+                        }
+                    }
                 }
             }
 
@@ -490,7 +618,9 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                 var ranked: [WorkPlanMachine] = []
                 for item in rankedMachines where seen.insert(item.deviceServiceID).inserted {
                     if restrictDevices, !consent.devices.contains(item.deviceServiceID) { continue }
-                    ranked.append(try item.toMachine(plan: plan, factByID: factMachinesByID, now: now))
+                    if let resolved = try item.resolveMachine(plan: plan, factByID: factMachinesByID, now: now) {
+                        ranked.append(resolved)
+                    }
                 }
                 for machine in orderedFromFacts where seen.insert(machine.id).inserted {
                     ranked.append(machine)
@@ -543,32 +673,82 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
             try claude.validate(expectedPlan: "claude")
             try antigravity.validate(expectedPlan: "antigravity")
             try openCodeGo.validate(expectedPlan: "opencode-go")
-            let rawConnections: AccountConnections = try c.value("accountConnections")
-            try Self.validateWorkSnapshotAccountConnections(rawConnections)
-            accountConnections = rawConnections
+            let rawConnections: StrictAccountConnectionsWire = try c.value("accountConnections")
+            accountConnections = rawConnections.connections
             subscriptions = try c.value("subscriptions")
         }
 
-        /// Enforces `WorkSnapshotAccountConnectionsSchema`: strictly Work/model providers
-        /// (`codex`, `claude`, `antigravity`, `opencode_go`) with unique IDs and ≤ 64 devices
-        /// per plan — zero Google or non-model integrations permitted.
-        private static func validateWorkSnapshotAccountConnections(_ value: AccountConnections) throws {
-            var seenIDs = Set<String>()
-            for row in value.connections {
-                guard seenIDs.insert(row.id).inserted else {
+        /// Enforces `WorkSnapshotAccountConnectionsSchema` strictly:
+        /// - Only `codex`, `claude`, `antigravity` (`kind: "plan"`, `custody: "device"`, ≤ 64 devices)
+        ///   and `opencode_go` (`kind: "apiKey"`, `custody: "cloud"`).
+        /// - Strict `id == provider` spelling (rejects legacy `"claude-plan"` in either `id` or `provider`).
+        /// - Unique connection IDs; zero Google or non-model integrations permitted.
+        private struct StrictAccountConnectionsWire: Decodable {
+            let connections: AccountConnections
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Field.self)
+                try c.closed(["profile", "connections"])
+                guard try c.value("profile", as: String.self) == AccountConnectionsContract.profile else {
+                    throw ContractViolation.invalidValue
+                }
+                let rows: [StrictConnectionWire] = try c.value("connections")
+                var seenIDs = Set<String>()
+                for row in rows {
+                    guard seenIDs.insert(row.connection.id).inserted else {
+                        throw ContractViolation.invariant
+                    }
+                }
+                connections = AccountConnections(connections: rows.map(\.connection))
+            }
+        }
+
+        private struct StrictConnectionWire: Decodable {
+            let connection: AccountConnection
+
+            private struct ReachWire: Decodable {
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: Field.self)
+                    try c.closed(["chat", "work", "agents"])
+                    guard ["direct", "relay", "none"].contains(try c.value("chat", as: String.self)),
+                          ["native", "none"].contains(try c.value("work", as: String.self)),
+                          try c.value("agents", as: String.self) == "all" else {
+                        throw ContractViolation.invalidValue
+                    }
+                }
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Field.self)
+                let id: String = try c.value("id")
+                let provider: String = try c.value("provider")
+                let kind: AccountConnection.Kind = try c.value("kind")
+                let status: AccountConnectionStatus = try c.value("status")
+                _ = try c.value("reach", as: ReachWire.self)
+                guard id == provider else {
                     throw ContractViolation.invariant
                 }
-                switch row.kind {
+                switch kind {
                 case .plan:
-                    guard row.plan != nil,
-                          ["codex", "claude", "antigravity"].contains(row.id),
-                          row.devices.count <= AgentModelBootstrapContract.maxPlanFacts else {
+                    try c.closed(["id", "kind", "provider", "custody", "status", "devices", "models", "reach"])
+                    guard AgentModelBootstrapContract.workPlanProviders.contains(id),
+                          try c.value("custody", as: String.self) == "device" else {
                         throw ContractViolation.invalidValue
                     }
+                    let devices: [AccountConnectionDevice] = try c.value("devices")
+                    guard devices.count <= AgentModelBootstrapContract.maxPlanFacts else {
+                        throw ContractViolation.invalidValue
+                    }
+                    let models: [AccountConnectionModel] = try c.value("models")
+                    connection = AccountConnection(id: id, kind: .plan, status: status, devices: devices, models: models)
                 case .apiKey:
-                    guard row.id == "opencode_go" else {
+                    try c.closed(["id", "kind", "provider", "custody", "status", "models", "reach"])
+                    guard id == "opencode_go",
+                          try c.value("custody", as: String.self) == "cloud" else {
                         throw ContractViolation.invalidValue
                     }
+                    let models: [AccountConnectionModel] = (try c.optional("models")) ?? []
+                    connection = AccountConnection(id: id, kind: .apiKey, status: status, models: models)
                 case .integration, .tools, .app:
                     throw ContractViolation.invalidValue
                 }
@@ -635,14 +815,35 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
         let records: [AgentModelBootstrapRecord] = try agents.map { entry in
             var rowMachines: [AccountPlan: [WorkPlanMachine]] = [:]
             var rowMachineStates: [AccountPlan: PhoneModelPickerReadState] = [:]
+            var rowRankedMachineIDs: [AccountPlan: [NativeID]] = [:]
             for row in entry.planEligibility.plans {
                 guard let plan = AccountPlan(rawValue: row.plan), row.status == .selectable else { continue }
                 let factLookup = factMachinesByPlan[plan] ?? [:]
                 if !row.machines.isEmpty {
-                    rowMachines[plan] = try row.machines.map {
-                        try $0.toMachine(plan: plan, factByID: factLookup, now: now)
+                    rowRankedMachineIDs[plan] = row.machines.map(\.deviceServiceID)
+                    var resolved: [WorkPlanMachine] = []
+                    resolved.reserveCapacity(row.machines.count)
+                    var hasMissingFact = false
+                    for item in row.machines {
+                        if let machine = try item.resolveMachine(plan: plan, factByID: factLookup, now: now) {
+                            resolved.append(machine)
+                        } else {
+                            hasMissingFact = true
+                        }
                     }
-                    rowMachineStates[plan] = .ready
+                    if hasMissingFact {
+                        // Never synthesize fake `.offline` machines or publish as `.ready`
+                        // when ranked UUIDs have no facts in this payload (e.g. `includeAccount=0`).
+                        // `LiveModelBootstrapStore` resolves `rankedMachineIDs` against cached
+                        // account facts or fetches missing facts, leaving liveness unconfirmed if absent.
+                        if !resolved.isEmpty {
+                            rowMachines[plan] = resolved
+                        }
+                        rowMachineStates[plan] = .unavailable
+                    } else {
+                        rowMachines[plan] = resolved
+                        rowMachineStates[plan] = .ready
+                    }
                 } else if let accountMachines = accountPlanMachines[plan] {
                     rowMachines[plan] = accountMachines
                     rowMachineStates[plan] = .ready
@@ -651,16 +852,23 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                     rowMachineStates[plan] = .ready
                 }
             }
+            let recordWorkSelection: WorkModelSelectionSnapshot? = entry.hasUnsupportedPhoneWorkSelection
+                ? nil
+                : entry.workSelection
+            let recordWorkSelectionState: PhoneModelPickerReadState = entry.hasUnsupportedPhoneWorkSelection
+                ? .unavailable
+                : .ready
             return AgentModelBootstrapRecord(
                 agentPrincipal: entry.agentPrincipal,
                 offer: .value(entry.cloudOffer),
                 destination: .value(entry.destinations),
-                workSelection: entry.workSelection,
-                workSelectionState: .ready,
+                workSelection: recordWorkSelection,
+                workSelectionState: recordWorkSelectionState,
                 planEligibility: entry.planEligibility.eligibilitySnapshot,
                 planEligibilityState: .ready,
                 planMachines: rowMachines,
                 planMachineStates: rowMachineStates,
+                rankedMachineIDs: rowRankedMachineIDs,
                 homePlacementSummary: entry.homePlacementSummary,
                 revision: snapshotRevision
             )

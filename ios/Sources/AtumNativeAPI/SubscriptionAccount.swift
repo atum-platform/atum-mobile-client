@@ -100,24 +100,41 @@ public struct PhoneModelPickerDestinationRead: Sendable {
 /// Each independent source read receives its own `sourceLimit` timeout starting
 /// when that read begins (capped by `overallLimit`) so later parallel plan reads
 /// are never starved by an earlier stage's latency.
+///
+/// The consolidated `model-bootstrap` attempt is further bounded to
+/// `consolidatedLimit` (default ≤ 2.5 s, scaled to `overallLimit / 3` for shorter
+/// test budgets) while explicitly reserving remaining budget for the parallel
+/// legacy fallback so a slow/failing consolidated call can never starve legacy reads.
 public struct PhoneModelPickerRead: Sendable {
+    public static let defaultConsolidatedCap: Duration = .milliseconds(2_500)
+
     private let now: @MainActor @Sendable () -> ContinuousClock.Instant
     private let sleepUntil: @MainActor @Sendable (ContinuousClock.Instant) async throws -> Void
     private let sourceLimit: Duration
+    private let consolidatedLimit: Duration
+    private let reservedLegacyBudget: Duration
     private let overallDeadline: ContinuousClock.Instant
 
-    public init(sourceLimit: Duration = .seconds(4), overallLimit: Duration = .seconds(8)) {
+    public init(sourceLimit: Duration = .seconds(4),
+                overallLimit: Duration = .seconds(8),
+                consolidatedLimit: Duration? = nil) {
         let clock = ContinuousClock()
         self.init(start: clock.now, sourceLimit: sourceLimit, overallLimit: overallLimit,
+                  consolidatedLimit: consolidatedLimit,
                   now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) })
     }
 
     init(start: ContinuousClock.Instant, sourceLimit: Duration, overallLimit: Duration,
+         consolidatedLimit: Duration? = nil,
          now: @escaping @MainActor @Sendable () -> ContinuousClock.Instant,
          sleepUntil: @escaping @MainActor @Sendable (ContinuousClock.Instant) async throws -> Void) {
         self.now = now
         self.sleepUntil = sleepUntil
         self.sourceLimit = sourceLimit
+        let effectiveConsolidated = consolidatedLimit ?? min(Self.defaultConsolidatedCap, overallLimit / 3)
+        self.consolidatedLimit = max(.zero, effectiveConsolidated)
+        let maxReservable = overallLimit > self.consolidatedLimit ? (overallLimit - self.consolidatedLimit) : .zero
+        self.reservedLegacyBudget = min(sourceLimit, maxReservable)
         overallDeadline = start.advanced(by: overallLimit)
     }
 
@@ -125,6 +142,17 @@ public struct PhoneModelPickerRead: Sendable {
         _ read: @escaping @MainActor () async -> Value
     ) async -> Value? {
         await bounded(until: overallDeadline, read)
+    }
+
+    /// Runs a consolidated `model-bootstrap` attempt within its dedicated sub-budget,
+    /// explicitly preserving `reservedLegacyBudget` before `overallDeadline` so a slow
+    /// consolidated request always leaves room for the parallel legacy fallback reads.
+    @MainActor public func withinConsolidated<Value: Sendable>(
+        _ read: @escaping @MainActor () async -> Value
+    ) async -> Value? {
+        let legacyCutoff = overallDeadline.advanced(by: .zero - reservedLegacyBudget)
+        let deadline = min(now().advanced(by: consolidatedLimit), legacyCutoff)
+        return await bounded(until: deadline, read)
     }
 
     /// An expired budget is a failure. A retired scope settles as unavailable

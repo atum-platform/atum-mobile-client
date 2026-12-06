@@ -179,7 +179,7 @@ public final class PhoneModelPickerWorkSelection {
     private let writeSelection: WriteSelection
     private let readMachines: WorkSelectionCalls.ReadMachines?
     private let isCurrent: NativeDispatchGate
-    private let onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot) -> Void)?
+    private let onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)?
     private let onWriteInvalidated: (@MainActor () -> Void)?
     private var state = PhoneModelPickerWorkSelectionState()
     private var retired = false
@@ -195,7 +195,7 @@ public final class PhoneModelPickerWorkSelection {
 
     public convenience init(agentPrincipal: NativeID, calls: WorkSelectionCalls,
                             isCurrent: @escaping NativeDispatchGate,
-                            onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot) -> Void)? = nil,
+                            onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)? = nil,
                             onWriteInvalidated: (@MainActor () -> Void)? = nil) {
         self.init(agentPrincipal: agentPrincipal,
                   readSelection: { try await calls.read(agentPrincipal, $0) },
@@ -213,7 +213,7 @@ public final class PhoneModelPickerWorkSelection {
                 readEligibility: @escaping ReadEligibility, writeSelection: @escaping WriteSelection,
                 readMachines: WorkSelectionCalls.ReadMachines? = nil,
                 isCurrent: @escaping NativeDispatchGate,
-                onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot) -> Void)? = nil,
+                onSaveCompleted: (@MainActor (WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)? = nil,
                 onWriteInvalidated: (@MainActor () -> Void)? = nil) {
         self.agentPrincipal = agentPrincipal
         self.readSelection = readSelection
@@ -432,7 +432,7 @@ public final class PhoneModelPickerWorkSelection {
                 }
                 state.snapshot = reconciled
                 state.readState = .ready
-                onSaveCompleted?(reconciled)
+                onSaveCompleted?(reconciled, current)
                 return
             }
             guard current() else { return }

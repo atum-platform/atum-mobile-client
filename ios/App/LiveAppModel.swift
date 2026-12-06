@@ -596,7 +596,7 @@ final class LiveAppModel {
                     throw NativeDomainClientFailure.cancelled
                 }
                 let consentRevision = self.aiConsentRevision
-                let result = try await client.setWorkSelection(
+                return try await client.setWorkSelection(
                     agentPrincipal: targetPrincipal, selection: selection,
                     expectedRevision: revision,
                     isCurrent: { [weak self] in
@@ -606,14 +606,6 @@ final class LiveAppModel {
                             && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
                     }
                 )
-                if case let .saved(saved) = result, accountCurrent(),
-                   let roomID = self.liveMatrix?.rooms.first(where: {
-                       self.agentForRoom($0.roomID)?.principal == targetPrincipal
-                   })?.roomID {
-                    self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: targetPrincipal,
-                                                          update: .work(saved))
-                }
-                return result
             },
             readAccount: {
                 PhoneSubscriptionAccountReads(
@@ -639,6 +631,25 @@ final class LiveAppModel {
             allowsWorkReads: { [weak self] in
                 guard let self else { return false }
                 return AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+            },
+            onWorkSelectionSaved: { [weak self] targetPrincipal, reconciled, saveGate in
+                guard let self, accountCurrent(), saveGate(),
+                      AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent),
+                      let roomID = self.liveMatrix?.rooms.first(where: {
+                          self.agentForRoom($0.roomID)?.principal == targetPrincipal
+                      })?.roomID else { return }
+                let consentRevision = self.aiConsentRevision
+                let liveFence: NativeDispatchGate = { [weak self] in
+                    guard let self else { return false }
+                    return accountCurrent()
+                        && saveGate()
+                        && self.aiConsentRevision == consentRevision
+                        && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                }
+                self.refreshAssistantPlaceAfterChange(
+                    roomID: roomID, client: client, principal: targetPrincipal,
+                    update: .work(reconciled), extraFence: liveFence
+                )
             },
             isCurrent: accountCurrent
         )
@@ -2879,17 +2890,25 @@ final class LiveAppModel {
     }
 
     private func refreshAssistantPlaceAfterChange(roomID: String, client: NativeDomainClient, principal: NativeID,
-                                                 update: LiveAssistantProjections.PlaceUpdate? = nil) {
-        guard let binding = assistantProjectionBinding(roomID: roomID), binding.client === client,
+                                                 update: LiveAssistantProjections.PlaceUpdate? = nil,
+                                                 extraFence: NativeDispatchGate? = nil) {
+        guard extraFence?() != false,
+              let binding = assistantProjectionBinding(roomID: roomID), binding.client === client,
               binding.agent.principal == principal else { return }
-        refreshAssistantPlace(binding, update: update)
+        refreshAssistantPlace(binding, update: update, extraFence: extraFence)
     }
 
     private func refreshAssistantPlace(_ binding: AssistantProjectionBinding,
-                                       update: LiveAssistantProjections.PlaceUpdate? = nil) {
+                                       update: LiveAssistantProjections.PlaceUpdate? = nil,
+                                       extraFence: NativeDispatchGate? = nil) {
+        let effectiveCurrent: NativeDispatchGate = if let extraFence {
+            { binding.isCurrent() && extraFence() }
+        } else {
+            binding.isCurrent
+        }
         Task { [assistantProjections] in
             await assistantProjections.loadPlace(for: binding.agent, client: binding.client,
-                                                 accountID: binding.accountID, isCurrent: binding.isCurrent,
+                                                 accountID: binding.accountID, isCurrent: effectiveCurrent,
                                                  refresh: true, update: update)
         }
     }
@@ -2992,7 +3011,7 @@ final class LiveAppModel {
                             throw NativeDomainClientFailure.cancelled
                         }
                         let consentRevision = self.aiConsentRevision
-                        let result = try await client.setWorkSelection(
+                        return try await client.setWorkSelection(
                             agentPrincipal: targetPrincipal, selection: selection,
                             expectedRevision: revision,
                             isCurrent: { [weak self] in
@@ -3002,11 +3021,6 @@ final class LiveAppModel {
                                     && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
                             }
                         )
-                        if case let .saved(saved) = result, current() {
-                            self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal,
-                                                                  update: .work(saved))
-                        }
-                        return result
                     },
                     readMachines: { plan, isCurrent in
                         try await client.workPlanMachines(plan: plan, isCurrent: isCurrent)
@@ -3016,10 +3030,20 @@ final class LiveAppModel {
                     agentPrincipal: principal,
                     calls: calls,
                     isCurrent: current,
-                    onSaveCompleted: { [weak self] reconciled in
-                        guard let self, current(),
+                    onSaveCompleted: { [weak self] reconciled, saveGate in
+                        guard let self, current(), saveGate(),
                               AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent) else { return }
+                        let consentRevision = self.aiConsentRevision
+                        let liveFence: NativeDispatchGate = { [weak self] in
+                            guard let self else { return false }
+                            return current()
+                                && saveGate()
+                                && self.aiConsentRevision == consentRevision
+                                && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
+                        }
                         self.modelBootstrapStore.recordWorkSelection(reconciled, for: principal)
+                        self.refreshAssistantPlaceAfterChange(roomID: roomID, client: client, principal: principal,
+                                                              update: .work(reconciled), extraFence: liveFence)
                     },
                     onWriteInvalidated: { [weak self] in
                         guard let self, current() else { return }
@@ -10379,6 +10403,7 @@ final class LiveAppModel {
             if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
                 retireWorkModelPickers()
                 modelBootstrapStore.revokeWorkAccess()
+                assistantProjections.revokeWorkAccess()
             } else {
                 modelBootstrapStore.invalidateAccount()
             }
