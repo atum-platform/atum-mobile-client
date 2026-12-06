@@ -7186,11 +7186,13 @@ final class LiveAppModel {
                                                  reader: reader, recoveryOperations: recoveryOperations)
     }
 
-    func signIn() async {
+    /// `entry`: the Welcome screen's chosen way in (`atum_entry`). Nil from
+    /// every re-authentication path (sign in again, retry, domain sign-in).
+    func signIn(entry: SignInEntry? = nil) async {
         guard case .signedOut = stage, !signOutInProgress, bootstrapTask == nil,
               signInRetryUntil.map({ Date() >= $0 }) ?? true else { return }
         if sdkMatrixLoginEnabled {
-            await signInWithSDK()
+            await signInWithSDK(entry: entry)
             return
         }
         stage = .authorizingMatrix
@@ -7213,7 +7215,7 @@ final class LiveAppModel {
             let signIn = try makeSignIn(clients: clients, metadata: metadata)
             failurePhase = "matrix_authorization"
             let matrix = try await signIn.matrix(deviceID: Self.newDeviceID(),
-                                                 sessionReader: reader)
+                                                 sessionReader: reader, entry: entry)
             preparingMatrixGrant = OIDCRevocationGrant(delivery: matrix.delivery)
 
             LiveAuthDiagnostics.recordSuccess(phase: "matrix_authorization")
@@ -7300,7 +7302,7 @@ final class LiveAppModel {
         }
     }
 
-    private func signInWithSDK() async {
+    private func signInWithSDK(entry: SignInEntry?) async {
         stage = .authorizingMatrix
         LiveAuthDiagnostics.clear()
         sdkMatrixRetryRequiresSignIn = false
@@ -7334,7 +7336,8 @@ final class LiveAppModel {
             unadmittedInstallation = (installation, reader)
             let (sessionStore, domainStore) = signInStores(generation: installation.generation,
                                                           clients: clients, metadata: metadata)
-            let request = CombinedSDKAuthorization(deviceID: Self.newDeviceID(), clientID: clients.matrix)
+            let request = CombinedSDKAuthorization(deviceID: Self.newDeviceID(), clientID: clients.matrix,
+                                                   entry: entry)
             phase = "sdk_matrix_authorization"
             let prepareGrant: MatrixLiveRuntime.CombinedGrantPreparation = { grant, verified, passphrase in
                 phase = "sdk_matrix_account_binding"

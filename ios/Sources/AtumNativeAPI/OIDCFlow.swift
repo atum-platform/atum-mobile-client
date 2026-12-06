@@ -104,7 +104,10 @@ public struct OIDCAcceptedCallback: Sendable, CustomDebugStringConvertible {
     public init() {}
     public var activeCount: Int { issued.count }
     public func isIssued(_ state: String) -> Bool { issued[state] != nil }
-    public func begin(_ kind: OIDCFlow.Kind, clients: MASPublicClients, metadata: MASMetadata) throws -> OIDCFlow {
+    /// `entry`: the Welcome screen's chosen way in, sent as `atum_entry`
+    /// (`MASProduction.withEntry`). Nil for every other grant.
+    public func begin(_ kind: OIDCFlow.Kind, clients: MASPublicClients, metadata: MASMetadata,
+                      entry: SignInEntry? = nil) throws -> OIDCFlow {
         let client: String, scope: String
         switch kind {
         case let .matrix(id):
@@ -121,6 +124,7 @@ public struct OIDCAcceptedCallback: Sendable, CustomDebugStringConvertible {
             .init(name: "redirect_uri", value: MASPublicClients.callback.absoluteString), .init(name: "scope", value: scope),
             .init(name: "state", value: state), .init(name: "nonce", value: nonce), .init(name: "code_challenge_method", value: "S256"),
             .init(name: "code_challenge", value: Self.challenge(verifier))]
+        if let entry { url.queryItems?.append(URLQueryItem(name: MASProduction.entryParameter, value: entry.rawValue)) }
         guard let authorizationURL = url.url, issued[state] == nil else { throw OIDCFailure.randomUnavailable }
         let flow = OIDCFlow(kind: kind, clientID: client, issuer: metadata.issuer, state: state, nonce: nonce,
                             verifier: verifier, authorizationURL: authorizationURL, tokenEndpoint: metadata.tokenEndpoint)

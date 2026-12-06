@@ -179,7 +179,7 @@ struct ExpiredSessionPreviewHost: View {
         ZStack {
             design.color("ground", scheme: scheme).ignoresSafeArea()
             S6WelcomeScreen(design: design, presentation: .expired,
-                            onContinue: {}, onOpenLegal: { _ in })
+                            onSignIn: { _ in }, onOpenLegal: { _ in })
         }
         .foregroundStyle(design.color("ink", scheme: scheme))
         .tint(design.color("ink", scheme: scheme))
