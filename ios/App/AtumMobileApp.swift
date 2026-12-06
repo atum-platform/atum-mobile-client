@@ -428,6 +428,11 @@ final class CaptureNotificationStop {
         // Claim before suspension. The server's cancellation is idempotent
         // across process restarts with the same capture ID.
         guard dispatched.insert(id).inserted else { return }
-        try await cancel(id)
+        do {
+            try await cancel(id)
+        } catch {
+            dispatched.remove(id)
+            throw error
+        }
     }
 }

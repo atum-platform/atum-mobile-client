@@ -22,6 +22,22 @@ The branch `feat/w5a-app-integration` starts at the approved C3 commit `8bf8a8a0
 | `python3 scripts/design_lint.py` | Passed with 0 new findings versus public main merge base `2031821f`. |
 | `git diff --check` and `bash scripts/pre-push-public 2031821f HEAD` | Passed. |
 
+## I1 r2 capture lifecycle
+
+- A foreground recording or save can open the overlay. Completion stays visible for the usual hold only while the same capture owns the window. The scene's background notification closes the window and clears that ownership even if SwiftUI has yet to update. A capture that completes before its overlay opens has no full-screen completion feedback. New overlay windows inherit the app's appearance override.
+- The root observes the current setup request on mount. The shared router consumes each nonzero request once and opens the Voice Capture row in Notifications.
+- The notification Stop action releases its in-process claim if cancellation throws so the same ID can be retried. Concurrent requests and repeated requests after a successful cancel still share one dispatch.
+- Successful sign-out clears the capture-room cache for the outgoing installation generation, including recovery sign-out when its marker is available. Offline restoration continues to look up the same generation-specific key.
+
+| Check | Result |
+| --- | --- |
+| `swift test --package-path ios` | 2,698 executed, 2,698 passed, 0 failed. |
+| Standalone Swift 6 XCTest | 21 executed, 21 passed, 0 failed across 12 capture lifecycle and 9 widget navigation and publication tests. Platform bindings were stubbed. The standalone sign-out test exercises the scoped cache clear. |
+| `xcrun swiftc -parse` in default and Swift 6 modes | Both passed for the 16 Swift files in the cumulative I1 change. The changed overlay and setup observer also typechecked against the simulator SDK with app dependencies stubbed. |
+| `python3 scripts/design_lint.py` | Passed with 0 new findings versus `2031821f`. |
+
+The combined sign-out integration test also asserts that sign-out removes a seeded capture-room key. It needs the app test target. Device verification still covers the scene transition, overlay appearance, and cold App Intent launch.
+
 ## CA assembly
 
 1. Merge the I1 commit, import K0 copy, then regenerate the Xcode project. Include `ios/Notifications/CaptureQueuedCategory.swift` in the app target as well as the NSE and its tests. App and test source discovery should pick up the I1 files. Keep `ScriptedWidgetRouteHost.swift` Debug-only through the existing `Scripted*.swift` exclusion.

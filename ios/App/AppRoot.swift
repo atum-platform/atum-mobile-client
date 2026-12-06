@@ -87,7 +87,6 @@ struct AppRoot: View {
     @State private var model: LiveAppModel
     @State private var reporting = LiveReporting.shared
     @State private var router: Router
-    @State private var dismissedCaptureID: UUID?
     @Environment(\.scenePhase) private var scenePhase
     @State private var rosterStore = RosterStore()
     /// HC-3: my assistants' typing, for Home's working atom.
@@ -281,8 +280,8 @@ struct AppRoot: View {
             validatePendingPush()
             routePendingWidget()
         }
-        .onChange(of: model.captureSetupRequest) { _, _ in
-            router.presentSettings(.legacy("voiceCapture"))
+        .onChange(of: model.captureSetupRequest, initial: true) { _, request in
+            router.presentCaptureSetup(request: request)
         }
         .onChange(of: model.captureChatRequest) { _, request in
             guard let request else { return }
@@ -1806,19 +1805,8 @@ struct AppRoot: View {
     }
 
     private var captureOverlayRequest: CaptureOverlayAnchor.Request? {
-        guard scenePhase != .background, let id = captureOverlayID, let controller = model.captureController else {
-            return nil
-        }
-        return .init(id: id, controller: controller, design: design, onFinished: { dismissedCaptureID = id })
-    }
-
-    private var captureOverlayID: UUID? {
-        guard let controller = model.captureController else { return nil }
-        switch controller.state {
-        case let .recording(capture), let .saving(capture), let .completed(capture, _):
-            return capture.id == dismissedCaptureID ? nil : capture.id
-        case .idle, .starting: return nil
-        }
+        guard scenePhase != .background, let controller = model.captureController else { return nil }
+        return .init(state: controller.state, controller: controller, design: design)
     }
 
     private func routePendingWidget() {
@@ -1885,26 +1873,50 @@ struct AppRoot: View {
 
 }
 
+/// Completion can finish an existing cover. Only an in-flight capture can open one.
+struct CaptureOverlayPresentation {
+    private(set) var presentedID: UUID?
+
+    mutating func update(_ state: CaptureController.State, isBackground: Bool) {
+        guard !isBackground else { end(); return }
+        switch state {
+        case let .recording(capture), let .saving(capture):
+            presentedID = capture.id
+        case let .completed(capture, _) where capture.id == presentedID:
+            break
+        case .idle, .starting, .completed:
+            end()
+        }
+    }
+
+    mutating func end() { presentedID = nil }
+}
+
 /// A scene-local window lets the recording cover stay reachable over chat
 /// sheets and browsers without dismissing those presentations.
 private struct CaptureOverlayAnchor: UIViewRepresentable {
     struct Request {
-        let id: UUID
+        let state: CaptureController.State
         let controller: CaptureController
         let design: LiveDesign
-        let onFinished: () -> Void
     }
 
     var request: Request?
 
-    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        NotificationCenter.default.addObserver(view, selector: #selector(Anchor.sceneDidEnterBackground(_:)),
+                                               name: UIScene.didEnterBackgroundNotification, object: nil)
+        return view
+    }
 
     func updateUIView(_ view: Anchor, context: Context) {
         view.request = request
-        view.updatePresentation()
+        view.updatePresentation(state: request?.state)
     }
 
     static func dismantleUIView(_ view: Anchor, coordinator: Void) {
+        NotificationCenter.default.removeObserver(view, name: UIScene.didEnterBackgroundNotification, object: nil)
         view.endPresentation()
     }
 
@@ -1912,33 +1924,49 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
         var request: Request?
         private var overlayWindow: UIWindow?
         private weak var previousKeyWindow: UIWindow?
-        private var presentedID: UUID?
+        private var presentation = CaptureOverlayPresentation()
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            updatePresentation()
+            updatePresentation(state: request?.controller.state)
         }
 
-        func updatePresentation() {
-            guard let request, let scene = window?.windowScene else { endPresentation(); return }
-            guard presentedID != request.id else { return }
+        @objc func sceneDidEnterBackground(_ notification: Notification) {
+            guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+            // UIKit can background the scene before SwiftUI updates the anchor.
             endPresentation()
+        }
+
+        func updatePresentation(state: CaptureController.State?) {
+            guard let request, let state, let scene = window?.windowScene else { endPresentation(); return }
+            let previousID = presentation.presentedID
+            presentation.update(state, isBackground: scene.activationState == .background)
+            guard previousID != presentation.presentedID else { return }
+            hideOverlayWindow()
+            guard let id = presentation.presentedID else { return }
             previousKeyWindow = scene.keyWindow
             let overlay = UIWindow(windowScene: scene)
             overlay.windowLevel = .alert
-            let host = UIHostingController(rootView: Cover(request: request))
+            overlay.overrideUserInterfaceStyle = window?.overrideUserInterfaceStyle ?? AtumAppearance.current().interfaceStyle
+            let host = UIHostingController(rootView: Cover(request: request, onFinished: { [weak self] in
+                guard let self, self.presentation.presentedID == id else { return }
+                self.endPresentation()
+            }))
             host.view.backgroundColor = .clear
             overlay.rootViewController = host
             overlayWindow = overlay
-            presentedID = request.id
             overlay.makeKeyAndVisible()
         }
 
         func endPresentation() {
+            presentation.end()
+            hideOverlayWindow()
+        }
+
+        private func hideOverlayWindow() {
             let wasKey = overlayWindow?.isKeyWindow == true
             overlayWindow?.isHidden = true
             overlayWindow = nil
-            presentedID = nil
             if wasKey { previousKeyWindow?.makeKey() }
             previousKeyWindow = nil
         }
@@ -1946,6 +1974,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
 
     private struct Cover: View {
         let request: Request
+        let onFinished: () -> Void
         @State private var presented = false
 
         var body: some View {
@@ -1956,7 +1985,7 @@ private struct CaptureOverlayAnchor: UIViewRepresentable {
                         VoiceCaptureOverlay(design: request.design, phase: phase, stop: {
                             guard let id = request.controller.recordingID else { return }
                             Task { await request.controller.stopAndSend(captureID: id, trigger: .inAppOverlay) }
-                        }, onFinished: request.onFinished)
+                        }, onFinished: onFinished)
                         .interactiveDismissDisabled()
                     }
                 }

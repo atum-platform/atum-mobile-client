@@ -159,6 +159,7 @@ final class Router: RouterOpening {
     /// the same route from a stale one.
     private(set) var settingsRoute = AccountSettingsRoute.index
     private(set) var settingsRouteGeneration: UInt64 = 0
+    private var handledCaptureSetupRequest: UInt64 = 0
     /// Settings › Team Space asked the company sheet for a tab. It waits here
     /// while the Settings sheet is still dismissing: both sheets present from
     /// the same root, so the company sheet may only present after Settings'
@@ -190,6 +191,12 @@ final class Router: RouterOpening {
 
     func presentSettings(entrance: AccountSettingsRoute.Entrance) {
         presentSettings(.entrance(entrance))
+    }
+
+    func presentCaptureSetup(request: UInt64) {
+        guard request > 0, request != handledCaptureSetupRequest else { return }
+        handledCaptureSetupRequest = request
+        presentSettings(.legacy("voiceCapture"))
     }
 
     func dismissAccount() {

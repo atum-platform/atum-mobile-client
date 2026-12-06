@@ -1174,6 +1174,7 @@ final class LiveAppModel {
                 LiveFlowLog.session(.continuity, outcome: "sign_out_local_complete",
                                     code: receipt.purgePending ? "purge_pending" : "purged")
             }
+            CaptureRegistrationCache.clear(generation: current.installation.generation)
             replayPendingOIDCRevocations()
             recoverySavedStore.clear(installationID: current.installation.id)
             context = nil
@@ -1299,6 +1300,7 @@ final class LiveAppModel {
             LiveFlowLog.session(.continuity, outcome: "sign_out_local_archived")
             replayPendingOIDCRevocations()
             if let installation {
+                CaptureRegistrationCache.clear(generation: installation.generation)
                 recoverySavedStore.clear(installationID: installation.id)
             }
             ownerTimeZone.end(clearStoredValue: true)
@@ -9945,7 +9947,7 @@ final class LiveAppModel {
             return
         }
         if captureRegistration?.owner != owner {
-            let roomID = UserDefaults.standard.string(forKey: Self.captureRegistrationKey(owner))
+            let roomID = UserDefaults.standard.string(forKey: CaptureRegistrationCache.key(for: owner.account.generation))
             captureRegistration = roomID.flatMap { CaptureRoom.isRoomID($0) ? (owner, $0) : nil }
         }
         let isCurrent: NativeDispatchGate = { [weak self, weak matrix] in
@@ -10094,13 +10096,9 @@ final class LiveAppModel {
                      confirmations: jobs.confirmations, waiting: local.waiting, recovered: local.recovered, held: local.held)
     }
 
-    private static func captureRegistrationKey(_ owner: CaptureQueue.Owner) -> String {
-        "capture.room." + WidgetSnapshot.generation(for: owner.account.generation)
-    }
-
     private func bindCaptureRegistration(_ roomID: String?, owner: CaptureQueue.Owner) {
         captureRegistration = roomID.map { (owner, $0) }
-        UserDefaults.standard.set(roomID, forKey: Self.captureRegistrationKey(owner))
+        UserDefaults.standard.set(roomID, forKey: CaptureRegistrationCache.key(for: owner.account.generation))
     }
 
     private static func captureAliasesKey(userID: String) -> String {
@@ -10334,7 +10332,6 @@ final class LiveAppModel {
     /// thumbnails, staged shares and the notification room directory.
     private func clearAccountCaches(accountID: String?) async {
         ModelNameMemory.clear(accountID: accountID)
-        if let captureRegistration { bindCaptureRegistration(nil, owner: captureRegistration.owner) }
         bindWidgetPublisher(nil)
         await shareIntake.clearAccount()
         await AvatarDiskCache().removeAll()
@@ -11227,6 +11224,16 @@ private struct LiveRecoverySavedStore {
     func isSaved(installationID: UUID) -> Bool { defaults.bool(forKey: key(installationID)) }
     func markSaved(installationID: UUID) { defaults.set(true, forKey: key(installationID)) }
     func clear(installationID: UUID) { defaults.removeObject(forKey: key(installationID)) }
+}
+
+enum CaptureRegistrationCache {
+    static func key(for generation: UUID) -> String {
+        "capture.room." + WidgetSnapshot.generation(for: generation)
+    }
+
+    static func clear(generation: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(for: generation))
+    }
 }
 
 /// Background execution time for one short operation. Ended explicitly, or by
