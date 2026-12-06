@@ -51,7 +51,7 @@ struct AssistantCardIdentity: Equatable {
 
 /// The one assistant card, mirrored from the desktop's card: face and name
 /// (renamed where they stand), Message, bot handle, what it helps with, its
-/// personality, where it lives, its model, pet, skills and routines. Every
+/// personality, where it lives, its model, skills and routines. Every
 /// text field saves when the person leaves it; there is no Save button and no
 /// second editor. `entry` only decides whether the card is drawn in place or
 /// pushed; `AssistantCardNavigation` keeps that answer testable.
@@ -69,9 +69,8 @@ struct AssistantCard: View {
     let routines: AssistantRoutineActions?
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     let onMessage: (() -> Void)?
-    /// Opens the Store on one shelf: Pet opens Pets and "Find more skills"
-    /// opens Skills, as desktop's `openShelf` does. Nil in hosts without a
-    /// Store, and then the card has no Pet row (desktop: no Store, no row).
+    /// Opens the Store on one shelf: "Find more skills" opens Skills, as
+    /// desktop's `openShelf` does. Nil in hosts without a Store.
     let onOpenStore: ((StoreSectionKind) -> Void)?
     /// The bot handle directory for this assistant (AS-5). Nil keeps the
     /// read-only handle line.
@@ -148,7 +147,6 @@ struct AssistantCard: View {
     /// "You're offline. You can edit once you're connected."
     @Environment(\.showsConnectionGlyph) private var offline
     @Environment(\.assistantPlaces) private var places
-    @Environment(\.assistantCompanions) private var companions
     /// Desktop #145: without beta features "Find more skills" is greyed.
     @Environment(\.atumBetaFeatures) private var betaFeatures
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
@@ -282,7 +280,6 @@ struct AssistantCard: View {
             persona: persona?.kind ?? .template,
             hasHome: home != nil,
             hasModel: models != nil || modelDestinations != nil,
-            hasPet: AssistantCardLayout.showsPet(storeAvailable: onOpenStore != nil),
             hasSkills: AssistantCardLayout.showsSkills(count: skills.count),
             hasRoutines: routines != nil,
             canRetire: retire != nil
@@ -329,8 +326,6 @@ struct AssistantCard: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(.compact)
             .contentMargins(.horizontal, kit.space(.s4), for: .scrollContent)
-            // R17: Show companion needs the pet read even when the card has no Pet row.
-            .observeAgentPet(companions.reader(identity.roomID))
             .onChange(of: retireFailed) { _, failed in
                 // The failure line is the delete group's footer. A list builds
                 // only what is on screen, and the confirmation leaves the delete
@@ -975,18 +970,16 @@ struct AssistantCard: View {
 
     // MARK: Rows
 
-    /// Where it lives, its model, pet, skills and routines: one group. Each
+    /// Where it lives, its model, skills and routines: one group. Each
     /// row draws its own 16 pt inset and 52 pt height (the home row is drawn by
     /// `AssistantHomeCardControl`), so the group's rows match.
     @ViewBuilder private var rowsSection: some View {
         let rows = visibleRows
-        if !rows.isEmpty || petVisibilityShown != nil {
+        if !rows.isEmpty {
             Section {
                 ForEach(rows, id: \.self) { row in
                     rowView(row)
                 }
-                // Without a Store there is no Pet row; Show companion still is.
-                if !rows.contains(.pet) { petVisibleRow }
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(rowBackground)
@@ -998,7 +991,7 @@ struct AssistantCard: View {
     private var visibleRows: [AssistantCardRow] {
         rows.filter { row in
             switch row {
-            case .home, .model, .pet, .skills, .routines: true
+            case .home, .model, .skills, .routines: true
             case .photo, .name, .message, .handle, .purpose, .personality, .instructions, .retire:
                 false
             }
@@ -1023,9 +1016,6 @@ struct AssistantCard: View {
             }
         case .model:
             modelRow
-        case .pet:
-            petRow
-            petVisibleRow
         case .skills:
             skillsRow
         case .routines:
@@ -1222,57 +1212,6 @@ struct AssistantCard: View {
     private var modelValue: String? { modelShown?.name }
 
     private var modelFaceKey: ModelNameMemory.Scope? { modelDestinations?.faceKey ?? models?.faceKey }
-
-    /// Desktop's Pet row: "Pet · {name}", or "Choose" when this assistant
-    /// has no pet to show; it opens the Store's Pets shelf.
-    private var petRow: some View {
-        let reader = companions.reader(identity.roomID)
-        let petName = reader?.value?.companion?.name
-        return Button {
-            onOpenStore?(.pets)
-        } label: {
-            cardRow(label: copy.text(.pet), value: petName ?? copy.text(.petChoose))
-        }
-        .disabled(onOpenStore == nil)
-        .accessibilityIdentifier("assistant.card.pet")
-        .observeAgentPet(reader)
-    }
-
-    /// R17: desktop's "Show companion" checkbox (`pet/popover.tsx:177`). The
-    /// phone has no in-chat picker, so the card carries it: a Hide from the
-    /// companion's menu is undone here. It saves the account's binding, the
-    /// same one every device reads.
-    private var petVisibilityShown: Bool? {
-        companions.reader(identity.roomID).flatMap { $0.requestedShown ?? $0.visibility?.shown }
-    }
-
-    @ViewBuilder private var petVisibleRow: some View {
-        if let reader = companions.reader(identity.roomID), let shown = petVisibilityShown {
-            VStack(alignment: .leading, spacing: kit.space(.s1)) {
-                Toggle(isOn: Binding(get: { shown }, set: { next in
-                    guard currentAIConsentAllowed else { return }
-                    Task { @MainActor in
-                        guard currentAIConsentAllowed else { return }
-                        await reader.setShown(next)
-                    }
-                })) {
-                    Text(design.text(AgentPetCopyKey.visible.rawValue))
-                        .foregroundStyle(atum.color(.ink, scheme: scheme))
-                }
-                .disabled(reader.requestedShown != nil || !aiConsentAllowed)
-                .accessibilityIdentifier("assistant.card.pet.visible")
-                if let failure = reader.writeFailure {
-                    Text(design.text(AgentPetCopyKey.failure(failure).rawValue))
-                        .font(.footnote)
-                        .foregroundStyle(atum.color(.soft, scheme: scheme))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("assistant.card.pet.failure")
-                }
-            }
-            .frame(minHeight: 52)
-            .padding(.horizontal, kit.space(.s4))
-        }
-    }
 
     private var skills: [PortableSkillReference] {
         snapshot?.definition?.skills ?? []
@@ -1960,8 +1899,6 @@ enum AssistantCardCopyKey: String {
     /// Desktop PR #95's quiet length hint and per-field conflict line.
     case longPersona = "src.matrix.assistant-card.copy.assistantCardCopies.longPersona"
     case personaConflict = "src.matrix.assistant-card.copy.assistantCardCopies.personaConflict"
-    case pet = "src.matrix.assistant-card.copy.assistantCardCopies.pet"
-    case petChoose = "src.matrix.assistant-card.copy.assistantCardCopies.petChoose"
     case skills = "src.matrix.assistant-card.copy.assistantCardCopies.skills"
     case skillsLabel = "src.matrix.assistant-card.copy.assistantCardCopies.skillsLabel"
     case skillsLabelZero = "src.matrix.assistant-card.copy.assistantCardCopies.skillsLabel.count=0"

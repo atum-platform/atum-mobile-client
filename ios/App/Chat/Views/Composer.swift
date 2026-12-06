@@ -49,13 +49,6 @@ struct ChatComposer: View {
     /// R17 VN2: the room's voice-note engine (live chats only); nil draws no
     /// voice-note control.
     var voiceNotes: ChatVoiceNotes? = nil
-    /// PET-SEAT: where the glass surface (the pill, or the voice-note ledge
-    /// in its place) starts below the composer's own top, measured every
-    /// layout pass. The chat's companion stands on that edge.
-    var surfaceInset: Binding<CGFloat>? = nil
-
-    /// The composer's own coordinate space, from its outer (padded) top.
-    nonisolated static let space = "chat.composer"
 
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
@@ -84,8 +77,7 @@ struct ChatComposer: View {
          modelPickerPresented: Binding<Bool>,
          turnStopActions: AssistantTurnStopActions? = nil,
          placeholder: String? = nil,
-         voiceNotes: ChatVoiceNotes? = nil,
-         surfaceInset: Binding<CGFloat>? = nil) {
+         voiceNotes: ChatVoiceNotes? = nil) {
         self.store = store
         self.design = design
         self.haptics = haptics
@@ -96,7 +88,6 @@ struct ChatComposer: View {
         self.turnStopActions = turnStopActions
         self.placeholder = placeholder
         self.voiceNotes = voiceNotes
-        self.surfaceInset = surfaceInset
         self._dictation = State(initialValue: ComposerDictation(
             engine: SpeechDictationEngine(localeIdentifier: design.locale)
         ))
@@ -120,13 +111,6 @@ struct ChatComposer: View {
             }
             ComposerMentionPicker(store: store, design: design)
             composerSurface
-                // PET-SEAT: the glass's top below the composer's own top.
-                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(Self.space)).minY }) { _, top in
-                    let inset = CGFloat(PetSeat.floorDrop(composerTop: 0, surfaceTop: Double(top)))
-                    if let surfaceInset, abs(surfaceInset.wrappedValue - inset) > 0.25 {
-                        surfaceInset.wrappedValue = inset
-                    }
-                }
         }
         // Polish P3 (audit issue 2): the lines above the pill (a refusal, the
         // stop notice, the @ picker) come and go with a quick
@@ -135,7 +119,6 @@ struct ChatComposer: View {
         .padding(.horizontal, design.kit.space(.s3))
         .padding(.top, 6)
         .padding(.bottom, design.kit.space(.s2))
-        .coordinateSpace(.named(Self.space))
         // B3: the composer growing (a new line, a chip, a notice line)
         // keeps the newest row visible while following. Handed over after
         // the layout pass: the store reads and writes its observed follow

@@ -127,9 +127,6 @@ struct ChatScreen: View {
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
     @State private var composerModelPresented = false
-    /// PET-SEAT: the composer's measured drop from its top to its glass,
-    /// where the companion's feet stand.
-    @State private var composerSurfaceInset: CGFloat = 0
     @State private var addPeoplePresented = false
     @State private var agentScreenPresented = false
     /// HC-6: the chat's own search (desktop header search).
@@ -501,7 +498,7 @@ struct ChatScreen: View {
 
     /// The composer's place: REL-B2's consent card in an unconsented
     /// assistant chat, a read-only banner, or the composer (with the top-up
-    /// notice and the pet). Split out of `body` for the type checker.
+    /// notice). Split out of `body` for the type checker.
     @ViewBuilder private func composerArea(covered: Bool) -> some View {
         if let allowAI = aiConsentGate {
             // REL-B2: nothing reaches the assistant until Allow.
@@ -521,12 +518,6 @@ struct ChatScreen: View {
                 // Read-only is the platform's word: no composer, only the banner.
                 ConversationReadOnlyBanner(text: banner, design: design)
             } else {
-                // Desktop keeps the companion off the first-run greeting,
-                // company channels and conversations (`app.tsx:6122`).
-                if store.kind == .assistant, info?.company == nil,
-                   conversationChat == nil, firstRunContext == nil {
-                    AgentPetStage(store: store, design: design, away: covered, floorDrop: composerSurfaceInset)
-                }
                 composer(modelVisible: !covered)
             }
         }
@@ -556,8 +547,7 @@ struct ChatScreen: View {
                             modelPickerPresented: $composerModelPresented,
                             turnStopActions: turnStop,
                             placeholder: thread?.composerPlaceholder,
-                            voiceNotes: thread == nil ? voiceNotes : nil,
-                            surfaceInset: $composerSurfaceInset)
+                            voiceNotes: thread == nil ? voiceNotes : nil)
     }
 
     /// Add people (a new conversation with the larger group; not on a read-only
