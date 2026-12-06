@@ -150,6 +150,26 @@ final class WidgetTimelineTests: XCTestCase {
         XCTAssertNil(WidgetFixtures.chatsEntry(family: .accessoryCircular, date: now).roster)
         XCTAssertTrue(WidgetFixtures.chatsEntry(family: .systemSmall, date: now, isPlaceholder: true).isPlaceholder)
         XCTAssertTrue(WidgetFixtures.chatEntry(date: now, isPlaceholder: true).isPlaceholder)
+        XCTAssertEqual(WidgetFixtures.chatEntry(date: now).target?.identity?.name, "Atum")
+        XCTAssertNil(WidgetFixtures.chatEntry(family: .accessoryCircular, date: now, isPlaceholder: true).target?.identity,
+                     "accessory placeholders carry no identity")
+    }
+
+    func testChatProviderPlaceholderAndGalleryFollowTheFamily() {
+        let reader = FixtureSnapshotReader(WidgetFixtures.read(.normal, now: now))
+        let provider = ChatTimelineProvider(makeReader: { reader }, now: { [now] in now })
+        let accessory = provider.entries(family: .accessoryCircular, configured: nil, isPreview: true)[0]
+        XCTAssertNotNil(accessory.target, "the gallery still targets the Atum chat")
+        XCTAssertNil(accessory.target?.identity, "accessory gallery carries no identity")
+        XCTAssertEqual(reader.identityRequests, [])
+    }
+
+    func testCompanyOnlyUnreadsWithNoHomeRowsAreReadyWithTheAuthoritativeTotal() {
+        let counts = WidgetFixtures.counts(total: 5, chats: [])
+        let content = WidgetCountsContent(counts, now: now)
+        XCTAssertEqual(content.status, .ready)
+        XCTAssertEqual(content.total, 5)
+        XCTAssertEqual(WidgetCountsContent(WidgetFixtures.counts(total: 0, chats: []), now: now).status, .empty)
     }
 
     // MARK: Selection and faces

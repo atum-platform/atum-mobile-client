@@ -43,7 +43,10 @@ enum ChatsLayout: Equatable {
         // StandBy: never a face, name or monogram.
         guard showsContainerBackground else { return .counts(counts, .small) }
         let style: CountsStyle = family == .systemLarge ? .large : family == .systemMedium ? .medium : .small
-        guard WidgetPrivacy.showsIdentity(redactionReasons: redactionReasons), let roster = entry.roster else {
+        // No readable roster, or unread counts with no Home rows (company-only unreads): the
+        // identity-free counts layout shows the authoritative total instead of empty tiles.
+        guard WidgetPrivacy.showsIdentity(redactionReasons: redactionReasons), let roster = entry.roster,
+              !(roster.isEmpty && counts.total > 0) else {
             return .counts(counts, style)
         }
         let accessibilitySize = dynamicTypeSize >= .accessibility1
@@ -227,6 +230,8 @@ struct ChatsTotalHeader: View {
 
 /// Signed out, shared by every system family of both widgets.
 struct WidgetSignedOutView: View {
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
     var body: some View {
         VStack(spacing: WidgetMetrics.signedOutSpacing) {
             WidgetGlyph.chats.image(size: WidgetMetrics.signedOutGlyph)
@@ -234,7 +239,7 @@ struct WidgetSignedOutView: View {
                 .widgetAccentable()
             Text(WidgetCopy.signIn)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(WidgetPalette.onInk)
+                .foregroundStyle(renderingMode.contentStyle(WidgetPalette.onInk))
                 .lineLimit(1)
                 .padding(.horizontal, WidgetMetrics.signInPadding)
                 .frame(height: WidgetMetrics.signInHeight)
@@ -258,8 +263,6 @@ struct ChatsSmallView: View {
             }
             Spacer(minLength: WidgetMetrics.smallCountSpacer)
             ChatsCountBlock(counts: counts)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(WidgetCopy.a11yChatsUnread(counts.total)))
             if !faces.isEmpty {
                 // Faces give way from 3 to 2 to 1 before the count is ever squeezed.
                 ViewThatFits(in: .horizontal) {
@@ -268,10 +271,12 @@ struct ChatsSmallView: View {
                     faceRow(faces.prefix(1))
                 }
                 .padding(.top, WidgetMetrics.smallFacesTop)
-                .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        // One element, like `ChatsCountsView`: the header's `Chats` is not announced twice.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(WidgetCopy.a11yChatsUnread(counts.total)))
     }
 
     private func faceRow(_ faces: ArraySlice<WidgetRosterChat>) -> some View {
@@ -308,6 +313,8 @@ struct ChatsMediumView: View {
 struct ChatsTile: View {
     let chat: WidgetRosterChat
 
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
     var body: some View {
         Link(destination: chat.route.url) {
             VStack(spacing: WidgetMetrics.mediumNameGap) {
@@ -318,7 +325,7 @@ struct ChatsTile: View {
                     }
                 Text(verbatim: chat.name)
                     .font(WidgetType.tileName)
-                    .foregroundStyle(WidgetPalette.ink)
+                    .foregroundStyle(renderingMode.contentStyle(WidgetPalette.ink))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.center)
@@ -363,13 +370,15 @@ struct ChatsRow: View {
     let chat: WidgetRosterChat
     let now: Date
 
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
     var body: some View {
         Link(destination: chat.route.url) {
             HStack(spacing: WidgetMetrics.largeRowGap) {
                 WidgetFace(chat: chat, size: WidgetMetrics.largeFace)
                 Text(verbatim: chat.name)
                     .font(WidgetType.name)
-                    .foregroundStyle(WidgetPalette.ink)
+                    .foregroundStyle(renderingMode.contentStyle(WidgetPalette.ink))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .privacySensitive()
@@ -396,12 +405,15 @@ struct ChatsRow: View {
 struct ChatsAccessoryInlineView: View {
     let counts: WidgetCountsContent
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
         Label {
             switch counts.status {
             case .signedOut: Text(WidgetCopy.atum)
             case .empty: Text(WidgetCopy.allCaughtUp)
-            case .ready: counts.total == 0 ? Text(WidgetCopy.allCaughtUp) : Text(WidgetCopy.unreadCount(counts.total))
+            case .ready:
+                counts.total == 0 ? Text(WidgetCopy.allCaughtUp) : Text(WidgetCopy.unreadCount(counts.total, locale: locale))
             }
         } icon: {
             Image(WidgetGlyph.chats.rawValue).renderingMode(.template)
@@ -443,6 +455,8 @@ struct ChatsAccessoryCircularView: View {
 struct ChatsAccessoryRectangularView: View {
     let counts: WidgetCountsContent
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
         HStack(alignment: .top, spacing: WidgetMetrics.accessoryRowSpacing) {
             WidgetGlyph.chats.image(size: WidgetMetrics.accessoryGlyph)
@@ -456,7 +470,8 @@ struct ChatsAccessoryRectangularView: View {
                     switch counts.status {
                     case .signedOut: Text(WidgetCopy.signedOut)
                     case .empty: Text(WidgetCopy.noMessages)
-                    case .ready: counts.total == 0 ? Text(WidgetCopy.allCaughtUp) : Text(WidgetCopy.unreadCount(counts.total))
+                    case .ready:
+                        counts.total == 0 ? Text(WidgetCopy.allCaughtUp) : Text(WidgetCopy.unreadCount(counts.total, locale: locale))
                     }
                 }
                 .font(.caption)

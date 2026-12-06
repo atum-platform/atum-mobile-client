@@ -32,7 +32,10 @@ struct WidgetCountsContent: Equatable, Sendable {
             self = .signedOut
             return
         }
-        self.init(status: counts.marks.isEmpty ? .empty : .ready, total: counts.appIconCount,
+        // Company-only unreads count toward `appIconCount` with no Home rows: still `.ready`,
+        // so the authoritative total shows instead of "All caught up".
+        let empty = counts.marks.isEmpty && counts.appIconCount == 0
+        self.init(status: empty ? .empty : .ready, total: counts.appIconCount,
                   observedAt: counts.observedAt, isOld: counts.isOld(now: now))
     }
 }

@@ -151,3 +151,44 @@ Gate W1 records the device matrix: tinted, clear, StandBy, Today View locked
 6. Fixture chats are named `atumChat`, `lanChat`, `minhChat` and `teamChat`.
    A member spelled `.lan` matches the public guard's private-hostname
    pattern (`*.lan`), so keep the `Chat` suffix.
+
+## r2: Neon r1 review fixes (1 P1, 4 P2)
+
+On top of `81640634`:
+
+- **P1, `.accented` / `.vibrant` rendering (widgets.md §2.6).**
+  `WidgetRenderingMode.contentStyle(_:)` in `WidgetDesign.swift` returns
+  `.primary` under `.accented`, and the palette colour otherwise. It colours
+  the badge pill text, the signed-out `Sign in` label, and chat names in
+  `ChatsTile`, `ChatsRow` and `ChatFaceView`. The text keeps its contrast over
+  tinted and clear Liquid Glass. When `accessory == true` (Lock Screen,
+  `.vibrant`), the `WidgetGlyphBadge` dot is monochrome `.primary`, or
+  `.secondary` for a quiet dot, and no palette colours are used.
+- **P2, company-only unreads.** `WidgetCountsContent` is `.empty` only when
+  there are no marks and `appIconCount == 0`. When a system family has an
+  empty roster and a non-zero total, `ChatsLayout.resolve` falls back to
+  `.counts(counts, style)`. That case shows the authoritative total, not "All
+  caught up" or empty tiles.
+- **P2, Dynamic Island.** The compact trailing timer has
+  `minimumScaleFactor(0.75)` and a 56 pt maximum width, so `10:00` never
+  truncates. When the phase is not recording, the compact glyph uses
+  `WidgetPalette.ink`. `sent` and `savedOnPhone` are no longer red.
+- **P2, fixtures.** `WidgetFixtures.chatEntry(family:)` now takes a family.
+  The Chat provider's placeholder and gallery pass `context.family`, so
+  `accessoryCircular` previews carry `identity == nil`.
+- **P2, locale and tests.** The "Updated" label and the inline and
+  rectangular accessories format with `@Environment(\.locale)`. `ChatsSmallView`
+  is one accessibility element, so VoiceOver no longer reads `Chats` twice.
+  `WidgetCopyCoverageTests` reads Xcode `substitutions` plurals (selector →
+  `other`, plus every category), following `generate-widget-localization.py`.
+  `WidgetFitTests` resolves each layout at each type size, for both the fresh
+  and the old entry. New tests cover company-only unreads, accessory
+  placeholder identity and the accented content rule.
+
+r2 verification: `swift test --package-path ios` gave 2,698 passed and 0
+failed. `swiftc -parse` in Swift 5 and Swift 6 passed 26/26 (every modified
+file, plus the bundle and the smoke test). The simulator SDK 27.2 typecheck
+gave 0 errors and 0 warnings in every configuration: the extension and the
+test target in Swift 5 and 6, DEBUG and Release, and the app side (no flag) in
+Swift 5 and 6. The design lint, `git diff --check` and `pre-push-public` are
+recorded in the commit report.

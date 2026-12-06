@@ -73,17 +73,36 @@ final class WidgetFitTests: XCTestCase {
         }
     }
 
-    private func layouts(for family: WidgetFamily) -> [(String, ChatsLayout)] {
+    /// Every scenario's fresh (`now`) and, where the timeline has one, old (`observedAt + 6 h`)
+    /// entry, resolved at `typeSize` so accessibility sizes get their 3-tile / 4-row layouts.
+    private func layouts(for family: WidgetFamily, typeSize: DynamicTypeSize = .large) -> [(String, ChatsLayout)] {
         let scenarios: [WidgetFixtures.Scenario] = [.normal, .longName, .capped, .stale, .locked, .signedOut, .empty, .caughtUp]
         return scenarios.flatMap { scenario -> [(String, ChatsLayout)] in
-            let entry = WidgetTimelineBuilder.chatsEntries(read: WidgetFixtures.read(scenario, now: now), family: family,
-                                                           now: now) { _, _, _ in nil }.last!
-            return [true, false].map { background in
-                ("\(scenario)-\(background ? "home" : "standby")",
-                 ChatsLayout.resolve(family: family, showsContainerBackground: background, redactionReasons: [],
-                                     dynamicTypeSize: .large, entry: entry))
+            let entries = WidgetTimelineBuilder.chatsEntries(read: WidgetFixtures.read(scenario, now: now), family: family,
+                                                             now: now) { _, _, _ in nil }
+            return entries.flatMap { entry -> [(String, ChatsLayout)] in
+                let freshness = entry.counts.isOld ? "old" : "fresh"
+                return [true, false].map { background in
+                    ("\(scenario)-\(freshness)-\(background ? "home" : "standby")",
+                     ChatsLayout.resolve(family: family, showsContainerBackground: background, redactionReasons: [],
+                                         dynamicTypeSize: typeSize, entry: entry))
+                }
             }
         }
+    }
+
+    func testLayoutsCoverFreshAndOldEntriesAtEveryTypeSize() {
+        for typeSize in typeSizes {
+            let names = layouts(for: .systemMedium, typeSize: typeSize).map(\.0)
+            XCTAssertTrue(names.contains("normal-fresh-home"), "\(typeSize)")
+            XCTAssertTrue(names.contains("normal-old-home"), "\(typeSize)")
+            XCTAssertTrue(names.contains("stale-old-home"), "\(typeSize)")
+        }
+        let accessibility = layouts(for: .systemMedium, typeSize: .accessibility3)
+        guard case let .medium(_, _, slots)? = accessibility.first(where: { $0.0 == "longName-fresh-home" })?.1 else {
+            return XCTFail("medium")
+        }
+        XCTAssertEqual(slots, 3)
     }
 
     func testEveryFamilyLaysOutAtBothDeviceClassesSizesAndLocales() {
@@ -91,8 +110,8 @@ final class WidgetFitTests: XCTestCase {
         for family in families {
             for device in devices {
                 let frame = size(family, device)
-                for (name, layout) in layouts(for: family) {
-                    for typeSize in typeSizes {
+                for typeSize in typeSizes {
+                    for (name, layout) in layouts(for: family, typeSize: typeSize) {
                         for locale in locales {
                             let view = ChatsLayoutView(layout: layout, now: now)
                                 .padding(margin)

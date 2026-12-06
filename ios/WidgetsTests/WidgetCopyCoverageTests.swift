@@ -35,15 +35,58 @@ final class WidgetCopyCoverageTests: XCTestCase {
         try XCTUnwrap(WidgetTestPaths.json(path)["strings"] as? [String: [String: Any]])
     }
 
-    /// A plain string unit, or the `other` plural variant once the export's plurals are imported.
-    private func value(_ entry: [String: Any], _ locale: String) -> String? {
+    /// The format a locale renders with: a plain string unit, or the `other` plural variant.
+    /// The K0 export writes plurals as Xcode `substitutions` (`"%#@name@"` selecting one numeric
+    /// substitution, `generate-widget-localization.py` `validate_translation`), whose top-level
+    /// unit is only the selector and must never be used as a format.
+    static func value(_ entry: [String: Any], _ locale: String) -> String? {
         let localization = (entry["localizations"] as? [String: Any])?[locale] as? [String: Any]
         func unitValue(_ container: [String: Any]?) -> String? {
             (container?["stringUnit"] as? [String: Any])?["value"] as? String
         }
-        if let plain = unitValue(localization) { return plain }
-        let plural = (localization?["variations"] as? [String: Any])?["plural"] as? [String: Any]
-        return unitValue(plural?["other"] as? [String: Any])
+        func pluralOther(_ container: [String: Any]?) -> String? {
+            let plural = (container?["variations"] as? [String: Any])?["plural"] as? [String: Any]
+            return unitValue(plural?["other"] as? [String: Any])
+        }
+        if let substitutions = localization?["substitutions"] as? [String: Any] {
+            guard let selector = unitValue(localization), selector.hasPrefix("%#@"), selector.hasSuffix("@"),
+                  selector.count > 4, substitutions.count == 1 else { return nil }
+            let name = String(selector.dropFirst(3).dropLast())
+            return pluralOther(substitutions[name] as? [String: Any])
+        }
+        return unitValue(localization) ?? pluralOther(localization)
+    }
+
+    private func value(_ entry: [String: Any], _ locale: String) -> String? { Self.value(entry, locale) }
+
+    /// Every plural variant of a `substitutions` entry (empty for a plain unit), so each category
+    /// is checked, not only `other`. The selector must name the one numeric substitution.
+    static func pluralVariants(_ entry: [String: Any], _ locale: String) -> [String: String] {
+        let localization = (entry["localizations"] as? [String: Any])?[locale] as? [String: Any]
+        guard let substitutions = localization?["substitutions"] as? [String: Any],
+              let substitution = substitutions.values.first as? [String: Any],
+              substitution["formatSpecifier"] as? String == "lld",
+              let plural = (substitution["variations"] as? [String: Any])?["plural"] as? [String: Any] else { return [:] }
+        return plural.compactMapValues { (($0 as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String }
+    }
+
+    func testSubstitutionPluralsResolveToTheOtherVariant() throws {
+        func unit(_ value: String) -> [String: Any] { ["stringUnit": ["state": "translated", "value": value]] }
+        let plural: [String: Any] = ["one": unit("One unread"), "other": unit("%1$lld unread")]
+        let substitution: [String: Any] = ["argNum": 1, "formatSpecifier": "lld", "variations": ["plural": plural]]
+        var english = unit("%#@count@")
+        english["substitutions"] = ["count": substitution]
+        var japanese = unit("%#@missing@")
+        japanese["substitutions"] = ["count": substitution]
+        let localizations: [String: Any] = ["en": english, "vi": unit("%1$lld chưa đọc"), "ja": japanese]
+        let entry: [String: Any] = ["localizations": localizations]
+        let other = try XCTUnwrap(Self.value(entry, "en"))
+        XCTAssertEqual(other, "%1$lld unread")
+        XCTAssertEqual(String(format: other, locale: Locale(identifier: "en"), 2), "2 unread")
+        XCTAssertEqual(Self.value(entry, "vi"), "%1$lld chưa đọc")
+        XCTAssertNil(Self.value(entry, "ja"), "a selector with no matching substitution is not a format")
+        XCTAssertEqual(Self.pluralVariants(entry, "en"), ["one": "One unread", "other": "%1$lld unread"])
+        XCTAssertEqual(Self.pluralVariants(entry, "vi"), [:])
     }
 
     private func requiredLocales(_ strings: [String: [String: Any]]) -> [String] {
@@ -84,6 +127,11 @@ final class WidgetCopyCoverageTests: XCTestCase {
                 XCTAssertTrue(rendered.contains(String(count)), "\(locale) \(count): \(rendered)")
                 XCTAssertFalse(rendered.contains("%"), "\(locale) \(count): \(rendered)")
             }
+            // Imported plurals: every category renders without a leftover specifier.
+            for (category, variant) in Self.pluralVariants(entry, locale) {
+                let rendered = String(format: variant, locale: Locale(identifier: locale), 1)
+                XCTAssertFalse(rendered.isEmpty || rendered.contains("%"), "\(locale) \(category): \(rendered)")
+            }
         }
         // The runtime helper always yields a string containing the number, even without the table.
         for count in [0, 1, 2] { XCTAssertTrue(WidgetCopy.unreadCount(count).contains(String(count))) }
@@ -97,7 +145,8 @@ final class WidgetCopyCoverageTests: XCTestCase {
             let rendered = String(format: format, locale: Locale(identifier: locale), "Lan", 2)
             XCTAssertTrue(rendered.contains("Lan") && rendered.contains("2"), "\(locale): \(rendered)")
         }
-        XCTAssertEqual(WidgetAccessibility.namedUnread("Lan", 2), "Lan, 2 unread", "the hostless default")
+        XCTAssertEqual(WidgetAccessibility.namedUnread("Lan", 2, locale: Locale(identifier: "en")), "Lan, 2 unread",
+                       "the hostless default")
     }
 
     func testUpdatedAtCarriesTheTime() throws {

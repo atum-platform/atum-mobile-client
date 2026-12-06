@@ -43,7 +43,7 @@ struct ChatTimelineProvider: AppIntentTimelineProvider {
     var now: @Sendable () -> Date = { Date() }
 
     func placeholder(in context: Context) -> ChatEntry {
-        WidgetFixtures.chatEntry(date: now(), isPlaceholder: true)
+        WidgetFixtures.chatEntry(family: context.family, date: now(), isPlaceholder: true)
     }
 
     func snapshot(for configuration: SelectChatIntent, in context: Context) async -> ChatEntry {
@@ -57,7 +57,7 @@ struct ChatTimelineProvider: AppIntentTimelineProvider {
 
     func entries(family: WidgetFamily, configured: ChatEntity?, isPreview: Bool) -> [ChatEntry] {
         let date = now()
-        if isPreview { return [WidgetFixtures.chatEntry(date: date)] }
+        if isPreview { return [WidgetFixtures.chatEntry(family: family, date: date)] }
         guard let reader = makeReader() else {
             return WidgetTimelineBuilder.chatEntries(read: nil, family: family, configured: configured, now: date) { _, _, _ in nil }
         }

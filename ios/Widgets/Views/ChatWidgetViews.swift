@@ -135,6 +135,8 @@ struct ChatFaceView: View {
     let content: ChatGlyphContent
     let chat: WidgetRosterChat
 
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
     var body: some View {
         VStack(spacing: WidgetMetrics.chatNameGap) {
             WidgetFace(chat: chat, size: WidgetMetrics.chatFace)
@@ -143,7 +145,7 @@ struct ChatFaceView: View {
                 }
             Text(verbatim: chat.name)
                 .font(WidgetType.name)
-                .foregroundStyle(WidgetPalette.ink)
+                .foregroundStyle(renderingMode.contentStyle(WidgetPalette.ink))
                 .lineLimit(2)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.center)

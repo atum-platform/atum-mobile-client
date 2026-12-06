@@ -35,6 +35,29 @@ final class WidgetLayoutTests: XCTestCase {
         XCTAssertEqual(rows.map(\.name), ["Atum", "Lan", "Minh", "Team"])
     }
 
+    func testCompanyOnlyUnreadsShowTheCountNotCaughtUpOrEmptyTiles() {
+        let read: WidgetSnapshot.Read = (WidgetFixtures.counts(total: 5, chats: [], observedAt: now),
+                                         WidgetFixtures.identity(chats: []))
+        let styles: [(WidgetFamily, ChatsLayout.CountsStyle)] = [(.systemSmall, .small), (.systemMedium, .medium),
+                                                                 (.systemLarge, .large)]
+        for (family, style) in styles {
+            let entry = WidgetTimelineBuilder.chatsEntries(read: read, family: family, now: now) { _, _, _ in nil }[0]
+            XCTAssertEqual(entry.roster, [])
+            let layout = ChatsLayout.resolve(family: family, showsContainerBackground: true, redactionReasons: [],
+                                             dynamicTypeSize: .large, entry: entry)
+            XCTAssertEqual(layout, .counts(entry.counts, style), "\(family)")
+            XCTAssertEqual(entry.counts.total, 5)
+        }
+        let inline = WidgetTimelineBuilder.chatsEntries(read: read, family: .accessoryInline, now: now) { _, _, _ in nil }[0]
+        XCTAssertEqual(inline.counts.status, .ready)
+    }
+
+    func testAccentedRenderingUsesPrimaryForTextOnly() {
+        XCTAssertTrue(WidgetRenderingMode.accented.usesPrimaryContent, "tinted and clear Liquid Glass")
+        XCTAssertFalse(WidgetRenderingMode.fullColor.usesPrimaryContent)
+        XCTAssertFalse(WidgetRenderingMode.vibrant.usesPrimaryContent, "accessories never draw pills or names")
+    }
+
     func testFewerThanFourChatsKeepFourSlots() {
         guard case let .medium(_, tiles, slots) = layout(.capped, .systemMedium) else { return XCTFail("medium") }
         XCTAssertEqual(tiles.count, 2)

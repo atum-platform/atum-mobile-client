@@ -80,6 +80,8 @@ enum VoiceCaptureMetrics {
     static let rowSpacing: CGFloat = 12
     static let lineSpacing: CGFloat = 2
     static let titleSpacing: CGFloat = 4
+    static let compactTimerWidth: CGFloat = 56
+    static let compactTimerScale: CGFloat = 0.75
 }
 
 struct VoiceCaptureLiveActivity: Widget {
@@ -116,8 +118,10 @@ struct VoiceCaptureLiveActivity: Widget {
                 VoiceCaptureCompactGlyph(phase: state.phase)
             } compactTrailing: {
                 if presentation.showsTimer {
+                    // `10:00` and larger Dynamic Type scale down rather than truncate.
                     VoiceCaptureTimerText(state: state, isStale: context.isStale)
-                        .frame(maxWidth: VoiceCaptureMetrics.badge * 1.4)
+                        .minimumScaleFactor(VoiceCaptureMetrics.compactTimerScale)
+                        .frame(maxWidth: VoiceCaptureMetrics.compactTimerWidth)
                 } else {
                     presentation.glyph.image(size: VoiceCaptureMetrics.compactGlyph)
                         .foregroundStyle(WidgetPalette.ink)
@@ -238,8 +242,9 @@ struct VoiceCaptureCompactGlyph: View {
     var body: some View {
         HStack(spacing: VoiceCaptureMetrics.titleSpacing) {
             if phase == .recording { VoiceCaptureRecordingDot() }
+            // Only recording is red; `.sent` (check) and `.savedOnPhone` (clock) are not alarms.
             VoiceCapturePresentation.phase(phase).glyph.image(size: VoiceCaptureMetrics.compactGlyph)
-                .foregroundStyle(WidgetPalette.danger)
+                .foregroundStyle(phase == .recording ? WidgetPalette.danger : WidgetPalette.ink)
         }
         .accessibilityHidden(true)
     }

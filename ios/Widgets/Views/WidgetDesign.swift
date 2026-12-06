@@ -152,6 +152,8 @@ enum WidgetFormat {
 struct WidgetBadgeView: View {
     let mark: WidgetSnapshot.Mark
 
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
     var body: some View {
         switch mark {
         case let .mention(count): pill(count, fill: WidgetPalette.danger, text: WidgetPalette.onDanger)
@@ -171,7 +173,7 @@ struct WidgetBadgeView: View {
     private func pill(_ count: Int, fill: Color, text: Color) -> some View {
         Text(verbatim: Badge.pillText(count))
             .font(WidgetType.pill)
-            .foregroundStyle(text)
+            .foregroundStyle(renderingMode.contentStyle(text))
             .lineLimit(1)
             .padding(.horizontal, WidgetMetrics.pillPadding)
             .frame(minWidth: WidgetMetrics.pillMinimum, minHeight: WidgetMetrics.pillMinimum)
@@ -182,6 +184,8 @@ struct WidgetBadgeView: View {
 }
 
 /// Identity-free glyph with an unread dot. It never shows a number of its own.
+/// Lock Screen accessories render `.vibrant`, so the accessory dot stays monochrome
+/// (`.primary` / `.secondary`) instead of using explicit palette colours (widgets.md §2.6).
 struct WidgetGlyphBadge: View {
     let mark: WidgetSnapshot.Mark
     let size: CGFloat
@@ -193,13 +197,29 @@ struct WidgetGlyphBadge: View {
                 if mark != .none {
                     let dot = accessory ? WidgetMetrics.glyphDotAccessory : WidgetMetrics.glyphDotSystem
                     Circle()
-                        .fill(mark == .quietDot ? WidgetPalette.muted : WidgetPalette.ink)
+                        .fill(dotStyle)
                         .frame(width: dot, height: dot)
                         .padding(WidgetMetrics.glyphDotInset)
                         .widgetAccentable()
                 }
             }
             .widgetAccentable()
+    }
+
+    private var dotStyle: AnyShapeStyle {
+        let quiet = mark == .quietDot
+        if accessory { return quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary) }
+        return AnyShapeStyle(quiet ? WidgetPalette.muted : WidgetPalette.ink)
+    }
+}
+
+extension WidgetRenderingMode {
+    /// widgets.md §2.6: text drawn in an explicit palette colour loses contrast over tinted and
+    /// clear Liquid Glass, so `.accented` rendering uses `.primary` instead.
+    var usesPrimaryContent: Bool { self == .accented }
+
+    func contentStyle(_ fullColor: Color) -> AnyShapeStyle {
+        usesPrimaryContent ? AnyShapeStyle(.primary) : AnyShapeStyle(fullColor)
     }
 }
 
@@ -260,11 +280,13 @@ struct WidgetUpdatedLabel: View {
     let observedAt: Date?
     let now: Date
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
         HStack(spacing: WidgetMetrics.caughtUpGap) {
             WidgetGlyph.clock.image(size: WidgetMetrics.staleGlyph)
             if let observedAt {
-                Text(WidgetCopy.updatedAt(WidgetFormat.timeString(observedAt, now: now)))
+                Text(WidgetCopy.updatedAt(WidgetFormat.timeString(observedAt, now: now, locale: locale), locale: locale))
                     .font(.caption2)
                     .lineLimit(1)
             }

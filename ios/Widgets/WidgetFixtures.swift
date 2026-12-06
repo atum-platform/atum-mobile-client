@@ -101,9 +101,10 @@ enum WidgetFixtures {
         return ChatsEntry(date: date, counts: built.counts, roster: built.roster, isPlaceholder: isPlaceholder)
     }
 
-    static func chatEntry(date: Date, isPlaceholder: Bool = false) -> ChatEntry {
+    /// `family` matters: accessories never carry the chat's identity, even in the gallery.
+    static func chatEntry(family: WidgetFamily = .systemSmall, date: Date, isPlaceholder: Bool = false) -> ChatEntry {
         let read = read(.normal, now: date)!
-        let built = WidgetTimelineBuilder.chatEntries(read: read, family: .systemSmall, configured: nil, now: date) { _, _, _ in nil }[0]
+        let built = WidgetTimelineBuilder.chatEntries(read: read, family: family, configured: nil, now: date) { _, _, _ in nil }[0]
         return ChatEntry(date: date, counts: built.counts, target: built.target, isPlaceholder: isPlaceholder)
     }
 
