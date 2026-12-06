@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import Foundation
 import SwiftUI
 
@@ -45,10 +46,20 @@ struct S6BootWait: View {
     }
 }
 
+/// The signed-out front door (REQ-AUTH-UNIFIED-WELCOME-01): the three ways
+/// in sit right here, so there is no "Continue" step before MAS asks how.
+/// Apple comes first and is never smaller than the others (App Store Review
+/// Guideline 4.8, HIG Sign in with Apple). It is a custom button that starts
+/// the MAS flow: MAS 1.24 cannot redeem a native `ASAuthorization` token, so
+/// `SignInWithAppleButton` is not used. Each button sends its `SignInEntry`.
 struct S6WelcomeScreen: View {
     let design: LiveDesign
     let presentation: WelcomePresentation
-    let onContinue: () -> Void
+    /// The way in that is signing in now: its button keeps its frame and shows
+    /// the wait, the other two stay in place, disabled. Nil while busy (a
+    /// sign-in started elsewhere) puts the wait in the notice slot instead.
+    var busyEntry: SignInEntry? = nil
+    let onSignIn: (SignInEntry) -> Void
     let onOpenLegal: (URL) -> Void
     /// REL-B6: the "Share usage data" switch the privacy policy places on the
     /// sign-in screen (on for a fresh install, `TelemetryConsent`), the same
@@ -58,25 +69,33 @@ struct S6WelcomeScreen: View {
     var setUsageDataEnabled: @MainActor (Bool) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @ScaledMetric(relativeTo: .body) private var markSide: CGFloat = 18
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
 
+    /// Below this height (iPhone SE, landscape) the mark, title and gaps
+    /// shrink so the whole screen fits at the default text size without
+    /// scrolling. Larger text still scrolls.
+    static let compactHeight: CGFloat = 700
+
     var body: some View {
         GeometryReader { proxy in
+            let compact = proxy.size.height < Self.compactHeight || verticalSizeClass == .compact
             ScrollView {
                 VStack(spacing: 0) {
-                    Spacer(minLength: 24)
+                    Spacer(minLength: compact ? 16 : 24)
                     LiveEclipseMark()
-                        .frame(width: 112, height: 112)
+                        .frame(width: compact ? 72 : 112, height: compact ? 72 : 112)
                         .accessibilityHidden(true)
                     Text(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeTitle"))
-                        .font(.system(.largeTitle, weight: .semibold))
+                        .font(.system(compact ? .title : .largeTitle, weight: .semibold))
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .minimumScaleFactor(0.8)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, kit.space(.s6))
+                        .padding(.top, kit.space(compact ? .s4 : .s6))
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("welcome.title")
                     Text(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeBody"))
@@ -86,47 +105,39 @@ struct S6WelcomeScreen: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 320)
                         .padding(.top, kit.space(.s3))
+                    // Above the flexible space: a notice coming or going
+                    // takes from the space, so the buttons never move.
                     notice
-                    Spacer(minLength: 24)
-                    Button(action: onContinue) {
-                        Group {
-                            if presentation == .busy {
-                                AtomWait().frame(width: 20, height: 20)
-                            } else {
-                                Text(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeActionsSignInLabel"))
-                            }
+                    Spacer(minLength: compact ? 16 : 24)
+                    VStack(spacing: kit.space(.s3)) {
+                        ForEach(SignInEntry.allCases, id: \.self) { entry in
+                            signInButton(entry)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 50)
                     }
-                    .buttonStyle(AtumPrimaryButtonStyle(atum: atum, scheme: scheme))
-                    .disabled(!presentation.acceptsSignInTap)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(presentation == .busy
-                        ? copy("src.matrix.mobile-copy.mobilePhoneCopy.signingIn")
-                        : copy("src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeActionsSignInLabel"))
-                    .accessibilityIdentifier("live-sign-in")
+                    .frame(maxWidth: 400)
                     Text(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.signInCloudConsentText"))
                         .font(.footnote)
                         .foregroundStyle(atum.color(.soft, scheme: scheme))
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, kit.space(.s4))
+                        .padding(.top, kit.space(compact ? .s3 : .s4))
                         .accessibilityIdentifier("welcome.cloud-consent")
                     Text(legalText)
                         .font(.footnote)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .tint(atum.color(.ink, scheme: scheme))
-                        .padding(.top, kit.space(.s4))
+                        .padding(.top, kit.space(compact ? .s3 : .s4))
                         .environment(\.openURL, OpenURLAction { url in
                             onOpenLegal(url)
                             return .handled
                         })
-                    usageData
+                    usageData(compact: compact)
                     Spacer(minLength: 16)
                 }
                 .padding(.horizontal, kit.space(.s6))
-                .frame(minHeight: proxy.size.height)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                .motion(.quick, value: presentation)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -135,10 +146,102 @@ struct S6WelcomeScreen: View {
         .accessibilityIdentifier("welcome.screen")
     }
 
+    /// One way in. Busy, the tapped button keeps its label laid out (hidden)
+    /// under the wait, so its frame is exactly the idle frame at every text
+    /// size; the other two stay where they are, dimmed and disabled.
+    private func signInButton(_ entry: SignInEntry) -> some View {
+        let busy = presentation == .busy
+        let waiting = busy && busyEntry == entry
+        let label = signInLabel(entry)
+        return Button { onSignIn(entry) } label: {
+            ZStack {
+                HStack(spacing: kit.space(.s2)) {
+                    // Capped so AX5 leaves the label room to wrap, not truncate.
+                    signInMark(entry)
+                        .frame(width: min(markSide, 32), height: min(markSide, 32))
+                        .accessibilityHidden(true)
+                    Text(label)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .opacity(waiting ? 0 : 1)
+                if waiting {
+                    AtomWait().frame(width: 20, height: 20)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(WelcomeSignInButtonStyle(
+            look: look(entry), inset: kit.space(.s4), verticalInset: kit.space(.s2)))
+        .disabled(!presentation.acceptsSignInTap)
+        // Dimmed as one layer (text not blended through its fill), so the
+        // label stays above 4.5:1 on the ground: the audit reads them.
+        .compositingGroup()
+        .opacity(busy && !waiting ? 0.65 : 1)
+        // On the Button itself: replaces the spoken label in both states
+        // while keeping the native button and not-enabled traits.
+        .accessibilityLabel(waiting ? copy("src.matrix.mobile-copy.mobilePhoneCopy.signingIn") : label)
+        .accessibilityIdentifier("live-sign-in-\(entry.rawValue)")
+    }
+
+    private func signInLabel(_ entry: SignInEntry) -> String {
+        switch entry {
+        case .apple: copy("src.matrix.mobile-copy.mobilePhoneCopy.signInWithApple")
+        case .google: copy("src.matrix.mobile-device-copy.mobileDeviceCopy.signInActionsBrowserSignInLabel")
+        case .email: copy("src.matrix.sign-in-copy.copies.continueWithEmail")
+        }
+    }
+
+    @ViewBuilder private func signInMark(_ entry: SignInEntry) -> some View {
+        switch entry {
+        case .apple:
+            // Apple's own logo artwork, which HIG requires on a Sign in with
+            // Apple button. Phosphor has no Apple mark of Apple's drawing,
+            // so this is the one place the app names an SF Symbol (STYLE §8).
+            Image(systemName: "apple.logo")
+                .resizable()
+                .scaledToFit()
+        case .google:
+            // Google's four-colour "G", as its sign-in branding requires
+            // (ProviderMarks-NOTICE.txt).
+            Image("provider.google")
+                .renderingMode(.original)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+        case .email:
+            Image(atum.symbol(.mail))
+                .resizable()
+                .scaledToFit()
+        }
+    }
+
+    /// Apple: black on light, white on dark (HIG). Google: white with a grey
+    /// edge in both, its brand colours (Google sign-in branding guidelines,
+    /// as the desktop's `GoogleMark` button). Email: Atum's own outline.
+    private func look(_ entry: SignInEntry) -> WelcomeSignInButtonStyle.Look {
+        switch entry {
+        case .apple:
+            scheme == .dark
+                ? .init(fill: .white, ink: .black, edge: nil)
+                : .init(fill: .black, ink: .white, edge: nil)
+        case .google:
+            .init(fill: .white, ink: Self.googleInk, edge: Self.googleEdge)
+        case .email:
+            .init(fill: atum.color(.ground, scheme: scheme), ink: atum.color(.ink, scheme: scheme),
+                  edge: atum.color(.muted, scheme: scheme))
+        }
+    }
+
+    /// Google's light-theme button text (#1F1F1F) and stroke (#747775).
+    private static let googleInk = Color(red: 0x1F / 255, green: 0x1F / 255, blue: 0x1F / 255)
+    private static let googleEdge = Color(red: 0x74 / 255, green: 0x77 / 255, blue: 0x75 / 255)
+
     /// One quiet row under the legal line, like the desktop's documented
     /// sign-in footer switch (`MatrixUsageSharing`): the label, its help, and
     /// the switch. Turning it off stops usage reporting at once.
-    @ViewBuilder private var usageData: some View {
+    @ViewBuilder private func usageData(compact: Bool) -> some View {
         if let usageDataEnabled {
             Toggle(isOn: Binding(get: { usageDataEnabled }, set: { setUsageDataEnabled($0) })) {
                 VStack(alignment: .leading, spacing: kit.space(.s1)) {
@@ -153,7 +256,7 @@ struct S6WelcomeScreen: View {
             }
             .tint(atum.color(.ink, scheme: scheme))
             .frame(maxWidth: 360)
-            .padding(.top, kit.space(.s4))
+            .padding(.top, kit.space(compact ? .s3 : .s4))
             .accessibilityIdentifier("welcome.usage-data")
         }
     }
@@ -163,9 +266,20 @@ struct S6WelcomeScreen: View {
         case .idle:
             EmptyView()
         case .busy:
-            // The disabled primary control owns the busy words. Repeating
-            // them here creates a second VoiceOver element for one state.
-            EmptyView()
+            if busyEntry == nil {
+                // No button started this sign-in, so none owns the wait.
+                AtomWait()
+                    .frame(width: 20, height: 20)
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .padding(.top, kit.space(.s4))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(copy("src.matrix.mobile-copy.mobilePhoneCopy.signingIn"))
+                    .motionTransition(.opacity)
+            } else {
+                // The tapped button owns the busy words. Repeating them here
+                // creates a second VoiceOver element for one state.
+                EmptyView()
+            }
         case .cancelled:
             noticeText(copy("src.matrix.mobile-device-copy.mobileDeviceCopy.signInStatesCancelledText"))
         case .registrationClosed:
@@ -184,6 +298,7 @@ struct S6WelcomeScreen: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, kit.space(.s4))
+            .motionTransition(.opacity)
         }
     }
 
@@ -194,6 +309,7 @@ struct S6WelcomeScreen: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, kit.space(.s4))
+            .motionTransition(.opacity)
     }
 
     private var legalText: AttributedString {
@@ -219,6 +335,41 @@ struct S6WelcomeScreen: View {
     }
 
     private func copy(_ key: String) -> String { design.text(key) }
+}
+
+/// A Welcome way-in button: a capsule at least 50 pt tall that grows with
+/// Dynamic Type (never a fixed height or a scaled-down label).
+private struct WelcomeSignInButtonStyle: ButtonStyle {
+    struct Look {
+        let fill: Color
+        let ink: Color
+        /// A 1 pt edge, or none.
+        let edge: Color?
+    }
+
+    let look: Look
+    let inset: CGFloat
+    /// Keeps a two-line AX3–AX5 label off the capsule edge.
+    let verticalInset: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(look.ink)
+            .padding(.horizontal, inset)
+            .padding(.vertical, verticalInset)
+            // After the inset, so a one-line label stays 50 pt and only a
+            // two-line AX3–AX5 label grows past it.
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Capsule().fill(look.fill))
+            .overlay {
+                if let edge = look.edge {
+                    Capsule().strokeBorder(edge, lineWidth: 1)
+                }
+            }
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
 }
 
 struct S6StatusScreen: View {

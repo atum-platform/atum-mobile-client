@@ -334,10 +334,16 @@ public struct LookPack: Decodable, Equatable, Identifiable, Sendable {
         digest = try c.lookDigest("digest")
         publisher = try c.value("publisher")
         let names = try c.value("name", as: [String: String].self)
-        guard (1...16).contains(names.count) else { throw ContractViolation.invalidValue }
+        guard (1...LocalizedCopyResolver.maximumLocaleCount).contains(names.count) else {
+            throw ContractViolation.invalidValue
+        }
         name = try Dictionary(uniqueKeysWithValues: names.map { locale, phrase in
-            _ = try checkedString(locale, maximum: locale.unicodeScalars.count,
-                                  pattern: "[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+            _ = try checkedString(
+                locale,
+                minimum: LocalizedCopyResolver.minimumKeyLength,
+                maximum: LocalizedCopyResolver.maximumKeyLength,
+                pattern: LocalizedCopyResolver.bcp47KeyPattern
+            )
             let trimmed = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
             return (locale, try checkedString(trimmed, minimum: 1, maximum: 40))
         })
@@ -352,6 +358,10 @@ public struct LookPack: Decodable, Equatable, Identifiable, Sendable {
         panel = c.lossyNullable("panel")
         startCardBand = c.lossyNullable("start_card", as: StartCard.self)?.band
         derived = try c.nestedContainer(keyedBy: Field.self, forKey: Field("derived")).lookRamps()
+    }
+
+    public func localizedName(locale: String, fallback: String = "") -> String {
+        LocalizedCopyResolver.resolve(name, locale: locale, fallback: fallback)
     }
 
     public var assets: [LookAssetReference] {

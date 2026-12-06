@@ -250,11 +250,17 @@ public struct AppLocalizedCopy: Decodable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
-        guard c.allKeys.count <= 16 else { throw ContractViolation.invalidValue }
+        guard c.allKeys.count <= LocalizedCopyResolver.maximumLocaleCount else {
+            throw ContractViolation.invalidValue
+        }
         var copy: [String: String] = [:]
         for key in c.allKeys {
-            let locale = try checkedString(key.stringValue, minimum: 2, maximum: 35,
-                pattern: "[a-z]{2,3}(-[A-Za-z0-9]{2,8})*")
+            let locale = try checkedString(
+                key.stringValue,
+                minimum: LocalizedCopyResolver.minimumKeyLength,
+                maximum: LocalizedCopyResolver.maximumKeyLength,
+                pattern: LocalizedCopyResolver.bcp47KeyPattern
+            )
             let phrase = try c.decode(String.self, forKey: key)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !phrase.isEmpty, phrase.utf16.count <= 1_000 else {
@@ -266,7 +272,7 @@ public struct AppLocalizedCopy: Decodable, Equatable, Sendable {
     }
 
     public func localized(locale: String, fallback: String = "") -> String {
-        values[locale] ?? values["en"] ?? fallback
+        LocalizedCopyResolver.resolve(values, locale: locale, fallback: fallback)
     }
 }
 

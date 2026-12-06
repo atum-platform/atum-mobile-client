@@ -262,6 +262,133 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init()).entry, answer.entry)
     }
 
+    func testUnresolvedWindowsAndReplacementPreserveFiveQuietRoomsAndOneLiveRoom() {
+        let ids = (1...6).map { "!quiet-\($0):example.test" }
+        var policy = RosterPreview()
+        for (index, id) in ids.enumerated() {
+            let message = message("$answer-\(index)", time: UInt64(index + 10))
+            _ = policy.resolve(roomID: id, joined: true, window: .init(candidates: [message]))
+        }
+        for phase in ["limited", "M_UNKNOWN_POS", "eviction", "failed restart", "same-account renewal"] {
+            // The replacement session inherits evidence, independent of any closed
+            // timeline watches. A transport gap does not prove the start of history.
+            var replacement = policy
+            let refreshed = message("$live-\(phase)", "Live room updated", time: 80)
+            for (index, id) in ids.enumerated() {
+                let candidates = index == 5 ? [refreshed] : []
+                let result = replacement.resolve(roomID: id, joined: true, window: .init(candidates: candidates),
+                                                 native: .awaitingEvent)
+                XCTAssertEqual(result.state, .resolved, phase)
+                XCTAssertEqual(result.entry?.timestamp, index == 5 ? 80 : UInt64(index + 10), phase)
+                XCTAssertEqual(result.entry?.preview.text, index == 5 ? "Live room updated" : "The answer", phase)
+            }
+            policy = replacement
+        }
+    }
+
+    func testPersistedIdentityMakesOnlyMatchingRedactionsAndIgnoreChangesConclusive() {
+        let identity = message("$remembered", editJSON: #"{"event_id":"$edit"}"#).entry.identity
+        var redacted = RosterPreview()
+        redacted.restoreCachedIdentity(identity, for: room)
+        redacted.recordRedactions(["$unrelated"], in: room)
+        XCTAssertEqual(redacted.resolve(roomID: room, joined: true, window: .init()).state, .unresolved)
+        redacted.recordRedactions(["$edit"], in: room)
+        XCTAssertEqual(redacted.resolve(roomID: room, joined: true, window: .init()).state, .invalidated)
+        XCTAssertTrue(redacted.invalidates(identity, in: room))
+        XCTAssertFalse(redacted.invalidates(identity, in: "!another:example.test"))
+
+        var ignored = RosterPreview()
+        ignored.updateIgnored([assistant])
+        ignored.restoreCachedIdentity(identity, for: room)
+        XCTAssertEqual(ignored.resolve(roomID: room, joined: true, window: .init()).state, .invalidated)
+        XCTAssertEqual(ignored.resolve(roomID: room, joined: false, window: .init()).state, .invalidated)
+        ignored.deactivate()
+        XCTAssertEqual(ignored.resolve(roomID: room, joined: true, window: .init()).state, .unresolved)
+
+        var empty = RosterPreview()
+        empty.restoreCachedIdentity(identity, for: room)
+        XCTAssertEqual(empty.resolve(roomID: room, joined: true, window: .init(reachesStart: true)).state, .confirmedEmpty)
+        XCTAssertEqual(empty.resolve(roomID: room, joined: true, window: .init()).state, .confirmedEmpty)
+    }
+
+    func testNativeNoneDefersToRustAndTypedCandidatesResolveWithoutAppPagination() {
+        var policy = RosterPreview()
+        let missing = policy.resolve(roomID: room, joined: true, window: .init(), native: .awaitingEvent)
+        XCTAssertEqual(missing.state, .unresolved)
+        XCTAssertFalse(missing.needsBackfill)
+
+        for (index, content) in [RowPreview.Content.sticker, .undecryptable, .text("Poll question")].enumerated() {
+            let remote = Candidate(preview: .init(content: content, timestamp: UInt64(20 + index)),
+                                   originalJSON: nil, backingEventIDs: [])
+            let result = policy.resolve(roomID: room, joined: true, window: .init(),
+                                        native: .init(candidate: remote, requiresRawValidation: false))
+            XCTAssertEqual(result.state, .resolved)
+            XCTAssertEqual(result.entry, remote.entry)
+            XCTAssertFalse(result.needsBackfill)
+        }
+        let local = Candidate(preview: .init(content: .sticker, isOwn: true, sendState: .sending, timestamp: 50),
+                              originalJSON: nil, backingEventIDs: [], isLocalEcho: true)
+        let result = policy.resolve(roomID: room, joined: true, window: .init(),
+                                    native: .init(candidate: local, requiresRawValidation: false))
+        XCTAssertEqual(result.entry, local.entry)
+        XCTAssertEqual(result.stateWithoutLocalEcho, .unresolved)
+        XCTAssertNotEqual(policy.retainedEntry(for: room), local.entry)
+    }
+
+    func testRawSensitiveNativeMessagesUseTimelineVisibilityAndIdentity() {
+        let learning = #"{"type":"m.room.message","content":{"msgtype":"m.text","body":"Learned","io.atum.work_answer":{"learning":{"saved":true}}}}"#
+        let fallback = #"{"type":"m.room.message","content":{"msgtype":"m.notice","body":"","m.relates_to":{"m.in_reply_to":{"event_id":"$answer"}},"io.atum.presentation":{"version":1,"code":"subscription_fallback","args":{"plan":"chatgpt","reason":"offline","servedBy":"atum-everyday"}}}}"#
+        let hidden = [
+            message("$learning", "Learned", time: 20, originalJSON: learning),
+            message("$fallback", "", time: 20, notice: true, originalJSON: fallback),
+            message("$delivery", "Contact support@atumplatform.com", time: 20, notice: true)
+        ]
+        for item in hidden {
+            var policy = RosterPreview()
+            let native = Candidate(preview: item.preview, originalJSON: nil, backingEventIDs: [])
+            let summary = RosterPreview.NativeSummary(candidate: native, requiresRawValidation: true)
+            let unverified = policy.resolve(roomID: room, joined: true, window: .init(),
+                                            native: summary)
+            XCTAssertEqual(unverified.state, .unresolved)
+            XCTAssertTrue(unverified.needsBackfill)
+            let answer = message("$answer")
+            let result = policy.resolve(roomID: room, joined: true, window: .init(candidates: [answer, item]),
+                                        native: summary)
+            XCTAssertEqual(result.entry, answer.entry)
+            XCTAssertFalse(result.needsBackfill)
+        }
+        var policy = RosterPreview()
+        let visible = Candidate(preview: .init(content: .image, senderID: assistant, timestamp: 20),
+                                originalJSON: #"{"type":"m.room.message","content":{"msgtype":"m.image","body":"Photo"}}"#,
+                                backingEventIDs: ["$photo"])
+        let native = Candidate(preview: .init(content: .image, senderID: assistant,
+                                               senderName: "Native profile", timestamp: 20),
+                               originalJSON: nil, backingEventIDs: [])
+        let result = policy.resolve(roomID: room, joined: true, window: .init(candidates: [visible]),
+                                    native: .init(candidate: native, requiresRawValidation: true))
+        XCTAssertEqual(result.preview, native.preview)
+        XCTAssertEqual(result.entry?.backingEventIDs, visible.entry.backingEventIDs)
+        XCTAssertFalse(result.needsBackfill)
+
+        let pending = Candidate(preview: .init(text: "Sending", content: .text("Sending"), isOwn: true,
+                                               sendState: .sending, timestamp: 30),
+                                originalJSON: nil, backingEventIDs: [], isLocalEcho: true)
+        let localSummary = RosterPreview.NativeSummary(candidate: pending, requiresRawValidation: true)
+        XCTAssertEqual(policy.resolve(roomID: room, joined: true, window: .init(candidates: [pending]),
+                                      native: localSummary).entry, pending.entry)
+        XCTAssertEqual(policy.retainedEntry(for: room), result.entry)
+    }
+
+    func testSubscriptionsDeduplicateBoundAndPrioritizeTheOpenRoom() {
+        let top = ["!first:test", "!first:test", "app:reader", "!second:test", "!third:test"]
+        XCTAssertEqual(RosterPreview.subscriptionRoomIDs(top: top, openRoomID: "!open:test", limit: 3),
+                       ["!open:test", "!first:test", "!second:test"])
+        XCTAssertEqual(RosterPreview.subscriptionRoomIDs(top: top, openRoomID: "!second:test", limit: 2),
+                       ["!second:test", "!first:test"])
+        XCTAssertEqual(RosterPreview.subscriptionRoomIDs(top: top, openRoomID: "!open:test", limit: 1), ["!open:test"])
+        XCTAssertEqual(RosterPreview.subscriptionRoomIDs(top: top, openRoomID: nil, limit: 0), [])
+    }
+
     func testDeactivateClearsRetainedDecryptedTextAndRedactionHistory() {
         var policy = RosterPreview()
         let decrypted = message("$decrypted", "Decrypted in this native session")

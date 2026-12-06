@@ -219,6 +219,5 @@ enum MatrixLocalSearchStore {
             for: Data("atum.mobile.matrix.search-index.v1".utf8),
             using: SymmetricKey(data: Data(sessionSecret.utf8)))
         return builder.withSearchIndexStore(path: path, key: Data(key).base64EncodedString())
-            .enableAutomaticBackPagination(enableAutomaticBackPagination: true)
     }
 }

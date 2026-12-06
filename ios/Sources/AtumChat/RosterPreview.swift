@@ -1,17 +1,65 @@
 import Foundation
 
-/// The room-list preview policy. Only a joined room's current session owns this state.
-public struct RosterPreview {
+/// Account-scoped preview evidence, independent of a sync connection or list window.
+public struct RosterPreview: Equatable, Sendable {
     public static let timelineLimit: UInt32 = 20
+    public static let subscriptionLimit = 20
+
+    public static func subscriptionRoomIDs(top: [String], openRoomID: String?,
+                                           limit: Int = subscriptionLimit) -> [String] {
+        guard limit > 0 else { return [] }
+        var seen = Set<String>()
+        let prioritized = (openRoomID.map { [$0] } ?? []) + top
+        var rooms = [String]()
+        for id in prioritized where id.hasPrefix("!") && seen.insert(id).inserted {
+            rooms.append(id)
+            if rooms.count == limit { break }
+        }
+        return rooms
+    }
+
+    public enum State: String, Codable, Equatable, Sendable {
+        case resolved, unresolved, confirmedEmpty, invalidated
+
+        public var clearsCachedPreview: Bool { self == .confirmedEmpty || self == .invalidated }
+    }
+
+    public struct Identity: Codable, Equatable, Sendable {
+        public let senderID: String?
+        public let backingEventIDs: Set<String>
+        public let timestamp: UInt64?
+
+        public init(senderID: String?, backingEventIDs: Set<String>, timestamp: UInt64? = nil) {
+            self.senderID = senderID
+            self.backingEventIDs = backingEventIDs
+            self.timestamp = timestamp
+        }
+    }
 
     public struct Entry: Equatable, Sendable {
         public let preview: RowPreview.LatestEvent
         public let backingEventIDs: Set<String>
+        public let isLocalEcho: Bool
         public var timestamp: UInt64? { preview.timestamp }
+        public var identity: Identity {
+            .init(senderID: preview.senderID, backingEventIDs: backingEventIDs, timestamp: timestamp)
+        }
 
-        public init(_ preview: RowPreview.LatestEvent, backingEventIDs: Set<String> = []) {
+        public init(_ preview: RowPreview.LatestEvent, backingEventIDs: Set<String> = [], isLocalEcho: Bool = false) {
             self.preview = preview
             self.backingEventIDs = backingEventIDs
+            self.isLocalEcho = isLocalEcho
+        }
+    }
+
+    /// The pinned SDK supplies typed content but omits raw JSON and event IDs.
+    public enum NativeSummary: Sendable {
+        /// The SDK's .none says nothing about the room's history.
+        case awaitingEvent
+        case event(RowPreview.LatestEvent.Candidate, requiresRawValidation: Bool)
+
+        public init(candidate: RowPreview.LatestEvent.Candidate, requiresRawValidation: Bool) {
+            self = .event(candidate, requiresRawValidation: requiresRawValidation)
         }
     }
 
@@ -68,6 +116,8 @@ public struct RosterPreview {
 
     public struct Resolution: Equatable {
         public let entry: Entry?
+        public let state: State
+        public let stateWithoutLocalEcho: State
         public let isRetained: Bool
         public let needsBackfill: Bool
         public var latestWasDeliveryNotice = false
@@ -75,6 +125,8 @@ public struct RosterPreview {
     }
 
     private var retained: [String: Entry] = [:]
+    private var identities: [String: Identity] = [:]
+    private var emptyStates: [String: State] = [:]
     private var redactions: [String: Set<String>] = [:]
     private var ignored: Set<String> = []
 
@@ -82,40 +134,62 @@ public struct RosterPreview {
 
     public mutating func updateIgnored(_ ids: Set<String>) {
         ignored = ids
-        retained = retained.filter { _, entry in !isIgnored(entry) }
+        for id in identities.keys.filter({ identities[$0]?.senderID.map(ids.contains) == true }) {
+            evictRetained(for: id)
+        }
+    }
+
+    public mutating func restoreCachedIdentity(_ identity: Identity, for roomID: String) {
+        guard identities[roomID] == nil, emptyStates[roomID] == nil else { return }
+        identities[roomID] = identity
+        if invalidates(identity, in: roomID) { evictRetained(for: roomID) }
+    }
+
+    public func invalidates(_ identity: Identity, in roomID: String) -> Bool {
+        identity.senderID.map(ignored.contains) == true
+            || !identity.backingEventIDs.isDisjoint(with: redactions[roomID] ?? [])
     }
 
     public mutating func recordRedactions(_ ids: Set<String>, in roomID: String) {
         guard !ids.isEmpty else { return }
         redactions[roomID, default: []].formUnion(ids)
-        if let entry = retained[roomID], !entry.backingEventIDs.isDisjoint(with: ids) {
-            retained[roomID] = nil
+        if let identity = identities[roomID], !identity.backingEventIDs.isDisjoint(with: ids) {
+            evictRetained(for: roomID)
         }
     }
 
     /// A preview already painted from the SDK cache during this session's startup.
     public func retainedEntry(for roomID: String) -> Entry? { retained[roomID] }
 
-    public mutating func evictRetained(for roomID: String) { retained[roomID] = nil }
+    public mutating func evictRetained(for roomID: String) {
+        retained[roomID] = nil
+        identities[roomID] = nil
+        emptyStates[roomID] = .invalidated
+    }
 
     public mutating func restoreStartupEntry(_ entry: Entry, for roomID: String) {
-        guard retained[roomID] == nil, !entry.backingEventIDs.isEmpty, !isIgnored(entry),
+        guard retained[roomID] == nil, emptyStates[roomID] == nil, !entry.isLocalEcho, !isIgnored(entry),
               entry.backingEventIDs.isDisjoint(with: redactions[roomID] ?? []) else { return }
         retained[roomID] = entry
+        // Prefer the persisted identity when the summary lacks event IDs.
+        if identities[roomID] == nil || !entry.backingEventIDs.isEmpty { identities[roomID] = entry.identity }
     }
 
     public mutating func removeRoom(_ roomID: String) {
         retained[roomID] = nil
+        identities[roomID] = nil
+        emptyStates[roomID] = nil
         redactions[roomID] = nil
     }
 
     public mutating func deactivate() { self = Self() }
 
     public mutating func resolve(roomID: String, joined: Bool, window: Window,
-                                 openWindow: Window? = nil) -> Resolution {
+                                 openWindow: Window? = nil, native: NativeSummary? = nil) -> Resolution {
         guard joined else {
             removeRoom(roomID)
-            return .init(entry: nil, isRetained: false, needsBackfill: false)
+            return .init(entry: nil, state: .invalidated, stateWithoutLocalEcho: .invalidated,
+                         isRetained: false, needsBackfill: false)
         }
         let observed = window.redactedIDs.union(openWindow?.redactedIDs ?? [])
         recordRedactions(observed, in: roomID)
@@ -129,23 +203,80 @@ public struct RosterPreview {
             }
             return roster
         }
-        let live = latest(roster.remote, open?.remote)
         let reachesStart = window.reachesStart || openWindow?.reachesStart == true
-        if let live, !live.backingEventIDs.isEmpty {
-            retained[roomID] = live
+        let rawRemote = latest(roster.remote, open?.remote)
+        let rawLocal = latest(roster.localEcho, open?.localEcho)
+        let nativeCandidate: RowPreview.LatestEvent.Candidate?
+        let requiresRawValidation: Bool
+        if case let .event(candidate, requiresRaw)? = native {
+            nativeCandidate = candidate
+            requiresRawValidation = requiresRaw
+        } else {
+            nativeCandidate = nil
+            requiresRawValidation = false
+        }
+        let nativeEntry = nativeCandidate.flatMap { candidate -> Entry? in
+            let entry = candidate.entry
+            guard candidate.isDisplayable, !isIgnored(entry),
+                  entry.backingEventIDs.isDisjoint(with: redactedIDs)
+            else { return nil }
+            if requiresRawValidation {
+                // Pair a typed summary with the matching visible timeline
+                // item so its raw markers and edit identity are accounted for.
+                guard let raw = entry.isLocalEcho ? rawLocal : rawRemote,
+                      raw.preview.senderID == entry.preview.senderID,
+                      raw.timestamp == entry.timestamp, raw.preview.content == entry.preview.content,
+                      raw.preview.isNotice == entry.preview.isNotice else { return nil }
+                if entry.preview.senderName == nil || raw.preview.sendState != entry.preview.sendState { return raw }
+                return Entry(entry.preview, backingEventIDs: raw.backingEventIDs, isLocalEcho: entry.isLocalEcho)
+            }
+            guard emptyStates[roomID]?.clearsCachedPreview != true || !entry.backingEventIDs.isEmpty else { return nil }
+            if entry.backingEventIDs.isEmpty, !entry.isLocalEcho, let identity = identities[roomID],
+               identity.senderID == entry.preview.senderID, identity.timestamp == entry.timestamp {
+                guard !invalidates(identity, in: roomID) else { return nil }
+                return Entry(entry.preview, backingEventIDs: identity.backingEventIDs)
+            }
+            return entry
+        }
+        let nativeRemote = nativeEntry.flatMap { $0.isLocalEcho ? nil : $0 }
+        // A validated summary has the timeline identity. Otherwise prefer
+        // the timeline on a tie because it may carry better redaction evidence.
+        let remote = requiresRawValidation ? nativeRemote ?? rawRemote : latest(nativeRemote, rawRemote)
+        let live = remote ?? (reachesStart ? nil : retained[roomID])
+        if let live {
+            if live != retained[roomID] {
+                retained[roomID] = live
+                identities[roomID] = live.identity
+            }
+            emptyStates[roomID] = nil
         } else if reachesStart {
             retained[roomID] = nil
+            identities[roomID] = nil
+            emptyStates[roomID] = .confirmedEmpty
         }
 
-        if let localEcho = latest(roster.localEcho, open?.localEcho), (localEcho.timestamp ?? 0) >= (live?.timestamp ?? 0) {
-            return .init(entry: localEcho, isRetained: false, needsBackfill: false)
+        let emptyState = emptyStates[roomID] ?? .unresolved
+        let nativeLocal = nativeEntry.flatMap { $0.isLocalEcho ? $0 : nil }
+        if let localEcho = requiresRawValidation ? nativeLocal ?? rawLocal : latest(nativeLocal, rawLocal),
+           (localEcho.timestamp ?? 0) >= (live?.timestamp ?? 0) {
+            return .init(entry: localEcho, state: .resolved, stateWithoutLocalEcho: emptyState,
+                         isRetained: false, needsBackfill: false)
         }
-        if let live { return .init(entry: live, isRetained: false, needsBackfill: false) }
-        let remembered = retained[roomID]
-        return .init(entry: remembered, isRetained: remembered != nil,
-                     needsBackfill: remembered == nil && !reachesStart,
-                     latestWasDeliveryNotice: remembered == nil
-                        && (roster.hasDeliveryNotice || open?.hasDeliveryNotice == true))
+        if let live {
+            return .init(entry: live, state: .resolved, stateWithoutLocalEcho: .resolved,
+                         isRetained: live != remote, needsBackfill: false)
+        }
+        // A native .none delegates pagination to Rust through the viewport.
+        // The app paginator fills the gap when Rust found an event Atum needs
+        // to validate or skip. A fallback without an SDK summary can also page.
+        let appOwnsBackfill = native == nil || nativeCandidate?.isLocalEcho == false
+        return .init(entry: nil, state: emptyState, stateWithoutLocalEcho: emptyState, isRetained: false,
+                     needsBackfill: !reachesStart && appOwnsBackfill,
+                     latestWasDeliveryNotice: roster.hasDeliveryNotice || open?.hasDeliveryNotice == true
+                        || nativeCandidate.map {
+                            RowPreview.suppressesPreview(body: $0.preview.text ?? "",
+                                                          isOwn: $0.preview.isOwn, isNotice: $0.preview.isNotice)
+                        } == true)
     }
 
     private func isIgnored(_ entry: Entry) -> Bool {

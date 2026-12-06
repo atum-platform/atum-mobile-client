@@ -68,3 +68,68 @@ public enum AgentPlaceProjection: Equatable, Sendable {
         return .mac(name: name, machine: MachineKind(name: name), online: online)
     }
 }
+
+/// Fenced Work readback ledger for assistant place projections (`LiveAssistantProjections`).
+/// Ensures Work readbacks are NEVER recorded before network reads settle and NEVER enter
+/// projection state once the live sheet, room, account, or AI consent fence fails.
+@MainActor
+public final class AgentPlaceWorkReadbackLedger<Key: Hashable> {
+    public private(set) var workReadbacks: [Key: WorkModelSelectionSnapshot] = [:]
+    public private(set) var places: [Key: AgentPlaceProjection] = [:]
+
+    public init() {}
+
+    /// Checks whether a `.work(snapshot)` update may start without mutating `workReadbacks`.
+    public func canAcceptWorkUpdate(_ snapshot: WorkModelSelectionSnapshot, for key: Key,
+                                    isCurrent: NativeDispatchGate) -> Bool {
+        guard isCurrent() else { return false }
+        if let previous = workReadbacks[key], snapshot.revision < previous.revision {
+            return false
+        }
+        return true
+    }
+
+    /// Returns the newer of a read Work snapshot and the last adopted readback,
+    /// without recording it until the final fenced adoption point succeeds.
+    public func effectiveWorkSnapshot(_ read: WorkModelSelectionSnapshot, for key: Key) -> WorkModelSelectionSnapshot {
+        if let previous = workReadbacks[key], previous.revision > read.revision {
+            return previous
+        }
+        return read
+    }
+
+    /// Atomically adopts a resolved place projection and optional Work readback only if
+    /// the live scope/sheet/consent fence still passes at adoption time.
+    @discardableResult
+    public func adopt(place: AgentPlaceProjection, work: WorkModelSelectionSnapshot?,
+                      for key: Key, isCurrent: NativeDispatchGate) -> Bool {
+        guard isCurrent() else { return false }
+        if let work {
+            if let previous = workReadbacks[key], work.revision < previous.revision {
+                // Keep strictly newer already-adopted Work readback.
+            } else {
+                workReadbacks[key] = work
+            }
+        }
+        places[key] = place
+        return true
+    }
+
+    public func clearPlace(for key: Key) {
+        places[key] = nil
+    }
+
+    public func remove(_ key: Key) {
+        workReadbacks[key] = nil
+        places[key] = nil
+    }
+
+    public func revokeWorkAccess() {
+        workReadbacks.removeAll()
+    }
+
+    public func removeAll() {
+        workReadbacks.removeAll()
+        places.removeAll()
+    }
+}

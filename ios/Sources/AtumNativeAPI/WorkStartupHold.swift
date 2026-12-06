@@ -17,13 +17,14 @@ import Foundation
 /// chips for it (re-opening the chat) show the last real face at once, as
 /// desktop's shared `$agentPlans` entry does.
 public enum WorkStartupHold {
-    /// Desktop `WORK_PLANS_GRACE_MS`.
-    public static let grace: Duration = .seconds(60)
+    /// Bounded cold-start grace when no durable cached face exists (down from 60 s).
+    public static let grace: Duration = .seconds(4)
 
-    /// True while the chip draws desktop's pulsing bar instead of a face.
+    /// True while the chip draws the pulsing bar instead of a face.
+    /// A durable cached face (`hasCachedFace`) ends the hold immediately (0 s).
     public static func holdsChip(expectsWork: Bool, picked: Bool, firstReadLanded: Bool,
-                                 graceOver: Bool) -> Bool {
-        expectsWork && !picked && !firstReadLanded && !graceOver
+                                 graceOver: Bool, hasCachedFace: Bool = false) -> Bool {
+        expectsWork && !picked && !hasCachedFace && !firstReadLanded && !graceOver
     }
 }
 

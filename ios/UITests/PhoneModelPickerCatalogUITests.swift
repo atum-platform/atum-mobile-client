@@ -90,11 +90,23 @@ final class PhoneModelPickerCatalogUITests: TranscriptUITestCase {
         let firstChip = element(first, AccessibilityID.composerModel)
         XCTAssertTrue(waitFor(15) { firstChip.exists && firstChip.label == "GPT-6.1" })
         first.terminate()
+        let beforeReopen = probeLines("model-chip.txt").count
 
-        let reopened = launch(scope + ["-AtumScriptedWork", "codex:gpt-6-sol", "-AtumScriptedPickerReads", "slow-offer"])
+        // Parallel bootstrap reads Work independently of slow-offer, so delay
+        // Work as well and assert the first painted frame from the probe log.
+        let reopened = launch(scope + ["-AtumScriptedWork", "codex:gpt-6-sol", "-AtumScriptedPickerReads", "slow-offer,slow-work"])
         let chip = element(reopened, AccessibilityID.composerModel)
         XCTAssertTrue(chip.waitForExistence(timeout: 15))
-        XCTAssertEqual(chip.label, "GPT-6.1", "the first observable frame uses the persisted model")
+        XCTAssertTrue(waitFor(3) {
+            self.probeLines("model-chip.txt").dropFirst(beforeReopen).contains { $0.text.hasPrefix("chip.label ") }
+        })
+        let reopenedLabels = probeLines("model-chip.txt").dropFirst(beforeReopen)
+            .filter { $0.text.hasPrefix("chip.label ") }.map(\.text)
+        XCTAssertEqual(reopenedLabels.first, "chip.label GPT-6.1",
+                       "the first observable frame uses the persisted model: \(reopenedLabels)")
+        if !reopenedLabels.contains("chip.label GPT-6 Sol") {
+            XCTAssertEqual(chip.label, "GPT-6.1", "the live chip uses the persisted model before refresh")
+        }
         assertHeaderAndChipUsePlainNames(reopened, chip: chip)
         XCTAssertTrue(waitFor(30) { chip.label == "GPT-6 Sol" }, "chip: \(chip.label)")
         assertHeaderAndChipUsePlainNames(reopened, chip: chip)

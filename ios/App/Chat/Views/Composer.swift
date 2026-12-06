@@ -62,7 +62,6 @@ struct ChatComposer: View {
     @Environment(\.appBotPresentation) private var appBot
     @Environment(\.appBotPresenter) private var appBotPresenter
     @State private var photoSelection = [PhotosPickerItem]()
-    @State private var attachSheetPresented = false
     @State private var dictation: ComposerDictation
     /// R17 VN2: the voice-note engine's phase (`VoiceNotePhaseReader`).
     @State private var voicePhase = VoiceNotePresentation.Phase.idle
@@ -143,6 +142,11 @@ struct ChatComposer: View {
             }
         }
         .onDisappear { dictation.cancel() }
+        // Slice 2: the chat's drop target takes no media while the ledge is up.
+        .onChange(of: voiceNoteLedgeShown, initial: true) { _, shown in
+            mediaPresenter?.voiceNoteLedgeShown = shown
+        }
+        .onDisappear { mediaPresenter?.voiceNoteLedgeShown = false }
         // The microphone is for the foreground only (Control Center, a call
         // banner and the app switcher all leave `.active`).
         .onChange(of: scenePhase) { _, phase in
@@ -192,7 +196,7 @@ struct ChatComposer: View {
     /// the engine itself is made by the Record action.
     @ViewBuilder private var composerSurface: some View {
         let voiceAvailable = voiceNotes?.available(store) ?? false
-        if let engine = store.voiceNoteEngine, VoiceNotePresentation.ledge(voicePhase, available: true).isShown {
+        if let engine = store.voiceNoteEngine, voiceNoteLedgeShown {
             VoiceNoteLedgeView(engine: engine, design: design, available: voiceAvailable,
                                circle: circle, target: target, radius: pillRadius,
                                sent: { haptics.sent() })
@@ -211,6 +215,25 @@ struct ChatComposer: View {
                                          showsTurnStop: showsStopButton,
                                          dictationActive: dictation.isActive,
                                          sending: store.hasSendInFlight)
+    }
+
+    /// The voice-note ledge replaces the pill (recording, review or send).
+    private var voiceNoteLedgeShown: Bool {
+        store.voiceNoteEngine != nil && VoiceNotePresentation.ledge(voicePhase, available: true).isShown
+    }
+
+    /// REQ-2026-12-06-04 Slice 2: whether a photo or file pasted into the
+    /// field is staged, by the `+`'s own rules (a closed-files room, an app
+    /// chat's actions, editing, a picker over the chat, the ledge).
+    private var acceptsPastedMedia: Bool {
+        MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+            attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: store.kind, hasClosedReason: attachmentsClosedReason != nil,
+                isReadOnly: false, isComposerHidden: false),
+            isEditing: store.editTarget != nil,
+            aiConsentBlocked: false,
+            isCovered: mediaPresenter?.covers ?? false,
+            isVoiceNoteLedgeShown: voiceNoteLedgeShown)
     }
 
     /// Record: the room's engine is made here, in the action, never while the
@@ -335,6 +358,13 @@ struct ChatComposer: View {
             .focused($focused)
             .padding(.vertical, 7)
             .accessibilityIdentifier(AccessibilityID.composerField)
+            // Slice 2: Paste (edit menu or Command-V) of a photo or file
+            // stages it in the tray; text keeps pasting into the draft.
+            .background {
+                ComposerMediaPasteBridge(accepts: acceptsPastedMedia) { providers in
+                    store.mediaComposer.importItemProviders(providers, acceptsMedia: acceptsPastedMedia)
+                }
+            }
             // A vertical field keeps the height of the largest text size it
             // has shown: after Dynamic Type goes back down, the pill stayed
             // two lines tall (G-scroll check 6 screenshots, and the layout
@@ -539,11 +569,22 @@ struct ChatComposer: View {
         return ComposerRules.canSend(store.draft) || store.mediaComposer.canSend
     }
 
-    /// The + opens the attach sheet (FlowPhone3 › Attach): recent photos,
-    /// then Photos and Files; in an app chat, the app's own actions instead.
-    /// Its name is desktop's for an app chat's "+" ("App actions").
+    /// The + opens the attach menu (REQ-2026-12-06-02): one native `Menu`
+    /// for every chat kind. An app chat lists the app's own manifest actions;
+    /// a chat that takes files lists Photos and Files (`AttachMenuContent`).
+    /// Its name is desktop's for an app chat's "+" ("App actions"). The label
+    /// keeps the `+` glyph, its circle frame and its 44 pt target, so the
+    /// controls row lays out exactly as before.
     private var addButton: some View {
-        Button { attachSheetPresented = true } label: {
+        Menu {
+            AttachMenuContent(design: design,
+                              appActions: appComposerActions,
+                              closedReason: attachmentsClosedReason,
+                              offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
+                              isFull: store.mediaComposer.isFull,
+                              openPhotos: { mediaPresenter?.photoPickerPresented = true },
+                              openFiles: { mediaPresenter?.fileImporterPresented = true })
+        } label: {
             Image(design.symbol("Plus"))
                 // title2 is the old 22 pt at the default size.
                 .font(.title2.weight(.light))
@@ -552,32 +593,25 @@ struct ChatComposer: View {
                 .frame(width: circle, height: circle)
                 .contentShape(Rectangle().inset(by: -(target - circle) / 2))
         }
+        .menuOrder(.fixed)
+        .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .accessibilityLabel(ChatCopy.text(design, store.kind == .appBot ? .appBotActions : .addFiles))
         .accessibilityIdentifier(AccessibilityID.mediaAdd)
         .chatMotionTransition(ChatMotion.controlSwap)
-        .atumSheet(isPresented: $attachSheetPresented) {
-            AttachSheet(design: design,
-                        appActions: appComposerActions,
-                        closedReason: attachmentsClosedReason,
-                        offersFiles: ComposerRules.addMenuOffersFiles(kind: store.kind),
-                        isFull: store.mediaComposer.isFull,
-                        photo: { item in Task { await importPhotos([item]) } },
-                        openPhotos: { mediaPresenter?.photoPickerPresented = true },
-                        openFiles: { mediaPresenter?.fileImporterPresented = true })
-                .atumDesign(design)
-        }
     }
 
     /// Each of the app's actions opens its route through the signed launch.
     /// An app still waiting for setup goes into setup instead, and a route the
     /// phone cannot open hands off to the continue-on-computer sheet (as the
     /// chat's notices do, `NoticeRow`).
-    private var appComposerActions: [AttachSheet.AppAction] {
+    private var appComposerActions: [AttachMenuContent.AppAction] {
         guard let appBot else { return [] }
         let presenter = appBotPresenter
         let routes = appBot.composerActions.map { action in
-            AttachSheet.AppAction(id: action.routeID, label: action.label, icon: action.icon) {
+            AttachMenuContent.AppAction(id: action.routeID,
+                                        label: action.localizedLabel(locale: design.locale),
+                                        icon: action.icon) {
                 guard appBot.setupComplete else {
                     if presenter?.beginSetup(appBot, nil) != true {
                         presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
@@ -590,8 +624,9 @@ struct ChatComposer: View {
             }
         }
         guard appBot.hasProviderDirectIntake else { return routes }
-        let setup = AttachSheet.AppAction(id: "native.setup", label: ChatCopy.text(design, .appBotFillIn),
-                                          icon: "checklist") {
+        let setup = AttachMenuContent.AppAction(id: "native.setup",
+                                                label: ChatCopy.text(design, .appBotFillIn),
+                                                icon: "checklist") {
             if presenter?.beginSetup(appBot, nil) != true {
                 presenter?.continueRequest = AppBotContinueRequest(app: appBot, kind: .setup)
             }
@@ -718,18 +753,17 @@ private struct ComposerModelChoiceButton: View {
     /// that row's own name and mark. A newer readback that saves something
     /// else drops it (`PhoneModelPickerProjection.reconciled`).
     @State private var picked: PhoneModelPickerProjection.ChipPick?
-    /// The account's subscription status, last read here or by the picker:
-    /// the catalog that names a subscription model as the list names it.
+    /// The account's subscription status, shared through `LiveModelBootstrapStore`
+    /// when live or owned locally in scripted hosts.
     @State private var accountState = PhoneModelPickerAccount()
-    /// The assistant's Work selection, including acknowledged picks from the sheet.
+    /// The assistant's Work selection, reused from `LiveModelBootstrapStore` when live.
     @State private var work: PhoneModelPickerWorkSelection?
     @State private var readLifetime = ModelPickerLifetime()
     /// Every read of the first load has answered (or given up). Before that a
     /// cloud face is not drawn: the Work read after it may answer instead.
     @State private var readsSettled = false
-    /// Desktop #190's Work startup hold (`WorkStartupHold`): this assistant's
-    /// first Work plan read has landed in this app session, or the 60 s grace
-    /// has run out. Until then a Work assistant's chip pulses, unnamed.
+    /// Bounded first-ever cold hold (`WorkStartupHold`, 4 s cap). Removed
+    /// immediately (0 s hold) whenever a durable cached face exists.
     @State private var workReadLanded = false
     @State private var workGraceOver = false
     /// The chip warning's words are open in their popover.
@@ -740,12 +774,50 @@ private struct ComposerModelChoiceButton: View {
     @Environment(\.atumAIProviderConsentAllowed) private var aiConsentAllowed
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
+    private var effectiveAccountState: PhoneModelPickerAccount {
+        destinations?.bootstrapStore?.accountState ?? accountState
+    }
+
+    private var effectiveWork: PhoneModelPickerWorkSelection? {
+        guard aiConsentAllowed else { return nil }
+        if let work, work.value != nil { return work }
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+            return store.sharedWorkSelection(for: principal)
+        }
+        return work
+    }
+
+    /// Durable SWR chip face, suppressing rich `.work` faces whenever AI consent is revoked.
+    private var rememberedFace: PhoneModelPickerProjection.ChipShown? {
+        guard let face = ModelNameMemory.face(for: modelFaceKey) else { return nil }
+        if case .work = face, !aiConsentAllowed { return nil }
+        return face
+    }
+
+    private var coldWorkReadFailed: Bool {
+        guard destinations?.makeWorkSelection != nil, aiConsentAllowed else { return false }
+        if effectiveWork?.value?.readState == .failed, effectiveWork?.value?.snapshot == nil {
+            return true
+        }
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
+           let entry = store.entry(for: principal),
+           entry.workSelectionState == .failed, entry.workSelection == nil {
+            return true
+        }
+        return false
+    }
+
+    private var coldReadFailed: Bool {
+        destinationReadState == .failed || coldWorkReadFailed || (workGraceOver && !workReadLanded)
+    }
+
     var body: some View {
-        // Owner, 30 Nov: the chip never steps through placeholder names. A
-        // last-known model (L3) shows at once; desktop's startup hold only
-        // replaces the neutral face when nothing is known yet.
+        // Durable SWR chip face (provider mark + model name + reasoning effort)
+        // renders immediately on frame 0 (< 50 ms) with 0 s startup hold.
+        // True first-ever cold launch (no cached face) is capped at 4 s.
+        let cachedFace = rememberedFace
         let known = self.shown
-        let held = holdsChip && known == nil
+        let held = holdsChip(hasCachedFace: cachedFace != nil) && known == nil
         let shown = held ? nil : known
         let label = shown?.name ?? PhoneModelPickerCopy(design: design).text(.modelList)
         // Desktop `chipWarning` (`model-picker.tsx` :2736): the plan that
@@ -764,6 +836,9 @@ private struct ComposerModelChoiceButton: View {
             if let warning { warningGlyph(warning) }
             Button {
                 guard aiConsentAllowed else { return }
+                if shown == nil, coldReadFailed {
+                    Task { await read(force: true) }
+                }
                 presented = true
             } label: {
                 HStack(spacing: design.kit.space(.s2)) {
@@ -793,6 +868,10 @@ private struct ComposerModelChoiceButton: View {
                                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                                 .lineLimit(1)
                         }
+                    } else if coldReadFailed {
+                        Image(atum.symbol(.alertCircle))
+                            .foregroundStyle(atum.color(.danger, scheme: scheme))
+                            .accessibilityHidden(true)
                     } else {
                         Image(atum.symbol(.globe)).accessibilityHidden(true)
                     }
@@ -823,11 +902,14 @@ private struct ComposerModelChoiceButton: View {
         .onChange(of: held, initial: true) { _, now in
             UITestProbe.append("chip.startup \(now ? "held" : "released")", to: "model-chip.txt")
         }
+        .onChange(of: label, initial: true) { _, now in
+            UITestProbe.append("chip.label \(now)", to: "model-chip.txt")
+        }
         #endif
         .task(id: workHoldKey) {
             workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey)
             workGraceOver = false
-            guard !workReadLanded else { return }
+            guard !workReadLanded, rememberedFace == nil else { return }
             try? await Task.sleep(for: WorkStartupHold.grace)
             if !Task.isCancelled { workGraceOver = true }
         }
@@ -838,9 +920,10 @@ private struct ComposerModelChoiceButton: View {
                     initialSnapshot: snapshot, initialDestination: destination,
                     onSnapshot: { adopt(offer: $0) },
                     onDestination: { adopt(destination: $0) },
-                    accountState: accountState,
+                    accountState: effectiveAccountState,
+                    sharedWork: effectiveWork,
                     onPick: { row in
-                        work?.invalidateSelectionRead()
+                        effectiveWork?.invalidateSelectionRead()
                         picked = row.map {
                             .init(row: $0, destinationRevision: destination?.revision,
                                   offerRevision: snapshot?.revision)
@@ -857,8 +940,18 @@ private struct ComposerModelChoiceButton: View {
             .atumDesign(visual: atum)
         }
         .onChange(of: shown) { _, next in
-            if let next, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
-                ModelNameMemory.remember(next, for: modelFaceKey)
+            if let next, aiConsentAllowed, destinations?.isCurrent() ?? actions?.isCurrent() ?? false {
+                let effort = PhoneModelPickerProjection.chipEffort(next, offer: snapshot)
+                let machines: [WorkPlanMachine]? = if case let .work(face) = next {
+                    effectiveWork?.value?.planMachines[face.plan]
+                } else { nil }
+                let revision: Int64? = if case .work = next {
+                    effectiveWork?.value?.snapshot?.revision
+                } else {
+                    destination?.revision ?? snapshot?.revision
+                }
+                ModelNameMemory.remember(next, effort: effort, machines: machines,
+                                         selectionRevision: revision, for: modelFaceKey)
             }
         }
         .task { if isVisible { await read() } }
@@ -867,7 +960,9 @@ private struct ComposerModelChoiceButton: View {
             if !allowed {
                 presented = false
                 readLifetime.retire()
-                work?.retire()
+                if destinations?.bootstrapStore == nil {
+                    work?.retire()
+                }
                 work = nil
             }
         }
@@ -902,57 +997,94 @@ private struct ComposerModelChoiceButton: View {
         .accessibilityIdentifier(AccessibilityID.composerModel + ".glyph")
     }
 
-    private func read() async {
+    private func read(force: Bool = false) async {
         guard aiConsentAllowed, !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
         defer { readLifetime.endLoad(token) }
+
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
+           let destinations {
+            guard destinations.isCurrent() else { return }
+            if let cached = store.entry(for: principal) {
+                if let cachedOffer = cached.offer { adopt(offer: cachedOffer) }
+                if let cachedDest = cached.destination { adopt(destination: cachedDest) }
+                destinationReadState = cached.destinationState
+                work = store.sharedWorkSelection(for: principal)
+                if cached.isSettled {
+                    landWorkRead()
+                    readsSettled = destinationReadState != .failed
+                }
+            }
+            let entry = await store.bootstrap(for: principal, force: force)
+            guard aiConsentAllowed, destinations.isCurrent(),
+                  readLifetime.isCurrentLoad(token), !Task.isCancelled else {
+                if !aiConsentAllowed { work = nil }
+                return
+            }
+            if let offer = entry.offer { adopt(offer: offer) }
+            if let dest = entry.destination { adopt(destination: dest) }
+            destinationReadState = entry.destinationState
+            work = store.sharedWorkSelection(for: principal)
+            landWorkRead()
+            if effectiveWork?.value?.readySnapshot?.selection != nil { picked = nil }
+            readsSettled = destinationReadState != .failed
+            return
+        }
+
+        // Scripted/non-store path: run all 4 independent domains CONCURRENTLY
+        // via `@MainActor` helpers returning `Sendable` results (Swift 6 safe).
         readsSettled = false
-        if let actions, case let .value(value) = await actions.read(),
-           readLifetime.isCurrentLoad(token), !Task.isCancelled {
-            adopt(offer: value)
-        }
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-        if let destinations {
-            destinationReadState = .loading
-            let result = await destinations.read()
-            guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-            if case let .value(value) = result { adopt(destination: value) }
-            destinationReadState = result.state
-        }
-        guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled, !presented else { return }
-        // The Work selection answers ahead of the cloud choice (desktop #143).
-        // A read only: the chip never writes a Work or cloud choice.
+        if destinations != nil { destinationReadState = .loading }
         if work?.value == nil { work = destinations?.makeWorkSelection?() }
-        await work?.reload()
-        guard aiConsentAllowed, readLifetime.isCurrentLoad(token), !Task.isCancelled else {
+        let localWork = work
+        let localReadAccount = destinations?.subscriptions?.read
+        async let offerResult = readOfferDirect()
+        async let destinationResult = readDestinationDirect()
+        async let workLoad: Void = readWorkDirect(localWork)
+        async let accountLoad: Void = readAccountDirect(localReadAccount)
+        let (offer, dest, _, _) = await (offerResult, destinationResult, workLoad, accountLoad)
+        let scopeStillCurrent = destinations?.isCurrent() ?? actions?.isCurrent() ?? true
+        guard aiConsentAllowed, scopeStillCurrent, readLifetime.isCurrentLoad(token), !Task.isCancelled else {
             if !aiConsentAllowed {
                 work?.retire()
                 work = nil
             }
             return
         }
-        // Landed, read or failed: the hold ends either way (desktop: a failed
-        // read, `null`, falls back as before).
+        if case let .value(value)? = offer { adopt(offer: value) }
+        if let dest {
+            if case let .value(value) = dest { adopt(destination: value) }
+            destinationReadState = dest.state
+        }
         landWorkRead()
         guard !presented else { return }
         if work?.value?.readySnapshot?.selection != nil { picked = nil }
-        // A saved subscription or Work model is named by the account's
-        // catalog, as the list names it (desktop `relayCurrentName`). An Atum
-        // choice needs no read.
-        if destination?.choice(for: Self.cloud)?.source.isSubscription == true || answeringWork != nil,
-           let readAccount = destinations?.subscriptions?.read {
-            await accountState.reload(readAccount)
-        }
-        guard readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
         readsSettled = destinationReadState != .failed
     }
 
+    @MainActor private func readOfferDirect() async -> AssistantModelLoadResult? {
+        await actions?.read()
+    }
+
+    @MainActor private func readDestinationDirect() async -> AssistantModelDestinationLoadResult? {
+        await destinations?.read()
+    }
+
+    @MainActor private func readWorkDirect(_ target: PhoneModelPickerWorkSelection?) async {
+        await target?.reload()
+    }
+
+    @MainActor private func readAccountDirect(_ reads: PhoneSubscriptionAccountReads?) async {
+        if let reads { await accountState.reload(reads) }
+    }
+
     private var answeringWork: WorkModelSelection? {
-        PhoneModelPickerProjection.answeringWork(work?.value)
+        guard aiConsentAllowed else { return nil }
+        return PhoneModelPickerProjection.answeringWork(effectiveWork?.value)
     }
 
     private var workFace: PhoneModelPickerProjection.WorkFace? {
-        PhoneModelPickerProjection.workFace(answeringWork, reported: accountState.value?.workPlanHandoffs ?? [],
-                                            state: work?.value)
+        PhoneModelPickerProjection.workFace(answeringWork, reported: effectiveAccountState.value?.workPlanHandoffs ?? [],
+                                            state: effectiveWork?.value)
     }
 
     private func adopt(offer: ManagedModelSnapshot) {
@@ -972,13 +1104,20 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
-        if work?.value == nil { work = destinations?.makeWorkSelection?() }
-        work?.recordConfirmedSelection(saved)
+        guard aiConsentAllowed else { return }
+        if work?.value == nil {
+            if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+                work = store.sharedWorkSelection(for: principal)
+            } else {
+                work = destinations?.makeWorkSelection?()
+            }
+        }
+        effectiveWork?.recordConfirmedSelection(saved)
         landWorkRead()
-        if work?.value?.readySnapshot?.selection != nil { picked = nil }
+        if effectiveWork?.value?.readySnapshot?.selection != nil { picked = nil }
     }
 
-    // MARK: Work startup hold (desktop #190)
+    // MARK: Work startup hold (desktop #190, bounded to 4 s / 0 s with durable cache)
 
     /// This assistant's scope (account and agent), as `ModelNameMemory` keys it.
     private var workHoldKey: String? {
@@ -990,10 +1129,10 @@ private struct ComposerModelChoiceButton: View {
         workReadLanded = true
     }
 
-    private var holdsChip: Bool {
+    private func holdsChip(hasCachedFace: Bool) -> Bool {
         WorkStartupHold.holdsChip(expectsWork: destinations?.makeWorkSelection != nil,
                                   picked: picked != nil, firstReadLanded: workReadLanded,
-                                  graceOver: workGraceOver)
+                                  graceOver: workGraceOver, hasCachedFace: hasCachedFace)
     }
 
     /// Desktop's `data-matrix-model-loading` bar: 64 × 10 pt, the Kit's
@@ -1018,7 +1157,7 @@ private struct ComposerModelChoiceButton: View {
     /// a pick still current, else the saved choice's, never a raw id.
     private var face: PhoneModelPickerProjection.ChipFace? {
         PhoneModelPickerProjection.chip(pick: picked, destination: destination,
-                                        offer: snapshot, account: accountState.value,
+                                        offer: snapshot, account: effectiveAccountState.value,
                                         names: ModelNameMemory.names(for: modelFaceKey))
     }
 
@@ -1027,11 +1166,11 @@ private struct ComposerModelChoiceButton: View {
     /// row draws, its connection label included.
     private var shown: PhoneModelPickerProjection.ChipShown? {
         let cloudConfirmed = PhoneModelPickerProjection.cloudSelectionConfirmed(
-            work: work?.value, expectsWork: destinations?.makeWorkSelection != nil
+            work: effectiveWork?.value, expectsWork: destinations?.makeWorkSelection != nil
         )
         return PhoneModelPickerProjection.shownChip(
             settled: readsSettled && cloudConfirmed, picked: picked != nil && cloudConfirmed, work: workFace, cloud: face,
-            remembered: ModelNameMemory.face(for: modelFaceKey),
+            remembered: rememberedFace,
             destinationIsRemembered: destination != nil && destinationReadState == .unavailable)
     }
 
@@ -1040,7 +1179,7 @@ private struct ComposerModelChoiceButton: View {
     private func chipGreyed(_ shown: PhoneModelPickerProjection.ChipShown?)
         -> PhoneModelPickerProjection.WorkRelayGreyed? {
         guard case let .work(face)? = shown else { return nil }
-        return PhoneModelPickerProjection.workRelayGreyed(face.plan, state: work?.value)
+        return PhoneModelPickerProjection.workRelayGreyed(face.plan, state: effectiveWork?.value)
     }
 }
 

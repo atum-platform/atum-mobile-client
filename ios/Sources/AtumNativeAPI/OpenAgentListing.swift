@@ -73,12 +73,11 @@ public struct OpenAgentListing: Decodable, Equatable, Identifiable, Sendable {
         }
     }
 
-    /// The text this listing shows in a locale: its own, then the language's,
-    /// then English, then the fallback (desktop `listingText`).
+    /// The text this listing shows in a locale, resolved deterministically via
+    /// `LocalizedCopyResolver` (exact case-insensitive, script prefix, base
+    /// language, `"en"`, `"vi"`, first non-empty key, then `fallback`).
     public static func text(_ values: [String: String], locale: String, fallback: String = "") -> String {
-        let lowered = locale.lowercased()
-        let language = lowered.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? lowered
-        return values[locale] ?? values[lowered] ?? values[language] ?? values["en"] ?? fallback
+        LocalizedCopyResolver.resolve(values, locale: locale, fallback: fallback)
     }
 
     public func title(locale: String) -> String {

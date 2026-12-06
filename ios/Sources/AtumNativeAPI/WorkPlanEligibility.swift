@@ -12,6 +12,12 @@ public struct WorkPlanEligibilitySnapshot: Equatable, Sendable, Decodable {
         public let status: Status
         public let models: [Model]
 
+        public init(plan: String, status: Status, models: [Model]) {
+            self.plan = plan
+            self.status = status
+            self.models = models
+        }
+
         public init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Field.self)
             plan = try fields.string("plan", minimum: 1, maximum: 200)
@@ -28,6 +34,11 @@ public struct WorkPlanEligibilitySnapshot: Equatable, Sendable, Decodable {
         public let id: String
         public let displayName: String
 
+        public init(id: String, displayName: String) {
+            self.id = id
+            self.displayName = displayName
+        }
+
         public init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Field.self)
             id = try fields.string("id", minimum: 1, maximum: 200, pattern: "[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
@@ -37,6 +48,10 @@ public struct WorkPlanEligibilitySnapshot: Equatable, Sendable, Decodable {
     }
 
     public let plans: [Plan]
+
+    public init(plans: [Plan]) {
+        self.plans = plans
+    }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: Field.self)
