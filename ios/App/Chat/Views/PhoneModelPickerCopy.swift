@@ -177,7 +177,7 @@ struct PhoneModelPickerCopy {
             case .offline: .fallbackWhyOffline
             case .limit: .fallbackWhyLimit
             case .slow: .fallbackWhySlow
-            case .other: .fallbackWhyOther
+            case .consentOff, .other: .fallbackWhyOther
             }
             return text(key, [.text(provider)])
         }

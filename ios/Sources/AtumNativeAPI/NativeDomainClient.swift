@@ -1466,35 +1466,6 @@ public struct AgentsRead: Sendable {
         return snapshot
     }
 
-    /// The assistant's pet (desktop `requestMatrixAgentPet`), read only.
-    public func agentPet(assistantID: NativeID) async throws -> AgentPetSelection {
-        try await read(AgentPetSelection.self, url: try agentURL(assistantID, suffix: "pet"),
-                       maximumResponseBodyBytes: 4_096)
-    }
-
-    /// Saves the assistant's pet binding (desktop `requestMatrixAgentPet` with a
-    /// write): revision-fenced, never replayed. A 409 is the platform's
-    /// conflict; any other failure may still have landed, so the caller reads.
-    public func writeAgentPet(assistantID: NativeID, agent: String,
-                              value: AgentPetWrite,
-                              isCurrent: NativeDispatchGate = { true }) async throws -> AgentPetSelection {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let saved = try await request(AgentPetSelection.self, url: try agentURL(assistantID, suffix: "pet"),
-                                      method: "PUT", body: body, acceptsAssistantNameRefusal: false,
-                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
-                                      isCurrent: isCurrent)
-        guard value.isAcknowledged(by: saved, agent: agent) else { throw NativeDomainClientFailure.invalidResponse }
-        return saved
-    }
-
-    /// The assistant's pet shelf and the account's own pets (desktop
-    /// `requestMatrixAgentPetCatalog`), read only.
-    public func agentPetCatalog(assistantID: NativeID) async throws -> AgentPetCatalog {
-        try await read(AgentPetCatalog.self, url: try agentURL(assistantID, suffix: "pets"))
-    }
-
     public func agentRoutines(assistantID: NativeID) async throws -> AgentRoutinesSnapshot {
         let snapshot = try await read(AgentRoutinesSnapshot.self,
                                       url: try agentURL(assistantID, suffix: "routines"),
@@ -1752,6 +1723,47 @@ public struct AgentsRead: Sendable {
         }
         let record = try decode(WorkPlanConsentRecord.self, data: answer)
         guard record.provider == plan, record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
+    }
+
+    /// The signed-in owner's account-wide Work consent.
+    public func readWorkAccountConsent(
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        try await workAccountConsent(WorkAccountConsentReadRequest(), isCurrent: isCurrent)
+    }
+
+    /// Allow Work across the account and optionally resume one paused plan.
+    public func setWorkAccountConsent(
+        alsoWhenScheduled: Bool, resumePlan: WorkAccountConsentRecord.Plan? = nil,
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        let record = try await workAccountConsent(WorkAccountConsentSetRequest(
+            alsoWhenScheduled: alsoWhenScheduled, resumePlan: resumePlan?.workRelayID
+        ), isCurrent: isCurrent)
+        guard record.state == .on, record.alsoWhenScheduled == alsoWhenScheduled,
+              resumePlan.map({ !record.pausedPlans.contains($0) }) ?? true else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return record
+    }
+
+    /// Turn off account-wide Work consent and return the server's off record.
+    public func revokeWorkAccountConsent(
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> WorkAccountConsentRecord {
+        let record = try await workAccountConsent(WorkAccountConsentRevokeRequest(), isCurrent: isCurrent)
+        guard record.state == .off else { throw NativeDomainClientFailure.invalidResponse }
+        return record
+    }
+
+    private func workAccountConsent(
+        _ request: some Encodable, isCurrent: NativeDispatchGate
+    ) async throws -> WorkAccountConsentRecord {
+        let answer = try await phoneDeviceServices(request: JSONEncoder().encode(request), isCurrent: isCurrent)
+        guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return try decode(WorkAccountConsentRecord.self, data: answer)
     }
 
     /// A single compare-and-swap. The picker owns the eligibility and retry
@@ -2399,7 +2411,7 @@ public struct AgentsRead: Sendable {
 
     private func agentURL(_ id: NativeID, suffix: String) throws -> URL {
         guard ["definition", "avatar", "presentation", "models", "model-choice",
-               "model-destinations", "routines", "pet", "pets"].contains(suffix),
+               "model-destinations", "routines"].contains(suffix),
               let url = URL(string: Self.baseURL.absoluteString + "/agents/" + id.rawValue + "/" + suffix)
         else { throw NativeDomainClientFailure.invalidRequest }
         return url
@@ -2541,7 +2553,7 @@ public struct AgentsRead: Sendable {
         if parts[1] == "home" { return isAgentHomePath(Array(parts.dropFirst(2))) }
         if parts.count == 2 {
             return ["definition", "avatar", "presentation", "models", "model-choice",
-                    "model-destinations", "routines", "pet", "pets"].contains(parts[1])
+                    "model-destinations", "routines"].contains(parts[1])
         }
         return parts.count == 4 && parts[1] == "routines" && parts[3] == "runs"
             && (try? NativeID(parts[2])) != nil
@@ -2588,6 +2600,13 @@ public struct AgentsRead: Sendable {
         !value.isEmpty && value.utf8.count <= 8_192 && !value.unicodeScalars.contains {
             CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
         }
+    }
+}
+
+public extension PhoneRegistryError {
+    /// Shell's structured refusal for a consent-gated Work selection write.
+    var isWorkConsentRequired: Bool {
+        error == .forbidden && details?.reason == "work_consent_required"
     }
 }
 

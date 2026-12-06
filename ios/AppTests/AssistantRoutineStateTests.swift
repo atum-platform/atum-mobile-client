@@ -69,7 +69,7 @@ final class AssistantCardCopyTests: XCTestCase {
 
     func testTheCardRowWordsAreInThePin() throws {
         let pin = try AtumCopy()
-        for key: AssistantCardCopyKey in [.pet, .petChoose, .skills, .skillsLabel, .findSkills, .offline,
+        for key: AssistantCardCopyKey in [.skills, .skillsLabel, .findSkills, .offline,
                                           .routines, .setupRow, .footnote, .saveFailed,
                                           .longPersona, .personaConflict] {
             XCTAssertTrue(pin.contains(key.rawValue), "\(key)")

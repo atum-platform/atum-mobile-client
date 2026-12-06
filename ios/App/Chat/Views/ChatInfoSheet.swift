@@ -189,7 +189,7 @@ struct ChatInfoActions {
     var assistantRetire: AssistantRetireActions?
     /// After a confirmed retirement: the host leaves the chat.
     var onAssistantRetired: (() -> Void)?
-    /// Opens the Store on the shelf the card's Pet and Skills rows lead to
+    /// Opens the Store on the shelf the card's Skills row leads to
     /// (desktop's `openShelf`). Nil in hosts without a Store.
     var openStore: ((StoreSectionKind) -> Void)?
     /// "Delete chat" / "Leave group" (`ChatExitPolicy`), confirmed first.
@@ -324,6 +324,9 @@ struct AssistantModelActions {
     /// This room and assistant in the same account session as the read.
     var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
     var isCurrent: @MainActor () -> Bool = { true }
+    /// The owner's private assistant chat's Work consent card and the
+    /// fallback line's Allow (REQ-WORK-CONSENT-UX-01). Nil: neither is drawn.
+    var workConsent: WorkConsentActions? = nil
 }
 
 typealias AssistantModelDestinationLoadResult = PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>

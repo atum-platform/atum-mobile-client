@@ -81,13 +81,16 @@ final class SubscriptionFallbackTests: XCTestCase {
         XCTAssertNil(ChatSubscriptionFallback.parse(content: content(replyTo: "$a\u{FEFF}b")))
     }
 
-    func testEveryReasonReadsAsOneOfFourPhrases() {
+    func testConsentOffStaysDistinctFromOtherFallbackReasons() {
         let why = Dictionary(uniqueKeysWithValues: ChatSubscriptionFallback.Reason.allCases.map {
             ($0, ChatSubscriptionFallback(plan: .chatGPT, reason: $0, servedBy: "m").why)
         })
         XCTAssertEqual(why, [.offline: .offline, .rateLimited: .limit, .timeout: .slow,
-                             .consentOff: .other, .switchOff: .other, .refused: .other,
+                             .consentOff: .consentOff, .switchOff: .other, .refused: .other,
                              .grantInvalid: .other, .unattended: .other])
+        let fallback = ChatSubscriptionFallback(plan: .claude, reason: .consentOff, servedBy: "m")
+        XCTAssertEqual(RelayTurnLine.answeredByFallback(fallback).why.key,
+                       "src.matrix.model-picker-copy.COPY.fallbackWhy.other")
     }
 
     func testTheWordsAreTheDesktopsAndNeverNameTheModel() {
