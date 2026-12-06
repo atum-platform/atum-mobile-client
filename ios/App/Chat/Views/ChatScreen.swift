@@ -235,6 +235,9 @@ struct ChatScreen: View {
                 ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize,
                                  warm: lookActions?.warm)
             }
+            // REQ-2026-12-06-04 Slice 2: photos and files dropped on the chat
+            // (transcript or composer) go to the tray, by the `+`'s rules.
+            .modifier(mediaDropTarget(covered: covered, scheme: columnScheme))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -521,6 +524,30 @@ struct ChatScreen: View {
                 composer(modelVisible: !covered)
             }
         }
+    }
+
+    /// REQ-2026-12-06-04 Slice 2: whether a drop on this chat stages media,
+    /// by the same room rules as the composer's `+` (`chatAttachmentsClosedReason`
+    /// is set for every conversation chat), never while editing, behind the
+    /// consent card, under a sheet or the search bar, or while a voice note
+    /// is being recorded.
+    private func mediaDropTarget(covered: Bool, scheme: ColorScheme) -> ChatMediaDropTarget {
+        let accepts = acceptsDroppedMedia(covered: covered)
+        let store = store
+        return ChatMediaDropTarget(accepts: accepts, design: design, scheme: scheme) { providers in
+            store.mediaComposer.importItemProviders(providers, acceptsMedia: accepts)
+        }
+    }
+
+    private func acceptsDroppedMedia(covered: Bool) -> Bool {
+        MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+            attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: store.kind, hasClosedReason: conversationChat != nil,
+                isReadOnly: conversationChat?.banner != nil, isComposerHidden: search.isOpen),
+            isEditing: store.editTarget != nil,
+            aiConsentBlocked: aiConsentGate != nil,
+            isCovered: covered,
+            isVoiceNoteLedgeShown: mediaPresenter.voiceNoteLedgeShown)
     }
 
     /// REL-B2: the consent card's Allow, in any chat the host gates.

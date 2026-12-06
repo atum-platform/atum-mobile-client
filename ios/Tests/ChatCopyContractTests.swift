@@ -61,6 +61,24 @@ final class ChatCopyContractTests: XCTestCase {
         }
     }
 
+    /// REQ-2026-12-06-04 Slice 2: the chat drop overlay's words resolve from
+    /// the export once it is pinned, and until then from the phone's pending
+    /// table, in every pinned locale.
+    func testEveryDropOverlayKeyResolvesOrIsPendingInEveryLocale() throws {
+        let copy = try AtumCopy()
+        for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
+            for key in MediaDropPendingCopy.Key.allCases {
+                if copy.contains(key.exportKey) {
+                    XCTAssertNoThrow(try copy.text(key.exportKey, locale: locale), "\(locale) \(key.exportKey)")
+                } else {
+                    let value = MediaDropPendingCopy.text(key, locale: locale)
+                    XCTAssertFalse(value.isEmpty, "\(locale) \(key.exportKey)")
+                    XCTAssertNotEqual(value, key.rawValue, "\(locale) \(key.exportKey)")
+                }
+            }
+        }
+    }
+
     /// HC-3/HC-5: Home's working words and Start chat's find, no-match and
     /// member-count words resolve in every pinned locale.
     func testHomeWave2KeysResolveInEveryPinnedLocale() throws {

@@ -142,6 +142,11 @@ struct ChatComposer: View {
             }
         }
         .onDisappear { dictation.cancel() }
+        // Slice 2: the chat's drop target takes no media while the ledge is up.
+        .onChange(of: voiceNoteLedgeShown, initial: true) { _, shown in
+            mediaPresenter?.voiceNoteLedgeShown = shown
+        }
+        .onDisappear { mediaPresenter?.voiceNoteLedgeShown = false }
         // The microphone is for the foreground only (Control Center, a call
         // banner and the app switcher all leave `.active`).
         .onChange(of: scenePhase) { _, phase in
@@ -191,7 +196,7 @@ struct ChatComposer: View {
     /// the engine itself is made by the Record action.
     @ViewBuilder private var composerSurface: some View {
         let voiceAvailable = voiceNotes?.available(store) ?? false
-        if let engine = store.voiceNoteEngine, VoiceNotePresentation.ledge(voicePhase, available: true).isShown {
+        if let engine = store.voiceNoteEngine, voiceNoteLedgeShown {
             VoiceNoteLedgeView(engine: engine, design: design, available: voiceAvailable,
                                circle: circle, target: target, radius: pillRadius,
                                sent: { haptics.sent() })
@@ -210,6 +215,25 @@ struct ChatComposer: View {
                                          showsTurnStop: showsStopButton,
                                          dictationActive: dictation.isActive,
                                          sending: store.hasSendInFlight)
+    }
+
+    /// The voice-note ledge replaces the pill (recording, review or send).
+    private var voiceNoteLedgeShown: Bool {
+        store.voiceNoteEngine != nil && VoiceNotePresentation.ledge(voicePhase, available: true).isShown
+    }
+
+    /// REQ-2026-12-06-04 Slice 2: whether a photo or file pasted into the
+    /// field is staged, by the `+`'s own rules (a closed-files room, an app
+    /// chat's actions, editing, a picker over the chat, the ledge).
+    private var acceptsPastedMedia: Bool {
+        MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
+            attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: store.kind, hasClosedReason: attachmentsClosedReason != nil,
+                isReadOnly: false, isComposerHidden: false),
+            isEditing: store.editTarget != nil,
+            aiConsentBlocked: false,
+            isCovered: mediaPresenter?.covers ?? false,
+            isVoiceNoteLedgeShown: voiceNoteLedgeShown)
     }
 
     /// Record: the room's engine is made here, in the action, never while the
@@ -334,6 +358,13 @@ struct ChatComposer: View {
             .focused($focused)
             .padding(.vertical, 7)
             .accessibilityIdentifier(AccessibilityID.composerField)
+            // Slice 2: Paste (edit menu or Command-V) of a photo or file
+            // stages it in the tray; text keeps pasting into the draft.
+            .background {
+                ComposerMediaPasteBridge(accepts: acceptsPastedMedia) { providers in
+                    store.mediaComposer.importItemProviders(providers, acceptsMedia: acceptsPastedMedia)
+                }
+            }
             // A vertical field keeps the height of the largest text size it
             // has shown: after Dynamic Type goes back down, the pill stayed
             // two lines tall (G-scroll check 6 screenshots, and the layout
