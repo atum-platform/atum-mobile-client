@@ -132,7 +132,7 @@ struct S6WelcomeScreen: View {
                             onOpenLegal(url)
                             return .handled
                         })
-                    usageData
+                    usageData(compact: compact)
                     Spacer(minLength: 16)
                 }
                 .padding(.horizontal, kit.space(.s6))
@@ -156,8 +156,9 @@ struct S6WelcomeScreen: View {
         return Button { onSignIn(entry) } label: {
             ZStack {
                 HStack(spacing: kit.space(.s2)) {
+                    // Capped so AX5 leaves the label room to wrap, not truncate.
                     signInMark(entry)
-                        .frame(width: markSide, height: markSide)
+                        .frame(width: min(markSide, 32), height: min(markSide, 32))
                         .accessibilityHidden(true)
                     Text(label)
                         .lineLimit(2)
@@ -167,15 +168,20 @@ struct S6WelcomeScreen: View {
                 .opacity(waiting ? 0 : 1)
                 if waiting {
                     AtomWait().frame(width: 20, height: 20)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 50)
         }
-        .buttonStyle(WelcomeSignInButtonStyle(look: look(entry), inset: kit.space(.s4)))
+        .buttonStyle(WelcomeSignInButtonStyle(
+            look: look(entry), inset: kit.space(.s4), verticalInset: kit.space(.s2)))
         .disabled(!presentation.acceptsSignInTap)
-        // Dimmed, still about 4.5:1: the audit reads them, and they come back.
-        .opacity(busy && !waiting ? 0.6 : 1)
-        .accessibilityElement(children: .ignore)
+        // Dimmed as one layer (text not blended through its fill), so the
+        // label stays above 4.5:1 on the ground: the audit reads them.
+        .compositingGroup()
+        .opacity(busy && !waiting ? 0.65 : 1)
+        // On the Button itself: replaces the spoken label in both states
+        // while keeping the native button and not-enabled traits.
         .accessibilityLabel(waiting ? copy("src.matrix.mobile-copy.mobilePhoneCopy.signingIn") : label)
         .accessibilityIdentifier("live-sign-in-\(entry.rawValue)")
     }
@@ -236,7 +242,7 @@ struct S6WelcomeScreen: View {
     /// One quiet row under the legal line, like the desktop's documented
     /// sign-in footer switch (`MatrixUsageSharing`): the label, its help, and
     /// the switch. Turning it off stops usage reporting at once.
-    @ViewBuilder private var usageData: some View {
+    @ViewBuilder private func usageData(compact: Bool) -> some View {
         if let usageDataEnabled {
             Toggle(isOn: Binding(get: { usageDataEnabled }, set: { setUsageDataEnabled($0) })) {
                 VStack(alignment: .leading, spacing: kit.space(.s1)) {
@@ -251,7 +257,7 @@ struct S6WelcomeScreen: View {
             }
             .tint(atum.color(.ink, scheme: scheme))
             .frame(maxWidth: 360)
-            .padding(.top, kit.space(.s4))
+            .padding(.top, kit.space(compact ? .s3 : .s4))
             .accessibilityIdentifier("welcome.usage-data")
         }
     }
@@ -344,12 +350,15 @@ private struct WelcomeSignInButtonStyle: ButtonStyle {
 
     let look: Look
     let inset: CGFloat
+    /// Keeps a two-line AX3–AX5 label off the capsule edge.
+    let verticalInset: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.semibold))
             .foregroundStyle(look.ink)
             .padding(.horizontal, inset)
+            .padding(.vertical, verticalInset)
             .background(Capsule().fill(look.fill))
             .overlay {
                 if let edge = look.edge {

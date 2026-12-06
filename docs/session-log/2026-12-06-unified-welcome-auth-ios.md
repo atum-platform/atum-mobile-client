@@ -66,3 +66,16 @@ device checks are still to run (see Caveats).
   --current`) admits App Review's Apple ID, or switch to `public`. A SIWA button that refuses reviewers fails 4.8 review.
 - The direct hop (Apple → Face ID sheet, Google → account page, email → email-only form) needs slice 1 live on MAS.
   Device proof: SE, 15 and 16 Pro Max × light/dark × L/XXXL/AX3.
+
+## Review round 1 fixes (cross-family, Gemini 4 Neon)
+
+- **P1 — button trait:** `signInButton(_:)` no longer wraps the Button in `.accessibilityElement(children: .ignore)`,
+  which removed `.isButton` (VoiceOver, and `S6SystemUITests.assertThreeWaysIn` queries `app.buttons`). The
+  `.accessibilityLabel` sits on the Button itself, so it still replaces the spoken label idle and busy and keeps
+  the native `.isButton` / not-enabled traits. The in-button `AtomWait` is `.accessibilityHidden(true)`.
+- **P1 — busy peer contrast:** `.compositingGroup()` before `.opacity(0.65)` dims each disabled peer as one layer. Before,
+  0.6 blended the text through its fill to 3.0–4.3:1. Reviewer figures after: 5.07–7.15:1 light, 6.99–9.02:1 dark.
+- **P2:** `WelcomeSignInButtonStyle` adds an `.s2` vertical inset, so a two-line AX3–AX5 label clears the capsule.
+  The mark is capped at 32 pt. On compact height the usage-data row's top gap is `.s3`, matching the consent and legal lines.
+- Verification: `swiftc -parse` (default and `-swift-version 6`) OK, `design_lint.py` OK (0 new), `pre-push-public` PASS.
+  Still no app-target build or UI-test run locally. `ui-tests.yml` on the PR head remains the proof.
