@@ -42,8 +42,12 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         waitForExpectations(timeout: 3)
         XCTAssertEqual(cover.label, "Sent, Results appear in Voice capture")
         XCTAssertEqual(probe(app, "stops"), "1")
-        // A second tap after the stop does nothing.
-        if cover.exists { cover.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.1)).tap() }
+        // A second tap after the stop does nothing. Tap through the window
+        // coordinate rather than `cover` so the 1.5 s auto-dismiss cannot race
+        // between `cover.exists` and XCTest's element snapshot.
+        if cover.exists {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.1)).tap()
+        }
         XCTAssertEqual(probe(app, "stops"), "1")
         let gone = NSPredicate(format: "exists == false")
         expectation(for: gone, evaluatedWith: cover)

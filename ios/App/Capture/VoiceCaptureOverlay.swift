@@ -127,7 +127,6 @@ struct VoiceCaptureOverlay: View {
             .foregroundStyle(warns ? kit.color(.warn, scheme: scheme) : atum.color(.ink, scheme: scheme))
             .lineLimit(1)
             .minimumScaleFactor(0.5)
-            .accessibilityIdentifier("capture.overlay.timer")
             .accessibilityHidden(true)
     }
 
