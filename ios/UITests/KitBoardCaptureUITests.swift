@@ -4,7 +4,7 @@ import XCTest
 /// FlowPhone3's interactive panels on the real chat screen, kept as
 /// screenshots for the board comparison (the evidence folder's capture step
 /// runs this once per appearance): the message-actions overlay, opened by a
-/// long press, and the attach sheet, opened by the composer's +.
+/// long press, and the attach menu, opened by the composer's +.
 final class KitBoardCaptureUITests: WS3UITestCase {
     /// A long press opens the actions sheet (TOUCH1): the message, the
     /// reaction row and the items with the exported words; a tap outside
@@ -24,19 +24,24 @@ final class KitBoardCaptureUITests: WS3UITestCase {
         waitForAbsence(reply)
     }
 
-    /// The composer's + opens the attach sheet: recent photos, then Photos
-    /// and Files.
+    /// The composer's + opens the native attach menu (REQ-2026-12-06-02):
+    /// Photos above Files, and no app actions in a chat without an app.
     @MainActor
-    func testAttachSheet() {
+    func testAttachMenu() {
         let app = launchChat(.chatEmpty)
         let add = element(app, AccessibilityID.mediaAdd)
         XCTAssertTrue(add.waitForExistence(timeout: Self.waitSeconds))
         add.tap()
         let photos = element(app, "chat.attach.photos")
-        XCTAssertTrue(photos.waitForExistence(timeout: 5), "the attach sheet did not open")
-        XCTAssertTrue(element(app, "chat.attach.files").exists)
-        Thread.sleep(forTimeInterval: 2)
-        keepScreenshot("kit-attach-sheet", of: app)
+        let files = element(app, "chat.attach.files")
+        XCTAssertTrue(photos.waitForExistence(timeout: 5), "the attach menu did not open")
+        XCTAssertTrue(files.exists)
+        XCTAssertLessThan(photos.frame.minY, files.frame.minY, "Photos is above Files")
+        XCTAssertFalse(app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.attach.app.")).firstMatch.exists,
+                       "a chat without an app lists app actions")
+        Thread.sleep(forTimeInterval: 1)
+        keepScreenshot("kit-attach-menu", of: app)
     }
 
     /// The assistant's card from the chat header, as on the desktop.

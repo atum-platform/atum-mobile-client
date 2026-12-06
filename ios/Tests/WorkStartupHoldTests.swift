@@ -19,7 +19,11 @@ final class WorkStartupHoldTests: XCTestCase {
                                                  firstReadLanded: false, graceOver: false))
         XCTAssertFalse(WorkStartupHold.holdsChip(expectsWork: true, picked: false,
                                                  firstReadLanded: false, graceOver: true))
-        XCTAssertEqual(WorkStartupHold.grace, .seconds(60), "desktop WORK_PLANS_GRACE_MS")
+        XCTAssertFalse(WorkStartupHold.holdsChip(expectsWork: true, picked: false,
+                                                 firstReadLanded: false, graceOver: false,
+                                                 hasCachedFace: true),
+                       "a durable cached face ends the startup hold immediately (0 s)")
+        XCTAssertEqual(WorkStartupHold.grace, .seconds(4), "first-ever cold hold capped at 4 s")
     }
 
     @MainActor

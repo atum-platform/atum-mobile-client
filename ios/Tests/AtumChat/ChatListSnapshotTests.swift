@@ -173,10 +173,101 @@ final class ChatListSnapshotTests: XCTestCase {
         let cached = row("founder", preview: "Last real answer", founder: true)
         var live = row("founder", founder: true)
         live.discardPreview()
+        live.previewState = .invalidated
         let merged = ChatListSnapshot.merged(cached: [cached], live: [live],
-                                             liveIsAuthoritative: false, livePreviewRowIDs: [live.id])
+                                             liveIsAuthoritative: false)
         XCTAssertEqual(merged.first?.preview.value, .empty)
         XCTAssertNil(merged.first?.latestEventAt)
+    }
+
+    func testSixRoomPreviewsSurvivePartialHydrationAndAuthoritativeResaves() throws {
+        let account = "@owner:atum.test"
+        let ids = (1...6).map { "!roster-\($0):atum.test" }
+        let original = ids.enumerated().map { index, id -> ChatListSnapshot.Room in
+            var item = row(id, kind: .assistant, preview: "Answer \(index)")
+            item.latestEventAt = Date(timeIntervalSince1970: Double(10 + index))
+            item.previewState = .resolved
+            item.previewIdentity = .init(senderID: "@assistant:atum.test", backingEventIDs: ["$old\(index)"])
+            return item
+        }
+        try store.save(accountID: account, rooms: original)
+        var expected = original
+        // Simulate cold and warm display cache reads before the first sync,
+        // a limited sync, a position reset, a failed restart and a renewed client.
+        for phase in ["cold", "limited", "warm", "M_UNKNOWN_POS", "restart", "renewal"] {
+            let cached = try XCTUnwrap(store.load(accountID: account)).rooms
+            let fresh = ids.enumerated().reversed().map { index, id -> ChatListSnapshot.Room in
+                var item = row(id, kind: .assistant)
+                item.discardPreview()
+                item.previewState = .unresolved
+                if index == 5 {
+                    item.preview = .init(prefix: .none, value: .text("Live \(phase)"), sendState: .sent)
+                    item.latestEventAt = Date(timeIntervalSince1970: 100)
+                    item.previewState = .resolved
+                    expected[index] = item
+                }
+                return item
+            }
+            let partial = ChatListSnapshot.merged(cached: cached, live: fresh, liveIsAuthoritative: false)
+            let authoritative = ChatListSnapshot.authoritative(cached: cached, live: fresh)
+            XCTAssertEqual(authoritative.map(\.id), fresh.map(\.id), phase)
+            for result in [partial, authoritative] {
+                let byID = Dictionary(uniqueKeysWithValues: result.map { ($0.id, $0) })
+                for previous in expected {
+                    XCTAssertEqual(byID[previous.id]?.preview, previous.preview, phase)
+                    XCTAssertEqual(byID[previous.id]?.latestEventAt, previous.latestEventAt, phase)
+                    XCTAssertEqual(byID[previous.id]?.previewIdentity, previous.previewIdentity, phase)
+                }
+            }
+            try store.save(accountID: account, rooms: authoritative)
+            XCTAssertEqual(store.load(accountID: account)?.rooms, authoritative)
+        }
+    }
+
+    func testExplicitEmptyAndInvalidatedPreviewsStayClearedOnDisk() throws {
+        let account = "@owner:atum.test"
+        let cached = row("!room:atum.test", preview: "Previous answer")
+        for state in [RosterPreview.State.confirmedEmpty, .invalidated] {
+            var live = cached
+            live.discardPreview()
+            live.previewState = state
+            live.latestWasDeliveryNotice = true
+            let rooms = ChatListSnapshot.authoritative(cached: [cached], live: [live])
+            XCTAssertEqual(rooms, [live])
+            try store.save(accountID: account, rooms: rooms)
+            var unresolved = live
+            unresolved.previewState = .unresolved
+            let restored = ChatListSnapshot.authoritative(cached: try XCTUnwrap(store.load(accountID: account)).rooms,
+                                                           live: [unresolved])
+            XCTAssertEqual(restored.first?.preview.value, .empty)
+            XCTAssertNil(restored.first?.latestEventAt)
+        }
+        let left = ChatListSnapshot.authoritative(cached: [cached], live: [])
+        try store.save(accountID: account, rooms: left)
+        XCTAssertEqual(store.load(accountID: account)?.rooms, [])
+        store.clear()
+        XCTAssertNil(store.load(accountID: account))
+    }
+
+    func testAppShortcutHistoryRequiresTheActualMatrixRoom() throws {
+        var cached = row("app:reader", kind: .app, preview: "First room answer")
+        cached.previewRoomID = "!first:atum.test"
+        var unresolved = row("app:reader", kind: .app)
+        unresolved.discardPreview()
+        unresolved.previewState = .unresolved
+        unresolved.previewRoomID = cached.previewRoomID
+        XCTAssertEqual(ChatListSnapshot.authoritative(cached: [cached], live: [unresolved]).first?.preview, cached.preview)
+        unresolved.previewRoomID = "!second:atum.test"
+        for authority in [false, true] {
+            let rows = ChatListSnapshot.merged(cached: [cached], live: [unresolved], liveIsAuthoritative: authority)
+            XCTAssertEqual(rows, [unresolved])
+        }
+        // A v1 catalog shortcut never recorded its underlying Matrix room.
+        cached.previewRoomID = nil
+        try store.save(accountID: "@owner:atum.test", rooms: [cached])
+        let legacy = try XCTUnwrap(store.load(accountID: "@owner:atum.test")).rooms
+        XCTAssertNil(legacy.first?.previewRoomID)
+        XCTAssertEqual(ChatListSnapshot.authoritative(cached: legacy, live: [unresolved]), [unresolved])
     }
 
     func testRetentionOnlyPlaintextIsOmittedFromTheDisplaySnapshot() throws {

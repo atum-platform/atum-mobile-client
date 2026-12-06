@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// The visible classification for a media file.  This deliberately names
 /// exported glyph aliases and copy keys, rather than platform symbols or
@@ -192,8 +193,9 @@ public enum MediaAttachmentPolicy {
 
     public static func decide(stagedCount: Int, candidates: [MediaAttachmentCandidate],
                               uploadLimit: UInt64?) -> MediaAttachmentDecision {
-        let slots = max(0, maximumItems - max(0, stagedCount))
-        let considered = Array(candidates.prefix(slots))
+        let batch = MediaAttachmentIntakePolicy.planBatch(incomingCount: candidates.count,
+                                                         existingCount: stagedCount)
+        let considered = candidates.prefix(batch.admittedCount)
         let limit = uploadLimit ?? fallbackUploadLimit
 
         var accepted = [Int]()
@@ -214,9 +216,8 @@ public enum MediaAttachmentPolicy {
 
         // The UI reports a cap first. Entries beyond the available slots are
         // deliberately not inspected: they were never admitted to this pick.
-        if candidates.count > slots {
-            return MediaAttachmentDecision(acceptedIndices: accepted,
-                                           refusal: .tooMany(limit: maximumItems))
+        if let refusal = batch.refusal {
+            return MediaAttachmentDecision(acceptedIndices: accepted, refusal: refusal)
         }
 
         if tooLarge.count > 1 {
@@ -231,5 +232,115 @@ public enum MediaAttachmentPolicy {
             return MediaAttachmentDecision(acceptedIndices: accepted, refusal: .unreadable)
         }
         return MediaAttachmentDecision(acceptedIndices: accepted, refusal: nil)
+    }
+}
+
+public enum MediaAttachmentIntakePolicy {
+    public enum Classification: Equatable, Sendable {
+        case photo(typeIdentifier: String)
+        case file(typeIdentifier: String)
+        case textOnly
+        case unsupported
+    }
+
+    public static func canAcceptDroppedOrPastedMedia(attachmentsClosed: Bool, isEditing: Bool,
+                                                    aiConsentBlocked: Bool, isCovered: Bool,
+                                                    isVoiceNoteLedgeShown: Bool) -> Bool {
+        !(attachmentsClosed || isEditing || aiConsentBlocked || isCovered || isVoiceNoteLedgeShown)
+    }
+
+    /// Slice 2: whether this room's attachments are closed for a drop or a
+    /// paste, by the same rules as the `+`: a room with a closed-files reason
+    /// (company DMs), a read-only room, a composer the search bar replaced,
+    /// or a room whose `+` offers no Photos or Files (an app chat's actions).
+    public static func attachmentsClosed(kind: RoomKind, hasClosedReason: Bool,
+                                         isReadOnly: Bool, isComposerHidden: Bool) -> Bool {
+        hasClosedReason || isReadOnly || isComposerHidden || !ComposerRules.addMenuOffersFiles(kind: kind)
+    }
+
+    /// Slice 2: whether a drag carries at least one item the composer can
+    /// stage (one type-identifier list per item). Text, links and web clips
+    /// alone never light the drop target.
+    public static func hasAttachableItem(_ items: [[String]]) -> Bool {
+        items.contains { identifiers in
+            switch classify(typeIdentifiers: identifiers) {
+            case .photo, .file: true
+            case .textOnly, .unsupported: false
+            }
+        }
+    }
+
+    /// Slice 2: the composer field's paste types while the gate is open: the
+    /// text a text view always pastes, plus photos, file URLs and documents.
+    /// Matching is by conformance, so `public.data` covers the document
+    /// families `classify` stages; anything it refuses pastes as before.
+    public static let pasteTextTypeIdentifiers: [String] = [
+        UTType.text, .plainText, .utf8PlainText, .utf16PlainText, .rtf, .rtfd, .flatRTFD, .html, .url,
+    ].map(\.identifier)
+
+    public static let pasteMediaTypeIdentifiers: [String] = [
+        UTType.image, .fileURL, .pdf, .movie, .audiovisualContent, .audio, .archive, .data,
+    ].map(\.identifier)
+
+    public static func classify(typeIdentifiers: [String]) -> Classification {
+        let types = typeIdentifiers.compactMap { UTType($0) }
+        if types.contains(where: { $0.conforms(to: .directory) || $0.conforms(to: .package) || $0.conforms(to: .volume) }) {
+            return .unsupported
+        }
+        if let image = types.first(where: { $0 != .image && isPhotoRepresentation($0) }) {
+            return .photo(typeIdentifier: image.identifier)
+        }
+        if let file = types.first(where: isExplicitDocument) {
+            return .file(typeIdentifier: file.identifier)
+        }
+        if let fileURL = types.first(where: { $0.conforms(to: .fileURL) }) {
+            return .file(typeIdentifier: fileURL.identifier)
+        }
+        if types.contains(where: isClipboardText) { return .textOnly }
+        if types.contains(.image) { return .photo(typeIdentifier: UTType.image.identifier) }
+
+        let generic: [UTType] = [.item, .data, .content]
+        if let file = types.first(where: { !generic.contains($0) && isFileRepresentation($0) })
+            ?? types.first(where: isFileRepresentation) {
+            return .file(typeIdentifier: file.identifier)
+        }
+        return .unsupported
+    }
+
+    /// A file URL carries a filename and disk metadata, so even a plain-text
+    /// file is an attachment. A directory has no file contents to attach.
+    public static func classifyFileURL(contentType: UTType?, isRegularFile: Bool) -> Classification {
+        guard isRegularFile else { return .unsupported }
+        guard let contentType else { return .file(typeIdentifier: UTType.data.identifier) }
+        return isPhotoRepresentation(contentType)
+            ? .photo(typeIdentifier: contentType.identifier)
+            : .file(typeIdentifier: contentType.identifier)
+    }
+
+    public static func planBatch(incomingCount: Int, existingCount: Int,
+                                 maximumItems: Int = MediaAttachmentPolicy.maximumItems)
+        -> (admittedCount: Int, refusal: MediaAttachmentRefusal?) {
+        let limit = max(0, maximumItems)
+        let slots = max(0, limit - max(0, existingCount))
+        return (min(max(0, incomingCount), slots), incomingCount > slots ? .tooMany(limit: limit) : nil)
+    }
+
+    private static func isClipboardText(_ type: UTType) -> Bool {
+        type.conforms(to: .text) || type.conforms(to: .flatRTFD) || type.conforms(to: .url)
+    }
+
+    private static func isPhotoRepresentation(_ type: UTType) -> Bool {
+        type.conforms(to: .image) && !type.conforms(to: .svg)
+    }
+
+    private static func isExplicitDocument(_ type: UTType) -> Bool {
+        // Text copies can carry web archives, link previews and app metadata.
+        let families: [UTType] = [.pdf, .svg, .archive, .audio, .audiovisualContent, .spreadsheet,
+                                  .presentation, .delimitedText, .json, .epub, .vCard, .calendarEvent, .database]
+        return families.contains { type.conforms(to: $0) }
+    }
+
+    private static func isFileRepresentation(_ type: UTType) -> Bool {
+        type.conforms(to: .data) || type.conforms(to: .content) || type.conforms(to: .item)
     }
 }

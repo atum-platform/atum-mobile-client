@@ -54,38 +54,10 @@ struct ChatPanelHost: View {
                          reload: { detailsGeneration &+= 1 },
                          sharedCollections: actions.sharedCollections == nil ? nil : shared)
                 .navigationDestination(for: ChatPanelPolicy.Page.self) { page in
-                    switch page {
-                    case .members:
-                        ChatMembersPage(design: design, info: info, actions: actions,
-                                        details: details, loadMatrixThumbnail: loadMatrixThumbnail,
-                                        close: close, reload: { detailsGeneration &+= 1 })
-                    case let .shared(section):
-                        SharedCollectionPage(design: design, info: info, controller: shared,
-                                             section: section.collection, close: close)
-                    case let .appPage(routeID):
-                        if let appPanel = actions.appPanel {
-                            AppPanelPageView(design: design, actions: appPanel, routeID: routeID,
-                                             close: close)
-                        }
-                    case .pinnedMessages:
-                        if let pins = actions.roomPins {
-                            RoomPinnedMessagesPage(
-                                design: design, actions: pins,
-                                members: Dictionary(info.members.map { ($0.userID, $0) },
-                                                    uniquingKeysWith: { first, _ in first }),
-                                close: close)
-                        }
-                    case .agentDesk:
-                        if let desk = actions.agentDesk {
-                            AgentDeskPage(design: design, info: info, actions: desk, chat: deskChat,
-                                          setMuted: actions.setMuted,
-                                          allSettings: { path.removeAll() }, close: close)
-                        }
-                    case .background:
-                        if let look = actions.look {
-                            ChatLookPickerPage(design: design, look: look, windowScheme: windowScheme)
-                        }
-                    }
+                    destination(page)
+                        // A pushed page's bar follows an app look's tone; the
+                        // look picker keeps Atum's window scheme (it sets its own).
+                        .modifier(AppPanelBarScope(design: design, surface: Self.barSurface(page)))
                 }
         }
         // Pushed pages show only the system Back (P6: X on the sheet's root
@@ -103,7 +75,8 @@ struct ChatPanelHost: View {
         .atumDesign(visual: atum)
         // W4-AH2: an app chat's panel stands on the app's declared panel
         // ground (desktop `app-bots/panel.tsx`, `panel-look.ts`).
-        .modifier(AppPanelLookScope(look: appPanelLook, materialize: actions.look?.actions.materialize))
+        .modifier(AppPanelLookScope(design: design, look: appPanelLook,
+                                     materialize: actions.look?.actions.materialize))
         .presentationDetents([.medium, .large], selection: $height)
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("info.sheet")
@@ -116,6 +89,50 @@ struct ChatPanelHost: View {
             let loaded = await load(info.roomID)
             guard !Task.isCancelled else { return }
             if let loaded { details = loaded }
+        }
+    }
+
+    /// The page pushed inside the panel.
+    @ViewBuilder private func destination(_ page: ChatPanelPolicy.Page) -> some View {
+        switch page {
+        case .members:
+            ChatMembersPage(design: design, info: info, actions: actions,
+                            details: details, loadMatrixThumbnail: loadMatrixThumbnail,
+                            close: close, reload: { detailsGeneration &+= 1 })
+        case let .shared(section):
+            SharedCollectionPage(design: design, info: info, controller: shared,
+                                 section: section.collection, close: close)
+        case let .appPage(routeID):
+            if let appPanel = actions.appPanel {
+                AppPanelPageView(design: design, actions: appPanel, routeID: routeID,
+                                 close: close)
+            }
+        case .pinnedMessages:
+            if let pins = actions.roomPins {
+                RoomPinnedMessagesPage(
+                    design: design, actions: pins,
+                    members: Dictionary(info.members.map { ($0.userID, $0) },
+                                        uniquingKeysWith: { first, _ in first }),
+                    close: close)
+            }
+        case .agentDesk:
+            if let desk = actions.agentDesk {
+                AgentDeskPage(design: design, info: info, actions: desk, chat: deskChat,
+                              setMuted: actions.setMuted,
+                              allSettings: { path.removeAll() }, close: close)
+            }
+        case .background:
+            if let look = actions.look {
+                ChatLookPickerPage(design: design, look: look, windowScheme: windowScheme)
+            }
+        }
+    }
+
+    static func barSurface(_ page: ChatPanelPolicy.Page) -> AppPanelBarScope.Surface {
+        switch page {
+        case .appPage: .appPage
+        case .background: .window
+        case .members, .shared, .pinnedMessages, .agentDesk: .ground
         }
     }
 
@@ -146,10 +163,18 @@ struct ChatPanelCloseButton: View {
     let design: LiveDesign
     let close: () -> Void
 
+    /// The panel's scheme: on an app's look it is the ground's tone
+    /// (`AppPanelLookScope`), so the × takes that ground's ink and never
+    /// draws white on a light ground or dark on a dark one (REQ-2026-12-06-03).
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let ink = AtumVisualSystem(design: design).kitColor(.ink, scheme: scheme)
         Button(action: close) {
             AtumVisualSystem(design: design).barIcon(.close)
+                .foregroundStyle(ink)
         }
+        .tint(ink)
         .keyboardShortcut(.cancelAction)
         .accessibilityLabel(design.text(PersonInfoKey.closeInfo))
         .accessibilityIdentifier("info.close")

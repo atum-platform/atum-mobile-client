@@ -73,7 +73,7 @@ struct AppBotPresentation: Equatable, Sendable {
         setupComplete = isSetupComplete
         self.onboardingCopy = bot.transportMode == .legacyTurn || hasProviderDirectIntake ? onboardingCopy : nil
         composerActions = AppComposerActionsPolicy.actions(app: app, workspace: workspace).map {
-            AppBotComposerAction(routeID: $0.id, label: $0.label.localized(locale: locale), icon: $0.icon)
+            AppBotComposerAction(routeID: $0.id, routeLabel: $0.label, locale: locale, icon: $0.icon)
         }
     }
 }
@@ -81,9 +81,29 @@ struct AppBotPresentation: Equatable, Sendable {
 struct AppBotComposerAction: Equatable, Sendable, Identifiable {
     let routeID: String
     let label: String
+    /// Full BCP-47 route label so views can stay locale-reactive via `design.locale`.
+    let routeLabel: AppWorkspaceSnapshot.RouteLabel
     /// The manifest's glyph name, drawn through `AppPanelGlyph`.
     let icon: String
     var id: String { routeID }
+
+    init(routeID: String, routeLabel: AppWorkspaceSnapshot.RouteLabel, locale: String, icon: String) {
+        self.routeID = routeID
+        self.routeLabel = routeLabel
+        self.label = routeLabel.localized(locale: locale, fallback: routeID)
+        self.icon = icon
+    }
+
+    init(routeID: String, label: String, icon: String) {
+        self.routeID = routeID
+        self.label = label
+        self.routeLabel = AppWorkspaceSnapshot.RouteLabel(values: ["en": label])
+        self.icon = icon
+    }
+
+    func localizedLabel(locale: String) -> String {
+        routeLabel.localized(locale: locale, fallback: label)
+    }
 }
 
 struct AppBotCatalogPresentation: Equatable, Sendable {

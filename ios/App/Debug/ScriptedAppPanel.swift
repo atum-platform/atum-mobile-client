@@ -61,7 +61,7 @@ enum ScriptedAppPanel {
         case .failed: nil
         }
         return AppComposerActionsPolicy.actions(app: app, workspace: manifest).map {
-            AppBotComposerAction(routeID: $0.id, label: $0.label.localized(locale: locale), icon: $0.icon)
+            AppBotComposerAction(routeID: $0.id, routeLabel: $0.label, locale: locale, icon: $0.icon)
         }
     }
 

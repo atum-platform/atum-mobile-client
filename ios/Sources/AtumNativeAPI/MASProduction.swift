@@ -1,5 +1,15 @@
 import Foundation
 
+/// The way in the person chose on the native Welcome screen
+/// (REQ-AUTH-UNIFIED-WELCOME-01). It travels to MAS as Atum's `atum_entry`
+/// extension parameter on `/authorize`: MAS keeps every raw parameter on the
+/// grant, and Atum's login template sends `apple`/`google` straight to that
+/// provider and shows `email` as the email-only form. A MAS without that
+/// template ignores it and shows its usual chooser. Re-authentication sends none.
+public enum SignInEntry: String, Equatable, Sendable, CaseIterable {
+    case apple, google, email
+}
+
 /// Public static clients deployed by the provider, 2026-10-07.
 /// No credentials. Composition must still discover/verify MAS metadata and
 /// bind both grant subjects to /me before publishing an account.
@@ -59,6 +69,22 @@ public enum MASProduction {
         parts.percentEncodedQueryItems = encoded
         guard let checked = parts.url else { throw OIDCFailure.invalidConfiguration }
         return (checked, state, nonce)
+    }
+
+    /// The Atum extension parameter that carries a `SignInEntry` to MAS.
+    public static let entryParameter = "atum_entry"
+
+    /// Adds exactly one `atum_entry` to an authorization URL that has already
+    /// been checked (`checkedCombinedAuthorizationURL` stays strict on the SDK's
+    /// own output). Every other item keeps its exact percent-encoding and order,
+    /// so `state`, `nonce` and `code_challenge` are untouched; any `atum_entry`
+    /// already present is replaced rather than repeated.
+    public static func withEntry(_ url: URL, _ entry: SignInEntry) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = (parts.percentEncodedQueryItems ?? []).filter { $0.name != entryParameter }
+        items.append(URLQueryItem(name: entryParameter, value: entry.rawValue))
+        parts.percentEncodedQueryItems = items
+        return parts.url ?? url
     }
 
     static func isCombinedAuthorizationSecret(_ value: String) -> Bool {

@@ -1,12 +1,23 @@
 import CryptoKit
 import Foundation
 
-/// A cached preview may replace the empty preview of a suppressed delivery notice.
+/// The display fields and evidence shared by live Home rows and saved rows.
 public protocol ChatListPreviewRow {
     var id: String { get }
+    var roomID: String { get }
     var latestWasDeliveryNotice: Bool { get }
+    var previewRoomID: String? { get }
+    var previewState: RosterPreview.State? { get set }
+    var previewIdentity: RosterPreview.Identity? { get set }
     var preview: RowPreview.Display { get set }
     var latestEventAt: Date? { get set }
+}
+
+public extension ChatListPreviewRow {
+    var previewRoomKey: String? {
+        // Legacy catalog shortcuts did not record their Matrix room.
+        previewRoomID ?? (roomID.hasPrefix("app:") ? nil : roomID)
+    }
 }
 
 /// The last complete chat list the phone painted, kept on disk so a cold
@@ -70,6 +81,10 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
         public var preview: RowPreview.Display
         public var latestEventAt: Date?
         public var latestWasDeliveryNotice: Bool
+        /// Optional fields keep legacy snapshot.v1 rows decodable.
+        public var previewRoomID: String?
+        public var previewState: RosterPreview.State?
+        public var previewIdentity: RosterPreview.Identity?
         public var unreadCount: Int
         public var notificationCount: Int
         public var highlightCount: Int
@@ -94,6 +109,8 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
                     preview: RowPreview.Display = .init(prefix: .none, value: .empty, sendState: .sent),
                     latestEventAt: Date? = nil,
                     latestWasDeliveryNotice: Bool = false,
+                    previewRoomID: String? = nil, previewState: RosterPreview.State? = nil,
+                    previewIdentity: RosterPreview.Identity? = nil,
                     unreadCount: Int = 0, notificationCount: Int = 0,
                     highlightCount: Int = 0, isMarkedUnread: Bool = false,
                     isPinned: Bool = false, isMuted: Bool = false,
@@ -114,6 +131,9 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
             self.preview = preview
             self.latestEventAt = latestEventAt
             self.latestWasDeliveryNotice = latestWasDeliveryNotice
+            self.previewRoomID = previewRoomID
+            self.previewState = previewState
+            self.previewIdentity = previewIdentity
             self.unreadCount = max(0, unreadCount)
             self.notificationCount = max(0, notificationCount)
             self.highlightCount = max(0, highlightCount)
@@ -138,6 +158,7 @@ public struct ChatListSnapshot: Codable, Equatable, Sendable {
         public mutating func discardPreview() {
             preview = .init(prefix: .none, value: .empty, sendState: .sent)
             latestEventAt = nil
+            previewIdentity = nil
         }
 
         public var hasSemanticPreview: Bool {
@@ -165,18 +186,18 @@ public extension ChatListSnapshot {
     /// Cached identity and previews hold the list steady while the live
     /// sources are still partial. Live counts, flags and time keep moving.
     ///
-    /// Once the live list is authoritative its order and rows win outright;
-    /// that is the one moment the cached projection is dropped.
+    /// An authoritative list owns membership and order even while individual
+    /// room previews are unresolved.
     static func merged(cached: [Room], live: [Room],
-                       liveIsAuthoritative: Bool, livePreviewRowIDs: Set<String> = []) -> [Room] {
+                       liveIsAuthoritative: Bool) -> [Room] {
         guard !liveIsAuthoritative else { return authoritative(cached: cached, live: live) }
         guard !cached.isEmpty else { return live }
 
-        var liveByID = [String: Room]()
-        for room in live where liveByID[room.id] == nil { liveByID[room.id] = room }
-
+        let liveWithPreviews = restoringPreviews(in: live, cachedRows: { cached })
+        let previewsByID = Dictionary(liveWithPreviews.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var merged = cached.map { cachedRow -> Room in
-            guard let liveRow = liveByID[cachedRow.id] else { return cachedRow }
+            guard let liveRow = previewsByID[cachedRow.id] else { return cachedRow }
+            guard let key = cachedRow.previewRoomKey, key == liveRow.previewRoomKey else { return liveRow }
             var row = cachedRow
             // A live photo/logo replaces the cached one as soon as it exists;
             // a missing one must not erase what the person already saw.
@@ -187,9 +208,11 @@ public extension ChatListSnapshot {
             if let value = liveRow.mark { row.mark = value }
             if let value = liveRow.verification { row.verification = value }
             row.latestWasDeliveryNotice = liveRow.latestWasDeliveryNotice
-            if liveRow.hasSemanticPreview || livePreviewRowIDs.contains(liveRow.id) {
+            if liveRow.previewState != nil || liveRow.hasSemanticPreview {
                 row.preview = liveRow.preview
                 row.latestEventAt = liveRow.latestEventAt
+                row.previewState = liveRow.previewState
+                row.previewIdentity = liveRow.previewIdentity
             }
             row.unreadCount = liveRow.unreadCount
             row.notificationCount = liveRow.notificationCount
@@ -205,34 +228,35 @@ public extension ChatListSnapshot {
         }
 
         let cachedIDs = Set(cached.map(\.id))
-        merged.append(contentsOf: live.filter { !cachedIDs.contains($0.id) })
+        merged.append(contentsOf: liveWithPreviews.filter { !cachedIDs.contains($0.id) })
         return merged
     }
 
-    /// The live list is complete, but a delivery-outcome notice at its head
-    /// was suppressed. Keep the last real message from the cache for exactly
-    /// those rows; genuinely empty rooms stay empty.
     static func authoritative(cached: [Room], live: [Room]) -> [Room] {
-        guard !cached.isEmpty else { return live }
-        return restoringDeliveryPreviews(in: live, cachedRows: { cached })
+        restoringPreviews(in: live, cachedRows: { cached })
     }
 
-    /// A complete live roster owns all fields except this preview and its time.
-    /// Only consult the eligible cache if a displayed notice actually needs it.
-    @inlinable
-    static func restoringDeliveryPreviews<Row: ChatListPreviewRow>(in live: [Row], cachedRows: () -> [Room]) -> [Row] {
+    /// Use only verified history from the same Matrix room. Copy the preview,
+    /// time and event identity together for display and subsequent saves.
+    static func restoringPreviews<Row: ChatListPreviewRow>(in live: [Row], cachedRows: () -> [Room]) -> [Row] {
         func needsPreview(_ row: Row) -> Bool {
-            row.latestWasDeliveryNotice && row.preview.value == .empty
+            row.previewState == .unresolved
+                || (row.previewState == nil && row.latestWasDeliveryNotice && row.preview.value == .empty)
         }
         guard let first = live.firstIndex(where: needsPreview) else { return live }
         let cached = cachedRows()
         guard !cached.isEmpty else { return live }
-        let cachedByID = Dictionary(cached.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let cachedByID = Dictionary(cached.compactMap { row in row.previewRoomKey.map { ($0, row) } },
+                                    uniquingKeysWith: { first, _ in first })
         var rows = live
         for index in first..<live.endIndex where needsPreview(live[index]) {
-            if let previous = cachedByID[live[index].id], previous.hasSemanticPreview {
+            if let key = live[index].previewRoomKey, let previous = cachedByID[key],
+               previous.hasSemanticPreview, previous.previewState?.clearsCachedPreview != true,
+               previous.previewState != .unresolved {
                 rows[index].preview = previous.preview
                 rows[index].latestEventAt = previous.latestEventAt
+                rows[index].previewIdentity = previous.previewIdentity
+                if rows[index].previewState == .unresolved { rows[index].previewState = .resolved }
             }
         }
         return rows

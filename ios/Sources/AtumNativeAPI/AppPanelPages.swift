@@ -66,11 +66,27 @@ struct RawAppPanel: Decodable {
     }
 
     struct Tag: Decodable {
+        let values: [String: String]
+
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Field.self)
-            try c.closed(["vi", "en"])
-            _ = try c.string("vi", minimum: 1, maximum: 10)
-            _ = try c.string("en", minimum: 1, maximum: 10)
+            guard (1...LocalizedCopyResolver.maximumLocaleCount).contains(c.allKeys.count) else {
+                throw ContractViolation.invalidValue
+            }
+            var parsed: [String: String] = [:]
+            for key in c.allKeys {
+                let locale = try checkedString(
+                    key.stringValue,
+                    minimum: LocalizedCopyResolver.minimumKeyLength,
+                    maximum: LocalizedCopyResolver.maximumKeyLength,
+                    pattern: LocalizedCopyResolver.bcp47KeyPattern
+                )
+                let phrase = try c.decode(String.self, forKey: key)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                parsed[locale] = try checkedString(phrase, minimum: 1, maximum: 10)
+            }
+            guard !parsed.isEmpty else { throw ContractViolation.invalidValue }
+            values = parsed
         }
     }
 

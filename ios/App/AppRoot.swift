@@ -82,6 +82,21 @@ private struct HomeSnapshotPublication: Equatable {
     let rows: [HomeRow]
 }
 
+private struct HomeRosterSubscriptions: Equatable {
+    let session: LiveMatrixSession?
+    let roomIDs: [String]
+
+    init(session: LiveMatrixSession?, rows: [HomeRow]) {
+        self.session = session
+        roomIDs = RosterPreview.subscriptionRoomIDs(
+            top: rows.compactMap { $0.kind == .invitation ? nil : $0.previewRoomKey }, openRoomID: nil)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session === rhs.session && lhs.roomIDs == rhs.roomIDs
+    }
+}
+
 struct AppRoot: View {
     @State private var model: LiveAppModel
     @State private var reporting = LiveReporting.shared
@@ -93,6 +108,9 @@ struct AppRoot: View {
     @State private var listingHire = ListingHireFlow()
     @State private var dismissChatPresentationRequest: UInt64 = 0
     @State private var signInAttempt = SignInAttemptGate()
+    /// The Welcome way in that started the running sign-in, so its button
+    /// keeps the wait through every busy stage. Nil for re-authentication.
+    @State private var signInEntry: SignInEntry?
     @State private var confirmsStatusSignOut = false
     @State private var statusRecoverySheet = false
     @State private var statusPendingRecoverySave: PendingRecoverySave?
@@ -119,7 +137,7 @@ struct AppRoot: View {
     init(model: LiveAppModel? = nil) {
         let design = try! LiveDesign()
         self.design = design
-        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy))
+        _model = State(initialValue: model ?? LiveAppModel(copyCatalog: design.copy, appLanguage: design.locale))
     }
 
     var body: some View {
@@ -132,15 +150,16 @@ struct AppRoot: View {
                 S6WelcomeScreen(design: design,
                                 presentation: signInAttempt.isInProgress
                                     ? .busy : (notice?.welcomePresentation ?? .idle),
-                                onContinue: beginSignIn,
+                                busyEntry: signInEntry,
+                                onSignIn: beginSignIn,
                                 onOpenLegal: openLegal,
                                 usageDataEnabled: reporting.usageDataEnabled,
                                 setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
                 // REL-DEL: a signed-out deletion receipt's progress.
                 .accountDeletionReceiptEntry(design: design)
             case .authorizingMatrix, .preparingDevice, .authorizingDomain:
-                S6WelcomeScreen(design: design, presentation: .busy,
-                                onContinue: {}, onOpenLegal: openLegal,
+                S6WelcomeScreen(design: design, presentation: .busy, busyEntry: signInEntry,
+                                onSignIn: { _ in }, onOpenLegal: openLegal,
                                 usageDataEnabled: reporting.usageDataEnabled,
                                 setUsageDataEnabled: { reporting.setUsageDataEnabled($0) })
             case let .domainRequired(notice):
@@ -388,11 +407,13 @@ struct AppRoot: View {
         }
     }
 
-    private func beginSignIn() {
+    private func beginSignIn(_ entry: SignInEntry) {
         guard signInAttempt.begin() else { return }
+        signInEntry = entry
         Task {
-            await model.signIn()
+            await model.signIn(entry: entry)
             signInAttempt.finish(signInOutcome)
+            signInEntry = nil
         }
     }
 
@@ -521,6 +542,10 @@ struct AppRoot: View {
                                                       authoritative: model.chatListIsAuthoritative,
                                                       rows: home.rows), initial: true) { _, publication in
                     model.recordChatListSnapshot(scope: publication.scope, rows: publication.rows)
+                }
+                .onChange(of: HomeRosterSubscriptions(session: model.liveMatrix, rows: home.rows), initial: true) {
+                    _, subscriptions in
+                    subscriptions.session?.updateRosterSubscriptions(top: subscriptions.roomIDs)
                 }
                 .navigationDestination(for: String.self) { roomID in
                     chatHost(account, roomID: roomID)
@@ -957,27 +982,29 @@ struct AppRoot: View {
             let exits = model.exitedPersonalChatRoomIDs
             let matrix = model.liveMatrix
             let joined = Set((matrix?.rooms ?? []).map(\.roomID))
-            return model.cachedChatList.filter { row in
-                guard !model.isPrivateCosHomeRow(row), !exits.contains(row.roomID) else { return false }
-                if joined.contains(row.roomID) || !row.roomID.hasPrefix("!") { return true }
-                return matrix?.isRoomAuthoritativelyUnavailable(row.roomID) != true
+            return model.cachedChatList.compactMap { row in
+                guard !model.isPrivateCosHomeRow(row) else { return nil }
+                guard let roomID = row.previewRoomKey else {
+                    // Older app rows do not prove which room supplied the history.
+                    var shortcut = row
+                    if shortcut.latestEventAt != nil { shortcut.discardPreview() }
+                    return shortcut
+                }
+                guard !exits.contains(roomID) else { return nil }
+                if joined.contains(roomID) || !roomID.hasPrefix("!") { return row }
+                return matrix?.isRoomAuthoritativelyUnavailable(roomID) == true ? nil : row
             }
         }
         let rows: [HomeRow]
         if model.chatListIsAuthoritative {
-            // All three sources settled: the live projection is the truth,
-            // including a genuinely empty list. The one exception is a
-            // delivery-outcome notice at the head of a chat: its warning was
-            // suppressed, so keep the last real message the cache holds.
-            rows = ChatListSnapshot.restoringDeliveryPreviews(in: liveRows, cachedRows: eligibleCachedRows)
+            rows = ChatListSnapshot.restoringPreviews(in: liveRows, cachedRows: eligibleCachedRows)
         } else if model.hasCachedChatList {
             // Cold launch or a partial refresh: paint the last complete list
             // with its photos and real previews, and let live counts and
             // newer messages move in place.
             rows = ChatListSnapshot.merged(cached: eligibleCachedRows(),
                                            live: liveRows.map(\.snapshotRow),
-                                           liveIsAuthoritative: false,
-                                           livePreviewRowIDs: Set(liveRows.filter(\.usesLiveRosterPreview).map(\.id)))
+                                           liveIsAuthoritative: false)
                 .map { HomeRow(snapshot: $0) }
             if rows.isEmpty, state == .loading { state = .empty }
         } else if !liveRows.isEmpty, !model.chatListHoldExpired,

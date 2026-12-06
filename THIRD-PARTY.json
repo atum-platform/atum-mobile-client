@@ -166,6 +166,16 @@
       ],
       "path": "ios/App/Assets.xcassets/ProviderMarks",
       "notice": "ios/App/Resources/ThirdPartyNotices/ProviderMarks-NOTICE.txt"
+    },
+    {
+      "id": "google-sign-in-mark",
+      "license": "Google sign-in branding guidelines (trademark use, not an open-source licence)",
+      "source": "https://developers.google.com/identity/branding-guidelines, via atum-desktop apps/desktop/src/components/brand/google-mark.tsx",
+      "files": [
+        "google"
+      ],
+      "path": "ios/App/Assets.xcassets/ProviderMarks",
+      "notice": "ios/App/Resources/ThirdPartyNotices/ProviderMarks-NOTICE.txt"
     }
   ],
   "portedSource": [

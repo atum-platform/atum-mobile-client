@@ -32,7 +32,8 @@ catalog was republished).
   The attach sheet lists the actions four to a row with their manifest glyph
   (drawn through `AppPanelGlyph`, globe fallback); the group keeps
   `chat.attach.app` and each action is `chat.attach.app.<route id>`. App chats
-  still get no Photos/Files.
+  still get no Photos/Files. (Superseded 6 Dec: see "Unified native `+` menu"
+  below.)
 - A tap: setup still pending → the existing setup flow (`beginSetup`, else the
   continue sheet's setup body); otherwise the signed route launch
   (`openAppRoute`), else the continue sheet's route body. A route without a
@@ -44,6 +45,38 @@ catalog was republished).
 - Debug fixture: `-AtumScriptedAppPanel` now places Readings and Match (and a
   Top up the phone hides) in the composer, and the scripted Moon chat shows
   the `+` with those actions under that flag only.
+
+## Unified native `+` menu (6 Dec 2026, REQ-2026-12-06-02)
+
+The custom attach half sheet is gone. `+` is now one native SwiftUI `Menu`
+for every chat kind (`ChatComposer.addButton`, content in
+`AttachMenuContent`, which keeps the file path `ios/App/Chat/Media/AttachSheet.swift`
+so `project.pbxproj` is untouched):
+
+- Section A, when the app has composer actions: the provider direct-intake
+  row first (`chat.attach.app.native.setup`, `ph.list-checks`), then every
+  manifest composer route in manifest order, labelled in the app language
+  (`AppBotComposerAction.localizedLabel(locale: design.locale)`) with its
+  manifest glyph (`AppPanelGlyph`, all 288 curated Phosphor names plus the
+  legacy aliases). Identifiers stay `chat.attach.app.<route id>`; the old
+  group element `chat.attach.app` no longer exists (a menu has no group).
+- Section B, when the chat takes files: Photos (`chat.attach.photos`) and
+  Files (`chat.attach.files`), disabled when the tray is full or attachments
+  are closed; a closed chat's reason heads the section. Tapping one sets the
+  composer's `photoPickerPresented` / `fileImporterPresented` directly: the
+  menu dismisses before the action runs, so the old 350 ms delay is gone.
+- Removed: the compact inline `PhotosPicker` strip (`chat.attach.recent`),
+  the sheet's custom detents, `attachSheetPresented`, and
+  `chat.attachments.closed` (the reason is now the section header).
+- `.menuOrder(.fixed)` keeps the declared order; the label keeps the `+`
+  glyph, circle frame and 44 pt target, so the controls row is unchanged.
+- No app is special-cased: every row comes from the manifest.
+
+UI tests: `KitBoardCaptureUITests.testAttachMenu` (Photos above Files, no
+app rows, screenshot `kit-attach-menu`) and
+`ComposerUITests.testAppChatPlusMenuListsTheManifestActionsInOrder`
+(`-AtumScriptedAppPanel pages`: Readings before Match, Vietnamese label, no
+Top up, no Photos/Files).
 
 ## Live Moon behaviour expected
 

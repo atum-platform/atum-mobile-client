@@ -6,12 +6,6 @@
       "spacing": 7,
       "animation": 1
     },
-    "ios/App/Chat/Media/AttachSheet.swift": {
-      "padding": 4,
-      "spacing": 3,
-      "radius": 1,
-      "font-size": 1
-    },
     "ios/App/Chat/Media/AttachmentTray.swift": {
       "padding": 4,
       "spacing": 3,
@@ -27,7 +21,7 @@
     },
     "ios/App/Chat/Media/MediaViewer.swift": {
       "padding": 3,
-      "spacing": 3
+      "spacing": 2
     },
     "ios/App/Chat/SharedCollections/SharedCollectionsSection.swift": {
       "padding": 19,
@@ -85,7 +79,7 @@
       "font-size": 1
     },
     "ios/App/Chat/Views/Composer.swift": {
-      "padding": 14,
+      "padding": 13,
       "spacing": 7,
       "font-size": 1
     },
