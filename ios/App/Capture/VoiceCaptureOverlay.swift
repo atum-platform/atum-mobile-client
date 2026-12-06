@@ -184,7 +184,11 @@ private struct VoiceCaptureOverlayPulse: View {
     }
 
     private func breathe(_ reduced: Bool) {
-        expanded = false
+        // Settle at rest without animating, so turning Reduce Motion on mid-
+        // recording stops the repeating loop instead of easing back into it.
+        var settle = Transaction()
+        settle.disablesAnimations = true
+        withTransaction(settle) { expanded = false }
         guard !reduced else { return }
         // An ambient loop, not a state change, so it has no motion token (§3.3: 1 ↔ 0.35, 1.0 s).
         withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) { // design-lint: allow ambient recording pulse

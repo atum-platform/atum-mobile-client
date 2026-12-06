@@ -111,7 +111,10 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertEqual(room.label, "Turn on")
         room.tap()
         XCTAssertTrue(waitForAbsence(room))
-        XCTAssertTrue(app.staticTexts["Your recordings and their results appear in this chat."].waitForExistence(timeout: 2))
+        let roomBody = element(app, "capture.setup.room.body")
+        XCTAssertTrue(roomBody.waitForExistence(timeout: 2))
+        XCTAssertEqual(roomBody.label, "Your recordings and their results appear in this chat.")
+        XCTAssertEqual(element(app, "capture.setup.room.title").value as? String, "On")
         keepScreenshot("c3-fresh-done", of: app)
 
         app.navigationBars.buttons.firstMatch.tap()
@@ -122,8 +125,9 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
     @MainActor
     func testMicrophoneDeniedPointsToSettings() {
         let app = launchCapture("mic-denied", page: true)
-        XCTAssertTrue(app.staticTexts["Microphone access is off for Atum. Turn it on in Settings › Atum."]
-            .waitForExistence(timeout: 10))
+        let denied = element(app, "capture.setup.microphone.body")
+        XCTAssertTrue(denied.waitForExistence(timeout: 10))
+        XCTAssertEqual(denied.label, "Microphone access is off for Atum. Turn it on in Settings › Atum.")
         XCTAssertFalse(element(app, "capture.setup.microphone.allow").exists)
         let open = element(app, "capture.setup.microphone.openSettings")
         XCTAssertEqual(open.label, "Open Settings")
@@ -138,8 +142,10 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         let consent = element(app, "capture.setup.consent.allow")
         XCTAssertTrue(consent.waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, "capture.setup.microphone.allow").exists, "the microphone is already allowed")
-        let body = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Atum transcribes each recording'"))
-        XCTAssertTrue(body.firstMatch.label.contains("Jev, Atum’s router run through OpenRouter"))
+        let body = element(app, "capture.setup.consent.body")
+        XCTAssertTrue(body.label.hasPrefix("Atum transcribes each recording"))
+        XCTAssertTrue(body.label.contains("Jev, Atum’s router run through OpenRouter"))
+        XCTAssertEqual(element(app, "capture.setup.consent.title").label, "Let Atum route your recordings")
         XCTAssertTrue(element(app, "capture.setup.room.create").exists, "the chat comes after consent")
         keepScreenshot("c3-consent-pending", of: app)
     }
@@ -160,8 +166,10 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(element(app, "account.settings.voiceCapture").waitForExistence(timeout: 10))
         XCTAssertEqual(element(app, "account.settings.voiceCapture").label, "Voice capture, On")
         openPage(app)
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "capture.rules.row").count, 3)
+        // The footer sits below the three rules: once it is on screen every
+        // rule cell has been materialised by the lazy list.
         XCTAssertTrue(reveal(element(app, "capture.rules.queued"), in: app))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "capture.rules.row").count, 3)
         XCTAssertEqual(element(app, "capture.rules.queued").label,
                        "Tasks wait 10 seconds before they start, so you can stop them.")
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'locked'")).firstMatch.exists,
@@ -196,8 +204,33 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
         XCTAssertEqual(recovered.label, "1 recording recovered after Atum closed")
         let delete = element(app, "capture.held.delete")
         XCTAssertTrue(reveal(delete, in: app))
+        XCTAssertFalse(element(app, "capture.held.share").exists, "an unrecoverable capture has no file to share")
         delete.tap()
         XCTAssertTrue(waitForAbsence(element(app, "capture.held")))
+    }
+
+    @MainActor
+    func testHeldTooLargeOffersShareAndDelete() {
+        let app = launchCapture("held", page: true)
+        let reasons = app.descendants(matching: .any).matching(identifier: "capture.held.reason")
+        let share = element(app, "capture.held.share")
+        XCTAssertTrue(reveal(share, in: app))
+        XCTAssertEqual(share.label, "Share recording")
+        XCTAssertTrue(share.isEnabled)
+        XCTAssertEqual(reasons.firstMatch.label, "Too large to send")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "capture.held.share").count, 1,
+                       "only the recording with a staged file can be shared")
+        XCTAssertEqual(reasons.count, 2)
+        XCTAssertEqual(reasons.element(boundBy: 1).label, "Couldn’t file this recording. It’s still here.")
+        XCTAssertFalse(element(app, "capture.status.waiting").exists, "held recordings never count as waiting")
+        keepScreenshot("c3-held-too-large", of: app)
+        let deletes = app.descendants(matching: .any).matching(identifier: "capture.held.delete")
+        XCTAssertEqual(deletes.count, 2)
+        deletes.firstMatch.tap()
+        let one = NSPredicate(format: "count == 1")
+        expectation(for: one, evaluatedWith: app.descendants(matching: .any).matching(identifier: "capture.held"))
+        waitForExpectations(timeout: 3)
+        XCTAssertFalse(element(app, "capture.held.share").exists)
     }
 
     @MainActor
@@ -312,7 +345,7 @@ final class VoiceCaptureSettingsUITests: VoiceCaptureUITestCase {
 
     @MainActor
     func testNoPriceTextInAnyState() {
-        for state in ["fresh", "needs-ok", "queued", "dispatched", "recovered", "waiting", "la-off"] {
+        for state in ["fresh", "needs-ok", "queued", "dispatched", "recovered", "held", "waiting", "la-off"] {
             let app = launchCapture(state, page: true)
             XCTAssertTrue(element(app, "capture.settings").waitForExistence(timeout: 10), state)
             assertNoPriceText(allLabels(app))

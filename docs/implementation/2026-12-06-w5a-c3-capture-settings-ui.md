@@ -70,6 +70,31 @@ C3 builds on C2 commit `397dafaf4dc38d4eda4613eb64af547c0df74c43` (W1, F0, C1 an
 | `tests.test_ios_project_sources` | Expected failure until the coordinator regenerates the project. The four new app files are absent from the generated phases, as are C2's files on `397dafaf`. |
 | `git diff --check 397dafaf HEAD` and `bash scripts/pre-push-public 397dafaf HEAD` | Both passed on the C3 commit. |
 
+## r2: Neon r1 fixes
+
+r2 sits on `72677892` with C2 r2 (`948d3da3`) merged in. The two lanes share no files.
+
+| Neon r1 finding | Fix |
+| --- | --- |
+| P1 setup labels | Setup rows no longer combine the title and body into one label. The title is a header, carries the done value (`On`) and has the id `capture.setup.<step>.title`. Each body line is its own text with the id `capture.setup.<step>.body`. VoiceOver reads title, guidance and action in order. The UI tests read those ids. |
+| P1 overlay activate test | Once the overlay is saving it is no longer a button, so the test reads the label change from `capture.overlay`. It also asserts that no `capture.overlay` button remains. |
+| P1 `named(_:agent:)` | When `agent` is nil, `named` first reads K0's `<suffix>.agent=null` key, passing one empty word, as the other `=null` keys do. Otherwise it falls back to the pending `.none` value. |
+| P1 queue projection | `project(queue:file:)` now takes a `file` closure that I1 binds to the item's staged recording, for example `try? queue.files(id:owner:).ogg`. A held row with a file shows Share recording (`capture.held.share`). The projection also reads C2's persisted holds from `lastError`: `mediaTooLarge` maps to `.tooLarge` ("Too large to send") and `roomChanged` maps to `.roomChanged` (`receipt.failed`, "Couldn’t file this recording. It’s still here."). Both count only when the item is in `queued`, `uploading` or `sent`. Held items never count as waiting. The new scripted state `held` and the UI test `testHeldTooLargeOffersShareAndDelete` exercise both, and `AppTests/VoiceCaptureSettingsStateTests` covers the projection against a real `CaptureQueue`. |
+| P1 busy guards | `run(_:_:)` clears `busy` in a `defer`, after `refresh()` has landed. In the aliases sheet, Return does nothing while a save is in flight. |
+| P2 polish | The rules test reveals the footer before it counts the rows. Confirmation buttons and Share recording wrap at accessibility sizes. The held row's actions use `ViewThatFits`, and the card no longer indexes `candidates[0]`. The page posts a VoiceOver announcement whenever `outcomeToken` changes: the error line on a failure, otherwise the new summary. When Reduce Motion turns on, the pulse settles inside a transaction with animations disabled. `VoiceCaptureSettingsModel.summary` hides confirmations answered on this page, so the Settings row updates at once. The scripted host's row reads it. |
+
+**I1 handoff change.** Bind the Settings row to `model.summary`, not `model.state.summary`. Call `project(queue: items, file: { try? queue.files(id: $0.id, owner: owner).ogg })`. `deleteHeld` must also delete held delivery items. `CaptureQueue.deleteUnrecoverable` refuses any item that is not `.unrecoverable`, so a held `mediaTooLarge` or `roomChanged` item needs a queue delete for held items. `CaptureQueue` belongs to C1 and C2, so C3 doesn't add one; that delete is open for I1 or the queue owner. Until it exists, Delete on such a row shows the inline error, and Share still works.
+
+### r2 verification
+
+| Check | Result |
+| --- | --- |
+| `swift test --package-path ios` | 2,698 executed, 2,698 passed, 0 failed: AtumDesign 1,499, AtumChat 1,115, AtumDrive 48, AtumVoiceNote 20, AtumTelemetry 16. |
+| `xcrun swiftc -parse` and `-parse -swift-version 6` | All 10 C3 Swift files, including the new `AppTests/VoiceCaptureSettingsStateTests.swift`, parse cleanly. |
+| Scratch `swiftc -typecheck -swift-version 6`, iOS 26 simulator SDK | The four C3 app files and the three UI test files both report 0 errors and 0 warnings. The harness is r1's: thin app stubs, with `CaptureQueue.Item.lastError` added. The AppTests file needs the whole app module, so only hosted Xcode can check it. |
+| `python3 scripts/design_lint.py` | OK, with 0 new findings. |
+| `git diff --check 948d3da3 HEAD` and `bash scripts/pre-push-public 948d3da3 HEAD` | Both passed. |
+
 ## Still open
 
 - Hosted UI execution of both new UI test classes, after the coordinator regenerates the project. XCUITest cannot drive VoiceOver. The activate test proves that the overlay is a single hittable button whose activation stops the capture, and the overlay also declares an explicit `accessibilityAction`.

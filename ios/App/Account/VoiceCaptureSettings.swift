@@ -47,7 +47,11 @@ struct VoiceCaptureSettingsState: Equatable, Sendable {
 
     /// A recording the phone keeps and can't send (§2.10, §4.3).
     struct HeldRecording: Identifiable, Equatable, Sendable {
-        enum Reason: Equatable, Sendable { case tooLarge, unrecoverable }
+        /// `tooLarge` and `roomChanged` are delivery's persisted holds
+        /// (`CaptureDelivery.Hold`, kept in the item's `lastError`): the
+        /// recording is intact but never retried. `unrecoverable` could not be
+        /// saved as a whole recording.
+        enum Reason: Equatable, Sendable { case tooLarge, roomChanged, unrecoverable }
         let id: UUID
         let reason: Reason
         let file: URL?
@@ -133,12 +137,34 @@ extension VoiceCaptureSettingsState {
         return (commands, confirmations)
     }
 
-    /// Waiting, recovered and held counts from the App Group queue.
-    static func project(queue items: [CaptureQueue.Item]) -> (waiting: Int, recovered: Int, held: [HeldRecording]) {
-        let waiting = items.filter { $0.state.isDeliveryState && $0.state != .intakeAccepted }
-        let held = items.filter { $0.state == .unrecoverable }
-            .map { HeldRecording(id: $0.id, reason: .unrecoverable, file: nil) }
-        return (waiting.count, items.filter { $0.recoveredAt != nil && $0.state != .intakeAccepted }.count, held)
+    /// Delivery's non-retryable hold tokens (`CaptureDelivery.Hold` raw
+    /// values, persisted in `CaptureQueue.Item.lastError`).
+    static let holdReasons: [String: HeldRecording.Reason] = ["mediaTooLarge": .tooLarge, "roomChanged": .roomChanged]
+
+    /// Why the phone keeps `item` and won't send it; nil when it is sent,
+    /// still sending, or still recording.
+    static func heldReason(_ item: CaptureQueue.Item) -> HeldRecording.Reason? {
+        if item.state == .unrecoverable { return .unrecoverable }
+        guard [.queued, .uploading, .sent].contains(item.state), let token = item.lastError else { return nil }
+        return holdReasons[token]
+    }
+
+    /// Waiting, recovered and held counts from the App Group queue. `file`
+    /// is the staged recording a held row can share (I1 passes the queue's
+    /// file for the item); without one the row offers only Delete.
+    static func project(queue items: [CaptureQueue.Item],
+                        file: (CaptureQueue.Item) -> URL? = { _ in nil })
+        -> (waiting: Int, recovered: Int, held: [HeldRecording]) {
+        var waiting = 0
+        var held: [HeldRecording] = []
+        for item in items {
+            if let reason = heldReason(item) {
+                held.append(HeldRecording(id: item.id, reason: reason, file: file(item)))
+            } else if item.state.isDeliveryState && item.state != .intakeAccepted {
+                waiting += 1
+            }
+        }
+        return (waiting, items.filter { $0.recoveredAt != nil && $0.state != .intakeAccepted }.count, held)
     }
 }
 
@@ -224,11 +250,14 @@ final class VoiceCaptureSettingsModel {
     private(set) var failed: Busy?
     /// Bumped on every finished action, for VoiceOver announcements.
     private(set) var outcomeToken = 0
+    /// Whether the page action behind the latest `outcomeToken` failed.
+    private(set) var lastActionFailed = false
 
     /// Captures whose Stop was pressed here: their outcome stays on the page.
     @ObservationIgnored private var stoppedHere: Set<UUID> = []
     /// Confirmations answered here, hidden before the next status poll lands.
-    @ObservationIgnored private var decided: Set<UUID> = []
+    /// Observed: the page and the Settings row's summary both read it.
+    private var decided: Set<UUID> = []
     @ObservationIgnored private let operations: Operations
 
     init(state: VoiceCaptureSettingsState, operations: Operations) {
@@ -248,6 +277,14 @@ final class VoiceCaptureSettingsModel {
 
     var confirmations: [VoiceCaptureSettingsState.Confirmation] {
         state.confirmations.filter { !decided.contains($0.captureID) }
+    }
+
+    /// The Settings row's subtitle, counting a confirmation answered here as
+    /// gone before the next status poll agrees.
+    var summary: VoiceCaptureSettingsState.Summary {
+        var shown = state
+        shown.confirmations = confirmations
+        return shown.summary
     }
 
     func refresh() async {
@@ -330,19 +367,24 @@ final class VoiceCaptureSettingsModel {
     func openChat() { operations.openChat() }
     func openSystemSettings() { operations.openSystemSettings() }
 
+    /// Runs one action. Its control stays busy until the refreshed state has
+    /// landed, so it never re-enables against the state from before the action.
     private func run(_ key: Busy, _ body: @escaping @MainActor () async throws -> Void) async {
         guard !busy.contains(key) else { return }
         busy.insert(key)
+        defer {
+            busy.remove(key)
+            outcomeToken &+= 1
+        }
         if failed == key { failed = nil }
         do {
             try await body()
-            busy.remove(key)
             await refresh()
+            lastActionFailed = false
         } catch {
-            busy.remove(key)
             failed = key
+            lastActionFailed = true
         }
-        outcomeToken &+= 1
     }
 }
 
@@ -449,6 +491,10 @@ struct VoiceCaptureSettingsPage: View {
         .phoneScreenName(copy.title)
         .accessibilityIdentifier("capture.settings")
         .task { await model.refresh() }
+        .onChange(of: model.outcomeToken) { _, _ in
+            // The spoken-names sheet shows its own result in place.
+            if editingAgent == nil { announceOutcome() }
+        }
         .onChange(of: scenePhase) { _, phase in
             // Back from iOS Settings (microphone, Live Activities).
             if phase == .active { Task { await model.refresh() } }
@@ -456,6 +502,15 @@ struct VoiceCaptureSettingsPage: View {
         .atumSheet(item: $editingAgent) { agent in
             VoiceCaptureAliasesSheet(design: design, model: model, agent: agent)
         }
+    }
+
+    /// VoiceOver hears how a finished action went: the error line when it
+    /// failed, otherwise the page's new summary.
+    private func announceOutcome() {
+        let message = model.lastActionFailed
+            ? copy.errorGeneric
+            : VoiceCaptureSettingsRow.value(model.summary, copy: copy)
+        AccessibilityNotification.Announcement(message).post()
     }
 
     // MARK: Header (§3.5 item 1)
@@ -498,21 +553,26 @@ struct VoiceCaptureSettingsPage: View {
             HStack(alignment: .firstTextBaseline, spacing: kit.space(.s3)) {
                 markGlyph(mark)
                 VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                    // The title is the step's heading and carries its done
+                    // state; each body line is its own element, so VoiceOver
+                    // reads title, then guidance, then the action in order.
                     Text(stepTitle(step))
                         .font(.body)
                         .foregroundStyle(atum.color(.ink, scheme: scheme))
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityValue(mark == .done ? copy.statusOn : "")
+                        .accessibilityIdentifier("capture.setup." + step.rawValue + ".title")
                     ForEach(stepBody(step), id: \.self) { line in
                         Text(line)
                             .font(.footnote)
                             .foregroundStyle(atum.color(.soft, scheme: scheme))
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("capture.setup." + step.rawValue + ".body")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(mark == .done ? copy.statusOn : "")
             stepAction(step, mark: mark)
                 .padding(.leading, Self.glyphColumn + kit.space(.s3))
         }
@@ -810,24 +870,42 @@ struct VoiceCaptureSettingsPage: View {
 
     @ViewBuilder private func heldRow(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
         VStack(alignment: .leading, spacing: kit.space(.s2)) {
-            Text(recording.reason == .tooLarge ? copy.tooLarge : copy.failed)
+            Text(heldText(recording.reason))
                 .font(.body)
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: kit.space(.s2)) {
-                if let file = recording.file {
-                    ShareLink(item: file) { Text(copy.shareRecording) }
-                        .buttonStyle(AtumKitButtonStyle(kind: .secondary))
-                        .accessibilityIdentifier("capture.held.share")
-                }
-                actionButton(copy.delete, kind: .danger, busy: .held(recording.id), id: "capture.held.delete") {
-                    await model.deleteHeld(recording.id)
-                }
+                .accessibilityIdentifier("capture.held.reason")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: kit.space(.s2)) { heldActions(recording) }
+                VStack(alignment: .leading, spacing: kit.space(.s2)) { heldActions(recording) }
             }
         }
         .padding(.vertical, kit.space(.s2))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("capture.held")
+    }
+
+    private func heldText(_ reason: VoiceCaptureSettingsState.HeldRecording.Reason) -> String {
+        switch reason {
+        case .tooLarge: copy.tooLarge
+        case .roomChanged: copy.receiptFailed
+        case .unrecoverable: copy.failed
+        }
+    }
+
+    @ViewBuilder private func heldActions(_ recording: VoiceCaptureSettingsState.HeldRecording) -> some View {
+        if let file = recording.file {
+            ShareLink(item: file) {
+                Text(copy.shareRecording)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                    .multilineTextAlignment(.leading)
+            }
+            .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
+            .accessibilityIdentifier("capture.held.share")
+        }
+        actionButton(copy.delete, kind: .danger, busy: .held(recording.id), id: "capture.held.delete") {
+            await model.deleteHeld(recording.id)
+        }
     }
 
     // MARK: Pieces
@@ -914,13 +992,16 @@ struct VoiceCaptureConfirmationCard: View {
     let confirmation: VoiceCaptureSettingsState.Confirmation
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showsAll = false
     @State private var selection: String?
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
     private var copy: CaptureCopy { CaptureCopy(design: design) }
-    private var recipient: String { selection ?? confirmation.candidates[0] }
+    /// The chosen assistant, else the best candidate. Projection never lists
+    /// a confirmation without one, but the card never traps if it did.
+    private var recipient: String? { selection ?? confirmation.candidates.first }
     private var isBusy: Bool { model.busy.contains(.decision(confirmation.captureID)) }
 
     /// Long enough that twelve lines may cut it.
@@ -946,7 +1027,7 @@ struct VoiceCaptureConfirmationCard: View {
                     .contentShape(Rectangle())
                     .accessibilityIdentifier("capture.confirm.showAll")
             }
-            if confirmation.candidates.count > 1 {
+            if confirmation.candidates.count > 1, let recipient {
                 Picker(selection: Binding(get: { recipient }, set: { selection = $0 })) {
                     ForEach(confirmation.candidates, id: \.self) { userID in
                         Text(model.state.agentName(userID)).tag(userID)
@@ -976,22 +1057,32 @@ struct VoiceCaptureConfirmationCard: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button {
-            Task { await model.decide(confirmation, send: recipient) }
-        } label: {
-            Text(copy.confirmSend(model.state.agentName(recipient)))
+        if let recipient {
+            Button {
+                Task { await model.decide(confirmation, send: recipient) }
+            } label: {
+                buttonLabel(copy.confirmSend(model.state.agentName(recipient)))
+            }
+            .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .regular))
+            .disabled(isBusy)
+            .accessibilityIdentifier("capture.confirm.send")
         }
-        .buttonStyle(AtumKitButtonStyle(kind: .primary, height: .regular))
-        .disabled(isBusy)
-        .accessibilityIdentifier("capture.confirm.send")
         Button {
             Task { await model.decide(confirmation, send: nil) }
         } label: {
-            Text(copy.confirmInbox)
+            buttonLabel(copy.confirmInbox)
         }
         .buttonStyle(AtumKitButtonStyle(kind: .secondary, height: .regular))
         .disabled(isBusy)
         .accessibilityIdentifier("capture.confirm.inbox")
+    }
+
+    /// One line at regular sizes; wraps at accessibility sizes instead of truncating.
+    private func buttonLabel(_ title: String) -> some View {
+        Text(title)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
     }
 }
 
@@ -1105,7 +1196,7 @@ struct VoiceCaptureAliasesSheet: View {
                 .submitLabel(.done)
                 .focused($fieldFocused)
                 .frame(minHeight: 44)
-                .onSubmit { if let candidate { Task { await save(aliases + [candidate]) } } }
+                .onSubmit { if !isBusy, let candidate { Task { await save(aliases + [candidate]) } } }
                 .onChange(of: draft) { _, _ in if problem == .conflict { problem = nil } }
                 .accessibilityIdentifier("capture.aliases.field")
             Button {

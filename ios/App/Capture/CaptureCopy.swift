@@ -37,9 +37,15 @@ struct CaptureCopy {
         return text(suffix, ["count": String(count)])
     }
 
-    /// An `agent | null` phrase.
+    /// An `agent | null` phrase. K0 exports the null branch as
+    /// `<suffix>.agent=null` (one empty argument, as the other `=null` keys);
+    /// until it does, the desktop's `.none` value.
     func named(_ suffix: String, agent: String?) -> String {
-        guard let agent else { return text(suffix + ".none") }
+        guard let agent else {
+            let nullKey = Self.prefix + suffix + ".agent=null"
+            if design.copy.contains(nullKey) { return design.text(nullKey, words: [""]) }
+            return CapturePendingCopy.text(suffix + ".none", locale: design.locale)
+        }
         return text(suffix, ["agent": agent])
     }
 
@@ -120,6 +126,8 @@ struct CaptureCopy {
     func receiptCancelled(_ title: String) -> String { text("receipt.cancelled", ["title": title]) }
     func receiptStopped(_ agent: String) -> String { text("receipt.stopped", ["agent": agent]) }
     func receiptUncertain(_ agent: String) -> String { text("receipt.uncertain", ["agent": agent]) }
+    /// "Couldn't file this recording. It's still here.": a held recording delivery won't retry.
+    var receiptFailed: String { text("receipt.failed") }
     /// "Cancelled · saved to Inbox": what the assistant's queued message says once Stop wins.
     var noticeCancelled: String { text("notice.cancelled") }
 

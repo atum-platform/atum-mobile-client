@@ -52,7 +52,9 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
 
     /// VoiceOver's activate on the focused element runs the button's action:
     /// the element is a button and activating it (what VoiceOver does with
-    /// a double tap) stops the capture.
+    /// a double tap) stops the capture. Once saving, the overlay is no longer
+    /// a button (nothing left to stop), so the label change is read from the
+    /// overlay element itself.
     @MainActor
     func testAccessibilityActivateStops() {
         let app = launchCapture("recording")
@@ -60,10 +62,12 @@ final class VoiceCaptureOverlayUITests: VoiceCaptureUITestCase {
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         XCTAssertTrue(button.isHittable)
         button.tap()
+        let cover = overlay(app)
         let saving = NSPredicate(format: "label != 'Stop and send'")
-        expectation(for: saving, evaluatedWith: button)
+        expectation(for: saving, evaluatedWith: cover)
         waitForExpectations(timeout: 3)
         XCTAssertEqual(probe(app, "stops"), "1")
+        XCTAssertFalse(app.buttons["capture.overlay"].exists, "after the stop there is nothing to activate")
     }
 
     /// At 320 pt and AX3 the overlay still covers its column and the words fit.

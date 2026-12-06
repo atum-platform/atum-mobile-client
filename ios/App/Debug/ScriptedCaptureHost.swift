@@ -30,6 +30,9 @@ enum ScriptedCaptureState: String, CaseIterable, Sendable {
     case queued
     case dispatched
     case recovered
+    /// Two recordings delivery holds: one too large (with a file to share),
+    /// one whose chat changed (no staged file, Delete only).
+    case held
     case signedOut = "signed-out"
     case recording
 }
@@ -60,6 +63,15 @@ final class ScriptedCaptureWorld {
     static let queuedID = UUID(uuidString: "0b5e2c1a-4f3d-4a6b-9c2e-1d2f3a4b5c6d")!
     static let confirmID = UUID(uuidString: "6a1f0e2d-3c4b-4d5e-8f60-718293a4b5c6")!
     static let heldID = UUID(uuidString: "9c8b7a6f-5e4d-4c3b-a2a1-908f7e6d5c4b")!
+    static let roomChangedID = UUID(uuidString: "3d2c1b0a-9f8e-4d7c-b6a5-4433221100ff")!
+
+    /// A stand-in staged recording for Share recording: a few bytes in the
+    /// app's temporary directory, never a real capture.
+    static var heldFile: URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("scripted-capture.ogg")
+        do { try Data("OggS".utf8).write(to: url, options: .atomic) } catch { return nil }
+        return url
+    }
 
     var state: VoiceCaptureSettingsState
     /// The overlay's phase; nil when nothing is recording.
@@ -115,6 +127,9 @@ final class ScriptedCaptureWorld {
             state.recovered = 1
             state.waiting = 1
             state.held = [.init(id: heldID, reason: .unrecoverable, file: nil)]
+        case .held:
+            state.held = [.init(id: heldID, reason: .tooLarge, file: heldFile),
+                          .init(id: roomChangedID, reason: .roomChanged, file: nil)]
         case .signedOut:
             state = VoiceCaptureSettingsState(signedIn: false)
         }
@@ -208,7 +223,7 @@ struct ScriptedCaptureHost: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScriptedCaptureIndex(design: design, summary: model.state.summary) { path.append("voiceCapture") }
+            ScriptedCaptureIndex(design: design, summary: model.summary) { path.append("voiceCapture") }
                 .navigationDestination(for: String.self) { _ in
                     VoiceCaptureSettingsPage(design: design, model: model)
                 }
