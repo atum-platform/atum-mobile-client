@@ -324,6 +324,9 @@ struct AssistantModelActions {
     /// This room and assistant in the same account session as the read.
     var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
     var isCurrent: @MainActor () -> Bool = { true }
+    /// The owner's private assistant chat's Work consent card and the
+    /// fallback line's Allow (REQ-WORK-CONSENT-UX-01). Nil: neither is drawn.
+    var workConsent: WorkConsentActions? = nil
 }
 
 typealias AssistantModelDestinationLoadResult = PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>

@@ -177,6 +177,11 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// Set by the projection on the answer a fallback notice names; the row
     /// draws one faint "Answered with a fallback" line under it.
     public var answeredByFallback: ChatSubscriptionFallback? = nil
+    /// The room's own assistant's Work consent notice (`work_consent_required`)
+    /// on the empty `m.notice` itself, set only when the room admits it
+    /// (`RoomContext.admitsWorkConsentPrompt`). Never a row: the projection
+    /// folds it away and the chat shows its card above the composer.
+    public var workConsentPrompt: WorkConsentPrompt? = nil
     /// Set by the projection on the event row just before a folded fallback
     /// notice: the notice's own event ID. Never drawn; `ReadPolicy` aims the
     /// read receipt at it, since the SDK counts the hidden notice as unread.

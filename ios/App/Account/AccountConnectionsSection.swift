@@ -1,3 +1,4 @@
+import AtumChat
 import AtumDesign
 import AtumNativeAPI
 import Observation
@@ -21,6 +22,13 @@ struct AccountConnectionsActions {
     /// Stop using (desktop `revokePlanConsent`): true once the platform
     /// recorded the plan off on every Mac.
     var revokeConsent: (@MainActor (AccountPlan) async -> Bool)?
+    /// The owner's account-wide Work consent (REQ-WORK-CONSENT-UX-01). Each
+    /// returns the server's record, or nil when the call failed.
+    var readAccountConsent: (@MainActor () async -> WorkAccountConsentRecord?)?
+    /// On, optionally resuming one individually paused plan.
+    var setAccountConsent: (@MainActor (_ alsoWhenScheduled: Bool, _ resumePlan: WorkAccountConsentRecord.Plan?)
+        async -> WorkAccountConsentRecord?)?
+    var revokeAccountConsent: (@MainActor () async -> WorkAccountConsentRecord?)?
 }
 
 typealias AccountPlanPollFactory = @MainActor () -> AccountPlanPoll
@@ -97,6 +105,8 @@ final class AccountConnectionsModel {
     private(set) var inUse: Set<AccountPlan> = []
     /// Plans whose Stop using is in flight.
     private(set) var stopping: Set<AccountPlan> = []
+    /// The master switch's record and its reads and writes (§4.1 state matrix).
+    private(set) var accountConsent = WorkAccountConsentSetting()
     private(set) var scope: AccountConnectionsActions.Scope?
     var connecting: AccountPlanConnectRequest?
     @ObservationIgnored private var sequence = 0
@@ -112,6 +122,7 @@ final class AccountConnectionsModel {
             readiness = nil
             inUse = []
             stopping = []
+            accountConsent = WorkAccountConsentSetting()
             connecting = nil
         } else if case .failed = load {
             load = .loading
@@ -131,6 +142,48 @@ final class AccountConnectionsModel {
         readinessRequest = order
         let result = await actions.readReadiness()
         applyReadiness(result.snapshot, order: order, actions: actions)
+        await refreshAccountConsent(actions)
+        await refreshInUse(actions)
+    }
+
+    /// The master switch's read. The last record stays meanwhile and after a
+    /// failure, which is shown as a failure, never as Off.
+    func refreshAccountConsent(_ actions: AccountConnectionsActions) async {
+        guard let read = actions.readAccountConsent, isCurrent(actions) else { return }
+        let order = nextRequest()
+        accountConsent.beginRead(order: order)
+        let record = await read()
+        // A cancelled or superseded read never leaves the switch locked.
+        guard isCurrent(actions) else { return accountConsent.cancelRead(order: order) }
+        accountConsent.finishRead(record, order: order)
+    }
+
+    /// The master switch: On allows every connected plan on every Mac,
+    /// scheduled routines included; Off revokes it everywhere. Only the
+    /// server's receipt moves the switch; each plan's status is read again.
+    func setAccountConsent(_ on: Bool, actions: AccountConnectionsActions) async {
+        await writeAccountConsent(on: on, resumePlan: nil, actions: actions)
+    }
+
+    /// Resume one plan the owner paused while the switch stays on.
+    func resume(_ plan: AccountPlan, actions: AccountConnectionsActions) async {
+        guard let consentPlan = plan.consentPlan else { return }
+        await writeAccountConsent(on: true, resumePlan: consentPlan, actions: actions)
+    }
+
+    private func writeAccountConsent(on: Bool, resumePlan: WorkAccountConsentRecord.Plan?,
+                                     actions: AccountConnectionsActions) async {
+        guard isCurrent(actions), let set = actions.setAccountConsent, let revoke = actions.revokeAccountConsent
+        else { return }
+        let order = nextRequest()
+        guard accountConsent.beginWrite(on: on, order: order) else { return }
+        let receipt: WorkAccountConsentRecord?
+        if on { receipt = await set(true, resumePlan) } else { receipt = await revoke() }
+        // A cancelled write unlocks the switch on the record it last knew;
+        // the next read shows what the server kept.
+        guard isCurrent(actions) else { return accountConsent.cancelWrite(order: order) }
+        accountConsent.finishWrite(receipt, order: order)
+        guard receipt != nil else { return }
         await refreshInUse(actions)
     }
 
@@ -155,8 +208,12 @@ final class AccountConnectionsModel {
         guard let revoke = actions.revokeConsent, isCurrent(actions), !stopping.contains(plan) else { return }
         stopping.insert(plan)
         _ = await revoke(plan)
+        // A cancelled Stop using never leaves its row disabled (a scope
+        // change already cleared it).
+        if scope == actions.scope { stopping.remove(plan) }
         guard isCurrent(actions) else { return }
-        stopping.remove(plan)
+        // The account record lists the plan as paused, which offers Resume.
+        await refreshAccountConsent(actions)
         await refreshInUse(actions)
     }
 
@@ -249,28 +306,36 @@ struct AccountConnectionsSections: View {
         let expiry = content.readiness?.nextExpiry(after: now)
         let plans = content.showsPlans
             ? AccountConnectionsView.planRows(content.registry, readiness: content.readiness, now: now) : []
+        let showsMaster = showsMasterConsent(plans: plans, content: content)
         // The row route `aiPlans` lands on this section's first row in every
-        // state: loading, failed, the plans, or OpenCode Go alone (review r1).
+        // state: the master switch when it shows, else loading, failed, the
+        // plans, or OpenCode Go alone (review r1).
+        let anchor = AnyHashable(AccountSettingsRow.plans)
         Section {
+            if showsMaster {
+                // REQ-WORK-CONSENT-UX-01: one switch at the head of AI plans.
+                masterConsentRow
+                    .id(anchor)
+            }
             if content.load == .loading {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .accessibilityIdentifier("account.settings.connections.loading")
-                    .id(AccountSettingsRow.plans)
+                    .id(showsMaster ? AnyHashable("connections.loading") : anchor)
             }
             if content.showsRetry {
                 failedRow
-                    .id(AccountSettingsRow.plans)
+                    .id(showsMaster ? AnyHashable("connections.failed") : anchor)
             }
             ForEach(Array(plans.enumerated()), id: \.element.plan) { index, row in
                 planRow(row)
-                    .id(index == 0 && content.load != .loading && !content.showsRetry
-                        ? AnyHashable(AccountSettingsRow.plans) : AnyHashable(row.plan))
+                    .id(!showsMaster && index == 0 && content.load != .loading && !content.showsRetry
+                        ? anchor : AnyHashable(row.plan))
             }
             if let line = content.openCodeGoLine {
                 openCodeGoRow(line)
-                    .id(plans.isEmpty && content.load != .loading && !content.showsRetry
-                        ? AnyHashable(AccountSettingsRow.plans) : AnyHashable("opencode-go"))
+                    .id(!showsMaster && plans.isEmpty && content.load != .loading && !content.showsRetry
+                        ? anchor : AnyHashable("opencode-go"))
             }
         } header: {
             Text(words(AccountConnectionsCopy.aiPlans))
@@ -292,10 +357,104 @@ struct AccountConnectionsSections: View {
 
     // MARK: Rows
 
+    /// §4.1 Empty: never ask about AI plans with none connected and consent
+    /// off. Shown once a plan is ready (OpenCode Go included) or consent is
+    /// or was on, and only where the host wired the account calls.
+    private func showsMasterConsent(plans: [AccountPlanRow], content: AccountConnectionsContent) -> Bool {
+        guard model.scope == actions.scope, actions.readAccountConsent != nil, actions.setAccountConsent != nil,
+              actions.revokeAccountConsent != nil else { return false }
+        let hasReadyPlan = plans.contains(where: \.isReady)
+            || AccountConnectionsView.openCodeGoConnected(content.registry)
+        return model.accountConsent.showsSwitch(hasReadyPlan: hasReadyPlan)
+    }
+
+    /// "Let assistants use your connected AI plans": no value until the first
+    /// read answers (never a false Off), the last record after a failure (with
+    /// Try again for a read), and only a receipt moves it.
+    private var masterConsentRow: some View {
+        let setting = model.accountConsent
+        let kit = design.kit
+        let title = WorkConsentText.text(design, .settingsTitle)
+        let subtitle = WorkConsentText.text(design, .settingsSubtitle)
+        let label = HStack(spacing: kit.space(.s2)) {
+            VStack(alignment: .leading, spacing: kit.space(.s1)) {
+                Text(title)
+                    .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if setting.writing != nil || (setting.isOn == nil && setting.failure == nil) {
+                AtomWait()
+                    .frame(width: 20, height: 20)
+                    .foregroundStyle(atum.color(.muted, scheme: scheme))
+                    .accessibilityHidden(true)
+            }
+        }
+        return VStack(alignment: .leading, spacing: kit.space(.s2)) {
+            if let isOn = setting.isOn {
+                Toggle(isOn: Binding(get: { isOn }, set: { value in
+                    Task { await model.setAccountConsent(value, actions: actions) }
+                })) { label }
+                    .tint(atum.color(.ink, scheme: scheme))
+                    .disabled(!setting.acceptsToggle)
+                    .accessibilityIdentifier("account.settings.connections.masterConsent")
+            } else {
+                label
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(title)
+                    .accessibilityValue(setting.failure == nil ? design.text("desktop.common.loading") : "")
+                    .accessibilityIdentifier("account.settings.connections.masterConsent")
+            }
+            if let failure = setting.failure {
+                masterConsentFailure(failure)
+            }
+        }
+        .padding(.vertical, kit.space(.s1))
+        .frame(minHeight: 52)
+    }
+
+    @ViewBuilder private func masterConsentFailure(_ failure: WorkAccountConsentSetting.Failure) -> some View {
+        let kit = design.kit
+        switch failure {
+        case .read:
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: kit.space(.s3)) { masterFailureText(.settingsReadFailed); masterRetry }
+                VStack(alignment: .leading, spacing: kit.space(.s2)) { masterFailureText(.settingsReadFailed); masterRetry }
+            }
+        case .write:
+            masterFailureText(.allowFailed)
+        }
+    }
+
+    private func masterFailureText(_ key: WorkConsentPendingCopy.Key) -> some View {
+        Text(WorkConsentText.text(design, key))
+            .font(.footnote)
+            .foregroundStyle(atum.color(.soft, scheme: scheme))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("account.settings.connections.masterConsent.failed")
+    }
+
+    private var masterRetry: some View {
+        Button(words(AccountConnectionsCopy.tryAgain)) {
+            Task { await model.refreshAccountConsent(actions) }
+        }
+        .buttonStyle(.atumSecondary)
+        .disabled(model.accountConsent.isReading)
+        .accessibilityIdentifier("account.settings.connections.masterConsent.retry")
+    }
+
     private func planRow(_ row: AccountPlanRow) -> some View {
         // Desktop: a ready plan the assistants use reads "{Plan} · your
         // assistants use it" with Stop using; otherwise where it runs.
         let inUse = row.isReady && model.inUse.contains(row.plan) && actions.revokeConsent != nil
+        // A plan paused on its own while the master switch is on offers Resume.
+        let paused = row.isReady && actions.setAccountConsent != nil
+            && row.plan.consentPlan.map(model.accountConsent.isPaused) == true
         let line = words(inUse ? AccountConnectionsCopy.inUse(row.plan)
                          : AccountConnectionsCopy.line(AccountConnectionsView.line(row)))
         return connectionRow(
@@ -311,6 +470,15 @@ struct AccountConnectionsSections: View {
                 .buttonStyle(.atumSecondary)
                 .accessibilityLabel(words(AccountConnectionsCopy.sheetTitle(row.plan)))
                 .accessibilityIdentifier("account.settings.connections.plan." + row.plan.rawValue + ".connect")
+            } else if paused {
+                let resume = WorkConsentText.text(design, .resume)
+                Button(resume) {
+                    Task { await model.resume(row.plan, actions: actions) }
+                }
+                .buttonStyle(.atumSecondary)
+                .disabled(!model.accountConsent.acceptsToggle)
+                .accessibilityLabel(resume + ", " + row.plan.productName)
+                .accessibilityIdentifier("account.settings.connections.plan." + row.plan.rawValue + ".resume")
             } else if inUse {
                 Button(words(AccountConnectionsCopy.stopUsing)) {
                     Task { await model.stopUsing(row.plan, actions: actions) }

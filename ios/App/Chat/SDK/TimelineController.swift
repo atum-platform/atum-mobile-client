@@ -37,6 +37,9 @@ struct TimelinePublication: Sendable {
     let mappedSenderIDs: Set<String>
     var channelTurnItems: [ChatItem] = []
     var followsChanges = true
+    /// The latest admitted Work consent notice in the raw buffer (the
+    /// projection folds it out of the rows), for the card above the composer.
+    var workConsentNotice: WorkConsentNotice? = nil
 }
 
 struct ParsedBody: Equatable, Sendable {
@@ -202,7 +205,9 @@ actor TimelinePipeline {
         lastPublishedRows = projected.snapshot.rows
         return TimelinePublication(projected: projected, parsedBodies: parsedBodies, echoAliases: echoAliases,
                                    agentScreenAskEventID: ask, companyTurnScope: context.companyTurnScope,
-                                   mappedSenderIDs: mappedSenderIDs)
+                                   mappedSenderIDs: mappedSenderIDs,
+                                   workConsentNotice: WorkConsentNotice.latest(projector.buffer.items,
+                                                                               context: context))
     }
 
     private static func rendersMarkdown(_ kind: ChatItem.Kind) -> Bool {
