@@ -269,8 +269,10 @@ private enum ItemProviderAttachment: Sendable {
                         guard error == nil, let image = object as? UIImage else { return nil }
                         let width = image.size.width * image.scale
                         let height = image.size.height * image.scale
-                        guard width > 0, height > 0, max(width, height) <= 16_384,
-                              width * height <= 64_000_000 else {
+                        // A degenerate image has nothing to attach; only a real
+                        // oversized one is "too large".
+                        guard width > 0, height > 0 else { throw AttachmentPreparationFailure.unreadable }
+                        guard max(width, height) <= 16_384, width * height <= 64_000_000 else {
                             throw AttachmentPreparationFailure.tooLargePhoto
                         }
                         // The PNG is an intermediate. preparePhoto checks the

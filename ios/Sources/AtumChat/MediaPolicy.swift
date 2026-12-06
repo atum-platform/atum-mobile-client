@@ -249,6 +249,39 @@ public enum MediaAttachmentIntakePolicy {
         !(attachmentsClosed || isEditing || aiConsentBlocked || isCovered || isVoiceNoteLedgeShown)
     }
 
+    /// Slice 2: whether this room's attachments are closed for a drop or a
+    /// paste, by the same rules as the `+`: a room with a closed-files reason
+    /// (company DMs), a read-only room, a composer the search bar replaced,
+    /// or a room whose `+` offers no Photos or Files (an app chat's actions).
+    public static func attachmentsClosed(kind: RoomKind, hasClosedReason: Bool,
+                                         isReadOnly: Bool, isComposerHidden: Bool) -> Bool {
+        hasClosedReason || isReadOnly || isComposerHidden || !ComposerRules.addMenuOffersFiles(kind: kind)
+    }
+
+    /// Slice 2: whether a drag carries at least one item the composer can
+    /// stage (one type-identifier list per item). Text, links and web clips
+    /// alone never light the drop target.
+    public static func hasAttachableItem(_ items: [[String]]) -> Bool {
+        items.contains { identifiers in
+            switch classify(typeIdentifiers: identifiers) {
+            case .photo, .file: true
+            case .textOnly, .unsupported: false
+            }
+        }
+    }
+
+    /// Slice 2: the composer field's paste types while the gate is open: the
+    /// text a text view always pastes, plus photos, file URLs and documents.
+    /// Matching is by conformance, so `public.data` covers the document
+    /// families `classify` stages; anything it refuses pastes as before.
+    public static let pasteTextTypeIdentifiers: [String] = [
+        UTType.text, .plainText, .utf8PlainText, .utf16PlainText, .rtf, .rtfd, .flatRTFD, .html, .url,
+    ].map(\.identifier)
+
+    public static let pasteMediaTypeIdentifiers: [String] = [
+        UTType.image, .fileURL, .pdf, .movie, .audiovisualContent, .audio, .archive, .data,
+    ].map(\.identifier)
+
     public static func classify(typeIdentifiers: [String]) -> Classification {
         let types = typeIdentifiers.compactMap { UTType($0) }
         if types.contains(where: { $0.conforms(to: .directory) || $0.conforms(to: .package) || $0.conforms(to: .volume) }) {

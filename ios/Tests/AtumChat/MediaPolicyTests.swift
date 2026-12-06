@@ -95,6 +95,78 @@ final class MediaPolicyTests: XCTestCase {
         XCTAssertFalse(accepts(Array(repeating: true, count: open.count)))
     }
 
+    /// Slice 2: a drop or paste closes exactly where the `+` offers no Photos
+    /// or Files: a closed-files room, a read-only room, a hidden composer and
+    /// an app chat (its `+` holds the app's own actions).
+    func testDropAndPasteAttachmentsCloseByThePlusButtonsRoomRules() {
+        for kind: RoomKind in [.person, .group, .assistant] {
+            XCTAssertFalse(MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: kind, hasClosedReason: false, isReadOnly: false, isComposerHidden: false), "\(kind)")
+            XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: kind, hasClosedReason: true, isReadOnly: false, isComposerHidden: false))
+            XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: kind, hasClosedReason: false, isReadOnly: true, isComposerHidden: false))
+            XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
+                kind: kind, hasClosedReason: false, isReadOnly: false, isComposerHidden: true))
+        }
+        XCTAssertTrue(MediaAttachmentIntakePolicy.attachmentsClosed(
+            kind: .appBot, hasClosedReason: false, isReadOnly: false, isComposerHidden: false))
+    }
+
+    /// Slice 2: the drop target lights for a drag with one attachable item,
+    /// never for text, links or web clips alone.
+    func testDropTargetLightsOnlyForAttachableItems() {
+        XCTAssertTrue(MediaAttachmentIntakePolicy.hasAttachableItem([[UTType.png.identifier]]))
+        XCTAssertTrue(MediaAttachmentIntakePolicy.hasAttachableItem([[UTType.fileURL.identifier]]))
+        XCTAssertTrue(MediaAttachmentIntakePolicy.hasAttachableItem(
+            [[UTType.plainText.identifier], [UTType.pdf.identifier]]))
+        XCTAssertFalse(MediaAttachmentIntakePolicy.hasAttachableItem([]))
+        XCTAssertFalse(MediaAttachmentIntakePolicy.hasAttachableItem(
+            [[UTType.plainText.identifier, UTType.url.identifier], [UTType.utf8PlainText.identifier]]))
+        XCTAssertFalse(MediaAttachmentIntakePolicy.hasAttachableItem([[UTType.folder.identifier]]))
+    }
+
+    /// Slice 2: the field's media paste configuration keeps every text type
+    /// a text view pastes and adds photos, file URLs and documents; each
+    /// media type it adds is one `classify` can stage.
+    func testComposerPasteTypesKeepTextAndAddStageableMedia() {
+        let text = Set(MediaAttachmentIntakePolicy.pasteTextTypeIdentifiers)
+        for type: UTType in [.text, .plainText, .utf8PlainText, .url, .rtf, .html] {
+            XCTAssertTrue(text.contains(type.identifier), type.identifier)
+        }
+        let media = MediaAttachmentIntakePolicy.pasteMediaTypeIdentifiers
+        for type: UTType in [.image, .fileURL, .pdf] {
+            XCTAssertTrue(media.contains(type.identifier), type.identifier)
+        }
+        XCTAssertTrue(text.isDisjoint(with: media))
+        for identifier in media where identifier != UTType.data.identifier {
+            XCTAssertNotEqual(MediaAttachmentIntakePolicy.classify(typeIdentifiers: [identifier]), .textOnly,
+                              identifier)
+            XCTAssertNotEqual(MediaAttachmentIntakePolicy.classify(typeIdentifiers: [identifier]), .unsupported,
+                              identifier)
+        }
+    }
+
+    /// Slice 2: the drop overlay's pending words in every pinned locale.
+    func testDropOverlayPendingCopyCoversEveryPinnedLocale() {
+        XCTAssertEqual(Set(MediaDropPendingCopy.locales), ["en", "vi", "ja", "zh", "zh-Hant"])
+        for locale in MediaDropPendingCopy.locales {
+            for key in MediaDropPendingCopy.Key.allCases {
+                XCTAssertNotNil(MediaDropPendingCopy.tables[locale]?[key], "\(locale) \(key)")
+                XCTAssertFalse(MediaDropPendingCopy.text(key, locale: locale).isEmpty)
+            }
+            if locale != "en" {
+                XCTAssertNotEqual(MediaDropPendingCopy.text(.dropToAttach, locale: locale),
+                                  MediaDropPendingCopy.text(.dropToAttach, locale: "en"), locale)
+            }
+        }
+        XCTAssertEqual(MediaDropPendingCopy.text(.dropToAttach, locale: "zh-Hans"),
+                       MediaDropPendingCopy.text(.dropToAttach, locale: "zh"))
+        XCTAssertEqual(MediaDropPendingCopy.text(.dropToAttach, locale: "zh-Hant-TW"),
+                       MediaDropPendingCopy.text(.dropToAttach, locale: "zh-Hant"))
+        XCTAssertEqual(MediaDropPendingCopy.text(.dropToAttach, locale: "fr"), "Drop to attach")
+    }
+
     func testIntakePrefersSpecificImagesOverGenericAndTextRepresentations() {
         for type: UTType in [.png, .jpeg, .heic, .gif, .webP, .tiff] {
             XCTAssertEqual(classify([.item, .data, .fileURL, .plainText, .image, type]),
