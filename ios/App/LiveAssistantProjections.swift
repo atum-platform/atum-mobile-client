@@ -24,7 +24,12 @@ final class LiveAssistantProjections {
     @ObservationIgnored private var workReadbacks = [AgentKey: WorkModelSelectionSnapshot]()
     @ObservationIgnored private var committedMoves = [AgentKey: AgentHomeMoveProgress]()
     @ObservationIgnored private var displayCache: (NativeDisplaySnapshots, NativeDisplaySnapshots.Generation)?
+    @ObservationIgnored private weak var modelBootstrap: LiveModelBootstrapStore?
     private var places = [AgentKey: AgentPlaceProjection]()
+
+    func bindModelBootstrap(_ store: LiveModelBootstrapStore?) {
+        modelBootstrap = store
+    }
 
     func bindDisplayCache(_ snapshots: NativeDisplaySnapshots, generation: NativeDisplaySnapshots.Generation) {
         guard displayCache?.1 != generation else { return }
@@ -205,6 +210,8 @@ final class LiveAssistantProjections {
         let work: WorkModelSelectionSnapshot?
         if let confirmedWork {
             work = confirmedWork
+        } else if let modelBootstrap {
+            work = await modelBootstrap.workSelection(for: agent.principal, force: false)
         } else {
             work = try? await client.workSelection(agentPrincipal: agent.principal, isCurrent: isCurrent)
         }
@@ -213,7 +220,11 @@ final class LiveAssistantProjections {
         workReadbacks[key] = snapshot
         let macs: [WorkPlanMachine]?
         if let selection = snapshot.selection {
-            macs = try? await client.workPlanMachines(plan: selection.plan, isCurrent: isCurrent)
+            if let modelBootstrap {
+                macs = await modelBootstrap.planMachines(for: selection.plan, force: false)
+            } else {
+                macs = try? await client.workPlanMachines(plan: selection.plan, isCurrent: isCurrent)
+            }
         } else {
             macs = []
         }

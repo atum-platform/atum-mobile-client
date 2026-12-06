@@ -353,6 +353,10 @@ struct AssistantModelDestinationActions {
     var makeWorkSelection: (@MainActor () -> PhoneModelPickerWorkSelection?)?
     /// The same key as `AssistantModelActions.faceKey`.
     var faceKey: ModelPickerPreferencesStore.AgentScope? = nil
+    /// Shared account-scoped model bootstrap store (Slice 3A). Nil in scripted hosts.
+    var bootstrapStore: LiveModelBootstrapStore? = nil
+    /// Agent principal for keying into `bootstrapStore`.
+    var agentPrincipal: NativeID? = nil
 }
 
 enum AssistantAvatarSaveResult { case saved, failed }

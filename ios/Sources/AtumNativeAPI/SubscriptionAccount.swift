@@ -66,6 +66,8 @@ public enum PhoneModelPickerReadResult<Value: Sendable>: Sendable {
     }
 }
 
+extension PhoneModelPickerReadResult: Equatable where Value: Equatable {}
+
 /// A destination can name the saved model from cache while a new picker session
 /// waits for its own readback. Only a settled read or write makes it actionable.
 public struct PhoneModelPickerDestinationRead: Sendable {
@@ -75,6 +77,11 @@ public struct PhoneModelPickerDestinationRead: Sendable {
     public init(cached: ManagedModelDestinationSnapshot? = nil, canRead: Bool) {
         snapshot = cached
         state = canRead ? .loading : .unavailable
+    }
+
+    public init(snapshot: ManagedModelDestinationSnapshot?, state: PhoneModelPickerReadState) {
+        self.snapshot = snapshot
+        self.state = state
     }
 
     public var readySnapshot: ManagedModelDestinationSnapshot? {
@@ -90,10 +97,13 @@ public struct PhoneModelPickerDestinationRead: Sendable {
 }
 
 /// A monotonic budget shared by the reads started on a single picker load.
+/// Each independent source read receives its own `sourceLimit` timeout starting
+/// when that read begins (capped by `overallLimit`) so later parallel plan reads
+/// are never starved by an earlier stage's latency.
 public struct PhoneModelPickerRead: Sendable {
     private let now: @MainActor @Sendable () -> ContinuousClock.Instant
     private let sleepUntil: @MainActor @Sendable (ContinuousClock.Instant) async throws -> Void
-    private let sourceDeadline: ContinuousClock.Instant
+    private let sourceLimit: Duration
     private let overallDeadline: ContinuousClock.Instant
 
     public init(sourceLimit: Duration = .seconds(4), overallLimit: Duration = .seconds(8)) {
@@ -107,8 +117,8 @@ public struct PhoneModelPickerRead: Sendable {
          sleepUntil: @escaping @MainActor @Sendable (ContinuousClock.Instant) async throws -> Void) {
         self.now = now
         self.sleepUntil = sleepUntil
+        self.sourceLimit = sourceLimit
         overallDeadline = start.advanced(by: overallLimit)
-        sourceDeadline = min(start.advanced(by: sourceLimit), overallDeadline)
     }
 
     @MainActor public func withinOverall<Value: Sendable>(
@@ -129,10 +139,11 @@ public struct PhoneModelPickerRead: Sendable {
         return result
     }
 
-    @MainActor func withinSource<Value: Sendable>(
+    @MainActor public func withinSource<Value: Sendable>(
         _ read: @escaping @MainActor () async -> Value
     ) async -> Value? {
-        await bounded(until: sourceDeadline, read)
+        let deadline = min(now().advanced(by: sourceLimit), overallDeadline)
+        return await bounded(until: deadline, read)
     }
 
     @MainActor private func bounded<Value: Sendable>(
@@ -255,6 +266,17 @@ public final class PhoneModelPickerAccount {
         next.accountConnections = registry
         next.accountConnectionsState = .ready
         published = next
+    }
+
+    /// Hydrates account status directly from a consolidated bootstrap snapshot
+    /// (used by `LiveModelBootstrapStore` and Slice 3B's `model-bootstrap` endpoint).
+    public func applyBootstrap(_ snapshot: PhoneSubscriptionAccount,
+                               isCurrent: @escaping @MainActor () -> Bool) {
+        guard isCurrent() else { return }
+        readGeneration += 1
+        registryGeneration += 1
+        isCurrentScope = isCurrent
+        published = snapshot
     }
 
     public func retire(keepingSettled: Bool = false) {
