@@ -902,6 +902,9 @@ private struct ComposerModelChoiceButton: View {
         .onChange(of: held, initial: true) { _, now in
             UITestProbe.append("chip.startup \(now ? "held" : "released")", to: "model-chip.txt")
         }
+        .onChange(of: label, initial: true) { _, now in
+            UITestProbe.append("chip.label \(now)", to: "model-chip.txt")
+        }
         #endif
         .task(id: workHoldKey) {
             workReadLanded = WorkStartupReads.shared.hasLanded(workHoldKey)
