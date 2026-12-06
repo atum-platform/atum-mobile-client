@@ -1496,39 +1496,6 @@ import AtumChat
         XCTAssertEqual(step, 2)
     }
 
-    func testAgentPetWriteUsesTheRevisionFencedPutAndRefusesAMismatchedAcknowledgement() async throws {
-        let assistantID = try NativeID(agentID)
-        let value = client(TestAuthorization(first: "pet-token"))
-        let owner = "@atum:atum.test"
-        var acknowledged = true
-        NativeDomainProtocol.state.handler = { request in
-            XCTAssertEqual(request.httpMethod, "PUT")
-            XCTAssertEqual(request.url?.path, "/api/matrix/v1/agents/\(self.agentID)/pet")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer pet-token")
-            let data = try! XCTUnwrap(self.body(of: request))
-            let body = try! XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            XCTAssertEqual(body["expected_revision"] as? Int, 4)
-            let pet = body["pet"] as? [String: Any]
-            XCTAssertEqual(pet?["enabled"] as? Bool, false)
-            XCTAssertEqual(pet?["ref"] as? [String: String], ["kind": "bundled", "slug": "gigi"])
-            let enabled = acknowledged ? "false" : "true"
-            return .json(Data(#"{"agent":"\#(owner)","revision":5,"pet":{"ref":{"kind":"bundled","slug":"gigi"},"enabled":\#(enabled),"scale":1}}"#.utf8))
-        }
-        let write = try AgentPetWrite(expectedRevision: 4,
-                                      pet: .init(ref: .bundled(slug: "gigi"), enabled: false, scale: 1))
-        let saved = try await value.writeAgentPet(assistantID: assistantID, agent: owner, value: write)
-        XCTAssertEqual(saved.revision, 5)
-        XCTAssertEqual(saved.pet?.enabled, false)
-
-        acknowledged = false
-        do {
-            _ = try await value.writeAgentPet(assistantID: assistantID, agent: owner, value: write)
-            XCTFail("a write the platform did not echo is refused")
-        } catch {
-            XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
-        }
-    }
-
     func testAgentRoutineCRUDRunAndHistoryUseOnlyTypedRevisionFencedRoutes() async throws {
         let assistantID = try NativeID(agentID)
         let routineID = try NativeID("00000000-0000-4000-8000-736e81c7ee66")
@@ -3965,47 +3932,6 @@ extension NativeDomainClientTests {
             _ = try await client(TestAuthorization(first: "token")).storeCatalog()
             XCTFail("protected metadata must not reach UI")
         } catch {}
-    }
-}
-
-// MARK: Assistant pet (card Pet row, AS-2)
-
-extension NativeDomainClientTests {
-    func testAgentPetReadsUseOnlyThePetAndShelfRoutes() async throws {
-        let assistantID = try NativeID(agentID)
-        let value = client(TestAuthorization(first: "pet-token"))
-        NativeDomainProtocol.state.handler = { request in
-            XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer pet-token")
-            let base = "/api/matrix/v1/agents/\(self.agentID)"
-            switch request.url?.path {
-            case base + "/pet":
-                return .json(Data("""
-                {"owner":"o","agent":"a","revision":2,"provenance":"explicit","access":"owned",
-                 "visitEndsAt":null,"serverTime":"2026-11-11T00:00:00Z",
-                 "pet":{"ref":{"kind":"personal","pet_id":"p-1"},"enabled":true,"scale":1}}
-                """.utf8))
-            case base + "/pets":
-                return .json(Data("""
-                {"owner":"o","agent":"a","serverTime":"2026-11-11T00:00:00Z",
-                 "items":[{"ref":{"kind":"bundled","slug":"gigi"},"slug":"gigi","name":"Gigi",
-                           "access":"owned","offer":null}],
-                 "personal":[{"pet_id":"p-1","revision":1,"display_name":"Biscuit","description":"",
-                              "content_sha256":"x","byte_size":1,"deleted_at":null,"updated_at":"t"}],
-                 "visit":{"state":"none","startedAt":null,"endsAt":null},
-                 "hatch":{"offer":null,"creditEntitlementId":null,"roundsLeft":0}}
-                """.utf8))
-            default:
-                XCTFail("Unexpected path \(request.url?.path ?? "")")
-                return .init(status: 404)
-            }
-        }
-        let selection = try await value.agentPet(assistantID: assistantID)
-        XCTAssertEqual(selection.pet, .init(ref: .personal(petID: "p-1"), enabled: true))
-        let catalog = try await value.agentPetCatalog(assistantID: assistantID)
-        XCTAssertEqual(catalog.items.first?.ref, .bundled(slug: "gigi"))
-        XCTAssertEqual(AgentPetName.resolve(selection, catalog: catalog, isPrimary: false), "Biscuit")
-        XCTAssertEqual(NativeDomainProtocol.state.requests.count, 2)
     }
 }
 

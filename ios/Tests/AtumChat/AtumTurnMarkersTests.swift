@@ -178,4 +178,18 @@ extension AtumTurnMarkersTests {
         XCTAssertNil(changed?.schedule)
         XCTAssertNil(AtumTurnMarkers.parse(json: edit("run-a")).progress?.schedule)
     }
+
+    func testLegacyPetIntentMessagesRenderCleanlyAsPlainText() {
+        let raw = #"""
+        {"type":"m.room.message","sender":"@agent:example.test","event_id":"$legacy-pet",
+         "content":{"msgtype":"m.text","body":"Done with your summary.",
+                    "io.atum.pet_intent":{"version":1,"actions":["wave"]},
+                    "io.atum.pet":{"action":"wave"}}}
+        """#
+        XCTAssertFalse(WorkProtocolFilter.isHiddenLearningEvent(json: raw))
+        let markers = AtumTurnMarkers.parse(json: raw)
+        XCTAssertEqual(markers, AtumTurnMarkers())
+        let row = ContentRules.content(.text(body: "Done with your summary."))
+        XCTAssertEqual(row, RowContent(kind: .message, body: "Done with your summary.", isEdited: false))
+    }
 }

@@ -144,24 +144,25 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         XCTAssertNil(second.profile(in: generation))
     }
 
-    func testRetiredAssistantDropsPlaceAndPetAndDisallowsLateWrites() throws {
+    func testRetiredAssistantDropsPlacePurgesLegacyPetCacheAndDisallowsLateWrites() throws {
         let store = NativeDisplaySnapshots(root: root)
         let generation = store.activate(scope)
         let row = try XCTUnwrap(agents().compactMap(NativeDisplayAssistant.init).first)
         let date = Date()
         store.saveRoster(.init(value: [row], observedAt: date), in: generation)
         let place = NativeDisplayValue(value: NativeDisplayPlace.mac, observedAt: date)
-        let pet = NativeDisplayValue(value: NativeDisplayPet.bundled(slug: "cookie", scale: 1), observedAt: date)
         store.setPlace(place, for: row.identity, in: generation)
-        store.setPet(pet, for: row.identity, in: generation)
         XCTAssertEqual(store.place(for: row.identity, in: generation), place)
-        XCTAssertEqual(store.pet(for: row.identity, in: generation), pet)
+
+        // Legacy per-assistant pet cache left by earlier builds is purged on reconcile.
+        let legacyPetDir = try file("pet")
+        try FileManager.default.createDirectory(at: legacyPetDir, withIntermediateDirectories: true)
+        try Data("legacy".utf8).write(to: legacyPetDir.appendingPathComponent("old-pet"))
+
         store.saveRoster(.init(value: [], observedAt: date), in: generation)
         store.setPlace(place, for: row.identity, in: generation)
-        store.setPet(pet, for: row.identity, in: generation)
         XCTAssertNil(store.place(for: row.identity, in: generation))
-        XCTAssertNil(store.pet(for: row.identity, in: generation))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: file("pet").path), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyPetDir.path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: file("place").path), [])
     }
 
@@ -206,26 +207,6 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         cold.updateCatalog(nil, withdrawDisplay: true)
         cold.updateCatalog(catalog)
         XCTAssertNil(cold.look(for: app))
-    }
-
-    func testPetKeepsDisplayOnOfflineFailureAndWithdrawsItForATimedVisit() async throws {
-        let initial = NativeDisplayValue(value: NativeDisplayPet.bundled(slug: "cookie", scale: 1), observedAt: Date())
-        let timed = AgentPetSelection(agent: "assistant", revision: 2,
-                                     pet: .init(ref: .bundled(slug: "cookie"), enabled: true), access: .visiting,
-                                     visitEndsAt: "2026-11-30T10:05:00Z", serverTime: "2026-11-30T10:00:00Z")
-        var offline = true
-        let reader = AgentPetReader(agentPrincipal: "assistant", isPrimary: false, isCurrent: { true },
-                                    readSelection: {
-                                        if offline { throw URLError(.notConnectedToInternet) }
-                                        return timed
-                                    }, readCatalog: { throw URLError(.badURL) }, seed: initial)
-        await reader.refresh()
-        XCTAssertEqual(reader.cachedDisplay, initial)
-        XCTAssertEqual(reader.value, .unavailable)
-        offline = false
-        await reader.refresh()
-        XCTAssertNil(reader.cachedDisplay)
-        XCTAssertEqual(reader.value?.companion?.id, .bundled(slug: "cookie"))
     }
 
     func testAvatarDescriptorsDropEmbeddedAuthorizationAndTextIsBounded() throws {

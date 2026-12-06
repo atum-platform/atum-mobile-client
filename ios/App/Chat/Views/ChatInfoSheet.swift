@@ -189,7 +189,7 @@ struct ChatInfoActions {
     var assistantRetire: AssistantRetireActions?
     /// After a confirmed retirement: the host leaves the chat.
     var onAssistantRetired: (() -> Void)?
-    /// Opens the Store on the shelf the card's Pet and Skills rows lead to
+    /// Opens the Store on the shelf the card's Skills row leads to
     /// (desktop's `openShelf`). Nil in hosts without a Store.
     var openStore: ((StoreSectionKind) -> Void)?
     /// "Delete chat" / "Leave group" (`ChatExitPolicy`), confirmed first.

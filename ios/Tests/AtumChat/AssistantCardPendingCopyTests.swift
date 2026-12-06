@@ -63,9 +63,7 @@ final class AssistantCardPendingCopyTests: XCTestCase {
         XCTAssertEqual(AssistantSkillLabel.label("---"), "---")
     }
 
-    func testCardRowsShowPetOnlyWithAStoreAndSkillsOnlyWhenThereAreAny() {
-        XCTAssertTrue(AssistantCardLayout.showsPet(storeAvailable: true))
-        XCTAssertFalse(AssistantCardLayout.showsPet(storeAvailable: false))
+    func testCardRowsShowSkillsOnlyWhenThereAreAny() {
         XCTAssertFalse(AssistantCardLayout.showsSkills(count: 0))
         XCTAssertTrue(AssistantCardLayout.showsSkills(count: 3))
     }
