@@ -1288,6 +1288,7 @@ final class MatrixLiveRuntime {
             .homeserverUrl(url: homeserver)
             .disableWellKnownLookup(disableWellKnownLookup: true)
             .sqliteStore(config: sqlite)
+            .enableAutomaticBackPagination(enableAutomaticBackPagination: true)
             .disableAutomaticTokenRefresh()
             // The pinned signing initializer cannot retry a rejected cached
             // identity. The backup flag can create a backup without a user

@@ -6822,6 +6822,7 @@ final class LiveAppModel {
         }
         matrix.onRoomsChanged = { [weak self, weak matrix] rooms in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            self.invalidateCachedRosterPreviews(using: matrix, rooms: rooms)
             if matrix.roomRosterProvenance == .synced {
                 self.roomPublicationRevision &+= 1
                 if let accountID = self.context?.runtime.ticket.session.userID {
@@ -8312,7 +8313,8 @@ final class LiveAppModel {
         roomMutationQueue.cancelAll()
         roomPublicationRevision = 0
 
-        let matrix = LiveMatrixSession(runtime: current.runtime, avatarThumbnailScope: avatarThumbnailScope)
+        let matrix = LiveMatrixSession(runtime: current.runtime, avatarThumbnailScope: avatarThumbnailScope,
+                                       cachedRoster: cachedChatList)
         liveMatrix = matrix
         observeInvites(on: matrix)
         homeHoldTask = Task { @MainActor [weak self] in
@@ -9373,7 +9375,7 @@ final class LiveAppModel {
             }
             let replacement = LiveMatrixSession(runtime: runtime,
                                                 avatarThumbnailScope: session.avatarThumbnailScope,
-                                                displaySnapshot: session.displaySnapshot)
+                                                displaySnapshot: session.displaySnapshot, cachedRoster: cachedChatList)
             observeInvites(on: replacement)
             let replacementContext = Context(installation: current.installation,
                                              sessionStore: current.sessionStore,
@@ -9782,22 +9784,59 @@ final class LiveAppModel {
     /// paints photos and real previews instead of letters.
     func recordChatListSnapshot(scope: ChatListSnapshotSession.Scope?, rows: [HomeRow]) {
         guard let scope, scope == chatListSnapshotScope, chatListIsAuthoritative,
+              let matrix = liveMatrix,
               context?.installation.id == scope.installationID,
               context?.runtime.ticket.session.userID == scope.accountID else { return }
         let snapshot = rows.map { row in
             var snapshot = row.snapshotRow
-            if row.isRetainedRosterPreview { snapshot.discardPreview() }
             if let agent = agentsRead.value?.agents.first(where: { "agent:" + $0.id.rawValue == row.id }) {
                 snapshot.assistantPrincipal = agent.principal.rawValue
                 snapshot.assistantMatrixUserID = agent.matrixUser?.rawValue
             }
             return snapshot
         }
+        let resolved = ChatListSnapshot.authoritative(cached: cachedChatList, live: snapshot)
+        // A rendered Home update can arrive after a newer Matrix invalidation.
+        saveChatListSnapshot(removingInvalidatedPreviews(from: resolved, using: matrix, rooms: matrix.rooms),
+                             for: scope)
+    }
+
+    /// Clear proven invalidations even when Home is hidden or its catalogs
+    /// are still loading. A missing room-list row alone is transient.
+    private func invalidateCachedRosterPreviews(using matrix: LiveMatrixSession, rooms: [LiveMatrixRoomRow]) {
+        guard let scope = chatListSnapshotScope, let cached = savedChatList,
+              context?.installation.id == scope.installationID,
+              context?.runtime.ticket.session.userID == scope.accountID else { return }
+        saveChatListSnapshot(removingInvalidatedPreviews(from: cached, using: matrix, rooms: rooms), for: scope)
+    }
+
+    private func removingInvalidatedPreviews(from snapshot: [ChatListSnapshot.Room], using matrix: LiveMatrixSession,
+                                             rooms: [LiveMatrixRoomRow]) -> [ChatListSnapshot.Room] {
+        let states = Dictionary(rooms.map { ($0.roomID, $0.localPreviewFallbackState ?? $0.previewState) },
+                                uniquingKeysWith: { first, _ in first })
+        let evidence = matrix.rosterPreviewEvidence
+        return snapshot.compactMap { row -> ChatListSnapshot.Room? in
+            guard let roomID = row.previewRoomKey, roomID.hasPrefix("!"), row.kind != .invitation else { return row }
+            if let membership = matrix.roomMembership(roomID), membership != .joined { return nil }
+            let invalidated = row.previewIdentity.map { evidence.invalidates($0, in: roomID) } == true
+            let state = invalidated ? .invalidated : states[roomID]
+            guard let state, state.clearsCachedPreview else { return row }
+            if row.previewState == state, row.latestEventAt == nil, row.previewIdentity == nil { return row }
+            var cleared = row
+            cleared.discardPreview()
+            cleared.previewState = state
+            return cleared
+        }
+    }
+
+    private func saveChatListSnapshot(_ snapshot: [ChatListSnapshot.Room], for scope: ChatListSnapshotSession.Scope) {
         guard snapshot != savedChatList else { return }
         do {
             try chatListSnapshots.save(snapshot, for: scope)
-            savedChatList = snapshot
-        } catch { /* A later authoritative update can retry the write. */ }
+        } catch {
+            return
+        }
+        savedChatList = snapshot
     }
 
     private func clearChatListSnapshot() {

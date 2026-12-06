@@ -141,8 +141,10 @@ struct LiveProductRoom: Identifiable, Equatable {
     /// The room's own `m.room.avatar`, never a member's (hero) photo: a
     /// company channel's is the company's logo.
     let roomAvatarURL: String?
-    let usesLiveRosterPreview: Bool
-    let isRetainedRosterPreview: Bool
+    let previewRoomID: String?
+    let previewState: RosterPreview.State?
+    let previewIdentity: RosterPreview.Identity?
+    let localPreviewFallbackState: RosterPreview.State?
 
     init(id: String, kind: LiveProductRoomKind, title: String,
          detail: String? = nil, previewContent: RowPreview.Content = .none,
@@ -162,10 +164,13 @@ struct LiveProductRoom: Identifiable, Equatable {
          awaitsStart: Bool = false,
          isFounder: Bool = false, claimsConversationType: Bool = false,
          roomAvatarURL: String? = nil,
-         usesLiveRosterPreview: Bool = false, isRetainedRosterPreview: Bool = false) {
+         previewRoomID: String? = nil, previewState: RosterPreview.State? = nil,
+         previewIdentity: RosterPreview.Identity? = nil, localPreviewFallbackState: RosterPreview.State? = nil) {
         self.roomAvatarURL = roomAvatarURL
-        self.usesLiveRosterPreview = usesLiveRosterPreview
-        self.isRetainedRosterPreview = isRetainedRosterPreview
+        self.previewRoomID = previewRoomID
+        self.previewState = previewState
+        self.previewIdentity = previewIdentity
+        self.localPreviewFallbackState = localPreviewFallbackState
         self.id = id
         self.kind = kind
         self.title = title
@@ -231,7 +236,8 @@ struct LiveProductRoom: Identifiable, Equatable {
             awaitsStart: awaitsStart, isFounder: isFounder,
             claimsConversationType: claimsConversationType,
             roomAvatarURL: roomAvatarURL,
-            usesLiveRosterPreview: usesLiveRosterPreview, isRetainedRosterPreview: isRetainedRosterPreview
+            previewRoomID: previewRoomID, previewState: previewState,
+            previewIdentity: previewIdentity, localPreviewFallbackState: localPreviewFallbackState
         )
     }
 }

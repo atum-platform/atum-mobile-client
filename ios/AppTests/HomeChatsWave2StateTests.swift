@@ -63,7 +63,7 @@ final class HomeChatsWave2StateTests: XCTestCase {
         var failed = rows[1]
         failed.preview = .init(prefix: .currentUser, value: .text("Hello"), sendState: .cannotBeSent)
         failed.isLowPriority = true
-        let live = ChatListSnapshot.restoringDeliveryPreviews(in: [failed]) {
+        let live = ChatListSnapshot.restoringPreviews(in: [failed]) {
             XCTFail("A live message preview does not need the disk snapshot")
             return []
         }
@@ -84,7 +84,7 @@ final class HomeChatsWave2StateTests: XCTestCase {
         var expected = notice
         expected.preview = cached.preview
         expected.latestEventAt = cached.latestEventAt
-        XCTAssertEqual(ChatListSnapshot.restoringDeliveryPreviews(in: [notice], cachedRows: { [cached] }), [expected])
+        XCTAssertEqual(ChatListSnapshot.restoringPreviews(in: [notice], cachedRows: { [cached] }), [expected])
     }
 
     func testTheWorkingAtomClearsWhenTypingStops() {
