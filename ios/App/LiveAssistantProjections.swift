@@ -18,7 +18,6 @@ final class LiveAssistantProjections {
         case failed
     }
 
-    @ObservationIgnored private var pets = [AgentKey: AgentPetReader]()
     @ObservationIgnored private var placeReads = [AgentKey: Task<Void, Never>]()
     @ObservationIgnored private var requestedPlaces = Set<AgentKey>()
     @ObservationIgnored private var workReadbacks = [AgentKey: WorkModelSelectionSnapshot]()
@@ -32,40 +31,6 @@ final class LiveAssistantProjections {
         displayCache = (snapshots, generation)
     }
 
-    func pet(for agent: AgentsResponse.Agent, client: NativeDomainClient,
-             isCurrent: @escaping NativeDispatchGate,
-             prepareWrite: (@MainActor () async -> NativeDispatchGate?)? = nil) -> AgentPetReader {
-        let key = AgentKey(agent)
-        if let pet = pets[key] { return pet }
-        let cache = displayCache
-        let pet = AgentPetReader(agentPrincipal: agent.principal.rawValue, isPrimary: agent.isDefault,
-                                 isCurrent: isCurrent,
-                                 readSelection: { try await client.agentPet(assistantID: agent.id) },
-                                 readCatalog: { try await client.agentPetCatalog(assistantID: agent.id) },
-                                 writeSelection: { revision, pet in
-                                     let dispatchCurrent: NativeDispatchGate
-                                     if let prepareWrite {
-                                         guard let gate = await prepareWrite() else {
-                                             throw NativeDomainClientFailure.cancelled
-                                         }
-                                         dispatchCurrent = gate
-                                     } else {
-                                         dispatchCurrent = isCurrent
-                                     }
-                                     return try await client.writeAgentPet(
-                                         assistantID: agent.id, agent: agent.principal.rawValue,
-                                         value: try AgentPetWrite(expectedRevision: revision, pet: pet),
-                                         isCurrent: dispatchCurrent)
-                                 },
-                                 seed: cachedPet(for: key),
-                                 cacheDisplay: { entry in
-                                     guard let (snapshots, generation) = cache else { return }
-                                     snapshots.setPet(entry, for: key, in: generation)
-                                 })
-        pets[key] = pet
-        return pet
-    }
-
     func place(for agent: AgentsResponse.Agent) -> AgentPlaceProjection? { places[AgentKey(agent)] }
 
     func cachedPlace(for key: NativeDisplayAssistantID) -> NativeDisplayValue<NativeDisplayPlace>? {
@@ -76,19 +41,12 @@ final class LiveAssistantProjections {
         return snapshots.place(for: key, in: generation)
     }
 
-    func cachedPet(for key: NativeDisplayAssistantID) -> NativeDisplayValue<NativeDisplayPet>? {
-        guard let (snapshots, generation) = displayCache else { return nil }
-        return snapshots.pet(for: key, in: generation)
-    }
-
     func reconcileAssistants(_ rows: [NativeDisplayAssistant]) {
         let active = Set(rows.map(\.identity))
-        let known = Set(pets.keys).union(requestedPlaces)
-        for key in known.subtracting(active) { removeAssistant(key) }
+        for key in requestedPlaces.subtracting(active) { removeAssistant(key) }
     }
 
     func removeAssistant(_ key: NativeDisplayAssistantID) {
-        pets.removeValue(forKey: key)?.retire()
         placeReads.removeValue(forKey: key)?.cancel()
         requestedPlaces.remove(key)
         workReadbacks[key] = nil
@@ -97,10 +55,6 @@ final class LiveAssistantProjections {
     }
 
     func didRequestPlace(for agent: AgentsResponse.Agent) -> Bool { requestedPlaces.contains(AgentKey(agent)) }
-
-    func refreshVisiblePets() {
-        for pet in pets.values { pet.refreshIfObserved() }
-    }
 
     func loadPlace(for agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String,
                    isCurrent: @escaping NativeDispatchGate, refresh: Bool = false, update: PlaceUpdate? = nil) async {
@@ -155,9 +109,7 @@ final class LiveAssistantProjections {
     }
 
     func retire() {
-        for pet in pets.values { pet.retire() }
         for read in placeReads.values { read.cancel() }
-        pets.removeAll()
         placeReads.removeAll()
         requestedPlaces.removeAll()
         workReadbacks.removeAll()

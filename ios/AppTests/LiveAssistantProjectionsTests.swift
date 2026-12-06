@@ -7,33 +7,11 @@ import XCTest
 @MainActor final class LiveAssistantProjectionsTests: XCTestCase {
     func testUnsignedAppDoesNotExposeAssistantProjections() async {
         let model = LiveAppModel(domainClient: makeClient(token: "fixture-owner"))
-        XCTAssertNil(model.assistantPet(roomID: "!missing:example.com"))
         await model.loadAssistantPlace(roomID: "!missing:example.com")
         XCTAssertNil(model.assistantPlace(roomID: "!missing:example.com"))
     }
 
-    func testPetReaderUsesTheAccountClientAndIsRetiredWhenTheScopeEnds() async throws {
-        AssistantProjectionProtocol.reset()
-        let assistant = try agent()
-        let projections = LiveAssistantProjections()
-        let client = makeClient(token: "first-owner")
-        let reader = projections.pet(for: assistant, client: client, isCurrent: { true })
-        XCTAssertTrue(projections.pet(for: assistant, client: client, isCurrent: { true }) === reader)
-        await reader.refresh()
-        XCTAssertEqual(reader.value?.companion?.id, .bundled(slug: "cookie"))
-
-        projections.retire()
-        XCTAssertNil(reader.value)
-        let other = projections.pet(for: assistant, client: makeClient(token: "next-owner"), isCurrent: { true })
-        XCTAssertFalse(other === reader)
-        XCTAssertNil(other.value)
-        await other.refresh()
-        XCTAssertEqual(other.value?.companion?.id, .bundled(slug: "mochi"))
-        XCTAssertEqual(AssistantProjectionProtocol.requests.map(\.operation), ["pet", "pet"])
-        XCTAssertEqual(AssistantProjectionProtocol.requests.map(\.authorization), ["Bearer first-owner", "Bearer next-owner"])
-    }
-
-    func testPlaceCombinesOwnerWorkSelectionAndMacsAndSharesTheLoadedValue() async throws {
+    func testPlaceCombinesOwnerWorkSelectionAndMacsAndMakesZeroAssistantPetCalls() async throws {
         AssistantProjectionProtocol.reset()
         let assistant = try agent()
         let projections = LiveAssistantProjections()
@@ -46,6 +24,8 @@ import XCTest
 
         let requests = AssistantProjectionProtocol.requests
         XCTAssertEqual(requests.map(\.operation), ["owner", "work_selection_read", "work_subscription_read"])
+        XCTAssertTrue(requests.allSatisfy { $0.operation != "pet" && $0.operation != "pets" })
+        XCTAssertTrue(requests.allSatisfy { !$0.path.hasSuffix("/pet") && !$0.path.hasSuffix("/pets") })
         XCTAssertTrue(requests.allSatisfy { $0.authorization == "Bearer fixture-owner" })
         XCTAssertEqual(requests.first(where: { $0.operation == "work_subscription_read" })?.provider, "codex")
         projections.retire()
@@ -123,6 +103,7 @@ import XCTest
 private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendable {
     struct Read: Sendable {
         let operation: String
+        let path: String
         let authorization: String?
         let provider: String?
     }
@@ -150,18 +131,12 @@ private final class AssistantProjectionProtocol: URLProtocol, @unchecked Sendabl
         let operation = fields["operation"] ?? url.lastPathComponent
         let token = request.value(forHTTPHeaderField: "Authorization")
         let operationCount = Self.captured.withLock { reads in
-            reads.append(Read(operation: operation, authorization: token, provider: fields["provider"]))
+            reads.append(Read(operation: operation, path: url.path, authorization: token, provider: fields["provider"]))
             return reads.filter { $0.operation == operation }.count
         }
 
         let response: (status: Int, body: String)
         switch operation {
-        case "pet":
-            let slug = token == "Bearer first-owner" ? "cookie" : "mochi"
-            response = (200, """
-                {"agent":"\(Self.principal)","revision":1,
-                 "pet":{"ref":{"kind":"bundled","slug":"\(slug)"},"enabled":true,"scale":1}}
-                """)
         case "work_selection_read" where token == "Bearer retry-owner" && operationCount == 1:
             response = (503, "{}")
         case "work_selection_read":

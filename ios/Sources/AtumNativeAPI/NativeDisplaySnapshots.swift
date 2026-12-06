@@ -155,7 +155,6 @@ public final class NativeDisplaySnapshots {
         accepts: { $0.count <= 24 && Set($0.map(\.id)).count == $0.count }
     )
     private static let placeAge: TimeInterval = 15 * 60
-    static let petAge: TimeInterval = 24 * 60 * 60
 
     private let root: URL?
     private let now: () -> Date
@@ -252,39 +251,22 @@ public final class NativeDisplaySnapshots {
         else { remove(slot.path, in: generation) }
     }
 
-    public func pet(for assistant: NativeDisplayAssistantID, in generation: Generation) -> NativeDisplayValue<NativeDisplayPet>? {
-        guard assistants.contains(assistant) else { return nil }
-        return read(petSlot(assistant), in: generation)
-    }
-
-    public func setPet(_ entry: NativeDisplayValue<NativeDisplayPet>?, for assistant: NativeDisplayAssistantID,
-                       in generation: Generation) {
-        guard assistants.contains(assistant) else { return }
-        let slot = petSlot(assistant)
-        if let entry { write(entry, to: slot, in: generation) }
-        else { remove(slot.path, in: generation) }
-    }
-
     public func clearAssistant(_ assistant: NativeDisplayAssistantID, in generation: Generation) {
         guard isCurrent(generation) else { return }
         assistants.remove(assistant)
         remove(placeSlot(assistant).path, in: generation)
-        remove(petSlot(assistant).path, in: generation)
     }
 
     private func reconcileAssistants(_ roster: [NativeDisplayAssistant], in generation: Generation) {
         assistants = Set(roster.map(\.identity))
         let keys = Set(assistants.map(\.fileKey))
         retainFiles(in: "place", names: keys, generation: generation)
-        retainFiles(in: "pet", names: keys, generation: generation)
+        // Purge any legacy per-assistant pet cache left by earlier builds.
+        remove("pet", in: generation)
     }
 
     private func placeSlot(_ assistant: NativeDisplayAssistantID) -> Slot<NativeDisplayPlace> {
         Slot(path: "place/" + assistant.fileKey, maximumBytes: 1_024, maximumAge: Self.placeAge)
-    }
-
-    private func petSlot(_ assistant: NativeDisplayAssistantID) -> Slot<NativeDisplayPet> {
-        Slot(path: "pet/" + assistant.fileKey, maximumBytes: 2_048, maximumAge: Self.petAge, accepts: { $0.isValid })
     }
 
     func retainFiles(in path: String, names: Set<String>, generation: Generation) {
